@@ -2701,6 +2701,7 @@
 
   function showSub(sub) {
     if (!sub) return;
+    try { sessionStorage.setItem('dt_last_sub', sub); } catch (e) {}
     document.querySelectorAll('#set-tabs button').forEach((b) => {
       b.classList.toggle('on', b.dataset.sub === sub);
     });
@@ -3239,7 +3240,13 @@
     try {
       const last = sessionStorage.getItem('dt_last_page');
       const btn = last && document.querySelector('.nav[data-page="' + last + '"]');
-      if (btn) btn.click();
+      if (btn) {
+        btn.click();
+        if (last === 'settings') {
+          const sub = sessionStorage.getItem('dt_last_sub');
+          if (sub) showSub(sub);
+        }
+      }
     } catch (e) {}
   }
 </script>
