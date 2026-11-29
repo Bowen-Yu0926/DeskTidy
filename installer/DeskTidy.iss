@@ -3,7 +3,7 @@
 ; Version: VERSION (+ /DMyAppVersion) — bump via scripts\bump_version.py --bump
 
 #ifndef MyAppVersion
-#define MyAppVersion "4.0.63"
+#define MyAppVersion "4.0.64"
 #endif
 
 #define MyAppName "DeskTidy"
