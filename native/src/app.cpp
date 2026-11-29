@@ -2803,6 +2803,10 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     PushExtensionSettings();
     return;
   }
+  if (id == L"collapse_all") {
+    ToggleAllFencesCollapsed();
+    return;
+  }
   if (id == L"hotkeys_refresh") {
     PushHotkeyState();
     return;
@@ -3233,6 +3237,31 @@ void App::EnsureFencesVisible() {
 void App::ToggleFencesVisible() {
   // Kept for call sites / tray legacy ids; product no longer hides fences.
   EnsureFencesVisible();
+}
+
+void App::ToggleAllFencesCollapsed() {
+  bool any_expanded = false;
+  for (const auto& fence : fences_) {
+    if (!fence || !fence->VisibleOnPage(current_page_) || !fence->Hwnd() ||
+        !fence->IsCollapsible()) {
+      continue;
+    }
+    if (!fence->IsCollapsed()) {
+      any_expanded = true;
+      break;
+    }
+  }
+  // If everything is collapsed (or nothing is collapsible) → expand all;
+  // otherwise collapse all. Matches the "toggle" expectation of a single
+  // toolbar/tray action.
+  for (auto& fence : fences_) {
+    if (!fence || !fence->VisibleOnPage(current_page_) || !fence->Hwnd() ||
+        !fence->IsCollapsible()) {
+      continue;
+    }
+    fence->SetCollapsed(any_expanded, /*persist=*/true);
+  }
+  SchedulePersistLayouts();
 }
 
 void App::SaveLayoutSnapshot() {
@@ -9120,6 +9149,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         AppendMenuW(menu, MF_STRING, 1, L"打开设置");
         AppendMenuW(menu, MF_STRING, 17, Tr("hk_organize").c_str());
         AppendMenuW(menu, MF_STRING, 13, Tr("peek").c_str());
+        AppendMenuW(menu, MF_STRING, 18, L"折叠/展开所有分区");
         AppendMenuW(menu, MF_STRING, 7, Tr("screenshot").c_str());
         if (IsScreenRecording() || self->prefs_.record_enabled) {
           AppendMenuW(
@@ -9194,6 +9224,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             break;
           case 13:
             self->TogglePeek();
+            break;
+          case 18:
+            self->ToggleAllFencesCollapsed();
             break;
           case 14:
             self->ToggleFencesVisible();

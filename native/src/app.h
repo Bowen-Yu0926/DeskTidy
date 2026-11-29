@@ -144,6 +144,8 @@ class App {
   void TogglePeek();
   void EnsureFencesVisible();
   void ToggleFencesVisible();
+  // Collapse/expand every collapsible fence on the current page (one action).
+  void ToggleAllFencesCollapsed();
   void SaveLayoutSnapshot();
   void RestoreLayoutSnapshot();
   void OpenMinutes();

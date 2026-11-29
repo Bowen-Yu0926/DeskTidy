@@ -301,6 +301,7 @@ class FenceWindow {
   bool PortalGoRoot();
   bool PortalGoForward();
   bool IsCollapsed() const { return collapsed_; }
+  bool IsCollapsible() const { return collapsible_; }
   void SetCollapsed(bool collapsed, bool persist = true);
   void ToggleCollapsed();
   bool AutoHide() const { return auto_hide_; }
