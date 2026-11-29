@@ -464,6 +464,22 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
   }
   // Single WH_KEYBOARD_LL for the process: fence shortcuts + desktop paste +
   // Win+D band restore + configured hotkeys (was three hooks on every key).
+  // Win+D band restore must be detected BEFORE any consumer that can swallow
+  // the 'D' keydown. HandleFenceKeyDown treats a bare 'D' as typeahead when the
+  // cursor is over a fence, and returns 1 from the LL hook — which used to hide
+  // Win+D completely (fences never re-seated after the desktop flipped). The
+  // Win modifier is not VK_CONTROL/SHIFT/MENU, so the fence path never knew it
+  // was a system chord. Post (never swallow) so Explorer still gets Win+D.
+  if ((wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN) && g_band_hwnd) {
+    const auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
+    if (kb && kb->vkCode == 'D') {
+      const bool win = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+                       (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+      if (win) {
+        PostMessageW(g_band_hwnd, kMsgBandRestore, 1, 0);
+      }
+    }
+  }
   if (TryHandleFenceLlKey(wparam, lparam)) {
     return 1;
   }
@@ -479,16 +495,6 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
                          (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
         if (win) {
           return CallNextHookEx(nullptr, code, wparam, lparam);
-        }
-      }
-      if (g_band_hwnd && kb->vkCode == 'D') {
-        const bool win = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
-                         (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
-        if (win) {
-          // Passthrough: still CallNextHookEx so Explorer gets Win+D.
-          // wParam=1: Win+D path — also drop fullscreen cover (Fences-class)
-          // before seating chrome; plain band restore must not minimize apps.
-          PostMessageW(g_band_hwnd, kMsgBandRestore, 1, 0);
         }
       }
       // P1-28 Tier A: when exclusive fullscreen swallows RegisterHotKey /
