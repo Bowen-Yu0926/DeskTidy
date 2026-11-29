@@ -147,15 +147,15 @@ std::vector<std::wstring> ParseJsonStringArray(const std::wstring& json,
   return out;
 }
 
-bool NameContains(const std::wstring& name, const std::wstring& needle) {
-  if (needle.empty()) {
+bool NameContainsToken(const std::wstring& name, const std::wstring& token) {
+  if (token.empty()) {
     return true;
   }
-  for (size_t i = 0; i + needle.size() <= name.size(); ++i) {
+  for (size_t i = 0; i + token.size() <= name.size(); ++i) {
     bool ok = true;
-    for (size_t j = 0; j < needle.size(); ++j) {
+    for (size_t j = 0; j < token.size(); ++j) {
       wchar_t a = name[i + j];
-      wchar_t b = needle[j];
+      wchar_t b = token[j];
       if (a >= L'A' && a <= L'Z') {
         a = static_cast<wchar_t>(a - L'A' + L'a');
       }
@@ -172,6 +172,33 @@ bool NameContains(const std::wstring& name, const std::wstring& needle) {
     }
   }
   return false;
+}
+
+bool NameContains(const std::wstring& name, const std::wstring& needle) {
+  // Everything/Windows Search style: whitespace-separated terms are ANDed,
+  // order-independent ("报告 2024" matches 2024年度报告). A single term keeps
+  // the original substring behaviour.
+  size_t pos = 0;
+  bool any = false;
+  while (pos < needle.size()) {
+    while (pos < needle.size() && (needle[pos] == L' ' || needle[pos] == L'\t')) {
+      ++pos;
+    }
+    if (pos >= needle.size()) {
+      break;
+    }
+    size_t end = needle.find_first_of(L" \t", pos);
+    if (end == std::wstring::npos) {
+      end = needle.size();
+    }
+    const std::wstring token = needle.substr(pos, end - pos);
+    if (!NameContainsToken(name, token)) {
+      return false;
+    }
+    any = true;
+    pos = end;
+  }
+  return any || needle.empty();
 }
 
 void SearchRecursive(const std::wstring& dir, const std::wstring& needle,
@@ -1179,7 +1206,12 @@ void SearchWindow::RunSearch(const std::wstring& needle) {
       }
       std::vector<std::wstring> batch;
       bool fd_ran = false;
-      if (!fd.empty()) {
+      // fd treats the query as one regex; whitespace-separated AND terms cannot
+      // be expressed in Rust regex (no lookahead). Use the native walk for
+      // multi-term queries so both paths honour the same AND semantics.
+      const bool multi_term =
+          needle.find_first_of(L" \t") != std::wstring::npos;
+      if (!fd.empty() && !multi_term) {
         batch = FdSearchRoots(fd, needle, {root}, remain, max_depth, threads,
                               include_hidden, exts, state.get(), gen, &fd_ran);
       }
