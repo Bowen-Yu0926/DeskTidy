@@ -4862,6 +4862,11 @@ void App::PromptAvailableUpdate(const std::wstring& latest,
   const MistMsgResult answer =
       MistMessage(message_hwnd_, L"检查更新", msg.c_str(),
                   MistMsgKind::YesNoCancel, MistMsgTone::Info);
+  // Update progress lives beside the 检查更新 button in the settings window —
+// never as a toast/popup over the desktop fences.
+auto updateStatus = [this](const std::wstring& text) {
+    settings_.SetUpdateStatus(text);
+  };
   if (answer == MistMsgResult::No) {
     ShellExecuteW(nullptr, L"open",
                   html_url.empty()
@@ -4870,7 +4875,7 @@ void App::PromptAvailableUpdate(const std::wstring& latest,
                   nullptr, nullptr, SW_SHOWNORMAL);
   } else if (answer == MistMsgResult::Yes) {
     update_progress_last_pct_ = -1;
-    UpdateToastText(L"正在下载更新…", 5000);
+    updateStatus(L"正在下载更新…");
     StartUpdateInstallAsync(message_hwnd_);
   }
 }
@@ -4884,14 +4889,14 @@ void App::OnUpdateCheckDone(UpdateCheckResult* r) {
           r->latest.c_str(), r->error.c_str());
   if (r->status == 0) {
     if (r->interactive) {
-      ShowToast(L"检查更新失败：" +
-                (r->error.empty() ? L"网络不可用" : r->error));
+      settings_.SetUpdateStatus(L"检查更新失败：" +
+                                (r->error.empty() ? L"网络不可用" : r->error));
     }
     return;
   }
   if (r->status == 1) {
     if (r->interactive) {
-      ShowToast(L"已是最新版本（" + r->current + L"）");
+      settings_.SetUpdateStatus(L"已是最新版本（" + r->current + L"）");
     }
     return;
   }
@@ -4939,7 +4944,7 @@ void App::OnUpdateInstallDone(UpdateInstallResult* r) {
     ShowToast(msg);
     return;
   }
-  UpdateToastText(L"下载完成，准备安装…", 3000);
+  settings_.SetUpdateStatus(L"下载完成，准备安装…");
   if (!MistConfirm(
           message_hwnd_, L"下载完成",
           L"安装包已下载并通过校验。\n\n点击「是」将关闭 DeskTidy 并开始安装"
@@ -4947,7 +4952,7 @@ void App::OnUpdateInstallDone(UpdateInstallResult* r) {
           MistMsgTone::Info)) {
     return;
   }
-  UpdateToastText(L"正在启动安装程序…", 10000);
+  settings_.SetUpdateStatus(L"正在启动安装程序…");
   // Launch + WaitForInputIdle run on a worker; completion lands back on
   // kMsgUpdateInstallLaunched (never block the UI thread for 12s+).
   StartInstallerLaunchAsync(message_hwnd_, r->path);
@@ -4963,7 +4968,7 @@ void App::OnUpdateInstallLaunched(UpdateInstallResult* r) {
     ShowToast(msg + L"\n安装包路径：" + r->path);
     return;
   }
-  UpdateToastText(L"正在安装新版本，请稍候…", 8000);
+  settings_.SetUpdateStatus(L"正在安装新版本，请稍候…");
   LogLine(L"[update] installer launched, quitting");
   // Brief beat so the Inno progress UI can paint before we tear down.
   Sleep(400);
@@ -4983,7 +4988,7 @@ void App::OnUpdateProgress(int pct) {
     return;
   }
   update_progress_last_pct_ = pct;
-  UpdateToastText(L"正在下载 " + std::to_wstring(pct) + L"%", 6000);
+  settings_.SetUpdateStatus(L"正在下载 " + std::to_wstring(pct) + L"%");
 }
 
 void App::ApplyChromeTheme() {

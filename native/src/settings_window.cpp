@@ -995,6 +995,18 @@ void SettingsWindow::PushState() {
   web->ExecuteScript(script.c_str(), nullptr);
 }
 
+void SettingsWindow::SetUpdateStatus(const std::wstring& text) {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !web_ready_) {
+    return;
+  }
+  const std::wstring script =
+      L"(function(){try{if(typeof window.applyUpdateStatus==='function'){"
+      L"window.applyUpdateStatus(\"" +
+      EscapeJsStringLiteral(text) + L"\");}}catch(e){}})();";
+  web->ExecuteScript(script.c_str(), nullptr);
+}
+
 void SettingsWindow::SetExtensionState(const ExtState& ext) {
   ext_ = ext;
   PushState();

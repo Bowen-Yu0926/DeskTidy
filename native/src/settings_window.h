@@ -271,6 +271,9 @@ class SettingsWindow {
                         VoidFn on_hotkeys, VoidFn on_hotkey_help);
   // Any action id not handled above (todos, search, shot, …).
   void SetCommandHandler(std::function<void(const std::wstring&)> on_command);
+  // Show update-check/download progress beside the 检查更新 button (no
+  // desktop toast / popup over the fences).
+  void SetUpdateStatus(const std::wstring& text);
 
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);

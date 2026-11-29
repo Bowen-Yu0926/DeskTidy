@@ -1170,6 +1170,7 @@
           <div class="row" style="margin-top:10px; align-items:center; gap:12px">
             <button class="btn" data-act="updates" title="联网查询 GitHub Releases 是否有新版本">检查更新</button>
             <span class="hint" id="settings-app-ver" style="margin:0">当前版本 …</span>
+            <span class="hint" id="settings-update-status" style="margin:0; color:#38bdf8;" aria-live="polite"></span>
           </div>
           <p class="hint">控制开机自启与托盘驻留行为。也可随时点「检查更新」手动查询。</p>
           <div class="group">桌面行为</div>
@@ -2953,6 +2954,12 @@
     }
   }
   window.applyState = applyState;
+  // Update-check/download progress lives next to the 检查更新 button — no
+  // desktop toast or popup over the fences.
+  window.applyUpdateStatus = function (text) {
+    const el = document.getElementById('settings-update-status');
+    if (el) el.textContent = text || '';
+  };
   if (window.__desktidyPendingState) {
     applyState(window.__desktidyPendingState);
     window.__desktidyPendingState = null;

@@ -495,6 +495,12 @@ class FenceWindow {
   // Manual double-click fallback (in case class lacks CS_DBLCLKS).
   int last_icon_click_ = -1;
   DWORD last_icon_click_tick_ = 0;
+  // Explorer-style slow rename: TWO separate clicks on the item's NAME area
+  // (first selects, second renames). A click on the glyph/padding must not arm
+  // rename — clicking a name once after selecting via the glyph used to start
+  // editing immediately.
+  int last_label_click_ = -1;
+  DWORD last_label_click_tick_ = 0;
   bool rename_finishing_ = false;
   std::wstring typeahead_;
   DWORD typeahead_tick_ = 0;

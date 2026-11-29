@@ -6394,6 +6394,8 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (icon < 0 && !ctrl) {
         typeahead_.clear();
         ClearSelection();
+        last_label_click_ = -1;
+        last_label_click_tick_ = 0;
       }
       // Prefer icon over resize edge (bottom/side strips used to steal last-row
       // and edge-column clicks — Python clears resize when over an icon).
@@ -6894,16 +6896,28 @@ if (wparam == kTimerDragScroll) {
             return 0;
           }
           if (was_selected) {
-            // Explorer: second click on the *name* (after dbl-click window)
-            // starts rename; glyph re-click keeps selection.
+            // Explorer-style slow rename: require TWO DISTINCT clicks on the
+            // NAME area of the same item. The first name click only records
+            // intent; the second starts inline editing. A glyph click (or a
+            // selection made by another means) must not arm rename.
             RECT label{};
-            if (IconLabelRect(static_cast<size_t>(idx), &label) &&
+            const bool on_label =
+                IconLabelRect(static_cast<size_t>(idx), &label) &&
                 x >= label.left && x < label.right && y >= label.top &&
-                y < label.bottom) {
+                y < label.bottom;
+            if (on_label && last_label_click_ == idx &&
+                now - last_label_click_tick_ <= 5000) {
+              last_label_click_ = -1;
+              last_label_click_tick_ = 0;
               BeginInlineRename();
+            } else {
+              last_label_click_ = on_label ? idx : -1;
+              last_label_click_tick_ = on_label ? now : 0;
             }
           } else {
             SelectOnly(idx);
+            last_label_click_ = -1;
+            last_label_click_tick_ = 0;
           }
         }
         ReleaseCaptureSelf();
