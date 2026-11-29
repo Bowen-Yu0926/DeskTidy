@@ -2943,6 +2943,7 @@
       verHint.textContent = '当前版本 ' + verLabel + (isDev ? '（源码开发版）' : '（正式版）');
     }
     if (typeof msg.focus_sub === 'string' && msg.focus_sub) {
+      window.__desktidyFocusSub = msg.focus_sub;
       // Navigate to 设置 → 快捷键 (or other subtab).
       document.querySelectorAll('.nav').forEach((b) => b.classList.remove('active'));
       document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
@@ -2971,6 +2972,7 @@
       document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
       btn.classList.add('active');
       document.getElementById('page-' + btn.dataset.page).classList.add('active');
+      try { sessionStorage.setItem('dt_last_page', btn.dataset.page); } catch (e) {}
       if (btn.dataset.page === 'organize') post({ type: 'action', id: 'org_preview' });
       if (btn.dataset.page === 'snapshot') {
         renderSnapshots();
@@ -2989,6 +2991,12 @@
 
   document.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      // Immediate feedback for the network-bound check; the host pushes the
+      // real result/progress into #settings-update-status when it lands.
+      if (btn.dataset.act === 'updates') {
+        const st = document.getElementById('settings-update-status');
+        if (st) st.textContent = '正在检查更新…';
+      }
       post({ type: 'action', id: btn.dataset.act });
     });
   });
@@ -3225,6 +3233,15 @@
   post({ type: 'ready' });
   // Host OnReady / DeferredOpenSettings already push full state — do not storm
   // fences_refresh/snap_refresh here (each rebuilds a large JSON on the UI thread).
+  // Restore the last viewed nav page when the host did not request a specific
+  // subtab (focus_sub) — avoids always landing on 整理 after reopening.
+  if (!window.__desktidyFocusSub) {
+    try {
+      const last = sessionStorage.getItem('dt_last_page');
+      const btn = last && document.querySelector('.nav[data-page="' + last + '"]');
+      if (btn) btn.click();
+    } catch (e) {}
+  }
 </script>
 </body>
 </html>
