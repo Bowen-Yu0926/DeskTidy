@@ -1541,6 +1541,15 @@ void FenceWindow::SetOrganizeKinds(std::vector<std::string> kinds) {
 }
 
 void FenceWindow::SetIconGrid(const IconGridMetrics& m) {
+  // RefreshIconGrids fires every ~600ms and re-queries Explorer's grid metrics.
+  // In the common case nothing changed; rebuilding every cell's HICON,
+  // re-laying out and doing a full layered blit that often (per fence) burned
+  // CPU and made drags feel stuck. Skip the no-op case.
+  if (grid_metrics_.cell_w == m.cell_w && grid_metrics_.cell_h == m.cell_h &&
+      grid_metrics_.icon_size == m.icon_size &&
+      grid_metrics_.caption_lines == m.caption_lines) {
+    return;
+  }
   grid_metrics_ = m;
   RebuildIconsForZoom();
 }
