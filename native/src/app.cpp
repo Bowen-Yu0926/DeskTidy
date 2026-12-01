@@ -78,6 +78,8 @@ constexpr UINT kMsgDesktopDblClick = WM_APP + 41;
 constexpr UINT kMsgLlHotkey = WM_APP + 42;
 constexpr UINT kMsgRelayHotkey = WM_APP + 43;  // LPARAM = new std::string*
 constexpr UINT kHotkeyBase = 100;
+// 历史保留的注销槽位数（≥ 默认热键数）。实际注销取 max(此值, hotkeys_.size())。
+constexpr size_t kHotkeySlotCount = 32;
 constexpr UINT kTimerRestore = 40;
 constexpr UINT kTimerPet = 41;
 constexpr UINT kTimerWatch = 42;
@@ -1938,7 +1940,11 @@ void App::ReregisterHotkeys() {
     return;
   }
   RebuildLlHotkeyVkIndex();
-  for (size_t i = 0; i < 32; ++i) {
+  // 注销范围必须覆盖「已注册过的全部 id」，否则重新注册时旧钩子残留 →
+  // 同一 chord 触发两次。hotkeys_ 可能超过 32（配置里多条/后续扩展），
+  // 因此按 max(hotkeys_.size(), 32) 注销。
+  const size_t unreg_count = (std::max)(hotkeys_.size(), kHotkeySlotCount);
+  for (size_t i = 0; i < unreg_count; ++i) {
     UnregisterHotKey(message_hwnd_, static_cast<int>(kHotkeyBase + i));
   }
   std::vector<std::wstring> conflicts;
@@ -2384,10 +2390,11 @@ void App::Shutdown() {
     }
   });
 
-  // 3) unregister hotkeys.
+  // 3) unregister hotkeys.（范围与 ReregisterHotkeys 保持一致）
   RunShutdownStep("step 3 hotkeys", [this]() {
     if (message_hwnd_) {
-      for (size_t i = 0; i < 32; ++i) {
+      const size_t unreg_count = (std::max)(hotkeys_.size(), kHotkeySlotCount);
+      for (size_t i = 0; i < unreg_count; ++i) {
         UnregisterHotKey(message_hwnd_, static_cast<int>(kHotkeyBase + i));
       }
     }
