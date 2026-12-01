@@ -22,24 +22,24 @@
 namespace {
 constexpr wchar_t kClassName[] = L"DeskTidyNativePageBar";
 // Float (mist card) @ 96 DPI.
-constexpr int kFloatChipW = 112;
-constexpr int kFloatChipH = 32;
-constexpr int kFloatSlot = 36;
-constexpr int kFloatPadX = 10;
+constexpr int kFloatChipW = 120;
+constexpr int kFloatChipH = 34;
+constexpr int kFloatSlot = 38;
+constexpr int kFloatPadX = 8;
 constexpr int kFloatPadY = 10;
 constexpr int kFloatCardMargin = 6;
-constexpr int kSepGap = 10;  // page block ↔ tool block (float only)
+constexpr int kSepGap = 12;  // page block ↔ tool block (float only)
 // Tabs (discrete bookmark chips) @ 96 DPI — Python PageIndicatorWidget.
-constexpr int kTabsChipW = 92;
-constexpr int kTabsChipH = 32;
-constexpr int kTabsSlot = 38;
+constexpr int kTabsChipW = 98;
+constexpr int kTabsChipH = 34;
+constexpr int kTabsSlot = 40;
 constexpr int kTabsPadX = 14;  // Reserve room for active tab pop-out animation
 constexpr int kTabsPadY = 8;
 constexpr int kEdgeMargin = 0;
 constexpr int kDragThreshold = 6;
 // Collapsed: thin card nose; hover / click slides the full float out.
 constexpr int kPeekW = 16;
-constexpr int kTabsPeekW = 28;       // Tabs mode collapsed peek width @ 96 DPI
+constexpr int kTabsPeekW = 30;       // Tabs mode collapsed peek width @ 96 DPI
 constexpr int kTabsPopMargin = 10;   // Active tab extra pop-out distance on expand
 constexpr UINT_PTR kTimerExpand = 77;
 constexpr UINT_PTR kTimerCollapseDelay = 78;
@@ -1154,49 +1154,43 @@ void PageBar::Paint(HDC) {
         Gdiplus::Pen inner_rim(&inner_b, 1.0f);
         g.DrawPath(&inner_rim, &inner_card);
       } else {
+        // Modern translucent frosted glass dock card
         Gdiplus::Color card_top = is_light
-            ? Gdiplus::Color(235, 246, 248, 252)
-            : Gdiplus::Color(230, clamp_b(br + 12), clamp_b(bg + 12), clamp_b(bb + 15));
+            ? Gdiplus::Color(228, 250, 252, 255)
+            : Gdiplus::Color(208, clamp_b(br + 10), clamp_b(bg + 10), clamp_b(bb + 14));
         Gdiplus::Color card_bot = is_light
-            ? Gdiplus::Color(245, 230, 236, 246)
-            : Gdiplus::Color(245, clamp_b(br - 4), clamp_b(bg - 4), clamp_b(bb - 4));
+            ? Gdiplus::Color(238, 238, 243, 250)
+            : Gdiplus::Color(222, clamp_b(br - 2), clamp_b(bg - 2), clamp_b(bb));
         Gdiplus::LinearGradientBrush fill(
             Gdiplus::PointF(card_x, card_y),
             Gdiplus::PointF(card_x, card_y + card_h),
             card_top, card_bot);
         g.FillPath(&fill, &card);
-        Gdiplus::Pen rim(Gdiplus::Color(is_light ? 120 : 85, ar, ag, ab), 1.f);
+        // Subtle directional glass rim instead of loud accent border
+        Gdiplus::LinearGradientBrush rim_b(
+            Gdiplus::PointF(card_x, card_y),
+            Gdiplus::PointF(card_x + card_w, card_y + card_h),
+            is_light ? Gdiplus::Color(65, 15, 23, 42)
+                     : Gdiplus::Color(72, 255, 255, 255),
+            is_light ? Gdiplus::Color(30, 15, 23, 42)
+                     : Gdiplus::Color(24, 255, 255, 255));
+        Gdiplus::Pen rim(&rim_b, 1.f);
         g.DrawPath(&rim, &card);
       }
-      if (expand_t_ < 0.55f) {
-        const float nose_alpha = 140.f + expand_t_ * 100.f;
-        if (IsLiquidGlass()) {
-          Gdiplus::SolidBrush glow(Gdiplus::Color(
-              static_cast<BYTE>(nose_alpha * 0.25f), 255, 255, 255));
-          g.FillRectangle(&glow,
-                          Gdiplus::RectF(card_x, card_y + card_rad - 2.f,
-                                         5.f * font_scale_,
-                                         card_h - card_rad * 2.f + 4.f));
-          Gdiplus::SolidBrush nose(Gdiplus::Color(
-              static_cast<BYTE>(nose_alpha * 0.85f), 255, 255, 255));
-          g.FillRectangle(&nose,
-                          Gdiplus::RectF(card_x + 1.f, card_y + card_rad,
-                                         2.2f * font_scale_,
-                                         card_h - card_rad * 2.f));
-        } else {
-          Gdiplus::SolidBrush glow(Gdiplus::Color(
-              static_cast<BYTE>(nose_alpha * 0.4f), ar, ag, ab));
-          g.FillRectangle(&glow,
-                          Gdiplus::RectF(card_x, card_y + card_rad - 2.f,
-                                         5.f * font_scale_,
-                                         card_h - card_rad * 2.f + 4.f));
-          Gdiplus::SolidBrush nose(Gdiplus::Color(
-              static_cast<BYTE>(nose_alpha), ar, ag, ab));
-          g.FillRectangle(&nose,
-                          Gdiplus::RectF(card_x + 1.f, card_y + card_rad,
-                                         2.5f * font_scale_,
-                                         card_h - card_rad * 2.f));
-        }
+      if (expand_t_ < 0.50f) {
+        // Refined slim rounded handle along the collapsed edge
+        const float handle_fade = 1.f - expand_t_ / 0.50f;
+        const float hw = (std::max)(2.5f, 2.8f * font_scale_);
+        const float hh = (std::min)(card_h * 0.42f, 36.f * font_scale_);
+        const float hx = card_x + 2.5f * font_scale_;
+        const float hy = card_y + (card_h - hh) * 0.5f;
+        Gdiplus::GraphicsPath hp;
+        add_round_rect(&hp, hx, hy, hw, hh, hw * 0.5f);
+        const BYTE ha = static_cast<BYTE>((IsLiquidGlass() ? 185.f : 155.f) * handle_fade);
+        Gdiplus::SolidBrush hb(
+            IsLiquidGlass() ? Gdiplus::Color(ha, 255, 255, 255)
+                            : Gdiplus::Color(ha, ar, ag, ab));
+        g.FillPath(&hb, &hp);
       }
 
 
@@ -1369,20 +1363,16 @@ void PageBar::Paint(HDC) {
           }
         } else if (on) {
           fill_c = is_light
-                       ? Gdiplus::Color(255, MixChannel(236, ar, 0.20f),
-                                        MixChannel(240, ag, 0.20f),
-                                        MixChannel(248, ab, 0.22f))
-                       : Gdiplus::Color(240, MixChannel(30, ar, 0.28f),
-                                        MixChannel(41, ag, 0.28f),
-                                        MixChannel(59, ab, 0.28f));
+                       ? Gdiplus::Color(245, MixChannel(238, ar, 0.14f),
+                                        MixChannel(244, ag, 0.14f),
+                                        MixChannel(255, ab, 0.16f))
+                       : Gdiplus::Color(168, MixChannel(40, ar, 0.34f),
+                                        MixChannel(50, ag, 0.34f),
+                                        MixChannel(68, ab, 0.36f));
         } else if (hover) {
           fill_c = is_light
-                       ? Gdiplus::Color(255, MixChannel(243, ar, 0.10f),
-                                        MixChannel(246, ag, 0.10f),
-                                        MixChannel(252, ab, 0.12f))
-                       : Gdiplus::Color(215, MixChannel(30, ar, 0.15f),
-                                        MixChannel(41, ag, 0.15f),
-                                        MixChannel(59, ab, 0.15f));
+                       ? Gdiplus::Color(22, 15, 23, 42)
+                       : Gdiplus::Color(32, 255, 255, 255);
         } else {
           fill_c = Gdiplus::Color(0, 0, 0, 0);
         }
@@ -1400,23 +1390,26 @@ void PageBar::Paint(HDC) {
             Gdiplus::Pen rim(Gdiplus::Color(95, 255, 255, 255), 1.0f);
             g.DrawPath(&rim, &row);
           }
-        } else if (on || hover) {
-          Gdiplus::Pen rim(Gdiplus::Color(on ? 125 : 65, ar, ag, ab), 1.f);
+        } else if (on) {
+          Gdiplus::Pen rim(
+              is_light ? Gdiplus::Color(55, ar, ag, ab)
+                       : Gdiplus::Color(52, 255, 255, 255),
+              1.f);
           g.DrawPath(&rim, &row);
         }
         if (on) {
           const float rail_w = (std::max)(2.5f, std::round(3.f * font_scale_));
-          const float rail_h = (std::max)(10.f, std::round(14.f * font_scale_));
+          const float rail_h = (std::max)(11.f, std::round(15.f * font_scale_));
           Gdiplus::GraphicsPath rail_p;
-          add_round_rect(&rail_p, cx + 3.5f * font_scale_,
+          add_round_rect(&rail_p, cx + 4.f * font_scale_,
                          cy + (bh - rail_h) * 0.5f, rail_w, rail_h,
                          rail_w * 0.5f);
           Gdiplus::SolidBrush rail(
               IsLiquidGlass() ? Gdiplus::Color(245, 255, 255, 255)
-                              : Gdiplus::Color(240, ar, ag, ab));
+                              : Gdiplus::Color(245, ar, ag, ab));
           g.FillPath(&rail, &rail_p);
         }
-        const float icon_sz = std::round(11.f * font_scale_);
+        const float icon_sz = std::round(12.5f * font_scale_);
         const float rail_reserve =
             on ? std::round(9.f * font_scale_) : std::round(6.f * font_scale_);
         const float icon_x = cx + rail_reserve;
@@ -1546,31 +1539,31 @@ void PageBar::Paint(HDC) {
           }
         } else if (is_light) {
           if (on) {
-            top = Gdiplus::Color(254, 255, 255, 255);
-            bottom = Gdiplus::Color(252, MixChannel(245, ar, 0.12f),
-                                    MixChannel(248, ag, 0.12f),
-                                    MixChannel(254, ab, 0.14f));
+            top = Gdiplus::Color(248, 255, 255, 255);
+            bottom = Gdiplus::Color(244, MixChannel(246, ar, 0.10f),
+                                    MixChannel(249, ag, 0.10f),
+                                    MixChannel(255, ab, 0.12f));
           } else if (hover) {
-            top = Gdiplus::Color(245, 255, 255, 255);
-            bottom = Gdiplus::Color(240, 246, 249, 254);
+            top = Gdiplus::Color(228, 255, 255, 255);
+            bottom = Gdiplus::Color(220, 246, 249, 254);
           } else {
-            top = Gdiplus::Color(222, 250, 251, 254);
-            bottom = Gdiplus::Color(216, 241, 245, 250);
+            top = Gdiplus::Color(186, 250, 252, 255);
+            bottom = Gdiplus::Color(176, 242, 246, 252);
           }
         } else {
           if (on) {
-            top = Gdiplus::Color(248, MixChannel(clamp_b(br + 28), ar, 0.22f),
-                                 MixChannel(clamp_b(bg + 28), ag, 0.22f),
-                                 MixChannel(clamp_b(bb + 32), ab, 0.22f));
-            bottom = Gdiplus::Color(245, MixChannel(clamp_b(br + 14), ar, 0.14f),
-                                    MixChannel(clamp_b(bg + 14), ag, 0.14f),
-                                    MixChannel(clamp_b(bb + 18), ab, 0.14f));
+            top = Gdiplus::Color(238, MixChannel(clamp_b(br + 24), ar, 0.24f),
+                                 MixChannel(clamp_b(bg + 24), ag, 0.24f),
+                                 MixChannel(clamp_b(bb + 28), ab, 0.24f));
+            bottom = Gdiplus::Color(234, MixChannel(clamp_b(br + 10), ar, 0.16f),
+                                    MixChannel(clamp_b(bg + 10), ag, 0.16f),
+                                    MixChannel(clamp_b(bb + 14), ab, 0.16f));
           } else if (hover) {
-            top = Gdiplus::Color(232, clamp_b(br + 18), clamp_b(bg + 18), clamp_b(bb + 22));
-            bottom = Gdiplus::Color(226, clamp_b(br + 8), clamp_b(bg + 8), clamp_b(bb + 12));
+            top = Gdiplus::Color(210, clamp_b(br + 16), clamp_b(bg + 16), clamp_b(bb + 20));
+            bottom = Gdiplus::Color(202, clamp_b(br + 6), clamp_b(bg + 6), clamp_b(bb + 10));
           } else {
-            top = Gdiplus::Color(204, clamp_b(br + 6), clamp_b(bg + 6), clamp_b(bb + 8));
-            bottom = Gdiplus::Color(196, clamp_b(br - 2), clamp_b(bg - 2), clamp_b(bb));
+            top = Gdiplus::Color(168, clamp_b(br + 4), clamp_b(bg + 4), clamp_b(bb + 6));
+            bottom = Gdiplus::Color(160, clamp_b(br - 2), clamp_b(bg - 2), clamp_b(bb));
           }
         }
         if (top.GetA() > 0 || bottom.GetA() > 0) {
@@ -1589,22 +1582,24 @@ void PageBar::Paint(HDC) {
               Gdiplus::PointF(tab_cx + tab_bw, tab_cy + tab_bh),
               Gdiplus::Color(on ? 195 : (hover ? 140 : 85), 255, 255, 255),
               Gdiplus::Color(on ? 70 : (hover ? 45 : 25), 255, 255, 255));
-          Gdiplus::Pen rim(&rim_b, 1.25f);
+          Gdiplus::Pen rim(&rim_b, 1.2f);
           g.DrawPath(&rim, &border_path);
         } else if (on) {
           Gdiplus::Pen rim(
-              Gdiplus::Color(is_light ? 150 : 180, ar, ag, ab), 1.15f);
+              is_light ? Gdiplus::Color(88, ar, ag, ab)
+                       : Gdiplus::Color(86, 255, 255, 255),
+              1.05f);
           g.DrawPath(&rim, &border_path);
         } else if (hover) {
           Gdiplus::Pen rim(
-              is_light ? Gdiplus::Color(105, ar, ag, ab)
-                       : Gdiplus::Color(100, 255, 255, 255),
+              is_light ? Gdiplus::Color(52, 15, 23, 42)
+                       : Gdiplus::Color(68, 255, 255, 255),
               1.0f);
           g.DrawPath(&rim, &border_path);
         } else {
           Gdiplus::Pen rim(
-              is_light ? Gdiplus::Color(40, 15, 23, 42)
-                       : Gdiplus::Color(42, 255, 255, 255),
+              is_light ? Gdiplus::Color(28, 15, 23, 42)
+                       : Gdiplus::Color(32, 255, 255, 255),
               1.0f);
           g.DrawPath(&rim, &border_path);
         }
@@ -1653,7 +1648,7 @@ void PageBar::Paint(HDC) {
 
         // Expanded state: mini-icon + label + optional lock
         const bool show_lock = locked && expand_t_ > 0.45f && (hover || on);
-        const float icon_sz = std::round(10.5f * font_scale_);
+        const float icon_sz = std::round(12.f * font_scale_);
         const float rail_reserve =
             on ? std::round(11.f * font_scale_) : std::round(7.f * font_scale_);
         const float icon_x = tab_cx + rail_reserve;

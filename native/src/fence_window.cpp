@@ -762,74 +762,80 @@ void FenceWindow::PresentLayered() {
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
     const BYTE a = panel_alpha_;
-    const int rr = radius * 2;
-    const int rw = (std::max)(1, w - 1);
-    const int rh = (std::max)(1, h - 1);
+    const float fw = (std::max)(2.f, static_cast<float>(w) - 1.5f);
+    const float fh = (std::max)(2.f, static_cast<float>(h) - 1.5f);
+    const float rad_f =
+        (std::min)(static_cast<float>(radius), (std::min)(fw, fh) * 0.45f);
+    const float rr_f = rad_f * 2.f;
 
     const bool is_liquid = (style_id_ == "liquid_glass");
     const int header_h = S(kHeaderH0);
-    const bool rounded = rr > 2 && rr < rw && rr < rh;
+    const bool rounded = rr_f > 2.f && rr_f < fw && rr_f < fh;
+
+    auto build_round_path = [](Gdiplus::GraphicsPath* p, float x, float y,
+                               float pw, float ph, float r) {
+      p->Reset();
+      const float d = r * 2.f;
+      p->AddArc(x, y, d, d, 180.f, 90.f);
+      p->AddArc(x + pw - d, y, d, d, 270.f, 90.f);
+      p->AddArc(x + pw - d, y + ph - d, d, d, 0.f, 90.f);
+      p->AddArc(x, y + ph - d, d, d, 90.f, 90.f);
+      p->CloseFigure();
+    };
 
     Gdiplus::GraphicsPath path;
     if (rounded) {
-      path.AddArc(0, 0, rr, rr, 180, 90);
-      path.AddArc(rw - rr, 0, rr, rr, 270, 90);
-      path.AddArc(rw - rr, rh - rr, rr, rr, 0, 90);
-      path.AddArc(0, rh - rr, rr, rr, 90, 90);
-      path.CloseFigure();
+      build_round_path(&path, 0.5f, 0.5f, fw, fh, rad_f);
     }
 
     if (is_liquid) {
       // Liquid Glass: completely transparent crystal glass (100% shows wallpaper without dark tint)
-      Gdiplus::Color card_top(16, 255, 255, 255);
-      Gdiplus::Color card_bot(5, 255, 255, 255);
+      Gdiplus::Color card_top(18, 255, 255, 255);
+      Gdiplus::Color card_bot(6, 255, 255, 255);
       Gdiplus::LinearGradientBrush fill(
-          Gdiplus::Point(0, 0), Gdiplus::Point(0, rh),
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
           card_top, card_bot);
       if (rounded) {
         g.FillPath(&fill, &path);
       } else {
-        g.FillRectangle(&fill, 0, 0, rw, rh);
+        g.FillRectangle(&fill, 0.5f, 0.5f, fw, fh);
       }
 
       // Top specular gloss sheen across the upper glass curve
-      const int sheen_h = (std::min)(header_h + S(40), rh / 2);
+      const float sheen_h =
+          static_cast<float>((std::min)(header_h + S(36), h / 2));
       if (rounded) {
         g.SetClip(&path);
       }
       Gdiplus::LinearGradientBrush sheen(
-          Gdiplus::Point(0, 0), Gdiplus::Point(rw * 0.35f, sheen_h),
-          Gdiplus::Color(42, 255, 255, 255),
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.35f, sheen_h),
+          Gdiplus::Color(44, 255, 255, 255),
           Gdiplus::Color(0, 255, 255, 255));
-      g.FillRectangle(&sheen, 0, 0, rw, sheen_h);
+      g.FillRectangle(&sheen, 0.f, 0.f, fw + 1.f, sheen_h);
       if (rounded) {
         g.ResetClip();
       }
 
       // High-refraction pure white glass rim
       Gdiplus::LinearGradientBrush rim_b(
-          Gdiplus::Point(0, 0), Gdiplus::Point(rw, rh),
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
           Gdiplus::Color(195, 255, 255, 255),
           Gdiplus::Color(65, 255, 255, 255));
-      Gdiplus::Pen edge(&rim_b, 1.2f);
+      Gdiplus::Pen edge(&rim_b, 1.15f);
       if (rounded) {
         g.DrawPath(&edge, &path);
       } else {
-        g.DrawRectangle(&edge, 0, 0, rw - 1, rh - 1);
+        g.DrawRectangle(&edge, 0.5f, 0.5f, fw, fh);
       }
 
       // 1px inner refraction rim
-      if (rounded) {
+      if (rounded && rad_f > 2.f) {
         Gdiplus::GraphicsPath inner_path;
-        const int irr = (std::max)(1, rr - 2);
-        inner_path.AddArc(1, 1, irr, irr, 180, 90);
-        inner_path.AddArc(rw - 1 - irr, 1, irr, irr, 270, 90);
-        inner_path.AddArc(rw - 1 - irr, rh - 1 - irr, irr, irr, 0, 90);
-        inner_path.AddArc(1, rh - 1 - irr, irr, irr, 90, 90);
-        inner_path.CloseFigure();
+        build_round_path(&inner_path, 1.5f, 1.5f, fw - 2.f, fh - 2.f,
+                         (std::max)(1.f, rad_f - 1.f));
         Gdiplus::LinearGradientBrush inner_b(
-            Gdiplus::Point(0, 0), Gdiplus::Point(rw, rh),
-            Gdiplus::Color(35, 255, 255, 255),
+            Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
+            Gdiplus::Color(36, 255, 255, 255),
             Gdiplus::Color(4, 255, 255, 255));
         Gdiplus::Pen inner_pen(&inner_b, 1.0f);
         g.DrawPath(&inner_pen, &inner_path);
@@ -837,94 +843,93 @@ void FenceWindow::PresentLayered() {
 
       // Luminous fine separator line between header and content
       if (h > header_h + 2) {
-        Gdiplus::Pen sep(Gdiplus::Color(40, 255, 255, 255), 1.0f);
-        g.DrawLine(&sep, rounded ? radius : 0, header_h,
-                   rounded ? (rw - radius) : rw, header_h);
+        Gdiplus::Pen sep(Gdiplus::Color(36, 255, 255, 255), 1.0f);
+        g.DrawLine(&sep, rounded ? rad_f : 0.f, static_cast<float>(header_h),
+                   rounded ? (fw - rad_f) : fw, static_cast<float>(header_h));
       }
     } else {
-      // 360-style glossy vertical frosted acrylic wash
+      // Modern Fluent / macOS Frosted Glass Panel
       const BYTE r_val = GetRValue(bg_);
       const BYTE g_val = GetGValue(bg_);
       const BYTE b_val = GetBValue(bg_);
-      const BYTE top_a = static_cast<BYTE>((std::min)(255, static_cast<int>(a) + 10));
-      const BYTE top_r = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(r_val) + (light_panel_ ? -3 : 8))));
-      const BYTE top_g = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(g_val) + (light_panel_ ? -3 : 8))));
-      const BYTE top_b = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(b_val) + (light_panel_ ? -3 : 12))));
+      const BYTE top_a = static_cast<BYTE>((std::min)(255, static_cast<int>(a) + 12));
+      const BYTE top_r = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(r_val) + (light_panel_ ? 4 : 10))));
+      const BYTE top_g = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(g_val) + (light_panel_ ? 4 : 10))));
+      const BYTE top_b = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(b_val) + (light_panel_ ? 4 : 14))));
       Gdiplus::LinearGradientBrush fill(
-          Gdiplus::Point(0, 0), Gdiplus::Point(0, rh),
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
           Gdiplus::Color(top_a, top_r, top_g, top_b),
           Gdiplus::Color(a, r_val, g_val, b_val));
 
       if (rounded) {
         g.FillPath(&fill, &path);
       } else {
-        g.FillRectangle(&fill, 0, 0, rw, rh);
+        g.FillRectangle(&fill, 0.5f, 0.5f, fw, fh);
       }
 
-      // Soft header wash only (Fences-style: no left accent stripe).
+      // Soft translucent header elevation wash
       {
         Gdiplus::LinearGradientBrush wash(
-            Gdiplus::Point(0, 0), Gdiplus::Point(0, header_h),
-            Gdiplus::Color(light_panel_ ? 75 : 38, 255, 255, 255),
-            Gdiplus::Color(light_panel_ ? 35 : 16, 255, 255, 255));
+            Gdiplus::PointF(0.f, 0.f),
+            Gdiplus::PointF(0.f, static_cast<float>(header_h)),
+            Gdiplus::Color(light_panel_ ? 92 : 28, 255, 255, 255),
+            Gdiplus::Color(light_panel_ ? 36 : 8, 255, 255, 255));
         if (rounded) {
           g.SetClip(&path);
-          g.FillRectangle(&wash, 0, 0, rw, header_h);
+          g.FillRectangle(&wash, 0.f, 0.f, fw + 1.f,
+                          static_cast<float>(header_h));
           g.ResetClip();
         } else {
-          g.FillRectangle(&wash, 0, 0, rw, header_h);
+          g.FillRectangle(&wash, 0.5f, 0.5f, fw, static_cast<float>(header_h));
         }
       }
 
-      // Luminous separator bar between header and content
-      const BYTE ar = GetRValue(accent_);
-      const BYTE ag = GetGValue(accent_);
-      const BYTE ab = GetBValue(accent_);
+      // Subtle hairline separator between header and body
       if (h > header_h + 2) {
         Gdiplus::Color mid_col = light_panel_
-            ? Gdiplus::Color(40, 15, 23, 42)
-            : Gdiplus::Color(60, static_cast<BYTE>((235 * 3 + ar) / 4),
-                                 static_cast<BYTE>((245 * 3 + ag) / 4),
-                                 static_cast<BYTE>((255 * 3 + ab) / 4));
-        Gdiplus::Color trans_col(0, mid_col.GetR(), mid_col.GetG(), mid_col.GetB());
+            ? Gdiplus::Color(28, 15, 23, 42)
+            : Gdiplus::Color(34, 255, 255, 255);
+        Gdiplus::Color trans_col(0, mid_col.GetR(), mid_col.GetG(),
+                                 mid_col.GetB());
         Gdiplus::LinearGradientBrush sep(
-            Gdiplus::Point(0, header_h), Gdiplus::Point(rw, header_h),
+            Gdiplus::PointF(0.f, static_cast<float>(header_h)),
+            Gdiplus::PointF(fw, static_cast<float>(header_h)),
             trans_col, trans_col);
         Gdiplus::Color colors[3] = {trans_col, mid_col, trans_col};
         Gdiplus::REAL positions[3] = {0.0f, 0.5f, 1.0f};
         sep.SetInterpolationColors(colors, positions, 3);
         Gdiplus::Pen sep_pen(&sep, 1.0f);
-        g.DrawLine(&sep_pen, 0, header_h, rw, header_h);
+        g.DrawLine(&sep_pen, static_cast<float>(S(10)),
+                   static_cast<float>(header_h),
+                   fw - static_cast<float>(S(10)),
+                   static_cast<float>(header_h));
       }
 
-      // Subtle specular inner rim along the very top edge
-      {
-        Gdiplus::Color rim_mid = light_panel_
-            ? Gdiplus::Color(80, 255, 255, 255)
-            : Gdiplus::Color(95, 255, 255, 255);
-        Gdiplus::Color rim_ends(0, 255, 255, 255);
-        Gdiplus::LinearGradientBrush top_rim(
-            Gdiplus::Point(0, 1), Gdiplus::Point(rw, 1),
-            rim_ends, rim_ends);
-        Gdiplus::Color rim_colors[3] = {rim_ends, rim_mid, rim_ends};
-        Gdiplus::REAL rim_pos[3] = {0.0f, 0.5f, 1.0f};
-        top_rim.SetInterpolationColors(rim_colors, rim_pos, 3);
-        Gdiplus::Pen rim_pen(&top_rim, 1.0f);
-        const int inset = rounded ? radius : 2;
-        g.DrawLine(&rim_pen, inset, 1, rw - inset, 1);
+      // Inner 1px glass top-edge light refraction rim
+      if (rounded && rad_f > 2.f) {
+        Gdiplus::GraphicsPath inner_path;
+        build_round_path(&inner_path, 1.5f, 1.5f, fw - 2.f, fh - 2.f,
+                         (std::max)(1.f, rad_f - 1.f));
+        Gdiplus::LinearGradientBrush inner_b(
+            Gdiplus::PointF(0.f, 1.f), Gdiplus::PointF(0.f, fh),
+            Gdiplus::Color(light_panel_ ? 140 : 48, 255, 255, 255),
+            Gdiplus::Color(0, 255, 255, 255));
+        Gdiplus::Pen inner_pen(&inner_b, 1.0f);
+        g.DrawPath(&inner_pen, &inner_path);
       }
 
-      // Modern subtle glow edge
-      Gdiplus::Color edge_col = light_panel_
-          ? Gdiplus::Color(45, 15, 23, 42)
-          : Gdiplus::Color(55, static_cast<BYTE>((255 * 7 + ar * 3) / 10),
-                               static_cast<BYTE>((255 * 7 + ag * 3) / 10),
-                               static_cast<BYTE>((255 * 7 + ab * 3) / 10));
-      Gdiplus::Pen edge(edge_col, 1.0f);
+      // Crisp refined outer glass contour (directional subtle sheen)
+      Gdiplus::LinearGradientBrush edge_b(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
+          light_panel_ ? Gdiplus::Color(55, 15, 23, 42)
+                       : Gdiplus::Color(68, 255, 255, 255),
+          light_panel_ ? Gdiplus::Color(30, 15, 23, 42)
+                       : Gdiplus::Color(26, 255, 255, 255));
+      Gdiplus::Pen edge(&edge_b, 1.0f);
       if (rounded) {
         g.DrawPath(&edge, &path);
       } else {
-        g.DrawRectangle(&edge, 0, 0, rw - 1, rh - 1);
+        g.DrawRectangle(&edge, 0.5f, 0.5f, fw, fh);
       }
     }
     panel_chrome_.resize(nbytes);
@@ -7136,7 +7141,7 @@ void FenceWindow::Paint(HDC hdc) {
   const int cell_w = CellWidthPx();
   const int icon = IconSizePx();
   const int font_px = S(list ? 13 : 12);
-  const int title_px = S(15);
+  const int title_px = S(14);
 
   SetGraphicsMode(hdc, GM_COMPATIBLE);
   Gdiplus::Graphics g(hdc);
@@ -7158,10 +7163,10 @@ void FenceWindow::Paint(HDC hdc) {
                          GetBValue(title_color_)));
   Gdiplus::StringFormat title_fmt;
   title_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-  title_fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
+  title_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
   title_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
   title_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-  const int title_top = S(6);
+  const int title_top = 0;
   RECT collapse_rc{}, lock_rc{}, dissolve_rc{}, portal_up_rc{};
   HeaderBtnRects(&collapse_rc, &lock_rc, &dissolve_rc, &portal_up_rc);
   const int title_left =
@@ -7292,7 +7297,7 @@ void FenceWindow::Paint(HDC hdc) {
           static_cast<Gdiplus::REAL>(title_left),
           static_cast<Gdiplus::REAL>(title_top),
           static_cast<Gdiplus::REAL>((std::max)(0, chrome_right - title_left)),
-          static_cast<Gdiplus::REAL>(title_px + 6));
+          static_cast<Gdiplus::REAL>(header));
       // Soft shadow for readability on glass (360-like caption).
       Gdiplus::SolidBrush shadow_br(Gdiplus::Color(
           light_panel_ ? 40 : 90,
@@ -7355,16 +7360,16 @@ void FenceWindow::Paint(HDC hdc) {
                                   (r.bottom - r.top) * 0.45f);
       if (kind == HeaderBtn::Dissolve && (hov || prs)) {
         Gdiplus::SolidBrush danger_bg(
-            Gdiplus::Color(prs ? 195 : 145, 239, 68, 68));
+            Gdiplus::Color(prs ? 205 : 155, 239, 68, 68));
         g.FillEllipse(&danger_bg, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
-      } else {
-        const BYTE alpha = prs ? (light_panel_ ? 55 : 78)
-                               : (hov ? (light_panel_ ? 36 : 52)
-                                      : (light_panel_ ? 14 : 20));
+      } else if (hov || prs) {
+        // 常态完全无杂底，仅悬停/按下时浮现柔和圆形高亮
+        const BYTE alpha = prs ? (light_panel_ ? 48 : 68)
+                               : (light_panel_ ? 28 : 42);
         Gdiplus::SolidBrush chip_bg(Gdiplus::Color(
-            alpha, light_panel_ && (hov || prs) ? 15 : 255,
-            light_panel_ && (hov || prs) ? 23 : 255,
-            light_panel_ && (hov || prs) ? 42 : 255));
+            alpha, light_panel_ ? 15 : 255,
+            light_panel_ ? 23 : 255,
+            light_panel_ ? 42 : 255));
         g.FillEllipse(&chip_bg, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
       }
     };
@@ -7378,7 +7383,7 @@ void FenceWindow::Paint(HDC hdc) {
       if (kind == HeaderBtn::Dissolve && hov) {
         return Gdiplus::Color(255, 255, 245, 245);
       }
-      return Gdiplus::Color(hov ? 255 : 205, GetRValue(title_color_),
+      return Gdiplus::Color(hov ? 255 : 172, GetRValue(title_color_),
                             GetGValue(title_color_), GetBValue(title_color_));
     };
     // Portal up (Fences Folder Portal — left of title when drilled in).
