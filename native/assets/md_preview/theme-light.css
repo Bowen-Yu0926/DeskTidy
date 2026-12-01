@@ -1,17 +1,21 @@
-/* deskNote Markdown preview — light theme */
+/* deskNote Markdown preview — light & dark theme */
 html, body {
   margin: 0;
   padding: 0;
   background: #ffffff;
-  color: #1a1f27;
+  color: #1f2329;
   font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 15px;
+  line-height: 1.72;
 }
 .markdown-body {
-  padding: 12px 16px 48px;
+  padding: 24px 40px 48px;
   max-width: 100%;
   box-sizing: border-box;
+}
+.markdown-body > * {
+  margin-top: 0;
+  margin-bottom: 8px;
 }
 .markdown-body h1,
 .markdown-body h2,
@@ -19,15 +23,23 @@ html, body {
 .markdown-body h4,
 .markdown-body h5,
 .markdown-body h6 {
-  margin: 1.1em 0 0.45em;
   font-weight: 600;
+  letter-spacing: -0.01em;
   scroll-margin-top: 8px;
 }
 .markdown-body h1 {
-  font-size: 1.7em;
-  border-bottom: 1px solid #9ca3af;
-  padding-bottom: 0.25em;
+  font-size: 1.6em;
+  line-height: 1.38;
+  margin: 14px 0 8px;
 }
+.markdown-body h2 { font-size: 1.35em; line-height: 1.42; margin: 12px 0 8px; }
+.markdown-body h3 { font-size: 1.18em; line-height: 1.48; margin: 10px 0 6px; }
+.markdown-body h4 { font-size: 1.07em; line-height: 1.52; margin: 8px 0 6px; }
+.markdown-body h5 { font-size: 1em; line-height: 1.55; margin: 6px 0 4px; }
+.markdown-body h6 { font-size: 0.93em; line-height: 1.55; margin: 6px 0 4px; color: #646a73; }
+.markdown-body > h1:first-child,
+.markdown-body > h2:first-child,
+.markdown-body > h3:first-child { margin-top: 0; }
 .markdown-body ul {
   list-style: disc;
 }
@@ -37,36 +49,48 @@ html, body {
 .markdown-body ol > li::marker {
   color: inherit;
 }
-.markdown-body h2 { font-size: 1.4em; }
-.markdown-body h3 { font-size: 1.2em; }
 .markdown-body code,
 .markdown-body pre {
-  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
-  font-size: 0.92em;
+  font-family: "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
 }
 .markdown-body code {
-  background: #f3f4f6;
-  padding: 0.1em 0.35em;
-  border-radius: 3px;
+  font-size: 0.88em;
+  background: #f2f4f7;
+  border: 1px solid #e5e7eb;
+  color: #c9342c;
+  padding: 2px 6px;
+  border-radius: 4px;
 }
 .markdown-body pre {
-  background: #f3f4f6;
-  padding: 10px 12px;
-  border-radius: 6px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  background: #f6f8fa;
+  border: 1px solid #e1e4e8;
+  color: #24292f;
+  padding: 12px 16px;
+  border-radius: 8px;
   overflow-x: auto;
 }
-.markdown-body pre code { background: transparent; padding: 0; }
+.markdown-body pre code { background: transparent; border: none; color: inherit; padding: 0; font-size: inherit; }
 .markdown-body blockquote {
-  margin: 0.6em 0;
-  padding: 0.2em 0.9em;
-  border-left: 3px solid #6b7280;
-  color: #374151;
-  background: #f8fafc;
+  margin: 10px 0 12px;
+  padding: 10px 16px;
+  border-left: 3px solid #94a3b8;
+  border-radius: 6px;
+  color: #4e5969;
+  background: #f6f8fa;
 }
-.markdown-body table { border-collapse: collapse; margin: 0.8em 0; }
+.markdown-body table { width: auto; max-width: 100%; border-collapse: collapse; margin: 0.8em 0; }
 .markdown-body th,
-.markdown-body td { border: 1px solid #d1d5db; padding: 6px 10px; }
-.markdown-body th { background: #f3f4f6; }
+.markdown-body td { border: 1px solid #dcdfe6; padding: 8px 12px; min-width: 108px; text-align: left; }
+.markdown-body th:first-child,
+.markdown-body td:first-child { min-width: 56px; }
+.markdown-body th {
+  background: linear-gradient(180deg, #f3f7fe 0%, #e8f0fc 100%);
+  border-bottom: 2px solid #b5cef7;
+  font-weight: 600;
+  color: #1d3557;
+}
 .markdown-body img { max-width: 100%; height: auto; }
 .markdown-body a { color: #2563eb; }
 .markdown-body hr {
@@ -111,9 +135,21 @@ body.theme-dark .markdown-body blockquote {
   color: #cbd5e1;
   border-left-color: #3b82f6;
 }
-body.theme-dark .markdown-body code,
-body.theme-dark .markdown-body pre,
-body.theme-dark .markdown-body th,
+body.theme-dark .markdown-body code {
+  background: #2a2e38;
+  border-color: #3a3f4b;
+  color: #ff8f85;
+}
+body.theme-dark .markdown-body pre {
+  background: #1c2128;
+  border-color: #30363d;
+  color: #e6edf3;
+}
+body.theme-dark .markdown-body pre code {
+  background: transparent;
+  border: none;
+  color: inherit;
+}
 body.theme-dark .markdown-body .toc,
 body.theme-dark .markdown-body .mermaid {
   background: #252526;
@@ -123,6 +159,11 @@ body.theme-dark .markdown-body hr,
 body.theme-dark .markdown-body .toc,
 body.theme-dark .markdown-body th,
 body.theme-dark .markdown-body td {
-  border-color: #3f3f46;
+  border-color: #3a3f4b;
+}
+body.theme-dark .markdown-body th {
+  background: linear-gradient(180deg, #2a3444 0%, #232c3b 100%);
+  border-bottom-color: #46669c;
+  color: #e6eefb;
 }
 body.theme-dark .markdown-body a { color: #60a5fa; }

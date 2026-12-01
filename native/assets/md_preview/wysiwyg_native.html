@@ -33,6 +33,61 @@
       overflow-y: auto;
       overflow-x: hidden;
       position: relative;
+      /* 亮色代码块语法高亮变量（GitHub Light 高对比度） */
+      --cm-fg: #24292f;
+      --cm-caret: #1f6bff;
+      --cm-selection: rgba(31, 107, 255, 0.16);
+      --cm-active-line: rgba(15, 23, 42, 0.035);
+      --cm-gutter: #8c959f;
+      --cm-gutter-active: #475569;
+      --cm-kw: #cf222e;
+      --cm-fn: #8250df;
+      --cm-prop: #0550ae;
+      --cm-num: #0550ae;
+      --cm-type: #953800;
+      --cm-op: #0550ae;
+      --cm-comment: #6e7781;
+      --cm-str: #0a3069;
+      --cm-tag: #116329;
+    }
+    body.theme-dark #editor {
+      /* 暗色代码块语法高亮变量（GitHub Dark 高对比度） */
+      --cm-fg: #e6edf3;
+      --cm-caret: #58a6ff;
+      --cm-selection: rgba(56, 139, 253, 0.25);
+      --cm-active-line: rgba(255, 255, 255, 0.04);
+      --cm-gutter: #6e7681;
+      --cm-gutter-active: #c9d1d9;
+      --cm-kw: #ff7b72;
+      --cm-fn: #d2a8ff;
+      --cm-prop: #79c0ff;
+      --cm-num: #79c0ff;
+      --cm-type: #ffa657;
+      --cm-op: #79c0ff;
+      --cm-comment: #8b949e;
+      --cm-str: #a5d6ff;
+      --cm-tag: #7ee787;
+    }
+    /* 现代细滚动条 */
+    #editor::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    #editor::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    #editor::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.25);
+      border-radius: 999px;
+    }
+    #editor::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.45);
+    }
+    body.theme-dark #editor::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.25);
+    }
+    body.theme-dark #editor::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.45);
     }
     #editor.desknote-body-pending::before {
       content: "";
@@ -75,29 +130,165 @@
       --crepe-color-selected: #e4e6eb;
       --crepe-color-inline-code: #d83931;
     }
-    /* --- Fixed top toolbar (DingTalk-doc style) ------------------------- */
-    /* Crepe's own top bar paints icons with --crepe-color-outline, which this
-       theme maps to a hairline grey; DingTalk uses mid-grey glyphs. */
+    body.theme-dark #editor .milkdown {
+      --crepe-color-background: #1e1e1e;
+      --crepe-color-on-background: #e6e6e6;
+      --crepe-color-on-surface: #e6eaf0;
+      --crepe-color-on-surface-variant: #9ca3af;
+      --crepe-color-primary: #60a5fa;
+      --crepe-color-outline: #4b5563;
+      --crepe-color-inline-area: #2b2f38;
+      --crepe-color-surface: #252830;
+      --crepe-color-surface-low: #2b2f38;
+      --crepe-color-hover: #313641;
+      --crepe-color-selected: #384152;
+      --crepe-color-inline-code: #ff8f85;
+    }
+    /* --- Fixed top toolbar (飞书/钉钉在线文档质感) ---------------------- */
     #editor .milkdown-top-bar {
-      padding: 0 20px;
-      background: #fff;
-      border-bottom: 1px solid #e8eaed;
+      padding: 0 18px;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid #eceef2;
       min-height: 46px;
-      z-index: 20;
+      height: 46px;
+      flex-wrap: nowrap;
+      overflow: visible;
+      z-index: 25;
     }
-    #editor .milkdown-top-bar .top-bar-item svg,
-    #editor .milkdown-top-bar .top-bar-chevron svg {
-      color: #4e5969;
-      fill: #4e5969;
+    #editor .milkdown-top-bar .top-bar-inner {
+      display: flex;
+      align-items: center;
+      flex-wrap: nowrap;
+      gap: 4px;
+      height: 46px;
+      overflow: visible;
     }
-    #editor .milkdown-top-bar .top-bar-item:hover svg,
-    #editor .milkdown-top-bar .top-bar-item.active svg {
-      color: #1f2329;
-      fill: #1f2329;
+    #editor .milkdown-top-bar .top-bar-divider {
+      width: 1px;
+      height: 20px;
+      margin: 0 6px;
+      background: #e5e7eb;
+    }
+    /* 最左侧正文/标题下拉选择器 */
+    #editor .milkdown-top-bar .top-bar-heading-selector {
+      padding: 0;
+      margin-right: 2px;
+      position: relative;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-button {
+      height: 34px;
+      padding: 0 8px 0 12px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-button:hover {
+      background: #f2f4f7;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-selector:has(.top-bar-heading-dropdown) .top-bar-heading-button {
+      background: #ebf2ff;
+      border-color: rgba(31, 107, 255, 0.25);
+    }
+    #editor .milkdown-top-bar .top-bar-heading-selector:has(.top-bar-heading-dropdown) .top-bar-heading-label,
+    #editor .milkdown-top-bar .top-bar-heading-selector:has(.top-bar-heading-dropdown) .top-bar-chevron svg {
+      color: #1f6bff;
+      stroke: #1f6bff;
     }
     #editor .milkdown-top-bar .top-bar-heading-label {
       color: #1f2329;
+      font-size: 14px;
       font-weight: 500;
+      width: 58px;
+      min-width: 58px;
+      line-height: 20px;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-button .top-bar-chevron {
+      width: 20px;
+      height: 20px;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-button .top-bar-chevron svg {
+      width: 15px;
+      height: 15px;
+      color: #646a73;
+      stroke: #646a73;
+      fill: none;
+    }
+    /* 所见即所得的标题下拉面板 */
+    #editor .milkdown-top-bar .top-bar-heading-dropdown {
+      top: calc(100% + 6px);
+      left: 0;
+      min-width: 176px;
+      padding: 6px;
+      border-radius: 10px;
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      z-index: 60;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-option {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 6px 10px;
+      border-radius: 6px;
+      color: #1f2329;
+      transition: background 100ms ease, color 100ms ease;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-option:hover {
+      background: #f3f5f8;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-option.active {
+      background: #ebf2ff;
+      color: #1f6bff;
+    }
+    #editor .milkdown-top-bar .top-bar-heading-option.active::after {
+      content: "✓";
+      font-size: 12px;
+      font-weight: 600;
+      color: #1f6bff;
+      margin-left: 12px;
+    }
+    /* 下拉列表每一项按真实标题层级预览 */
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(1) { font-size: 14px; font-weight: 400; line-height: 20px; }
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(2) { font-size: 20px; font-weight: 600; line-height: 26px; }
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(3) { font-size: 17px; font-weight: 600; line-height: 23px; }
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(4) { font-size: 15.5px; font-weight: 600; line-height: 21px; }
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(5) { font-size: 14.5px; font-weight: 600; line-height: 20px; }
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(6) { font-size: 13.5px; font-weight: 600; line-height: 19px; }
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(7) { font-size: 13px; font-weight: 600; line-height: 18px; color: #646a73; }
+    #editor .milkdown-top-bar .top-bar-heading-option:nth-child(7).active { color: #1f6bff; }
+    /* 舒适大气的工具按钮 */
+    #editor .milkdown-top-bar .top-bar-item {
+      width: 34px;
+      height: 34px;
+      margin: 0;
+      padding: 0;
+      border-radius: 7px;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    #editor .milkdown-top-bar .top-bar-item:hover {
+      background: #f2f4f7;
+    }
+    #editor .milkdown-top-bar .top-bar-item.active {
+      background: #ebf2ff;
+    }
+    #editor .milkdown-top-bar .top-bar-item svg {
+      width: 20px;
+      height: 20px;
+      color: #4e5969;
+      fill: #4e5969;
+    }
+    #editor .milkdown-top-bar .top-bar-item:hover svg {
+      color: #1f2329;
+      fill: #1f2329;
+    }
+    #editor .milkdown-top-bar .top-bar-item.active svg {
+      color: #1f6bff;
+      fill: #1f6bff;
     }
     /* Disable heading selector when cursor is inside a list item */
     #editor .milkdown-top-bar.in-list-item .top-bar-heading-button {
@@ -120,51 +311,91 @@
       left: 50%;
       transform: translateX(-50%);
       white-space: nowrap;
-      background: rgba(31,35,41,.85);
+      background: rgba(31,35,41,.90);
       color: #fff;
-      font-size: 11px;
+      font-size: 12px;
       line-height: 1;
-      padding: 5px 8px;
-      border-radius: 4px;
+      padding: 6px 9px;
+      border-radius: 5px;
       pointer-events: none;
       opacity: 0;
-      transition: opacity 120ms;
+      transition: opacity 110ms ease;
       z-index: 9999;
     }
     #editor .milkdown-top-bar .top-bar-item[data-tip]:hover::after,
     #editor .milkdown-top-bar .top-bar-heading-button[data-tip]:hover::after {
       opacity: 1;
-      transition-delay: 250ms;
-    }
-    #editor .milkdown-top-bar .top-bar-divider {
-      background: #e8eaed;
+      transition-delay: 120ms;
     }
     body.theme-dark #editor .milkdown-top-bar {
-      background: #1e1e1e;
-      border-bottom-color: #333;
+      background: rgba(30, 30, 30, 0.96);
+      border-bottom-color: #2e323a;
     }
-    body.theme-dark #editor .milkdown-top-bar .top-bar-item svg,
+    body.theme-dark #editor .milkdown-top-bar .top-bar-divider {
+      background: #343842;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-button:hover,
+    body.theme-dark #editor .milkdown-top-bar .top-bar-item:hover {
+      background: #2b2f38;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-item.active,
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-selector:has(.top-bar-heading-dropdown) .top-bar-heading-button {
+      background: rgba(59, 130, 246, 0.20);
+      border-color: rgba(96, 165, 250, 0.30);
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-item svg {
+      color: #b5bcc6;
+      fill: #b5bcc6;
+    }
     body.theme-dark #editor .milkdown-top-bar .top-bar-chevron svg {
-      color: #c4c8ce;
-      fill: #c4c8ce;
+      color: #9ca3af;
+      stroke: #9ca3af;
+      fill: none;
     }
     body.theme-dark #editor .milkdown-top-bar .top-bar-item:hover svg,
-    body.theme-dark #editor .milkdown-top-bar .top-bar-item.active svg,
     body.theme-dark #editor .milkdown-top-bar .top-bar-heading-label {
-      color: #f0f2f5;
-      fill: #f0f2f5;
+      color: #eef1f6;
+      fill: #eef1f6;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-item.active svg,
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-selector:has(.top-bar-heading-dropdown) .top-bar-heading-label,
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-selector:has(.top-bar-heading-dropdown) .top-bar-chevron svg {
+      color: #60a5fa;
+      fill: #60a5fa;
+      stroke: #60a5fa;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-dropdown {
+      background: #252830;
+      border-color: rgba(255, 255, 255, 0.10);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.50);
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-option {
+      color: #e6eaf0;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-option:nth-child(7) {
+      color: #9ca3af;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-option:hover {
+      background: #313641;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-option.active {
+      background: rgba(59, 130, 246, 0.22);
+      color: #60a5fa;
+    }
+    body.theme-dark #editor .milkdown-top-bar .top-bar-heading-option.active::after {
+      color: #60a5fa;
     }
 
     #editor .ProseMirror {
       box-sizing: border-box;
-      /* Left-aligned, full column width (no reading-width centering). */
+      /* 左侧预留 56px 装订线用于显示标题级别徽标 */
       margin: 0;
-      padding: 20px 32px 45vh;
+      padding: 24px 36px 45vh 56px;
       min-height: 100%;
       outline: none;
       font-family: var(--crepe-font-default);
-      font-size: 16px;
-      line-height: 1.75;
+      font-size: 15px;
+      line-height: 1.72;
       color: #1f2329;
       letter-spacing: 0.01em;
       word-break: break-word;
@@ -183,12 +414,13 @@
     body.theme-dark #editor .ProseMirror {
       color: #e6e6e6;
     }
-    /* Block rhythm: DingTalk keeps ~8px between blocks, not Crepe's 0.72em. */
-    #editor .ProseMirror > * + * {
-      margin-top: 8px;
+    /* 统一温和的块级底距，所有标题 margin-top 恒为 0，彻底避免框选/切换标题时因 :first-child 翻转产生跳动 */
+    #editor .ProseMirror > * {
+      margin-top: 0;
+      margin-bottom: 10px;
     }
 
-    /* --- Headings: sans-serif, bold, stepped sizes ----------------------- */
+    /* --- Headings: 相对正文比例缩放、层次分明、切换与框选 0px 跳动 ----- */
     #editor .ProseMirror h1,
     #editor .ProseMirror h2,
     #editor .ProseMirror h3,
@@ -199,7 +431,8 @@
       font-weight: 600;
       color: #1f2329;
       padding: 0;
-      letter-spacing: 0;
+      margin-top: 0;
+      letter-spacing: -0.01em;
     }
     body.theme-dark #editor .ProseMirror h1,
     body.theme-dark #editor .ProseMirror h2,
@@ -207,54 +440,55 @@
     body.theme-dark #editor .ProseMirror h4,
     body.theme-dark #editor .ProseMirror h5,
     body.theme-dark #editor .ProseMirror h6 {
-      color: #e6e6e6;
+      color: #f0f2f5;
     }
     #editor .ProseMirror h1 {
-      font-size: 28px;
-      line-height: 1.4;
-      margin-top: 24px;
+      font-size: 1.6em;
+      line-height: 1.38;
+      margin-top: 0;
+      margin-bottom: 10px;
     }
     #editor .ProseMirror h2 {
-      font-size: 23px;
-      line-height: 1.45;
-      margin-top: 22px;
+      font-size: 1.35em;
+      line-height: 1.42;
+      margin-top: 0;
+      margin-bottom: 9px;
     }
     #editor .ProseMirror h3 {
-      font-size: 19px;
-      line-height: 1.5;
-      margin-top: 20px;
+      font-size: 1.18em;
+      line-height: 1.48;
+      margin-top: 0;
+      margin-bottom: 8px;
     }
     #editor .ProseMirror h4 {
-      font-size: 17px;
-      line-height: 1.55;
-      margin-top: 18px;
+      font-size: 1.07em;
+      line-height: 1.52;
+      margin-top: 0;
+      margin-bottom: 8px;
     }
     #editor .ProseMirror h5 {
-      font-size: 16px;
-      line-height: 1.6;
-      margin-top: 16px;
+      font-size: 1em;
+      line-height: 1.55;
+      margin-top: 0;
+      margin-bottom: 6px;
     }
     #editor .ProseMirror h6 {
-      font-size: 15px;
-      line-height: 1.6;
-      margin-top: 16px;
+      font-size: 0.93em;
+      line-height: 1.55;
+      margin-top: 0;
+      margin-bottom: 6px;
       color: #646a73;
     }
-    /* No leading gap above the very first block (DingTalk flush start). */
-    #editor .ProseMirror > h1:first-child,
-    #editor .ProseMirror > h2:first-child,
-    #editor .ProseMirror > h3:first-child,
-    #editor .ProseMirror > h4:first-child,
-    #editor .ProseMirror > h5:first-child,
-    #editor .ProseMirror > h6:first-child,
-    #editor .ProseMirror > p:first-child {
-      margin-top: 0;
+    body.theme-dark #editor .ProseMirror h6 {
+      color: #9ca3af;
     }
 
     /* --- Paragraphs / lists --------------------------------------------- */
     #editor .ProseMirror p {
-      margin: 0;
+      margin-top: 0;
+      margin-bottom: 10px;
       padding: 0;
+      line-height: 1.72;
     }
     #editor .ProseMirror ul,
     #editor .ProseMirror ol {
@@ -302,14 +536,14 @@
       color: inherit;
     }
 
-    /* --- Blockquote: soft grey panel with a light left rule ------------- */
+    /* --- Blockquote: 飞书/语雀风格柔和引用卡片 --------------------------- */
     #editor .ProseMirror blockquote {
       position: relative;
-      margin: 10px 0;
-      padding: 10px 14px 10px 14px;
-      background: #f5f6f7;
-      border-radius: 4px;
-      color: #646a73;
+      margin: 10px 0 12px;
+      padding: 10px 16px;
+      background: #f6f8fa;
+      border-radius: 6px;
+      color: #4e5969;
       box-sizing: border-box;
     }
     #editor .ProseMirror blockquote:before {
@@ -319,90 +553,240 @@
       top: 0;
       bottom: 0;
       width: 3px;
-      background: #d0d3d9;
-      border-radius: 2px 0 0 2px;
+      background: #94a3b8;
+      border-radius: 6px 0 0 6px;
     }
     #editor .ProseMirror blockquote > * + * {
-      margin-top: 6px;
+      margin-top: 4px;
+    }
+    #editor .ProseMirror blockquote > :last-child {
+      margin-bottom: 0;
     }
     body.theme-dark #editor .ProseMirror blockquote {
-      background: #262626;
-      color: #a8a8a8;
+      background: #252830;
+      color: #b4bcc8;
     }
     body.theme-dark #editor .ProseMirror blockquote:before {
-      background: #3a3a3a;
+      background: #526075;
     }
 
-    /* --- Inline code: light chip, DingTalk red ------------------------- */
+    /* --- Inline code: 精致浅灰底 + 微边框 + 清晰红字 -------------------- */
     #editor .ProseMirror code {
       font-family: var(--crepe-font-code);
-      font-size: 0.92em;
-      padding: 1px 5px;
-      border-radius: 3px;
-      background: #f2f3f5;
-      color: #d83931;
+      font-size: 0.88em;
+      padding: 2px 6px;
+      margin: 0 2px;
+      border-radius: 4px;
+      background: #f2f4f7;
+      border: 1px solid #e5e7eb;
+      color: #c9342c;
     }
     body.theme-dark #editor .ProseMirror code {
-      background: #2a2a2a;
+      background: #2a2e38;
+      border-color: #3a3f4b;
       color: #ff8f85;
     }
 
-    /* --- Fenced code block --------------------------------------------- */
+    /* --- Fenced code block: 高对比度双主题代码卡片 ---------------------- */
     #editor .milkdown-code-block {
-      margin: 12px 0;
-      border-radius: 6px;
-      background: #f7f8fa;
-      border: 1px solid #e5e6eb;
+      margin: 12px 0 14px;
+      padding: 8px 12px 12px;
+      border-radius: 8px;
+      background: #f6f8fa;
+      border: 1px solid #e1e4e8;
       overflow: hidden;
+    }
+    #editor .milkdown-code-block .tools {
+      margin-bottom: 4px;
+    }
+    #editor .milkdown-code-block .tools .language-button,
+    #editor .milkdown-code-block .tools .tools-button-group > button {
+      opacity: 0.78;
+      background: #eaeef2;
+      color: #334155;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 8px;
+      margin-bottom: 0;
+    }
+    #editor .milkdown-code-block .tools .language-button:hover,
+    #editor .milkdown-code-block .tools .tools-button-group > button:hover {
+      opacity: 1;
+      background: #dde3ea;
+      color: #0f172a;
+    }
+    #editor .milkdown-code-block .tools .language-button .expand-icon svg,
+    #editor .milkdown-code-block .tools .tools-button-group button svg {
+      color: #475569;
+      fill: #475569;
     }
     #editor .milkdown-code-block .cm-editor {
       font-family: var(--crepe-font-code);
-      font-size: 13px;
+      font-size: 13.5px;
       line-height: 1.65;
       background: transparent;
+      color: var(--cm-fg);
     }
     #editor .milkdown-code-block .cm-editor .cm-scroller {
-      padding: 4px 0;
+      padding: 2px 0;
     }
     #editor .milkdown-code-block .cm-editor .cm-content {
-      padding: 8px 14px;
+      padding: 4px 8px;
+      color: var(--cm-fg);
+    }
+    #editor .milkdown-code-block .cm-gutters {
+      background: transparent;
+      color: var(--cm-gutter);
+      padding-right: 4px;
     }
     body.theme-dark #editor .milkdown-code-block {
-      background: #232323;
-      border-color: #333;
+      background: #1c2128;
+      border-color: #30363d;
+    }
+    body.theme-dark #editor .milkdown-code-block .tools .language-button,
+    body.theme-dark #editor .milkdown-code-block .tools .tools-button-group > button {
+      background: #2b313a;
+      color: #c9d1d9;
+    }
+    body.theme-dark #editor .milkdown-code-block .tools .language-button:hover,
+    body.theme-dark #editor .milkdown-code-block .tools .tools-button-group > button:hover {
+      background: #363e4a;
+      color: #f0f6fc;
+    }
+    body.theme-dark #editor .milkdown-code-block .tools .language-button .expand-icon svg,
+    body.theme-dark #editor .milkdown-code-block .tools .tools-button-group button svg {
+      color: #9ca3af;
+      fill: #9ca3af;
+    }
+    body.theme-dark #editor .milkdown-code-block .list-wrapper {
+      background: #252a33;
+      border: 1px solid #353b46;
+      color: #e6edf3;
+    }
+    body.theme-dark #editor .milkdown-code-block .language-list-item:hover {
+      background: #313744;
     }
 
     /* --- Tables: DingTalk grid ------------------------------------------ */
     #editor .milkdown-table-block {
       margin: 12px 0;
     }
+    /* 提升原生表格行列手柄图标可见度 */
+    #editor .milkdown-table-block svg {
+      fill: #646a73;
+      color: #646a73;
+    }
+    body.theme-dark #editor .milkdown-table-block svg {
+      fill: #9ca3af;
+      color: #9ca3af;
+    }
+    /* 浮动表格行列操作条（光标进入表格时出现） */
+    #dsk-table-bar {
+      position: fixed;
+      z-index: 45;
+      display: none;
+      align-items: center;
+      gap: 2px;
+      padding: 4px 6px;
+      border-radius: 8px;
+      border: 1px solid rgba(15, 23, 42, 0.10);
+      background: rgba(255, 255, 255, 0.98);
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12), 0 1px 4px rgba(15, 23, 42, 0.06);
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: "Microsoft YaHei", "微软雅黑", sans-serif;
+    }
+    body.theme-dark #dsk-table-bar {
+      background: rgba(37, 40, 48, 0.98);
+      border-color: rgba(255, 255, 255, 0.12);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.50);
+    }
+    #dsk-table-bar .dtb-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 24px;
+      padding: 0 7px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: #334155;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 100ms ease, color 100ms ease;
+    }
+    #dsk-table-bar .dtb-btn:hover:not(:disabled) {
+      background: #ebf2ff;
+      color: #1f6bff;
+    }
+    #dsk-table-bar .dtb-btn.danger:hover:not(:disabled) {
+      background: #fee2e2;
+      color: #dc2626;
+    }
+    #dsk-table-bar .dtb-btn:disabled {
+      opacity: 0.38;
+      cursor: not-allowed;
+    }
+    #dsk-table-bar .dtb-sep {
+      width: 1px;
+      height: 14px;
+      margin: 0 3px;
+      background: #e2e8f0;
+    }
+    body.theme-dark #dsk-table-bar .dtb-btn {
+      color: #cbd5e1;
+    }
+    body.theme-dark #dsk-table-bar .dtb-btn:hover:not(:disabled) {
+      background: rgba(59, 130, 246, 0.22);
+      color: #60a5fa;
+    }
+    body.theme-dark #dsk-table-bar .dtb-btn.danger:hover:not(:disabled) {
+      background: rgba(220, 38, 38, 0.22);
+      color: #f87171;
+    }
+    body.theme-dark #dsk-table-bar .dtb-sep {
+      background: #3a3f4b;
+    }
     #editor .ProseMirror table {
-      width: 100%;
+      width: auto;
+      max-width: 100%;
       border-collapse: collapse;
       font-size: 14px;
       table-layout: auto;
     }
     #editor .ProseMirror th,
     #editor .ProseMirror td {
-      border: 1px solid #e5e6eb;
+      border: 1px solid #dcdfe6;
       padding: 8px 12px;
       text-align: left;
       vertical-align: top;
       line-height: 1.6;
-      min-width: 60px;
+      min-width: 108px;
     }
+    /* 第一列（默认序号列）保持紧凑最小宽度，输入长内容仍自动撑宽 */
+    #editor .ProseMirror th:first-child,
+    #editor .ProseMirror td:first-child {
+      min-width: 56px;
+    }
+    /* 表头强调样式：淡蓝灰渐变底 + 底部强调线 */
     #editor .ProseMirror th {
-      background: #f5f6f7;
+      background: linear-gradient(180deg, #f3f7fe 0%, #e8f0fc 100%);
+      border-bottom: 2px solid #b5cef7;
       font-weight: 600;
-      color: #1f2329;
+      color: #1d3557;
     }
     body.theme-dark #editor .ProseMirror th,
     body.theme-dark #editor .ProseMirror td {
-      border-color: #3a3a3a;
+      border-color: #3a3f4b;
     }
     body.theme-dark #editor .ProseMirror th {
-      background: #262626;
-      color: #e6e6e6;
+      background: linear-gradient(180deg, #2a3444 0%, #232c3b 100%);
+      border-bottom-color: #46669c;
+      color: #e6eefb;
     }
 
     /* --- Rules / links -------------------------------------------------- */
@@ -751,6 +1135,191 @@
     .milkdown-link-edit,
     .milkdown-latex-inline-edit {
       z-index: 30;
+    }
+    /* 隐藏原生最左侧六个点与加号手柄，改用标题级别下拉徽标 */
+    #editor .milkdown-block-handle {
+      display: none !important;
+    }
+    /* 左侧装订线标题级别徽标 + 原地下拉菜单 */
+    #dsk-gutter-heading {
+      position: fixed;
+      z-index: 38;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      height: 22px;
+      min-width: 34px;
+      padding: 0 5px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #8f959e;
+      font-family: "Microsoft YaHei", "微软雅黑", sans-serif;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+    #dsk-gutter-heading.is-heading {
+      color: #3b6fd8;
+      background: rgba(31, 107, 255, 0.08);
+    }
+    #dsk-gutter-heading:hover,
+    #dsk-gutter-heading.open {
+      background: #ebf2ff;
+      border-color: rgba(31, 107, 255, 0.28);
+      color: #1f6bff;
+    }
+    #dsk-gutter-heading .gh-arrow {
+      font-size: 9px;
+      opacity: 0.75;
+      line-height: 1;
+    }
+    body.theme-dark #dsk-gutter-heading {
+      color: #8b949e;
+    }
+    body.theme-dark #dsk-gutter-heading.is-heading {
+      color: #79b8ff;
+      background: rgba(59, 130, 246, 0.14);
+    }
+    body.theme-dark #dsk-gutter-heading:hover,
+    body.theme-dark #dsk-gutter-heading.open {
+      background: rgba(59, 130, 246, 0.24);
+      border-color: rgba(96, 165, 250, 0.35);
+      color: #60a5fa;
+    }
+    #dsk-gutter-menu {
+      position: fixed;
+      z-index: 65;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 164px;
+      padding: 6px;
+      border-radius: 10px;
+      border: 1px solid rgba(15, 23, 42, 0.09);
+      background: #ffffff;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      font-family: "Microsoft YaHei", "微软雅黑", sans-serif;
+    }
+    body.theme-dark #dsk-gutter-menu {
+      background: #252830;
+      border-color: rgba(255, 255, 255, 0.10);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+    }
+    #dsk-gutter-menu .gm-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 6px 10px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: #1f2329;
+      text-align: left;
+      cursor: pointer;
+      transition: background 100ms ease, color 100ms ease;
+    }
+    #dsk-gutter-menu .gm-opt:hover {
+      background: #f3f5f8;
+    }
+    #dsk-gutter-menu .gm-opt.active {
+      background: #ebf2ff;
+      color: #1f6bff;
+    }
+    #dsk-gutter-menu .gm-opt.active::after {
+      content: "✓";
+      font-size: 12px;
+      font-weight: 600;
+      color: #1f6bff;
+      margin-left: 10px;
+    }
+    body.theme-dark #dsk-gutter-menu .gm-opt {
+      color: #e6eaf0;
+    }
+    body.theme-dark #dsk-gutter-menu .gm-opt:hover {
+      background: #313641;
+    }
+    body.theme-dark #dsk-gutter-menu .gm-opt.active {
+      background: rgba(59, 130, 246, 0.22);
+      color: #60a5fa;
+    }
+    body.theme-dark #dsk-gutter-menu .gm-opt.active::after {
+      color: #60a5fa;
+    }
+    #dsk-gutter-menu .gm-opt[data-level="0"] { font-size: 14px; font-weight: 400; }
+    #dsk-gutter-menu .gm-opt[data-level="1"] { font-size: 19px; font-weight: 600; }
+    #dsk-gutter-menu .gm-opt[data-level="2"] { font-size: 16.5px; font-weight: 600; }
+    #dsk-gutter-menu .gm-opt[data-level="3"] { font-size: 15px; font-weight: 600; }
+    #dsk-gutter-menu .gm-opt[data-level="4"] { font-size: 14px; font-weight: 600; }
+    #dsk-gutter-menu .gm-opt[data-level="5"] { font-size: 13px; font-weight: 600; }
+    #dsk-gutter-menu .gm-opt[data-level="6"] { font-size: 12.5px; font-weight: 600; color: #646a73; }
+    body.theme-dark #dsk-gutter-menu .gm-opt[data-level="6"] { color: #9ca3af; }
+    #editor .milkdown-slash-menu {
+      border-radius: 10px;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      background: #ffffff;
+    }
+    body.theme-dark #editor .milkdown-slash-menu {
+      background: #252830;
+      border-color: rgba(255, 255, 255, 0.10);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.50);
+    }
+    #editor .milkdown-slash-menu .tab-group {
+      padding: 6px 8px 0;
+    }
+    #editor .milkdown-slash-menu .tab-group ul {
+      padding: 4px;
+      gap: 4px;
+    }
+    #editor .milkdown-slash-menu .tab-group ul li {
+      padding: 4px 10px;
+      font-size: 12.5px;
+      font-weight: 500;
+      border-radius: 6px;
+    }
+    #editor .milkdown-slash-menu .menu-groups {
+      padding: 4px 8px 8px;
+    }
+    #editor .milkdown-slash-menu .menu-groups .menu-group h6 {
+      padding: 8px 8px 4px;
+      font-size: 11.5px;
+    }
+    #editor .milkdown-slash-menu .menu-groups .menu-group li {
+      min-width: 196px;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: 6px;
+    }
+    #editor .milkdown-slash-menu .menu-groups .menu-group li svg {
+      width: 18px;
+      height: 18px;
+      color: #4e5969;
+      fill: #4e5969;
+    }
+    body.theme-dark #editor .milkdown-slash-menu .menu-groups .menu-group li svg {
+      color: #b5bcc6;
+      fill: #b5bcc6;
+    }
+    #editor .milkdown-slash-menu .menu-groups .menu-group li > span {
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    #editor .milkdown-link-preview > .link-preview,
+    #editor .milkdown-link-edit > .link-edit {
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+    }
+    body.theme-dark #editor .milkdown-link-preview > .link-preview,
+    body.theme-dark #editor .milkdown-link-edit > .link-edit {
+      border-color: rgba(255, 255, 255, 0.10);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
     }
   </style>
 </head>
@@ -1103,6 +1672,8 @@
   window.__desknoteWysiwygSet = function (md, theme, baseUrl) {
     mdDirty = false;
     hideImgChrome();
+    hideTableActionBar();
+    hideGutterHeading();
     if (changePostTimer) {
       clearTimeout(changePostTimer);
       changePostTimer = null;
@@ -1162,10 +1733,12 @@
       document.head.appendChild(style);
     }
     var safe = editorFontFace.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    // 将默认 12 档映射为飞书/语雀标准的 15px 舒适阅读字号，并按比例响应用户字号调节
+    var px = Math.round(editorFontPt * 1.25 * 10) / 10;
     style.textContent =
       "#editor .ProseMirror{" +
       'font-family:"' + safe + '","Microsoft YaHei","微软雅黑",sans-serif;' +
-      "font-size:" + editorFontPt + "pt;" +
+      "font-size:" + px + "px;" +
       "}";
   }
 
@@ -1936,10 +2509,388 @@
     return el.scrollTop / max;
   };
 
+  // ---------------------------------------------------------------------
+  // Floating table row/column action bar (shown when caret is inside a table)
+  // ---------------------------------------------------------------------
+  var tableBarEl = null;
+  var tableBarTarget = null;
+  var tableBarRaf = 0;
+
+  function ensureTableActionBar() {
+    if (tableBarEl) return tableBarEl;
+    var bar = document.createElement("div");
+    bar.id = "dsk-table-bar";
+    bar.innerHTML =
+      '<button type="button" class="dtb-btn" data-act="addRowBefore" title="在当前行上方插入一行">↑ 插行</button>' +
+      '<button type="button" class="dtb-btn" data-act="addRowAfter" title="在当前行下方插入一行">↓ 插行</button>' +
+      '<button type="button" class="dtb-btn" data-act="addColBefore" title="在当前列左侧插入一列">← 插列</button>' +
+      '<button type="button" class="dtb-btn" data-act="addColAfter" title="在当前列右侧插入一列">→ 插列</button>' +
+      '<span class="dtb-sep"></span>' +
+      '<button type="button" class="dtb-btn danger" data-act="deleteRow" title="删除当前行">删行</button>' +
+      '<button type="button" class="dtb-btn danger" data-act="deleteCol" title="删除当前列">删列</button>' +
+      '<span class="dtb-sep"></span>' +
+      '<button type="button" class="dtb-btn danger" data-act="deleteTable" title="删除整个表格">删表</button>';
+    bar.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    bar.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest(".dtb-btn") : null;
+      if (!btn || btn.disabled) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var act = btn.dataset.act;
+      if (!act || !editorApi || !editorApi.tableAction) return;
+      if (editorApi.tableAction(act)) {
+        mdDirty = true;
+        signalDirty();
+        scheduleChangePost();
+      }
+      scheduleUpdateTableActionBar();
+    });
+    document.body.appendChild(bar);
+    tableBarEl = bar;
+    return bar;
+  }
+
+  function hideTableActionBar() {
+    tableBarTarget = null;
+    if (tableBarEl) tableBarEl.style.display = "none";
+  }
+
+  function findActiveTableElement() {
+    var sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || !sel.anchorNode) return null;
+    var node = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    if (!node || !node.closest) return null;
+    var root = document.getElementById("editor");
+    if (!root || !root.contains(node)) return null;
+    var cell = node.closest("#editor .ProseMirror th, #editor .ProseMirror td");
+    return cell ? cell.closest("table") : null;
+  }
+
+  function updateTableActionBar() {
+    tableBarRaf = 0;
+    if (!editorApi || !editorApi.getTableState) {
+      hideTableActionBar();
+      return;
+    }
+    var tbl = findActiveTableElement();
+    var state = tbl ? editorApi.getTableState() : null;
+    if (!tbl || !state || !state.inTable) {
+      hideTableActionBar();
+      return;
+    }
+    var r = tbl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) {
+      hideTableActionBar();
+      return;
+    }
+    var bar = ensureTableActionBar();
+    tableBarTarget = tbl;
+    var btnUp = bar.querySelector('[data-act="addRowBefore"]');
+    var btnDelRow = bar.querySelector('[data-act="deleteRow"]');
+    if (btnUp) {
+      btnUp.disabled = !!state.isHeaderRow;
+      btnUp.title = state.isHeaderRow ? "表头行上方不可插行" : "在当前行上方插入一行";
+    }
+    if (btnDelRow) {
+      var lockHeader = !!state.isHeaderRow && state.rowCount > 1;
+      btnDelRow.disabled = lockHeader;
+      btnDelRow.title = lockHeader ? "表头行不可直接删除" : "删除当前行";
+    }
+    bar.style.display = "flex";
+    var bw = bar.offsetWidth || 360;
+    var bh = bar.offsetHeight || 34;
+    var topBar = document.querySelector("#editor .milkdown-top-bar");
+    var minTop = topBar ? Math.round(topBar.getBoundingClientRect().bottom) + 4 : 46;
+    var top = r.top - bh - 6;
+    if (top < minTop) {
+      top = r.bottom + 6;
+    }
+    if (top + bh > window.innerHeight - 6) {
+      top = Math.max(minTop, window.innerHeight - bh - 6);
+    }
+    var left = Math.max(12, Math.min(r.left, window.innerWidth - bw - 12));
+    bar.style.top = Math.round(top) + "px";
+    bar.style.left = Math.round(left) + "px";
+  }
+
+  function scheduleUpdateTableActionBar() {
+    if (tableBarRaf) return;
+    tableBarRaf = requestAnimationFrame(updateTableActionBar);
+  }
+
+  function bindTableActionBar() {
+    document.addEventListener("selectionchange", scheduleUpdateTableActionBar);
+    document.addEventListener("mouseup", scheduleUpdateTableActionBar, true);
+    document.addEventListener("keyup", scheduleUpdateTableActionBar, true);
+    window.addEventListener("scroll", scheduleUpdateTableActionBar, true);
+    window.addEventListener("resize", scheduleUpdateTableActionBar);
+  }
+
+  // ---------------------------------------------------------------------
+  // Left gutter heading level badge + dropdown switcher (replaces 6-dot handle)
+  // ---------------------------------------------------------------------
+  var gutterBtnEl = null;
+  var gutterMenuEl = null;
+  var gutterBlockEl = null;
+  var gutterHideTimer = null;
+
+  function blockHeadingLevel(el) {
+    if (!el || !el.tagName) return -1;
+    var tag = el.tagName.toUpperCase();
+    if (tag === "P") return 0;
+    if (/^H[1-6]$/.test(tag)) return parseInt(tag.charAt(1), 10);
+    return -1;
+  }
+
+  function ensureGutterHeading() {
+    if (gutterBtnEl) return gutterBtnEl;
+    var btn = document.createElement("button");
+    btn.id = "dsk-gutter-heading";
+    btn.type = "button";
+    btn.title = "点击切换正文或标题级别";
+    btn.addEventListener("mouseenter", function () {
+      if (gutterHideTimer) { clearTimeout(gutterHideTimer); gutterHideTimer = null; }
+    });
+    btn.addEventListener("mouseleave", function () {
+      if (gutterMenuEl && gutterMenuEl.style.display === "flex") return;
+      scheduleHideGutterHeading();
+    });
+    btn.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    btn.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleGutterMenu();
+    });
+    document.body.appendChild(btn);
+    gutterBtnEl = btn;
+
+    var menu = document.createElement("div");
+    menu.id = "dsk-gutter-menu";
+    var labels = [
+      { lv: 0, text: "正文" },
+      { lv: 1, text: "标题 1" },
+      { lv: 2, text: "标题 2" },
+      { lv: 3, text: "标题 3" },
+      { lv: 4, text: "标题 4" },
+      { lv: 5, text: "标题 5" },
+      { lv: 6, text: "标题 6" }
+    ];
+    menu.innerHTML = labels.map(function (it) {
+      return '<button type="button" class="gm-opt" data-level="' + it.lv + '">' + it.text + "</button>";
+    }).join("");
+    menu.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    menu.addEventListener("click", function (e) {
+      var opt = e.target && e.target.closest ? e.target.closest(".gm-opt") : null;
+      if (!opt) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var lv = parseInt(opt.dataset.level, 10);
+      var target = gutterBlockEl;
+      closeGutterMenu();
+      if (!target || !editorApi || !editorApi.setBlockHeading) return;
+      if (editorApi.setBlockHeading(target, lv === 0 ? null : lv)) {
+        mdDirty = true;
+        signalDirty();
+        scheduleChangePost();
+        requestAnimationFrame(function () {
+          var sel = window.getSelection ? window.getSelection() : null;
+          var blk = sel && sel.anchorNode ? findGutterTextBlock(sel.anchorNode) : null;
+          if (blk) showGutterHeading(blk);
+          else hideGutterHeading();
+        });
+      }
+    });
+    document.body.appendChild(menu);
+    gutterMenuEl = menu;
+    return btn;
+  }
+
+  function findGutterTextBlock(node) {
+    if (!node) return null;
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !el.closest) return null;
+    var pm = document.querySelector("#editor .ProseMirror");
+    if (!pm || !pm.contains(el)) return null;
+    // 表格、列表、引用、代码块内部不显示外侧标题徽标
+    if (el.closest("table, ul, ol, li, blockquote, .milkdown-code-block, .milkdown-table-block")) {
+      return null;
+    }
+    var cur = el;
+    while (cur && cur.parentElement !== pm) {
+      cur = cur.parentElement;
+    }
+    if (!cur || blockHeadingLevel(cur) < 0) return null;
+    return cur;
+  }
+
+  function showGutterHeading(blk) {
+    if (!blk || !document.body.contains(blk)) {
+      hideGutterHeading();
+      return;
+    }
+    if (gutterHideTimer) { clearTimeout(gutterHideTimer); gutterHideTimer = null; }
+    var btn = ensureGutterHeading();
+    var lv = blockHeadingLevel(blk);
+    if (lv < 0) { hideGutterHeading(); return; }
+    gutterBlockEl = blk;
+    var r = blk.getBoundingClientRect();
+    var pm = document.querySelector("#editor .ProseMirror");
+    var pmRect = pm ? pm.getBoundingClientRect() : null;
+    var topBar = document.querySelector("#editor .milkdown-top-bar");
+    var minTop = topBar ? topBar.getBoundingClientRect().bottom + 2 : 48;
+    if (r.height <= 0 || r.bottom < minTop || r.top > window.innerHeight) {
+      hideGutterHeading();
+      return;
+    }
+    btn.classList.toggle("is-heading", lv > 0);
+    btn.innerHTML = '<span>' + (lv > 0 ? ("H" + lv) : "正文") + '</span><span class="gh-arrow">▾</span>';
+    btn.style.display = "inline-flex";
+    var bw = btn.offsetWidth || 38;
+    var bh = btn.offsetHeight || 22;
+    var lh = parseFloat(getComputedStyle(blk).lineHeight) || Math.min(r.height, 28);
+    var firstLineCenter = r.top + Math.min(r.height, lh) / 2;
+    var top = Math.max(minTop, firstLineCenter - bh / 2);
+    var left = pmRect ? Math.max(6, pmRect.left + 10) : Math.max(6, r.left - bw - 8);
+    btn.style.top = Math.round(top) + "px";
+    btn.style.left = Math.round(left) + "px";
+  }
+
+  function closeGutterMenu() {
+    if (gutterMenuEl) gutterMenuEl.style.display = "none";
+    if (gutterBtnEl) gutterBtnEl.classList.remove("open");
+  }
+
+  function hideGutterHeading() {
+    if (gutterHideTimer) { clearTimeout(gutterHideTimer); gutterHideTimer = null; }
+    closeGutterMenu();
+    gutterBlockEl = null;
+    if (gutterBtnEl) gutterBtnEl.style.display = "none";
+  }
+
+  function scheduleHideGutterHeading() {
+    if (gutterHideTimer) clearTimeout(gutterHideTimer);
+    gutterHideTimer = setTimeout(function () {
+      gutterHideTimer = null;
+      if (gutterMenuEl && gutterMenuEl.style.display === "flex") return;
+      hideGutterHeading();
+    }, 180);
+  }
+
+  function toggleGutterMenu() {
+    if (!gutterBtnEl || !gutterMenuEl || !gutterBlockEl) return;
+    if (gutterMenuEl.style.display === "flex") {
+      closeGutterMenu();
+      return;
+    }
+    var lv = blockHeadingLevel(gutterBlockEl);
+    var opts = gutterMenuEl.querySelectorAll(".gm-opt");
+    for (var i = 0; i < opts.length; i++) {
+      opts[i].classList.toggle("active", parseInt(opts[i].dataset.level, 10) === lv);
+    }
+    gutterMenuEl.style.display = "flex";
+    gutterBtnEl.classList.add("open");
+    var br = gutterBtnEl.getBoundingClientRect();
+    var mw = gutterMenuEl.offsetWidth || 168;
+    var mh = gutterMenuEl.offsetHeight || 240;
+    var top = br.bottom + 4;
+    if (top + mh > window.innerHeight - 8) {
+      top = Math.max(8, br.top - mh - 4);
+    }
+    var left = Math.max(8, Math.min(br.left, window.innerWidth - mw - 8));
+    gutterMenuEl.style.top = Math.round(top) + "px";
+    gutterMenuEl.style.left = Math.round(left) + "px";
+  }
+
+  function bindGutterHeading() {
+    var moveRaf = 0;
+    var lastX = 0, lastY = 0, lastTarget = null;
+    document.addEventListener("mousemove", function (e) {
+      if (gutterMenuEl && gutterMenuEl.style.display === "flex") return;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      lastTarget = e.target;
+      if (moveRaf) return;
+      moveRaf = requestAnimationFrame(function () {
+        moveRaf = 0;
+        if (lastTarget && lastTarget.closest && (lastTarget.closest("#dsk-gutter-heading") || lastTarget.closest("#dsk-gutter-menu"))) {
+          return;
+        }
+        var blk = findGutterTextBlock(lastTarget);
+        if (!blk) {
+          // 鼠标落在左侧装订线空白区时，按纵坐标就近命中当前行
+          var pm = document.querySelector("#editor .ProseMirror");
+          if (pm) {
+            var pmRect = pm.getBoundingClientRect();
+            if (lastX >= pmRect.left && lastX <= pmRect.right && lastY >= pmRect.top && lastY <= pmRect.bottom) {
+              var children = pm.children;
+              for (var i = 0; i < children.length; i++) {
+                var c = children[i];
+                if (blockHeadingLevel(c) < 0) continue;
+                var cr = c.getBoundingClientRect();
+                if (lastY >= cr.top - 4 && lastY <= cr.bottom + 4) {
+                  blk = c;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (blk) {
+          showGutterHeading(blk);
+        } else {
+          scheduleHideGutterHeading();
+        }
+      });
+    }, true);
+    document.addEventListener("selectionchange", function () {
+      if (gutterMenuEl && gutterMenuEl.style.display === "flex") return;
+      var sel = window.getSelection ? window.getSelection() : null;
+      var blk = sel && sel.anchorNode ? findGutterTextBlock(sel.anchorNode) : null;
+      if (blk) showGutterHeading(blk);
+    });
+    document.addEventListener("mouseup", function (e) {
+      if (gutterMenuEl && gutterMenuEl.style.display === "flex") return;
+      if (e.target && e.target.closest && (e.target.closest("#dsk-gutter-heading") || e.target.closest("#dsk-gutter-menu"))) {
+        return;
+      }
+      var blk = findGutterTextBlock(e.target);
+      if (blk) showGutterHeading(blk);
+    }, true);
+    document.addEventListener("mousedown", function (e) {
+      if (!gutterMenuEl || gutterMenuEl.style.display !== "flex") return;
+      if (e.target && e.target.closest && (e.target.closest("#dsk-gutter-menu") || e.target.closest("#dsk-gutter-heading"))) {
+        return;
+      }
+      closeGutterMenu();
+    }, true);
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") closeGutterMenu();
+    });
+    window.addEventListener("scroll", function () {
+      closeGutterMenu();
+      if (gutterBlockEl) showGutterHeading(gutterBlockEl);
+    }, true);
+    window.addEventListener("resize", function () {
+      closeGutterMenu();
+      if (gutterBlockEl) showGutterHeading(gutterBlockEl);
+    });
+  }
+
   function ready() {
     bindSoftBreakKeys();
     bindImageChrome();
     bindBlockDeleteChrome();
+    bindTableActionBar();
+    bindGutterHeading();
     ensureBundleLoaded();
     post({ type: "ready" });
     setTimeout(function () {

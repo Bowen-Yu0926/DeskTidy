@@ -8535,7 +8535,7 @@ void NotesWindow::LayoutClient() {
   if (hdc_pad) {
     ReleaseDC(hwnd_, hdc_pad);
   }
-  const int title_pad_x = MulDiv(14, dpi_pad, 96);
+  const int title_pad_x = MulDiv(24, dpi_pad, 96);
   const int font_gap = MulDiv(8, dpi_pad, 96);
   const int face_w = MulDiv(108, dpi_pad, 96);
   const int size_w = MulDiv(56, dpi_pad, 96);

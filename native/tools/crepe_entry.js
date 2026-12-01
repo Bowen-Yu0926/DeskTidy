@@ -15,13 +15,34 @@ import {
   addBlockTypeCommand,
   imageSchema,
   paragraphSchema,
+  headingSchema,
   clearTextInCurrentBlockCommand,
   selectTextNearPosCommand,
 } from '@milkdown/kit/preset/commonmark'
-import { createTable } from '@milkdown/kit/preset/gfm'
+import {
+  tableSchema,
+  tableHeaderRowSchema,
+  tableRowSchema,
+  tableHeaderSchema,
+  tableCellSchema,
+  addRowBeforeCommand,
+  addRowAfterCommand,
+  addColBeforeCommand,
+  addColAfterCommand,
+} from '@milkdown/kit/preset/gfm'
+import {
+  deleteRow,
+  deleteColumn,
+  deleteTable,
+  findTable,
+  TableMap,
+} from '@milkdown/kit/prose/tables'
 import { uploadConfig } from '@milkdown/kit/plugin/upload'
 import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
 import { Fragment } from '@milkdown/kit/prose/model'
+import { EditorView } from '@codemirror/view'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { tags as t } from '@lezer/highlight'
 
 import '@milkdown/crepe/theme/common/style.css'
 import '@milkdown/crepe/theme/frame.css'
@@ -82,6 +103,38 @@ function trsHaveHeadingInListItem(trs, oldDoc, newDoc) {
   return false
 }
 
+// 构建新表格节点：第一列默认显示「序号」及行号（1, 2, 3...），其余单元格留空
+function createIndexedTable(ctx, rowsCount, colsCount) {
+  const view = ctx.get(editorViewCtx)
+  const schema = view.state.schema
+  const pType = paragraphSchema.type(ctx)
+  const headerType = tableHeaderSchema.type(ctx)
+  const cellType = tableCellSchema.type(ctx)
+  const headerRowType = tableHeaderRowSchema.type(ctx)
+  const rowType = tableRowSchema.type(ctx)
+  const tblType = tableSchema.type(ctx)
+
+  const makeCell = (cellNodeType, text) => {
+    if (text && pType && schema) {
+      return cellNodeType.create(null, pType.create(null, schema.text(text)))
+    }
+    return cellNodeType.createAndFill()
+  }
+
+  const rows = []
+  for (let i = 0; i < rowsCount; i++) {
+    const isHeader = i === 0
+    const cellNodeType = isHeader ? headerType : cellType
+    const cells = []
+    for (let j = 0; j < colsCount; j++) {
+      const label = j === 0 ? (isHeader ? '序号' : String(i)) : ''
+      cells.push(makeCell(cellNodeType, label))
+    }
+    rows.push((isHeader ? headerRowType : rowType).create(null, cells))
+  }
+  return tblType.create(null, rows)
+}
+
 function insertCustomTable(ctx, rows, cols) {
   const r = Math.max(1, Math.min(30, Number(rows) || 3))
   const c = Math.max(1, Math.min(20, Number(cols) || 3))
@@ -89,10 +142,139 @@ function insertCustomTable(ctx, rows, cols) {
   const view = ctx.get(editorViewCtx)
   const { from } = view.state.selection
   commands.call(addBlockTypeCommand.key, {
-    nodeType: createTable(ctx, r, c),
+    nodeType: createIndexedTable(ctx, r, c),
   })
   commands.call(selectTextNearPosCommand.key, { pos: from })
   view.focus()
+}
+
+// 获取当前光标所在表格的行列信息
+function getTableCursorInfo(view) {
+  const $from = view.state.selection.$from
+  const table = findTable($from)
+  if (!table) return null
+  const map = TableMap.get(table.node)
+  let cellPos = -1
+  for (let d = $from.depth; d > table.depth; d--) {
+    const name = $from.node(d).type.name
+    if (name === 'table_cell' || name === 'table_header') {
+      cellPos = $from.before(d) - table.start
+      break
+    }
+  }
+  if (cellPos < 0) return null
+  const rect = map.findCell(cellPos)
+  return {
+    inTable: true,
+    isHeaderRow: rect.top === 0,
+    rowIndex: rect.top,
+    colIndex: rect.left,
+    rowCount: map.height,
+    colCount: map.width,
+  }
+}
+
+// 若表格首列表头为「序号」，增删行后自动重新连续编号 1, 2, 3...
+function renumberIndexedTable(ctx) {
+  const view = ctx.get(editorViewCtx)
+  const table = findTable(view.state.selection.$from)
+  if (!table) return
+  const map = TableMap.get(table.node)
+  if (map.height <= 1 || map.width <= 0) return
+  const headerCell = table.node.nodeAt(map.map[0])
+  if (!headerCell || headerCell.textContent.trim() !== '序号') return
+
+  const pType = paragraphSchema.type(ctx)
+  const schema = view.state.schema
+  if (!pType || !schema) return
+
+  const updates = []
+  for (let r = 1; r < map.height; r++) {
+    const relPos = map.map[r * map.width]
+    const cellNode = table.node.nodeAt(relPos)
+    if (!cellNode) continue
+    const want = String(r)
+    if (cellNode.textContent.trim() !== want) {
+      const absPos = table.start + relPos
+      updates.push({
+        from: absPos + 1,
+        to: absPos + cellNode.nodeSize - 1,
+        node: pType.create(null, schema.text(want)),
+      })
+    }
+  }
+  if (updates.length === 0) return
+  let tr = view.state.tr
+  for (let i = updates.length - 1; i >= 0; i--) {
+    const u = updates[i]
+    tr = tr.replaceWith(u.from, u.to, u.node)
+  }
+  view.dispatch(tr)
+}
+
+function runTableAction(ctx, action) {
+  const view = ctx.get(editorViewCtx)
+  const info = getTableCursorInfo(view)
+  if (!info) return false
+  const commands = ctx.get(commandsCtx)
+  let ok = false
+  switch (action) {
+    case 'addRowBefore':
+      if (info.isHeaderRow) return false
+      ok = !!commands.call(addRowBeforeCommand.key)
+      if (ok) renumberIndexedTable(ctx)
+      break
+    case 'addRowAfter':
+      ok = !!commands.call(addRowAfterCommand.key)
+      if (ok) renumberIndexedTable(ctx)
+      break
+    case 'addColBefore':
+    case 'addColAfter': {
+      const targetRow = info.rowIndex
+      const targetCol = action === 'addColBefore' ? info.colIndex : info.colIndex + 1
+      ok = !!commands.call(
+        action === 'addColBefore' ? addColBeforeCommand.key : addColAfterCommand.key,
+      )
+      if (ok) {
+        // 保持光标留在原行的新插入列，不跳回表头行
+        const tbl = findTable(view.state.selection.$from)
+        if (tbl) {
+          const map = TableMap.get(tbl.node)
+          if (targetRow >= 0 && targetRow < map.height && targetCol >= 0 && targetCol < map.width) {
+            const cellRel = map.map[targetRow * map.width + targetCol]
+            const targetPos = tbl.start + cellRel + 1
+            const $pos = view.state.doc.resolve(Math.min(targetPos, view.state.doc.content.size))
+            const sel = TextSelection.near($pos, 1)
+            if (sel) view.dispatch(view.state.tr.setSelection(sel))
+          }
+        }
+      }
+      break
+    }
+    case 'deleteRow':
+      if (info.isHeaderRow && info.rowCount > 1) return false
+      if (info.rowCount <= 1) {
+        ok = deleteTable(view.state, view.dispatch)
+      } else {
+        ok = deleteRow(view.state, view.dispatch)
+        if (ok) renumberIndexedTable(ctx)
+      }
+      break
+    case 'deleteCol':
+      if (info.colCount <= 1) {
+        ok = deleteTable(view.state, view.dispatch)
+      } else {
+        ok = deleteColumn(view.state, view.dispatch)
+      }
+      break
+    case 'deleteTable':
+      ok = deleteTable(view.state, view.dispatch)
+      break
+    default:
+      return false
+  }
+  view.focus()
+  return ok
 }
 
 // Insert an inline image node at the current cursor position so multiple
@@ -251,7 +433,15 @@ const topBarConfig = {
           opt.onSelect = (ctx) => {
             const view = ctx.get(editorViewCtx)
             if (isSelectionInListItem(view.state)) return
+            const scroller = document.getElementById('editor')
+            const prevScroll = scroller ? scroller.scrollTop : 0
             origSelect(ctx)
+            if (scroller) {
+              scroller.scrollTop = prevScroll
+              requestAnimationFrame(() => {
+                scroller.scrollTop = prevScroll
+              })
+            }
           }
         })
       }
@@ -283,9 +473,68 @@ const topBarConfig = {
   },
 }
 
+// CSS 变量驱动的 CodeMirror 主题：自动适配亮色（GitHub Light 高对比）与暗色（GitHub Dark）
+const deskNoteCodeTheme = EditorView.theme({
+  '&': {
+    color: 'var(--cm-fg, #24292f)',
+    backgroundColor: 'transparent',
+  },
+  '.cm-content': {
+    caretColor: 'var(--cm-caret, #1f6bff)',
+    color: 'var(--cm-fg, #24292f)',
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--cm-caret, #1f6bff)',
+    borderLeftWidth: '2px',
+  },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'var(--cm-selection, rgba(31, 107, 255, 0.16))',
+  },
+  '.cm-activeLine': {
+    backgroundColor: 'var(--cm-active-line, rgba(15, 23, 42, 0.035))',
+  },
+  '.cm-gutters': {
+    backgroundColor: 'transparent',
+    color: 'var(--cm-gutter, #8c959f)',
+    borderRight: 'none',
+  },
+  '.cm-activeLineGutter': {
+    backgroundColor: 'transparent',
+    color: 'var(--cm-gutter-active, #475569)',
+  },
+  '.cm-foldPlaceholder': {
+    backgroundColor: 'transparent',
+    border: 'none',
+    color: 'var(--cm-gutter, #8c959f)',
+  },
+})
+
+const deskNoteHighlightStyle = HighlightStyle.define([
+  { tag: [t.keyword, t.modifier, t.controlKeyword, t.moduleKeyword, t.definitionKeyword], color: 'var(--cm-kw, #cf222e)' },
+  { tag: [t.name, t.deleted, t.character, t.macroName], color: 'var(--cm-fg, #24292f)' },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: 'var(--cm-fn, #8250df)' },
+  { tag: [t.propertyName, t.attributeName], color: 'var(--cm-prop, #0550ae)' },
+  { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: 'var(--cm-num, #0550ae)' },
+  { tag: [t.definition(t.name), t.separator], color: 'var(--cm-fg, #24292f)' },
+  { tag: [t.typeName, t.className, t.changed, t.annotation, t.self, t.namespace], color: 'var(--cm-type, #953800)' },
+  { tag: [t.number, t.bool, t.null, t.atom], color: 'var(--cm-num, #0550ae)' },
+  { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp, t.link, t.special(t.string)], color: 'var(--cm-op, #0550ae)' },
+  { tag: [t.meta, t.comment], color: 'var(--cm-comment, #6e7781)', fontStyle: 'italic' },
+  { tag: t.strong, fontWeight: '600' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.strikethrough, textDecoration: 'line-through' },
+  { tag: t.link, color: 'var(--cm-str, #0a3069)', textDecoration: 'underline' },
+  { tag: t.heading, fontWeight: '600', color: 'var(--cm-prop, #0550ae)' },
+  { tag: [t.string, t.inserted], color: 'var(--cm-str, #0a3069)' },
+  { tag: t.tagName, color: 'var(--cm-tag, #116329)' },
+  { tag: t.invalid, color: '#cf222e' },
+])
+
 const codeMirrorConfig = {
+  theme: [deskNoteCodeTheme, syntaxHighlighting(deskNoteHighlightStyle)],
   searchPlaceholder: '搜索语言',
   noResultText: '无匹配',
+  copyText: '复制',
 }
 
 const placeholderConfig = { text: '输入「/」插入内容…' }
@@ -728,6 +977,64 @@ export function createDeskNoteEditor(options) {
       if (!isReady) return false
       return crepe.editor.action((ctx) => {
         insertCustomTable(ctx, rows, cols)
+        return true
+      })
+    },
+    getTableState() {
+      if (!isReady) return null
+      return crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        return getTableCursorInfo(view)
+      })
+    },
+    tableAction(action) {
+      if (!isReady) return false
+      return crepe.editor.action((ctx) => runTableAction(ctx, action))
+    },
+    // 原地切换指定块级 DOM 元素（p / h1~h6）的标题级别，不触发滚动跳动
+    setBlockHeading(domEl, level) {
+      if (!isReady || !domEl) return false
+      return crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        if (!view || !view.dom.contains(domEl)) return false
+        const scroller = document.getElementById('editor')
+        const prevScroll = scroller ? scroller.scrollTop : 0
+        let pos = -1
+        try {
+          const raw = view.posAtDOM(domEl, 0)
+          const $p = view.state.doc.resolve(Math.max(0, Math.min(raw, view.state.doc.content.size)))
+          for (let d = $p.depth; d >= 1; d--) {
+            const name = $p.node(d).type.name
+            if (name === 'paragraph' || name === 'heading') {
+              // 列表项内的段落不允许转为标题
+              if (d > 1 && $p.node(d - 1).type.name === 'list_item') {
+                return false
+              }
+              pos = $p.before(d)
+              break
+            }
+          }
+        } catch (_) {
+          return false
+        }
+        if (pos < 0) return false
+        const targetNode = view.state.doc.nodeAt(pos)
+        if (!targetNode) return false
+        const nextType =
+          level === null || level === undefined
+            ? paragraphSchema.type(ctx)
+            : headingSchema.type(ctx)
+        const nextAttrs =
+          level === null || level === undefined ? null : { level: Number(level) }
+        const tr = view.state.tr.setNodeMarkup(pos, nextType, nextAttrs)
+        view.dispatch(tr)
+        if (scroller) {
+          scroller.scrollTop = prevScroll
+          requestAnimationFrame(() => {
+            scroller.scrollTop = prevScroll
+          })
+        }
+        view.focus()
         return true
       })
     },
