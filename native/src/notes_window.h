@@ -227,6 +227,9 @@ class NotesWindow {
   // 页签 × / 中键 / 双击：仅关页签，文件保留；未保存内容静默写入。
   void CloseTabAt(int index);
   void CloseTabOnly();
+  // 关闭页签后，若没有其他页签还在同一目录，就解除 WebView2 的 note.assets
+  // 目录映射——否则该目录的文件会被一直占用，Explorer 里无法改名/删除。
+  void ReleaseFolderMappingIfUnused(const std::wstring& closed_path);
   void CloseTabOnlyAt(int index);
   // 删文件并移除页签；ask_confirm 为 false 时跳过弹窗（调用方已确认）。
   void DeleteAndCloseTabAt(int index, bool ask_confirm);

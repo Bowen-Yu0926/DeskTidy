@@ -1889,19 +1889,14 @@ bool App::Init(HINSTANCE instance) {
     }
   }
   MaybeShowFirstRun(settings_.Hwnd());
-  // Fences-class once: old default watch=off + hidden Explorer icons made new
-  // Desktop files land only in floats (easy to miss). Rules already pin by
-  // extension — flip watch on once; reassign=false so manual pins stay put.
-  bool fences_watch_migrated = false;
+  // 旧实现会在这里把 auto_organize_watch 强制改成 true（「Fences 式」默认值
+  // 迁移）。这条迁移现在已无意义——监视文件不再自动套规则——而且它会覆盖
+  // 用户手动关闭的选择，正是"关了开关还是被整理"的元凶。只保留标记文件，
+  // 不再改写偏好。
   {
     const std::wstring marker =
         JoinPath(NativeDataDir(), L"organize_watch_fences_default.done");
     if (FileMissingOrTiny(marker, 1)) {
-      if (!prefs_.auto_organize_watch) {
-        prefs_.auto_organize_watch = true;
-        SaveAppPrefs(prefs_);
-        fences_watch_migrated = true;
-      }
       HANDLE h = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr,
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
       if (h != INVALID_HANDLE_VALUE) {
@@ -1910,20 +1905,17 @@ bool App::Init(HINSTANCE instance) {
         WriteFile(h, ok, 2, &w, nullptr);
         CloseHandle(h);
       }
-      settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup,
-                                 prefs_.auto_organize_watch);
     }
   }
   // U6: one-time first-run organize (independent of auto_organize_on_startup).
-  // Startup auto-organize also requires auto_organize_watch (P1-29 / Python
-  // _startup_deferred_organize). Manual 「一键整理」is unaffected.
+  // P1-29: startup auto-organize 仍要求 auto_organize_watch——它是"启动时"
+  // 这条路的附加保险，与"新文件是否自动套规则"无关。
   const bool first_organize = !prefs_.first_run_organize_done;
   if (first_organize) {
     OrganizeVirtual(true);
     prefs_.first_run_organize_done = true;
     SaveAppPrefs(prefs_);
-  } else if (fences_watch_migrated ||
-             (prefs_.auto_organize_on_startup && prefs_.auto_organize_watch)) {
+  } else if (prefs_.auto_organize_on_startup && prefs_.auto_organize_watch) {
     OrganizeVirtual(true);
   }
   // P1-25: reclaim orphan ffmpeg left by a previous crash.
@@ -7708,12 +7700,13 @@ void App::OnDesktopContentRefresh() {
   InvalidateDesktopScanCache();
   InvalidatePortalScanCache();
   // Always refresh first (Fences / Explorer): portal & desktop icons must
-  // update even when the organize worker is still busy. Watch organize is
-  // best-effort on top — never block the FS refresh path.
+  // update even when the organize worker is still busy.
+  //
+  // 这里刻意**不**调用 OrganizeVirtual：规则（分类映射 / 扩展名 / 分区 kind）
+  // 只在用户主动点「一键整理」「重新整理」时生效。监视桌面变化只负责让新图标
+  // 出现，不替用户决定它属于哪个分区。旧实现把 auto_organize_watch 当作
+  // 「自动套规则」开关，语义反了——用户关掉它才能避免新文件被规则抢走。
   RefreshDesktopIcons();
-  if (prefs_.auto_organize_watch) {
-    OrganizeVirtual(true);
-  }
   // Folder→Desktop copy churn can leave a mapped fence with an empty layered
   // buffer or buried under DefView. Only re-Present when dirty / buried —
   // SetItems already blitted membership changes (same-seat skip is the common
@@ -8131,9 +8124,8 @@ void App::OnOrganizeDone(OrganizeJobResult* job) {
       OrganizeVirtual(/*quiet=*/false, /*reassign=*/false);
       return;
     }
-    if (prefs_.auto_organize_watch) {
-      OrganizeVirtual(true);
-    }
+    // quiet 排队只可能来自监视触发的旧调用；新逻辑下监视不再套规则，
+    // 直接丢弃，避免排队把规则整理又跑一遍。
   };
   if (!job) {
     drain_pending();
@@ -8153,9 +8145,6 @@ void App::OnOrganizeDone(OrganizeJobResult* job) {
       delete job;
       RefreshDesktopIcons();
       ShowToast(L"整理期间钉选有变动，请重试");
-      if (run_pending && prefs_.auto_organize_watch) {
-        OrganizeVirtual(true);
-      }
       return;
     }
     for (const auto& kv : neu) {

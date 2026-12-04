@@ -1238,9 +1238,22 @@ std::wstring NotesWebView::SetAssetBaseDir(const std::wstring& dir) {
   return L"https://note.assets/";
 }
 
-void NotesWebView::SetPreview(const std::wstring& md,
-                              const std::wstring& base_dir) {
+void NotesWebView::ClearAssetBaseDir() {
   auto* web = static_cast<ICoreWebView2*>(webview_);
+  ComPtr<ICoreWebView2_3> web3;
+  if (web && SUCCEEDED(web->QueryInterface(IID_PPV_ARGS(&web3))) && web3) {
+    // Empty path unmaps the host; WebView2 rejects it with E_INVALIDARG on some
+    // runtimes, which is still fine — mapped_asset_base_dir_ below is what makes
+    // the next SetAssetBaseDir re-map instead of short-circuiting.
+    web3->SetVirtualHostNameToFolderMapping(
+        L"note.assets", L"", COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY);
+  }
+  mapped_asset_base_dir_.clear();
+  asset_base_dir_.clear();
+}
+
+void NotesWebView::SetPreview(const std::wstring& md,
+                              const std::wstring& base_dir) {  auto* web = static_cast<ICoreWebView2*>(webview_);
   const std::wstring base = SetAssetBaseDir(base_dir);
   if (!web || !ready_) {
     pending_set_ = md;

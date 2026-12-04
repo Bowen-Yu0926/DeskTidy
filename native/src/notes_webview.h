@@ -65,6 +65,15 @@ class NotesWebView {
   // (`assets/x.png`) load from the page's own origin instead of 404ing inside
   // the shell folder. Returns the URL prefix ("" when `dir` is unusable).
   std::wstring SetAssetBaseDir(const std::wstring& dir);
+  // Drop the https://note.assets/ folder mapping.
+  //
+  // Why: SetVirtualHostNameToFolderMapping makes WebView2 treat the folder as a
+  // resource root and keeps read access to the files inside it for as long as
+  // the mapping lives. Closing a tab only swapped the editor content, so the
+  // note's parent folder stayed mapped and the .md file could not be deleted /
+  // renamed from Explorer until DeskNote itself exited. Callers must drop the
+  // mapping when no open tab still needs that folder.
+  void ClearAssetBaseDir();
 
   // Preview viewer (kViewer).
   // `base_dir` is the note's directory, used to resolve relative images.

@@ -1159,6 +1159,10 @@ bool NotesWindow::Create(HINSTANCE instance) {
   AppendMenuW(file, MF_STRING, kMenuExportHtml, L"导出为 HTML 网页…");
   AppendMenuW(file, MF_STRING, kMenuExportMd, L"导出为 Markdown (含图片)…");
   AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
+  // 当前本地笔记一键转云（同一文件继续编辑，同时开启云端同步）。
+  // kMenuToOnline 的处理分支早就写好了，但一直没有菜单入口，用户只能靠侧边栏。
+  AppendMenuW(file, MF_STRING, kMenuToOnline, L"转为在线笔记（同步到云端）");
+  AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(file, MF_STRING, kMenuPasteHtml, Tr("notes_paste_html").c_str());
   AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(file, MF_STRING, kMenuTpl, Tr("notes_template").c_str());
@@ -2565,6 +2569,12 @@ void NotesWindow::SyncMdMenuState() {
   EnableMenuItem(menu_, kMenuExportMd, flag);
   EnableMenuItem(menu_, kMenuPandoc, flag);
   EnableMenuItem(menu_, kMenuEditMode, flag);
+  // 只有本地笔记能转云：在线笔记已同步、账号库永久锁定。
+  const bool can_to_online =
+      md && !path_.empty() && !IsOnlineNotePath(path_) &&
+      !IsVaultAccountsNotePath(path_) && VaultHttpLoggedIn();
+  EnableMenuItem(menu_, kMenuToOnline,
+                 MF_BYCOMMAND | (can_to_online ? MF_ENABLED : MF_GRAYED));
 }
 
 void NotesWindow::SetSaveEncoding(TextFileEncoding enc) {
@@ -5262,12 +5272,14 @@ void NotesWindow::CloseTabOnly() {
   if (!path_.empty()) {
     Save(true);
   }
+  const std::wstring closing_path = path_;
   EnsureTabStates();
   if (tab_paths_.size() <= 1) {
     // 关掉最后一个页签：新草稿替换，原文件仍在库里（Notepad++ new 1）。
     if (SeedBlankDraftTab()) {
       ActivateSeededBlankDraft(L"");  // keep old file row; only add 未命名
     }
+    ReleaseFolderMappingIfUnused(closing_path);
     return;
   }
   tab_paths_.erase(tab_paths_.begin() + tab_index_);
@@ -5279,6 +5291,43 @@ void NotesWindow::CloseTabOnly() {
   }
   // File stays on disk — only reload editor + chips (no full tree rescan).
   SyncTabsAndSidebar(true, false);
+  ReleaseFolderMappingIfUnused(closing_path);
+}
+
+// Release the https://note.assets/ folder mapping once no remaining tab lives in
+// `closed_path`'s folder.
+//
+// Why: the mapping is what keeps WebView2 holding read access to the folder, so
+// a closed note stayed locked (rename/delete in Explorer failed) until DeskNote
+// exited. Only unmapping when nothing else needs the folder keeps images in the
+// other open notes working.
+void NotesWindow::ReleaseFolderMappingIfUnused(
+    const std::wstring& closed_path) {
+  if (closed_path.empty()) {
+    return;
+  }
+  const size_t slash = closed_path.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) {
+    return;
+  }
+  const std::wstring closed_dir = NormalizePathKey(closed_path.substr(0, slash));
+  if (closed_dir.empty()) {
+    return;
+  }
+  for (const auto& other : tab_paths_) {
+    if (other.empty() || IsOnlineNotePath(other)) {
+      continue;
+    }
+    const size_t s = other.find_last_of(L"\\/");
+    if (s == std::wstring::npos) {
+      continue;
+    }
+    if (_wcsicmp(NormalizePathKey(other.substr(0, s)).c_str(),
+                 closed_dir.c_str()) == 0) {
+      return;  // another tab still renders images from this folder
+    }
+  }
+  web_.ClearAssetBaseDir();
 }
 
 void NotesWindow::CloseTabOnlyAt(int index) {
@@ -11069,10 +11118,24 @@ void NotesWindow::DeleteOnlineNote(int note_id,
       }
       return;
     }
-    if (VaultHttpDeleteNote(note_id)) {
+    // Retry: RequestRetry already handles transport-level retries, but a single
+    // non-"ok" JSON body (CF 5xx page, empty body, expired session) used to
+    // leave the note on the server while the local row was already gone — the
+    // user saw "deleted" then the note came back on the next list refresh.
+    // Bounded outer retry so a transient blip does not resurrect the note.
+    bool ok = false;
+    for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+      if (attempt > 0) {
+        Sleep(400 * static_cast<DWORD>(attempt));
+      }
+      ok = VaultHttpDeleteNote(note_id);
+    }
+    if (ok) {
       // Local row/tab already removed; nothing to update on success. (Sending
       // WM_APP+86 here used to reset sync_cloud_busy_ for an unrelated sync.)
-    } else if (hwnd && IsWindow(hwnd)) {
+      return;
+    }
+    if (hwnd && IsWindow(hwnd)) {
       // The local row/tab was already removed optimistically; the cloud copy
       // still exists, so surface the divergence and re-pull the list, otherwise
       // the note silently reappears on the next refresh.
@@ -14508,7 +14571,8 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       // Cloud delete failed after the row/tab was removed locally. Tell the
       // user and re-pull the cloud list so the still-existing note reappears
       // instead of vanishing then silently coming back on the next refresh.
-      ShowToast(L"云端删除失败，笔记仍在云端，正在刷新列表…");
+      // 说清楚是"没删掉"而不是"正在刷新"，否则用户会以为刷新能把它去掉。
+      ShowToast(L"云端删除失败：笔记仍在云端，已刷新列表");
       if (VaultHttpLoggedIn()) {
         SyncRefreshFromCloud();
       }

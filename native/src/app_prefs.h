@@ -5,7 +5,8 @@
 
 struct AppPrefs {
   bool auto_organize_on_startup = false;
-  // Fences-class: new Desktop files pin by rules (Explorer icons stay hidden).
+  // 监视桌面变化：新文件/删除后刷新图标。**不再**触发规则整理——规则只在
+  // 手动「一键整理 / 重新整理」时执行，避免自动把新文件钉进分区。
   bool auto_organize_watch = true;
   // 0 = record until toggle/stop; >0 = ffmpeg -t seconds auto-stop.
   int record_seconds = 0;
