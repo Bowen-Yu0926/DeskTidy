@@ -534,7 +534,7 @@ bool TodoWindow::Create(HINSTANCE instance) {
 }
 
 bool TodoWindow::CreateWebView() {
-  if (web_available_ || controller_ || !hwnd_) {
+  if (web_available_ || controller_ || web_init_in_flight_ || !hwnd_) {
     return web_available_;
   }
   static bool host_reg = false;
@@ -561,24 +561,38 @@ bool TodoWindow::CreateWebView() {
   }
   const std::wstring user_data = JoinPath(NativeDataDir(), L"webview2-todo");
   CreateDirectoryW(user_data.c_str(), nullptr);
-  CreateCoreWebView2EnvironmentWithOptions(
+  if (!alive_) {
+    alive_ = std::make_shared<bool>(true);
+  }
+  const auto alive = alive_;
+  web_init_in_flight_ = true;
+  const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, user_data.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [this](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+          [this, alive](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+            if (!alive || !*alive) {
+              return S_OK;
+            }
             if (FAILED(result) || !env || !hwnd_ || !host_ ||
                 !IsWindow(host_)) {
+              web_init_in_flight_ = false;
               return S_OK;
             }
             env->CreateCoreWebView2Controller(
                 host_,
                 Callback<
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [this](HRESULT result2,
-                           ICoreWebView2Controller* controller) -> HRESULT {
+                    [this, alive](HRESULT result2,
+                                  ICoreWebView2Controller* controller) -> HRESULT {
+                      if (!alive || !*alive) {
+                        if (controller) controller->Close();
+                        return S_OK;
+                      }
+                      web_init_in_flight_ = false;
                       if (FAILED(result2) || !controller) {
                         return S_OK;
                       }
-                      if (!hwnd_ || !host_ || !IsWindow(host_)) {
+                      if (!hwnd_ || !host_ || !IsWindow(host_) || controller_) {
                         controller->Close();
                         return S_OK;
                       }
@@ -597,9 +611,10 @@ bool TodoWindow::CreateWebView() {
                       controller->put_IsVisible(TRUE);
                       web->add_WebMessageReceived(
                           Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                              [this](ICoreWebView2*,
-                                     ICoreWebView2WebMessageReceivedEventArgs*
-                                         args) -> HRESULT {
+                              [this, alive](ICoreWebView2*,
+                                            ICoreWebView2WebMessageReceivedEventArgs*
+                                                args) -> HRESULT {
+                                if (!alive || !*alive) return S_OK;
                                 LPWSTR raw = nullptr;
                                 if (SUCCEEDED(args->TryGetWebMessageAsString(
                                         &raw)) &&
@@ -613,9 +628,10 @@ bool TodoWindow::CreateWebView() {
                           nullptr);
                       web->add_NavigationCompleted(
                           Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                              [this](ICoreWebView2*,
-                                     ICoreWebView2NavigationCompletedEventArgs*
-                                         args) -> HRESULT {
+                              [this, alive](ICoreWebView2*,
+                                            ICoreWebView2NavigationCompletedEventArgs*
+                                                args) -> HRESULT {
+                                if (!alive || !*alive) return S_OK;
                                 BOOL ok = FALSE;
                                 if (args) {
                                   args->get_IsSuccess(&ok);
@@ -635,10 +651,19 @@ bool TodoWindow::CreateWebView() {
             return S_OK;
           })
           .Get());
+  if (FAILED(hr)) {
+    web_init_in_flight_ = false;
+    return false;
+  }
   return true;
 }
 
 void TodoWindow::DestroyWebView() {
+  if (alive_) {
+    *alive_ = false;
+  }
+  alive_ = std::make_shared<bool>(true);
+  web_init_in_flight_ = false;
   // Close the controller BEFORE dropping the ICoreWebView2 reference: the
   // controller owns the browser process and its message pump, and the
   // WebMessageReceived handler captures `this` with a bare pointer. Releasing
@@ -791,11 +816,22 @@ void TodoWindow::OnWebMessage(const std::wstring& json) {
   } else if (id == L"drag_move" && dragging_) {
     const int x = MistJsonIntField(json, L"x", 0);
     const int y = MistJsonIntField(json, L"y", 0);
-    SetWindowPos(hwnd_, nullptr, win_origin_.x + (x - drag_origin_.x),
-                 win_origin_.y + (y - drag_origin_.y), 0, 0,
+    RECT cur{};
+    GetWindowRect(hwnd_, &cur);
+    const int nx = win_origin_.x + (x - drag_origin_.x);
+    const int ny = win_origin_.y + (y - drag_origin_.y);
+    RECT rc{nx, ny, nx + (cur.right - cur.left), ny + (cur.bottom - cur.top)};
+    ClampRectToWorkArea(&rc);
+    SetWindowPos(hwnd_, nullptr, rc.left, rc.top, 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   } else if (id == L"drag_end") {
     dragging_ = false;
+    RECT rc{};
+    if (GetWindowRect(hwnd_, &rc)) {
+      ClampRectToWorkArea(&rc);
+      SetWindowPos(hwnd_, nullptr, rc.left, rc.top, 0, 0,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     PersistGeo();
     AttachOverlayToDesktop(hwnd_, true);
     PlaceOverlayInDesktopBand(hwnd_, true);
@@ -842,12 +878,13 @@ void TodoWindow::LoadGeo() {
   std::ostringstream ss;
   ss << in.rdbuf();
   const std::string json = ss.str();
-  const int x = ReadGeoInt(json, "x", -1);
-  const int y = ReadGeoInt(json, "y", -1);
+  constexpr int kUnsetCoord = INT_MIN;
+  const int x = ReadGeoInt(json, "x", kUnsetCoord);
+  const int y = ReadGeoInt(json, "y", kUnsetCoord);
   // Width clamped like Python (_MIN_W=220 … _MAX_W=420).
   const int w = (std::max)(220, (std::min)(420, ReadGeoInt(json, "w", 280)));
   const int h = (std::max)(160, ReadGeoInt(json, "h", 220));
-  if (x < 0 || y < 0) {
+  if (x == kUnsetCoord || y == kUnsetCoord) {
     return;
   }
   RECT rc{x, y, x + w, y + h};

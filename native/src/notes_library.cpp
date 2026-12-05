@@ -123,6 +123,10 @@ bool DecodeBytes(const std::string& data, std::wstring* out) {
   if (size >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
     begin += 3;
     utf8_len -= 3;
+    if (utf8_len == 0) {
+      out->clear();
+      return true;
+    }
   }
   // Try UTF-8 (strict).
   int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, begin, utf8_len,

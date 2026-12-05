@@ -108,8 +108,12 @@ std::wstring JsonStringField(const std::wstring& json, const wchar_t* key) {
   if (p == std::wstring::npos) {
     return {};
   }
-  p = json.find(L'"', p + 1);
-  if (p == std::wstring::npos) {
+  ++p;
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) {
+    ++p;
+  }
+  if (p >= json.size() || json[p] != L'"') {
     return {};
   }
   ++p;
@@ -336,13 +340,20 @@ bool SettingsWindow::CreateWebView() {
       JoinPath(NativeDataDir(), L"webview2-settings");
   CreateDirectoryW(user_data.c_str(), nullptr);
 
+  if (!alive_) {
+    alive_ = std::make_shared<bool>(true);
+  }
+  const auto alive = alive_;
   web_creating_ = true;
   const HWND expected_host = host_;
   const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, user_data.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [this, expected_host](HRESULT result,
-                                ICoreWebView2Environment* env) -> HRESULT {
+          [this, alive, expected_host](HRESULT result,
+                                       ICoreWebView2Environment* env) -> HRESULT {
+            if (!alive || !*alive) {
+              return S_OK;
+            }
             if (FAILED(result) || !env || !host_ || host_ != expected_host ||
                 !IsWindow(expected_host)) {
               web_creating_ = false;
@@ -352,9 +363,13 @@ bool SettingsWindow::CreateWebView() {
                 host_,
                 Callback<
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [this, expected_host](
+                    [this, alive, expected_host](
                         HRESULT result2,
                         ICoreWebView2Controller* controller) -> HRESULT {
+                      if (!alive || !*alive) {
+                        if (controller) controller->Close();
+                        return S_OK;
+                      }
                       web_creating_ = false;
                       if (FAILED(result2) || !controller) {
                         return S_OK;
@@ -1647,6 +1662,10 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     case WM_DESTROY:
+      if (alive_) {
+        *alive_ = false;
+      }
+      alive_ = std::make_shared<bool>(true);
       DestroyWebView();
       hwnd_ = nullptr;
       return 0;

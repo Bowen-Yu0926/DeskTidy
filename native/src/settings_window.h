@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -368,4 +369,5 @@ class SettingsWindow {
   bool org_watch_on_ = false;
   int selected_ = 0;
   std::wstring focus_sub_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

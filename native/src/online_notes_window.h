@@ -56,6 +56,7 @@ class OnlineNotesWindow {
   void* controller_ = nullptr;
   void* webview_ = nullptr;
   bool web_available_ = false;
+  bool web_init_in_flight_ = false;
   bool web_ready_ = false;
   bool dragging_ = false;
   POINT drag_last_{};

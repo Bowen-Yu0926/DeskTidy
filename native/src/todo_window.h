@@ -2,6 +2,9 @@
 
 #include <Windows.h>
 
+#include <memory>
+#include <memory>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -17,6 +20,7 @@ class TodoWindow {
     std::vector<std::string> extra;
   };
 
+  ~TodoWindow() { Destroy(); }
   bool Create(HINSTANCE instance);
   void Destroy();
   void Show();
@@ -44,7 +48,9 @@ class TodoWindow {
   void* controller_ = nullptr;
   void* webview_ = nullptr;
   bool web_available_ = false;
+  bool web_init_in_flight_ = false;
   bool web_ready_ = false;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   bool dragging_ = false;
   POINT drag_origin_{};
   POINT win_origin_{};

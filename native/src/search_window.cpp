@@ -375,7 +375,7 @@ std::vector<std::wstring> FdSearchRoots(
   if (state && (!state->alive.load() || state->gen.load() != gen)) {
     return hits;
   }
-  std::wstring cmd = L"\"" + fd + L"\" -i -a --max-results " +
+  std::wstring cmd = L"\"" + fd + L"\" -F -i -a --max-results " +
                      std::to_wstring(max_results) + L" --max-depth " +
                      std::to_wstring(max_depth) + L" --threads " +
                      std::to_wstring(threads);
@@ -459,6 +459,10 @@ std::vector<std::wstring> FdSearchRoots(
   }
   if (!canceled) {
     WaitForSingleObject(pi.hProcess, 2000);
+    DWORD exit_code = 0;
+    if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != 0) {
+      if (ran) *ran = false;
+    }
   }
   CloseHandle(pi.hProcess);
   CloseHandle(rd);
@@ -574,10 +578,14 @@ bool SearchWindow::CreateWebView() {
       JoinPath(NativeDataDir(), L"webview2-search");
   CreateDirectoryW(user_data.c_str(), nullptr);
   web_init_in_flight_ = true;
+  const auto state = shared_state_;
   CreateCoreWebView2EnvironmentWithOptions(
       nullptr, user_data.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [this](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+          [this, state](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+            if (!state || !state->alive.load()) {
+              return S_OK;
+            }
             if (FAILED(result) || !env || !hwnd_ || !host_ ||
                 !IsWindow(host_)) {
               web_init_in_flight_ = false;
@@ -587,13 +595,17 @@ bool SearchWindow::CreateWebView() {
                 host_,
                 Callback<
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [this](HRESULT result2,
-                           ICoreWebView2Controller* controller) -> HRESULT {
+                    [this, state](HRESULT result2,
+                                  ICoreWebView2Controller* controller) -> HRESULT {
+                      if (!state || !state->alive.load()) {
+                        if (controller) controller->Close();
+                        return S_OK;
+                      }
                       web_init_in_flight_ = false;
                       if (FAILED(result2) || !controller) {
                         return S_OK;
                       }
-                      if (!hwnd_ || !host_ || !IsWindow(host_)) {
+                      if (!hwnd_ || !host_ || !IsWindow(host_) || controller_) {
                         controller->Close();
                         return S_OK;
                       }
@@ -975,13 +987,22 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
     }
     verb_ran = true;
   };
+  auto find_path_idx = [&]() -> int {
+    for (size_t i = 0; i < results_.size(); ++i) {
+      if (results_[i] == path) return static_cast<int>(i);
+    }
+    return -1;
+  };
   const int shell_cmd =
       TrackShellContextMenu(hwnd_, pt, {path}, {}, on_verb, nullptr);
   if (shell_cmd == 0) {
     if (rename_picked) {
       std::wstring dest;
       if (RenameShellPath(hwnd_, path, &dest) == IconFsResult::Ok) {
-        results_[static_cast<size_t>(index)] = dest;
+        const int cur = find_path_idx();
+        if (cur >= 0) {
+          results_[static_cast<size_t>(cur)] = dest;
+        }
         if (on_path_replaced_) {
           on_path_replaced_(path, dest);
         }
@@ -993,7 +1014,10 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
       return;
     }
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      results_.erase(results_.begin() + index);
+      const int cur = find_path_idx();
+      if (cur >= 0) {
+        results_.erase(results_.begin() + cur);
+      }
       if (on_removed_) {
         on_removed_(path);
       }
@@ -1006,10 +1030,11 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
   }
   if (shell_cmd < 0) {
     const int cmd = TrackIconShellMenu(hwnd_, pt, false);
+    const int cur = find_path_idx();
     if (cmd == 1) {
-      OpenAt(index);
+      if (cur >= 0) OpenAt(cur);
     } else if (cmd == 2) {
-      RevealAt(index);
+      if (cur >= 0) RevealAt(cur);
     } else if (cmd == 4 || cmd == 5) {
       CopyOrCutShellPath(hwnd_, path, cmd == 5);
     } else if (cmd == 6) {
@@ -1017,7 +1042,10 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
     } else if (cmd == 7) {
       std::wstring dest;
       if (RenameShellPath(hwnd_, path, &dest) == IconFsResult::Ok) {
-        results_[static_cast<size_t>(index)] = dest;
+        const int cur2 = find_path_idx();
+        if (cur2 >= 0) {
+          results_[static_cast<size_t>(cur2)] = dest;
+        }
         if (on_path_replaced_) {
           on_path_replaced_(path, dest);
         }
@@ -1027,7 +1055,10 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
       ShowShellPathProperties(hwnd_, path);
     } else if (cmd == 9) {
       if (RecycleShellPath(hwnd_, path) == IconFsResult::Ok) {
-        results_.erase(results_.begin() + index);
+        const int cur2 = find_path_idx();
+        if (cur2 >= 0) {
+          results_.erase(results_.begin() + cur2);
+        }
         if (on_removed_) {
           on_removed_(path);
         }
@@ -1282,8 +1313,9 @@ LRESULT SearchWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         progress_pct_ = 100;
         PushState(own->status);
       } else {
+        results_ = own->items;
         progress_pct_ = own->pct;
-        PushProgress(own->pct, own->status, &own->items);
+        PushProgress(own->pct, own->status, &results_);
       }
       return 0;
     }

@@ -62,16 +62,45 @@ std::wstring JsonEscape(const std::wstring& s) {
 }
 
 std::wstring JsonStringField(const std::wstring& json, const wchar_t* key) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
+  const size_t key_len = wcslen(key);
+  size_t p = std::wstring::npos;
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const wchar_t c = json[i];
+    if (c == L'{' || c == L'[') {
+      ++depth;
+    } else if (c == L'}' || c == L']') {
+      --depth;
+    } else if (c == L'"') {
+      const size_t s = i + 1;
+      size_t e = s;
+      bool esc = false;
+      while (e < json.size() && json[e] != L'"') {
+        if (json[e] == L'\\' && e + 1 < json.size()) {
+          esc = true;
+          e += 2;
+        } else {
+          ++e;
+        }
+      }
+      if (e >= json.size()) break;
+      size_t after = e + 1;
+      while (after < json.size() &&
+             (json[after] == L' ' || json[after] == L'\t' ||
+              json[after] == L'\r' || json[after] == L'\n')) {
+        ++after;
+      }
+      if (depth == 1 && !esc && after < json.size() && json[after] == L':' &&
+          (e - s) == key_len && json.compare(s, key_len, key) == 0) {
+        p = after + 1;
+        break;
+      }
+      i = e;
+    }
+  }
   if (p == std::wstring::npos) {
     return {};
   }
-  p = json.find(L':', p + needle.size());
-  if (p == std::wstring::npos) {
-    return {};
-  }
-  ++p;
   while (p < json.size() &&
          (json[p] == L' ' || json[p] == L'\t' || json[p] == L'\r' ||
           json[p] == L'\n')) {
@@ -459,21 +488,25 @@ void OnlineNotesWindow::PlaceBeside(HWND anchor) {
   if (anchor && IsWindow(anchor)) {
     RECT ar{};
     GetWindowRect(anchor, &ar);
+    HMONITOR mon = MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+      work = mi.rcWork;
+    }
     x = ar.left - kPanelW - 12;
     y = ar.top;
   }
-  if (x < work.left + 8) {
-    x = work.left + 8;
-  }
-  if (y < work.top + 8) {
-    y = work.top + 8;
-  }
+  if (x + kPanelW > work.right - 8) x = work.right - kPanelW - 8;
+  if (x < work.left + 8) x = work.left + 8;
+  if (y + kPanelH > work.bottom - 8) y = work.bottom - kPanelH - 8;
+  if (y < work.top + 8) y = work.top + 8;
   SetWindowPos(hwnd_, HWND_TOP, x, y, kPanelW, kPanelH,
                SWP_SHOWWINDOW | SWP_NOACTIVATE);
 }
 
 bool OnlineNotesWindow::CreateWebView() {
-  if (web_available_ || controller_ || !hwnd_) {
+  if (web_available_ || controller_ || web_init_in_flight_ || !hwnd_) {
     return web_available_;
   }
   static bool registered = false;
@@ -514,14 +547,19 @@ bool OnlineNotesWindow::CreateWebView() {
   const auto alive = alive_;
   const HWND host_guard = host_;
 
-  CreateCoreWebView2EnvironmentWithOptions(
+  web_init_in_flight_ = true;
+  const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, user_data.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [this, alive, host_guard](HRESULT result,
                                     ICoreWebView2Environment* env) -> HRESULT {
-            if (FAILED(result) || !env || !alive || !*alive || !hwnd_ ||
+            if (!alive || !*alive) {
+              return S_OK;
+            }
+            if (FAILED(result) || !env || !hwnd_ ||
                 !IsWindow(hwnd_) || !host_ || host_ != host_guard ||
                 !IsWindow(host_guard)) {
+              web_init_in_flight_ = false;
               return S_OK;
             }
             env->CreateCoreWebView2Controller(
@@ -531,12 +569,17 @@ bool OnlineNotesWindow::CreateWebView() {
                     [this, alive, host_guard](
                         HRESULT result2,
                         ICoreWebView2Controller* controller) -> HRESULT {
+                      if (!alive || !*alive) {
+                        if (controller) controller->Close();
+                        return S_OK;
+                      }
+                      web_init_in_flight_ = false;
                       if (FAILED(result2) || !controller) {
                         return S_OK;
                       }
-                      if (!alive || !*alive || !hwnd_ || !IsWindow(hwnd_) ||
+                      if (!hwnd_ || !IsWindow(hwnd_) ||
                           !host_ || host_ != host_guard ||
-                          !IsWindow(host_guard)) {
+                          !IsWindow(host_guard) || controller_) {
                         controller->Close();
                         return S_OK;
                       }
@@ -545,6 +588,9 @@ bool OnlineNotesWindow::CreateWebView() {
                       ICoreWebView2* web = nullptr;
                       controller->get_CoreWebView2(&web);
                       if (!web) {
+                        controller->Close();
+                        controller->Release();
+                        controller_ = nullptr;
                         return S_OK;
                       }
                       webview_ = web;
@@ -600,10 +646,20 @@ bool OnlineNotesWindow::CreateWebView() {
             return S_OK;
           })
           .Get());
+  if (FAILED(hr)) {
+    web_init_in_flight_ = false;
+    return false;
+  }
+  if (FAILED(hr)) {
+    web_init_in_flight_ = false;
+    return false;
+  }
   return true;
 }
 
 void OnlineNotesWindow::DestroyWebView() {
+  web_init_in_flight_ = false;
+  web_init_in_flight_ = false;
   if (alive_) {
     *alive_ = false;
   }

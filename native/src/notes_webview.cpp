@@ -174,8 +174,12 @@ std::wstring JsonStringField(const std::wstring& json, const wchar_t* key) {
   if (p == std::wstring::npos) {
     return {};
   }
-  p = json.find(L'"', p + 1);
-  if (p == std::wstring::npos) {
+  ++p;
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) {
+    ++p;
+  }
+  if (p >= json.size() || json[p] != L'"') {
     return {};
   }
   ++p;
@@ -504,6 +508,7 @@ bool NotesWebView::Create(HWND parent) {
                                 })
                                 .Get(),
                             &accel_tok);
+                        accel_token_ = accel_tok.value;
                       }
                       ICoreWebView2* web = nullptr;
                       if (FAILED(controller->get_CoreWebView2(&web)) || !web) {
@@ -1018,6 +1023,10 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
 }
 
 void NotesWebView::Destroy() {
+  if (alive_) {
+    *alive_ = false;
+  }
+  alive_ = std::make_shared<bool>(true);
   // Order matters. The handlers below capture `this` as a bare pointer, so:
   //   1) unregister them while the WebView is still alive,
   //   2) Close() the controller (stops the browser and in-flight callbacks),
@@ -1046,8 +1055,15 @@ void NotesWebView::Destroy() {
     }
   }
   if (controller_) {
-    static_cast<ICoreWebView2Controller*>(controller_)->Close();
-    static_cast<ICoreWebView2Controller*>(controller_)->Release();
+    auto* ctrl = static_cast<ICoreWebView2Controller*>(controller_);
+    if (accel_token_ != 0) {
+      EventRegistrationToken t{};
+      t.value = accel_token_;
+      ctrl->remove_AcceleratorKeyPressed(t);
+      accel_token_ = 0;
+    }
+    ctrl->Close();
+    ctrl->Release();
     controller_ = nullptr;
   }
   if (webview_) {
@@ -1297,35 +1313,33 @@ bool ShouldDeferDuringWait(UINT message, HWND parent, HWND hwnd) {
 
 void PumpWebViewWaitMessages(HWND parent) {
   MSG msg{};
-  bool deferred_close = false;
-  HWND close_hwnd = nullptr;
+  std::vector<MSG> deferred;
   bool deferred_quit = false;
   WPARAM quit_code = 0;
-  while (PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE)) {
+  // 取出延后消息暂存并继续泵出后续 WebView2/COM 回调消息，避免队头阻塞死锁
+  int guard = 0;
+  while (guard++ < 512 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
     if (msg.message == WM_QUIT) {
-      PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE);
       deferred_quit = true;
       quit_code = msg.wParam;
       break;
     }
-    if (msg.message == WM_CLOSE) {
-      PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE);
-      deferred_close = true;
-      close_hwnd = msg.hwnd;
+    if (msg.message == WM_CLOSE ||
+        ShouldDeferDuringWait(msg.message, parent, msg.hwnd)) {
+      // WM_MOUSEMOVE / WM_TIMER 无需全部重放，仅保留关键输入与关闭命令
+      if (msg.message != WM_MOUSEMOVE && msg.message != WM_NCMOUSEMOVE &&
+          msg.message != WM_TIMER && deferred.size() < 128) {
+        deferred.push_back(msg);
+      }
       continue;
     }
-    // Leave input and host commands/timers queued so tab switching, saving or
-    // closing cannot re-enter mid-call — and so the user's keystrokes survive
-    // and are processed once the wait finishes.
-    if (ShouldDeferDuringWait(msg.message, parent, msg.hwnd)) {
-      break;
-    }
-    PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE);
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
-  if (deferred_close && close_hwnd && IsWindow(close_hwnd)) {
-    PostMessageW(close_hwnd, WM_CLOSE, 0, 0);
+  for (const auto& d : deferred) {
+    if (!d.hwnd || IsWindow(d.hwnd)) {
+      PostMessageW(d.hwnd, d.message, d.wParam, d.lParam);
+    }
   }
   if (deferred_quit) {
     PostQuitMessage(static_cast<int>(quit_code));
@@ -1383,10 +1397,15 @@ bool NotesWebView::PrintToPdf(const std::wstring& path, std::wstring* err) {
   }
   print_done_ = false;
   print_ok_ = false;
+  const unsigned seq = ++print_seq_;
+  const auto alive = alive_;
   const HRESULT hr = p7->PrintToPdf(
       path.c_str(), nullptr,
       Callback<ICoreWebView2PrintToPdfCompletedHandler>(
-          [this](HRESULT errorCode, BOOL result) -> HRESULT {
+          [this, alive, seq](HRESULT errorCode, BOOL result) -> HRESULT {
+            if (!alive || !*alive || seq != print_seq_) {
+              return S_OK;
+            }
             print_done_ = true;
             print_ok_ = SUCCEEDED(errorCode) && result;
             return S_OK;
@@ -1502,12 +1521,17 @@ std::wstring NotesWebView::PullMarkdown(
   const std::wstring cache_before = pending_md_;
   got_md_ = false;
   pulling_md_ = true;
+  const unsigned seq = ++pull_seq_;
+  const auto alive = alive_;
   // ExecuteScript alone — dual get+postMessage doubled IPC on every Save/tab.
   web->ExecuteScript(
       L"(function(){try{return (window.__desknoteWysiwygGet"
       L"?window.__desknoteWysiwygGet():'');}catch(e){return '';}})()",
       Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-          [this](HRESULT hr, LPCWSTR result_json) -> HRESULT {
+          [this, alive, seq](HRESULT hr, LPCWSTR result_json) -> HRESULT {
+            if (!alive || !*alive || seq != pull_seq_) {
+              return S_OK;
+            }
             if (SUCCEEDED(hr) && result_json) {
               pending_md_ = JsonUnquote(result_json);
             }

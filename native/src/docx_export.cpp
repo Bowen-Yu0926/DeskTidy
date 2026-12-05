@@ -29,14 +29,18 @@ struct ImgItem {
 std::string XmlEscape(const std::string& s) {
   std::string out;
   out.reserve(s.size() + 16);
-  for (char c : s) {
-    switch (c) {
+  for (unsigned char uc : s) {
+    // 剔除 XML 1.0 非法控制字符（仅允许 TAB/LF/CR）
+    if (uc < 0x20 && uc != '\t' && uc != '\n' && uc != '\r') {
+      continue;
+    }
+    switch (uc) {
       case '&': out += "&amp;"; break;
       case '<': out += "&lt;"; break;
       case '>': out += "&gt;"; break;
       case '"': out += "&quot;"; break;
       case '\'': out += "&apos;"; break;
-      default: out.push_back(c); break;
+      default: out.push_back(static_cast<char>(uc)); break;
     }
   }
   return out;
@@ -93,9 +97,19 @@ std::string DecodeHtmlEntities(const std::string& in) {
             i = semi + 1;
             continue;
           } else if (code >= 128 && code <= 0x10FFFF) {
-            wchar_t wc = static_cast<wchar_t>(code);
-            std::wstring ws(1, wc);
-            out += NarrowUtf8(ws);
+            std::wstring ws;
+            if (code <= 0xFFFF) {
+              if (code < 0xD800 || code > 0xDFFF) {
+                ws.push_back(static_cast<wchar_t>(code));
+              }
+            } else {
+              const unsigned cp = static_cast<unsigned>(code) - 0x10000u;
+              ws.push_back(static_cast<wchar_t>(0xD800u + (cp >> 10)));
+              ws.push_back(static_cast<wchar_t>(0xDC00u + (cp & 0x3FFu)));
+            }
+            if (!ws.empty()) {
+              out += NarrowUtf8(ws);
+            }
             i = semi + 1;
             continue;
           }
@@ -369,6 +383,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
           if (sp != std::wstring::npos) raw_src = raw_src.substr(0, sp);
           while (!raw_src.empty() && (raw_src.front() == L' ' || raw_src.front() == L'<' || raw_src.front() == L'"')) raw_src.erase(raw_src.begin());
           while (!raw_src.empty() && (raw_src.back() == L' ' || raw_src.back() == L'>' || raw_src.back() == L'"')) raw_src.pop_back();
+          raw_src = WidenUtf8(DecodeHtmlEntities(NarrowUtf8(raw_src)));
           find_image(raw_src);
           pos = src_end + 1;
           continue;
@@ -390,6 +405,10 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     ct << "  <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\n";
     ct << "  <Default Extension=\"gif\" ContentType=\"image/gif\"/>\n";
     ct << "  <Default Extension=\"bmp\" ContentType=\"image/bmp\"/>\n";
+    ct << "  <Default Extension=\"webp\" ContentType=\"image/webp\"/>\n";
+    ct << "  <Default Extension=\"tif\" ContentType=\"image/tiff\"/>\n";
+    ct << "  <Default Extension=\"tiff\" ContentType=\"image/tiff\"/>\n";
+    ct << "  <Default Extension=\"svg\" ContentType=\"image/svg+xml\"/>\n";
     ct << "  <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n";
     ct << "</Types>\n";
   }
@@ -630,9 +649,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     doc << "</w:document>\n";
   }
 
-  // 7. Repack directory into target .docx
-  DeleteFileW(dst_docx_path.c_str());
-
+  // 7. Repack directory into target .docx（不提前删除旧目标，靠最后 MoveFileExW 原子替换）
   std::wstring temp_zip = tmp_root + L".zip";
   DeleteFileW(temp_zip.c_str());
 
@@ -689,10 +706,18 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
   // 7.2 Fallback to PowerShell if tar.exe is unavailable or failed
   if (!packed) {
     DeleteFileW(temp_zip.c_str());
-    std::wstring ps_src = tmp_root;
-    std::wstring ps_dst = temp_zip;
-    for (auto& c : ps_src) if (c == L'/') c = L'\\';
-    for (auto& c : ps_dst) if (c == L'/') c = L'\\';
+    auto ps_escape_sq = [](std::wstring s) {
+      for (auto& c : s) if (c == L'/') c = L'\\';
+      std::wstring out;
+      out.reserve(s.size() + 4);
+      for (wchar_t c : s) {
+        if (c == L'\'') out += L"''";
+        else out.push_back(c);
+      }
+      return out;
+    };
+    const std::wstring ps_src = ps_escape_sq(tmp_root);
+    const std::wstring ps_dst = ps_escape_sq(temp_zip);
 
     std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \""
                        L"[Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null; "

@@ -3,6 +3,7 @@
 #include <Windows.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 
 // Prefetch the DeskNote WebView2 environment (persistent profile) so the first
@@ -178,5 +179,9 @@ class NotesWebView {
   long long msg_token_ = 0;
   long long nav_token_ = 0;
   long long complete_token_ = 0;
+  long long accel_token_ = 0;
+  unsigned print_seq_ = 0;
+  unsigned pull_seq_ = 0;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   int last_ww_height_ = -1;     // Skip redundant Toast setHeight scripts.
 };

@@ -8,6 +8,12 @@
 
 #include "hotkey_store.h"
 
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -32,22 +38,26 @@ class HotkeyRelay {
   // Explicit UAC launch (settings / user request). False if cancelled.
   bool EnsureElevatedHelper();
   void Stop();
-  bool Running() const { return sock_ != INVALID_SOCKET; }
+  bool Running() const;
   bool HelperLaunched() const { return helper_launched_; }
 
  private:
+  struct RelayState {
+    std::atomic<bool> stop{false};
+    std::mutex mu;
+    SOCKET sock = INVALID_SOCKET;
+    HWND notify_hwnd = nullptr;
+    UINT notify_msg = 0;
+  };
   bool WriteMapping(const std::vector<HotkeyDef>& keys);
   bool LaunchHelper();
-  void ServeLoop();
+  static void ServeLoop(const std::shared_ptr<RelayState>& state);
   static DWORD WINAPI ThreadProc(LPVOID param);
 
-  SOCKET sock_ = INVALID_SOCKET;
+  std::shared_ptr<RelayState> state_;
   HANDLE thread_ = nullptr;
-  volatile LONG stop_ = 0;
   int port_ = 0;
   std::wstring mapping_path_;
-  HWND notify_hwnd_ = nullptr;
-  UINT notify_msg_ = 0;
   bool helper_launched_ = false;
   HANDLE helper_process_ = nullptr;
 };

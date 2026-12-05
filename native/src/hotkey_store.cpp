@@ -360,8 +360,20 @@ bool ParseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
   }
   if (t.size() >= 2 && (t[0] == L'F' || t[0] == L'f')) {
     const int n = _wtoi(t.c_str() + 1);
-    if (n >= 1 && n <= 12) {
+    if (n >= 1 && n <= 24) {
       *vk = static_cast<UINT>(VK_F1 + n - 1);
+      return true;
+    }
+  }
+  if (t.size() >= 3 && t[0] == L'0' && (t[1] == L'x' || t[1] == L'X')) {
+    wchar_t* endp = nullptr;
+    const unsigned long code = wcstoul(t.c_str() + 2, &endp, 16);
+    if (endp && *endp == L'\0' && code > 0 && code <= 0xFF) {
+      const bool is_fkey = (code >= VK_F1 && code <= VK_F24);
+      if (!is_fkey && *modifiers == 0) {
+        return false;
+      }
+      *vk = static_cast<UINT>(code);
       return true;
     }
   }

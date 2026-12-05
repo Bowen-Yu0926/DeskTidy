@@ -14,6 +14,11 @@
 #include <cwctype>
 #include <fstream>
 #include <string>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -240,13 +245,29 @@ void ApplyMapping(const std::unordered_map<std::string, std::string>& map) {
   }
 }
 
+std::mutex g_relay_mu;
+std::condition_variable g_relay_cv;
+std::deque<std::string> g_relay_queue;
+std::atomic<bool> g_relay_stop{false};
+
+void EnqueueRelay(const std::string& action) {
+  {
+    std::lock_guard<std::mutex> lk(g_relay_mu);
+    if (g_relay_queue.size() < 64) {
+      g_relay_queue.push_back(action);
+    }
+  }
+  g_relay_cv.notify_one();
+}
+
 void PollFkeys() {
+  const UINT mods = CurrentMods();
   for (const auto& kv : g_fkeys) {
     const bool down = (GetAsyncKeyState(kv.second) & 0x8000) != 0;
     const bool was = g_fkey_prev[kv.first];
     g_fkey_prev[kv.first] = down;
-    if (down && !was && ForegroundElevated()) {
-      Relay(kv.first);
+    if (down && !was && mods == 0 && ForegroundElevated()) {
+      EnqueueRelay(kv.first);
     }
   }
 }
@@ -336,24 +357,56 @@ int RunHotkeyHelper(int port, const std::wstring& mapping_path) {
   LogLine(L"[hotkey_helper] running port=%d chords=%zu fkeys=%zu", port,
           g_chords.size(), g_fkeys.size());
 
-  DWORD last_ping = GetTickCount();
-  int ping_fail = 0;
+  g_relay_stop.store(false);
+  std::atomic<bool> main_gone{false};
+  std::thread net_worker([&]() {
+    DWORD last_ping = GetTickCount();
+    int ping_fail = 0;
+    while (!g_relay_stop.load()) {
+      std::string action;
+      {
+        std::unique_lock<std::mutex> lk(g_relay_mu);
+        g_relay_cv.wait_for(lk, std::chrono::milliseconds(500), [&]() {
+          return g_relay_stop.load() || !g_relay_queue.empty();
+        });
+        if (g_relay_stop.load()) break;
+        if (!g_relay_queue.empty()) {
+          action = std::move(g_relay_queue.front());
+          g_relay_queue.pop_front();
+        }
+      }
+      if (!action.empty()) {
+        Relay(action);
+      }
+      const DWORD now = GetTickCount();
+      if (now - last_ping >= kPingIntervalMs) {
+        last_ping = now;
+        if (Ping()) {
+          ping_fail = 0;
+        } else if (++ping_fail >= kPingFailLimit) {
+          LogLineA("[hotkey_helper] main gone — exit");
+          main_gone.store(true);
+          PostThreadMessageW(g_main_tid, WM_QUIT, 0, 0);
+          break;
+        }
+      }
+    }
+  });
+
   MSG msg{};
-  while (true) {
+  while (!main_gone.load()) {
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
       if (msg.message == WM_QUIT) {
-        UnhookWindowsHookEx(g_hook);
-        g_hook = nullptr;
-        WSACleanup();
-        return 0;
+        main_gone.store(true);
+        break;
       }
       if (msg.message == kMsgRelayAction) {
         if (msg.wParam == 1) {
-          Relay(kShowDesktop);
+          EnqueueRelay(kShowDesktop);
         } else if (msg.wParam == 2) {
           const size_t idx = static_cast<size_t>(msg.lParam);
           if (idx < g_chords.size()) {
-            Relay(g_chords[idx].action);
+            EnqueueRelay(g_chords[idx].action);
           }
         }
         continue;
@@ -361,6 +414,7 @@ int RunHotkeyHelper(int port, const std::wstring& mapping_path) {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
+    if (main_gone.load()) break;
     PollFkeys();
     const ULONGLONG mt = MappingMtime(mapping_path);
     if (mt != 0 && mt != last_mtime) {
@@ -370,20 +424,12 @@ int RunHotkeyHelper(int port, const std::wstring& mapping_path) {
         LogLine(L"[hotkey_helper] mapping reloaded chords=%zu", g_chords.size());
       }
     }
-    const DWORD now = GetTickCount();
-    if (now - last_ping >= kPingIntervalMs) {
-      last_ping = now;
-      if (Ping()) {
-        ping_fail = 0;
-      } else {
-        ++ping_fail;
-        if (ping_fail >= kPingFailLimit) {
-          LogLineA("[hotkey_helper] main gone — exit");
-          break;
-        }
-      }
-    }
     Sleep(20);
+  }
+  g_relay_stop.store(true);
+  g_relay_cv.notify_all();
+  if (net_worker.joinable()) {
+    net_worker.join();
   }
   UnhookWindowsHookEx(g_hook);
   g_hook = nullptr;

@@ -128,20 +128,29 @@ std::string InlineFormat(const std::string& line,
     ++i;
   }
 
+  auto inside_html_tag = [&](size_t pos) {
+    const size_t lt = s.rfind('<', pos);
+    if (lt == std::string::npos) return false;
+    const size_t gt = s.find('>', lt);
+    return gt == std::string::npos || pos < gt;
+  };
   // **bold**
   size_t p = 0;
   while ((p = s.find("**", p)) != std::string::npos) {
+    if (inside_html_tag(p)) { p += 2; continue; }
     const size_t q = s.find("**", p + 2);
     if (q == std::string::npos) {
       break;
     }
+    if (inside_html_tag(q)) { p = q + 2; continue; }
     s.replace(q, 2, "</strong>");
     s.replace(p, 2, "<strong>");
-    p = q + 7;
+    p = q + 15;
   }
   // *italic*
   p = 0;
   while ((p = s.find('*', p)) != std::string::npos) {
+    if (inside_html_tag(p)) { ++p; continue; }
     if (p + 1 < s.size() && s[p + 1] == '*') {
       p += 2;
       continue;
@@ -150,20 +159,23 @@ std::string InlineFormat(const std::string& line,
     if (q == std::string::npos) {
       break;
     }
+    if (inside_html_tag(q)) { p = q + 1; continue; }
     s.replace(q, 1, "</em>");
     s.replace(p, 1, "<em>");
-    p = q + 3;
+    p = q + 8;
   }
   // `code`
   p = 0;
   while ((p = s.find('`', p)) != std::string::npos) {
+    if (inside_html_tag(p)) { ++p; continue; }
     const size_t q = s.find('`', p + 1);
     if (q == std::string::npos) {
       break;
     }
+    if (inside_html_tag(q)) { p = q + 1; continue; }
     s.replace(q, 1, "</code>");
     s.replace(p, 1, "<code>");
-    p = q + 5;
+    p = q + 12;
   }
   return s;
 }
@@ -481,11 +493,11 @@ std::wstring InlineToMd(const std::wstring& text) {
       size_t sp = name.find_first_of(L" \t");
       const std::wstring base = name.substr(0, sp);
       if (base == L"strong" || base == L"b") {
-        out += L"**";
+        (in_a ? link_text : out) += L"**";
       } else if (base == L"em" || base == L"i") {
-        out += L"*";
+        (in_a ? link_text : out) += L"*";
       } else if (base == L"code") {
-        out += L"`";
+        (in_a ? link_text : out) += L"`";
       } else if (base == L"a") {
         if (!close) {
           in_a = true;
@@ -570,6 +582,7 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
   std::vector<wchar_t> list_stack;   // 'u'/'o' per open list
   std::vector<int> list_counter;     // ordered-list counters
   bool quote_open = false;
+  int skip_depth = 0;
 
   auto flush_text = [&]() {
     std::wstring t = TrimLine(buf);
@@ -720,8 +733,9 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
           buf.clear();
         }
       } else if (name == L"pre") {
-        flush_text();
-        if (close) {
+        if (!close) {
+          flush_text();
+        } else {
           const std::wstring t = TrimLine(buf);
           buf.clear();
           if (!t.empty()) {
@@ -736,12 +750,22 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
                  name == L"nav" || name == L"tbody" || name == L"thead" ||
                  name == L"html" || name == L"body") {
         // pass-through container
-      } else if (name == L"head" || name == L"style" || name == L"script" ||
-                 name == L"title" || name == L"meta" || name == L"link") {
-        // skip entirely (rare in fragments)
+      } else if (name == L"style" || name == L"script" || name == L"head" ||
+                 name == L"title") {
+        if (!close) {
+          ++skip_depth;
+        } else if (skip_depth > 0) {
+          --skip_depth;
+        }
+      } else if (name == L"meta" || name == L"link") {
+        // skip void tags
       } else {
         // Unknown tag: drop it (plain-text fallback keeps its text content).
       }
+      continue;
+    }
+    if (skip_depth > 0) {
+      ++i;
       continue;
     }
     if (c == L'&') {

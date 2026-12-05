@@ -96,9 +96,21 @@ std::string MappingJson(const std::vector<HotkeyDef>& keys) {
 
 }  // namespace
 
+bool HotkeyRelay::Running() const {
+  if (!state_) return false;
+  std::lock_guard<std::mutex> lk(state_->mu);
+  return state_->sock != INVALID_SOCKET;
+}
+
 DWORD WINAPI HotkeyRelay::ThreadProc(LPVOID param) {
-  auto* self = static_cast<HotkeyRelay*>(param);
-  self->ServeLoop();
+  auto* holder = static_cast<std::shared_ptr<RelayState>*>(param);
+  if (holder) {
+    std::shared_ptr<RelayState> st = std::move(*holder);
+    delete holder;
+    if (st) {
+      ServeLoop(st);
+    }
+  }
   return 0;
 }
 
@@ -122,42 +134,49 @@ bool HotkeyRelay::Start(HWND notify_hwnd, UINT notify_msg,
   if (!g_wsa) {
     return false;
   }
-  notify_hwnd_ = notify_hwnd;
-  notify_msg_ = notify_msg;
-  sock_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (sock_ == INVALID_SOCKET) {
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == INVALID_SOCKET) {
     return false;
   }
   BOOL reuse = TRUE;
-  setsockopt(sock_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse),
+  setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse),
              sizeof(reuse));
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = 0;
-  if (bind(sock_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-    closesocket(sock_);
-    sock_ = INVALID_SOCKET;
+  if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+    closesocket(s);
     return false;
   }
-  if (listen(sock_, 1) != 0) {
-    closesocket(sock_);
-    sock_ = INVALID_SOCKET;
+  if (listen(s, 1) != 0) {
+    closesocket(s);
     return false;
   }
   int len = sizeof(addr);
-  getsockname(sock_, reinterpret_cast<sockaddr*>(&addr), &len);
+  getsockname(s, reinterpret_cast<sockaddr*>(&addr), &len);
   port_ = ntohs(addr.sin_port);
-  stop_ = 0;
   if (!WriteMapping(keys)) {
-    closesocket(sock_);
-    sock_ = INVALID_SOCKET;
+    closesocket(s);
     return false;
   }
-  thread_ = CreateThread(nullptr, 0, &HotkeyRelay::ThreadProc, this, 0, nullptr);
+  auto st = std::make_shared<RelayState>();
+  st->sock = s;
+  st->notify_hwnd = notify_hwnd;
+  st->notify_msg = notify_msg;
+  state_ = st;
+  auto* holder = new std::shared_ptr<RelayState>(st);
+  thread_ = CreateThread(nullptr, 0, &HotkeyRelay::ThreadProc, holder, 0, nullptr);
   if (!thread_) {
-    closesocket(sock_);
-    sock_ = INVALID_SOCKET;
+    delete holder;
+    {
+      std::lock_guard<std::mutex> lk(st->mu);
+      if (st->sock != INVALID_SOCKET) {
+        closesocket(st->sock);
+        st->sock = INVALID_SOCKET;
+      }
+    }
+    state_.reset();
     return false;
   }
   // Default: no UAC. Opt-in covers elevated/fullscreen FG hotkeys (P1-28).
@@ -194,10 +213,13 @@ bool HotkeyRelay::EnsureElevatedHelper() {
 }
 
 void HotkeyRelay::Stop() {
-  InterlockedExchange(&stop_, 1);
-  if (sock_ != INVALID_SOCKET) {
-    closesocket(sock_);
-    sock_ = INVALID_SOCKET;
+  if (state_) {
+    state_->stop.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(state_->mu);
+    if (state_->sock != INVALID_SOCKET) {
+      closesocket(state_->sock);
+      state_->sock = INVALID_SOCKET;
+    }
   }
   if (thread_) {
     // closesocket() does not reliably unblock select/recv on another thread.
@@ -217,6 +239,7 @@ void HotkeyRelay::Stop() {
     CloseHandle(helper_process_);
     helper_process_ = nullptr;
   }
+  state_.reset();
   port_ = 0;
   helper_launched_ = false;
 }
@@ -268,14 +291,15 @@ bool HotkeyRelay::LaunchHelper() {
   return true;
 }
 
-void HotkeyRelay::ServeLoop() {
-  // Snapshot members once at startup. The wait in Stop() covers the bounded
-  // select/recv, but a late wake must not dereference members of a destroyed
-  // object if shutdown is delayed by a hung shell extension.
-  const HWND notify_hwnd = notify_hwnd_;
-  const UINT notify_msg = notify_msg_;
-  while (InterlockedCompareExchange(&stop_, 0, 0) == 0) {
-    const SOCKET s = sock_;
+void HotkeyRelay::ServeLoop(const std::shared_ptr<RelayState>& state) {
+  const HWND notify_hwnd = state->notify_hwnd;
+  const UINT notify_msg = state->notify_msg;
+  while (!state->stop.load(std::memory_order_acquire)) {
+    SOCKET s = INVALID_SOCKET;
+    {
+      std::lock_guard<std::mutex> lk(state->mu);
+      s = state->sock;
+    }
     if (s == INVALID_SOCKET) {
       break;
     }
