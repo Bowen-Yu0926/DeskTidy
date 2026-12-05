@@ -311,7 +311,14 @@ bool PresentTransparent(HWND hwnd, std::function<void(Gdiplus::Graphics&, int, i
   bmi.bmiHeader.biCompression = BI_RGB;
   void* bits = nullptr;
   HDC screen = GetDC(nullptr);
+  if (!screen) {
+    return false;
+  }
   HDC mem = CreateCompatibleDC(screen);
+  if (!mem) {
+    ReleaseDC(nullptr, screen);
+    return false;
+  }
   HBITMAP dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
   if (!dib || !bits) {
     if (dib) {
@@ -593,7 +600,11 @@ void PetWindow::LoadPrefs() {
     if (p == std::string::npos) {
       return {};
     }
-    p = json.find('"', json.find(':', p) + 1);
+    const size_t colon = json.find(':', p + needle.size());
+    if (colon == std::string::npos) {
+      return {};
+    }
+    p = json.find('"', colon + 1);
     if (p == std::string::npos) {
       return {};
     }
@@ -1358,8 +1369,11 @@ void PetWindow::RestorePosition() {
     // Saved monitor disconnected → fall back to primary work area bottom-right.
     LogLine(L"[pet] saved monitor offline → fallback pos");
   }
-  pos_x_ = static_cast<float>(work.right - ww - 40);
-  pos_y_ = static_cast<float>(base_y_);
+  base_y_ = static_cast<int>(work.bottom) - hh - GroundMarginPx();
+  pos_x_ = static_cast<float>((std::max)(static_cast<LONG>(work.left),
+                                         work.right - ww - 40));
+  pos_y_ = static_cast<float>((std::max)(static_cast<LONG>(work.top),
+                                         static_cast<LONG>(base_y_)));
 }
 
 void PetWindow::EnterHappy(DWORD now) {
@@ -2297,6 +2311,15 @@ void PetWindow::SetSizeScale(float scale) {
   if (hwnd_ && sprite_w_ > 0 && sprite_h_ > 0) {
     // P6: apply scale + DPI immediately without losing it on the next pose swap.
     RebaseFloor();
+    if (!dragging_ && !falling_ && !climbing_ && !on_ledge_) {
+      pos_y_ = static_cast<float>(base_y_);
+    }
+    RECT rc{static_cast<LONG>(pos_x_), static_cast<LONG>(pos_y_),
+            static_cast<LONG>(pos_x_) + ScaledW(),
+            static_cast<LONG>(pos_y_) + ScaledH()};
+    ClampRectToWorkArea(&rc);
+    pos_x_ = static_cast<float>(rc.left);
+    pos_y_ = static_cast<float>(rc.top);
     ApplyScaledWindowSize();
     present_dirty_ = true;
     chrome_dirty_ = true;
@@ -2575,7 +2598,7 @@ void PetWindow::PlacePages() {
 }
 
 void PetWindow::PaintPages(HDC) {
-  if (!pages_) {
+  if (!pages_ || !IsWindowVisible(pages_)) {
     return;
   }
   if (chrome_.empty()) {
@@ -2641,6 +2664,14 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
   }
   if (msg == WM_WINDOWPOSCHANGING) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
+  }
+  if (msg == WM_NCHITTEST) {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    const RECT work = WorkAreaAtPoint(pt);
+    if (!PtInRect(&work, pt)) {
+      return HTTRANSPARENT;
+    }
+    return HTCLIENT;
   }
   if (msg == WM_MOUSEACTIVATE) {
     return MA_NOACTIVATE;
@@ -2809,7 +2840,7 @@ void PetWindow::PlaceMenu() {
 }
 
 void PetWindow::PaintMenu(HDC) {
-  if (!menu_) {
+  if (!menu_ || !IsWindowVisible(menu_)) {
     return;
   }
   // 白衣剑仙：摸 / 眠(倚树打盹) / 落 / 隐（无「息」）。
@@ -2893,6 +2924,8 @@ void PetWindow::RunMenuAction(int index) {
       Say("wake");
     } else if (has_pose(L"wait")) {
       SetPose(L"wait");
+      state_until_ms_ =
+          GetTickCount() + 12000u + static_cast<DWORD>(rand() % 10000);
       Say("wait");
     }
   } else if (index == 2) {
@@ -2939,6 +2972,14 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (msg == WM_WINDOWPOSCHANGING) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
   }
+  if (msg == WM_NCHITTEST) {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    const RECT work = WorkAreaAtPoint(pt);
+    if (!PtInRect(&work, pt)) {
+      return HTTRANSPARENT;
+    }
+    return HTCLIENT;
+  }
   if (msg == WM_MOUSEACTIVATE) {
     return MA_NOACTIVATE;
   }
@@ -2952,7 +2993,7 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (msg == WM_LBUTTONUP) {
     const int x = GET_X_LPARAM(lparam);
     const int y = GET_Y_LPARAM(lparam);
-    if (x < kMenuBtn && y < kMenuBtn) {
+    if (x >= 0 && x < kMenuBtn && y >= 0 && y < kMenuBtn) {
       self->menu_open_ = !self->menu_open_;
       self->PlaceMenu();
       return 0;
@@ -2961,8 +3002,15 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     }
     const int ox = kMenuBtn + 4 + kActionPad;
-    const int col = (x - ox) / (kActionBtn + kActionGap);
-    const int row = (y - kActionPad) / (kActionBtn + kActionGap);
+    const int dx = x - ox;
+    const int dy = y - kActionPad;
+    const int stride = kActionBtn + kActionGap;
+    if (dx < 0 || dy < 0 || (dx % stride) >= kActionBtn ||
+        (dy % stride) >= kActionBtn) {
+      return 0;
+    }
+    const int col = dx / stride;
+    const int row = dy / stride;
     if (col >= 0 && col < 2 && row >= 0) {
       const int slot = row * 2 + col;
       const std::vector<int> visible = self->VisibleMenuIndices();
@@ -3240,7 +3288,11 @@ void PetWindow::Destroy() {
     pages_ = nullptr;
   }
   if (hwnd_) {
-    RevokePathDropTarget(hwnd_);
+    if (drop_target_) {
+      RevokePathDropTarget(hwnd_);
+      drop_target_->Release();
+      drop_target_ = nullptr;
+    }
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
@@ -3275,26 +3327,20 @@ void PetWindow::Show() {
   Present();
   // Buoy (走/爬/落) is superseded by the ⋯ action menu, matching Python.
   if (pages_) {
-    if (!IsWindowVisible(pages_)) {
-      ShowWindow(pages_, SW_SHOWNOACTIVATE);
-    }
-    // AIGC START
-    if (!AttachOverlayToDesktop(pages_, true)) {
-      ForceAttachOverlayToDesktop(pages_, true);
-    }
-    // AIGC END
     PlacePages();
+    if (IsWindowVisible(pages_)) {
+      if (!AttachOverlayToDesktop(pages_, true)) {
+        ForceAttachOverlayToDesktop(pages_, true);
+      }
+    }
   }
   if (menu_) {
-    if (!IsWindowVisible(menu_)) {
-      ShowWindow(menu_, SW_SHOWNOACTIVATE);
-    }
-    // AIGC START
-    if (!AttachOverlayToDesktop(menu_, true)) {
-      ForceAttachOverlayToDesktop(menu_, true);
-    }
-    // AIGC END
     PlaceMenu();
+    if (IsWindowVisible(menu_)) {
+      if (!AttachOverlayToDesktop(menu_, true)) {
+        ForceAttachOverlayToDesktop(menu_, true);
+      }
+    }
   }
 }
 
@@ -3330,16 +3376,24 @@ void PetWindow::AttachToDesktopLayer() {
   }
   RaiseOverlayInDesktopBand(hwnd_);
   if (pages_) {
-    if (!AttachOverlayToDesktop(pages_, true)) {
-      ForceAttachOverlayToDesktop(pages_, true);
+    const bool show_pages =
+        show_page_bubbles_ && !chrome_.empty() && !dragging_ &&
+        IsWindowVisible(hwnd_) != FALSE;
+    if (!AttachOverlayToDesktop(pages_, show_pages)) {
+      ForceAttachOverlayToDesktop(pages_, show_pages);
     }
-    RaiseOverlayInDesktopBand(pages_);
+    if (show_pages) {
+      RaiseOverlayInDesktopBand(pages_);
+    }
   }
   if (menu_) {
-    if (!AttachOverlayToDesktop(menu_, true)) {
-      ForceAttachOverlayToDesktop(menu_, true);
+    const bool show_menu = IsWindowVisible(menu_) != FALSE;
+    if (!AttachOverlayToDesktop(menu_, show_menu)) {
+      ForceAttachOverlayToDesktop(menu_, show_menu);
     }
-    RaiseOverlayInDesktopBand(menu_);
+    if (show_menu) {
+      RaiseOverlayInDesktopBand(menu_);
+    }
   }
 }
 
@@ -3521,6 +3575,14 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_WINDOWPOSCHANGING) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
   }
+  if (msg == WM_NCHITTEST) {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    const RECT work = WorkAreaAtPoint(pt);
+    if (!PtInRect(&work, pt)) {
+      return HTTRANSPARENT;
+    }
+    return HTCLIENT;
+  }
   switch (msg) {
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
@@ -3586,8 +3648,17 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         if (drag_size_cursor_) {
           SetCursor(drag_size_cursor_);
         }
-        const int new_x = pt.x - drag_offset_.x;
-        const int new_y = pt.y - drag_offset_.y;
+        const RECT work = WorkAreaAtPoint(pt);
+        const int ww = ScaledW();
+        const int hh = ScaledH();
+        const int new_x = (std::max)(
+            static_cast<int>(work.left),
+            (std::min)(static_cast<int>(pt.x - drag_offset_.x),
+                       static_cast<int>(work.right) - ww));
+        const int new_y = (std::max)(
+            static_cast<int>(work.top),
+            (std::min)(static_cast<int>(pt.y - drag_offset_.y),
+                       static_cast<int>(work.bottom) - hh));
         if (new_x != static_cast<int>(pos_x_) ||
             new_y != static_cast<int>(pos_y_)) {
           // P1-14: face the drag direction as the pet is pulled left/right.
@@ -3631,12 +3702,32 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       ReleaseCapture();
       return 0;
     }
-    case WM_CAPTURECHANGED:
-      // External capture loss cancels drag cleanly without triggering throw physics.
+    case WM_CAPTURECHANGED: {
+      const bool was_dragging = dragging_;
       dragging_ = false;
       press_captured_ = false;
       drag_sample_n_ = 0;
+      if (was_dragging) {
+        RECT rc{static_cast<LONG>(pos_x_), static_cast<LONG>(pos_y_),
+                static_cast<LONG>(pos_x_) + ScaledW(),
+                static_cast<LONG>(pos_y_) + ScaledH()};
+        ClampRectToWorkArea(&rc);
+        pos_x_ = static_cast<float>(rc.left);
+        pos_y_ = static_cast<float>(rc.top);
+        RebaseFloor();
+        if (pos_y_ < static_cast<float>(base_y_ - 4)) {
+          StartThrow(0.f, 80.f);
+        } else if (!pose_before_drag_.empty() && HasPose(pose_before_drag_.c_str())) {
+          SetPose(pose_before_drag_.c_str());
+        } else if (HasPose(L"idle")) {
+          SetPose(L"idle");
+        }
+        EndDragFloat();
+        PlacePages();
+        PlaceMenu();
+      }
       return 0;
+    }
     case WM_RBUTTONUP: {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       ClientToScreen(hwnd_, &pt);
@@ -3649,9 +3740,18 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       current_dpi_ = dpi > 0 ? dpi : SystemDpi();
       const RECT* prc = reinterpret_cast<const RECT*>(lparam);
       if (prc) {
-        SetOverlayScreenPos(hwnd_, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top, SWP_NOZORDER);
+        pos_x_ = static_cast<float>(prc->left);
+        pos_y_ = static_cast<float>(prc->top);
       }
       RebaseFloor();
+      {
+        RECT rc{static_cast<LONG>(pos_x_), static_cast<LONG>(pos_y_),
+                static_cast<LONG>(pos_x_) + ScaledW(),
+                static_cast<LONG>(pos_y_) + ScaledH()};
+        ClampRectToWorkArea(&rc);
+        pos_x_ = static_cast<float>(rc.left);
+        pos_y_ = static_cast<float>(rc.top);
+      }
       ApplyScaledWindowSize();
       present_dirty_ = true;
       chrome_dirty_ = true;
@@ -3908,7 +4008,7 @@ void PetWindow::PresentMoveOnly() {
 }
 
 void PetWindow::Present() {
-  if (!hwnd_) {
+  if (!hwnd_ || !IsWindowVisible(hwnd_)) {
     return;
   }
   // ULW-only path: never SetWindowPos here. SetWindowPos clears the layered

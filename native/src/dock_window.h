@@ -22,6 +22,7 @@ class DockWindow {
   // True only while there is a slot to draw. Callers that seat the dock must
   // check this: AttachOverlayToDesktop(show=true) ShowWindow()s unconditionally,
   // so seating an empty dock resurrects the host after SetItems hid it.
+  ~DockWindow() { Destroy(); }
   bool HasItems() const { return !slots_.empty(); }
   void SetItems(std::vector<DesktopItem> items);
   bool FillMissingIcons();

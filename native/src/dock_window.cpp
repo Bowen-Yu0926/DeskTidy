@@ -256,6 +256,8 @@ void DockWindow::ApplyVisibility() {
     return;
   }
   if (!want_visible_ || slots_.empty()) {
+    FinishInlineRename(false);
+    UpdateHoverTip(-1);
     ShowWindow(hwnd_, SW_HIDE);
     return;
   }
@@ -447,14 +449,17 @@ void DockWindow::LayoutSlots() {
   const int icon_pad = (std::max)(0, (btn - icon) / 2);
   const int edge_pad = MulDiv(12, metrics_.dpi, 96);
   int x = 0, y = 0, w = 0, h = 0;
+  const int max_w = (std::max)(1, static_cast<int>(work.right - work.left));
+  const int max_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
   if (edge_ == L"left" || edge_ == L"right") {
-    const int max_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
-    w = my * 2 + btn;
+    w = (std::min)(my * 2 + btn, max_w);
     h = (std::min)(mx * 2 + n * btn + (std::max)(0, n - 1) * gap, max_h);
     y = work.top + ((work.bottom - work.top) - h) / 2;
     y = (std::max)(static_cast<int>(work.top),
                    (std::min)(y, static_cast<int>(work.bottom) - h));
     x = edge_ == L"left" ? work.left + edge_pad : work.right - w - edge_pad;
+    x = (std::max)(static_cast<int>(work.left),
+                   (std::min)(x, static_cast<int>(work.right) - w));
     SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
     int top = mx;
     for (auto& s : slots_) {
@@ -463,10 +468,14 @@ void DockWindow::LayoutSlots() {
       top += btn + gap;
     }
   } else {
-    w = mx * 2 + n * btn + (std::max)(0, n - 1) * gap;
-    h = my * 2 + btn;
+    w = (std::min)(mx * 2 + n * btn + (std::max)(0, n - 1) * gap, max_w);
+    h = (std::min)(my * 2 + btn, max_h);
     x = work.left + ((work.right - work.left) - w) / 2;
+    x = (std::max)(static_cast<int>(work.left),
+                   (std::min)(x, static_cast<int>(work.right) - w));
     y = work.bottom - h - metrics_.clear;
+    y = (std::max)(static_cast<int>(work.top),
+                   (std::min)(y, static_cast<int>(work.bottom) - h));
     SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
     int left = mx;
     for (auto& s : slots_) {
@@ -540,10 +549,22 @@ void DockWindow::BeginInlineRename(int index) {
                                 static_cast<int>(b.right - b.left) +
                                     static_cast<int>(40 * dpi / 96));
   const int edit_h = (std::max)(22, static_cast<int>(24 * dpi / 96));
+  const RECT work = HostWorkArea();
+  int ex = (std::max)(static_cast<int>(work.left),
+                      (std::min)(static_cast<int>(origin.x),
+                                 static_cast<int>(work.right) - edit_w));
+  int ey = origin.y;
+  if (ey + edit_h > work.bottom) {
+    POINT top_pt{b.left, b.top - edit_h - 2};
+    ClientToScreen(hwnd_, &top_pt);
+    ey = top_pt.y;
+  }
+  ey = (std::max)(static_cast<int>(work.top),
+                  (std::min)(ey, static_cast<int>(work.bottom) - edit_h));
   rename_edit_ = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"EDIT",
+      WS_EX_TOOLWINDOW, L"EDIT",
       slots_[static_cast<size_t>(index)].item.name.c_str(),
-      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, origin.x, origin.y,
+      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, ex, ey,
       edit_w, edit_h, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!rename_edit_) {
     rename_index_ = -1;
@@ -584,6 +605,7 @@ void DockWindow::FinishInlineRename(bool commit) {
   GetWindowTextW(edit, buf, 260);
   const int index = rename_index_;
   rename_index_ = -1;
+  RemovePropW(edit, L"oldproc");
   DestroyWindow(edit);
   if (!commit || index < 0 || index >= static_cast<int>(slots_.size())) {
     return;
@@ -665,9 +687,11 @@ void DockWindow::ShowSlotMenu(int index, POINT screen) {
 }
 
 int DockWindow::HitTest(int x, int y) const {
+  const int icon_pad = (std::max)(0, (metrics_.btn - metrics_.icon) / 2);
   for (size_t i = 0; i < slots_.size(); ++i) {
     const RECT& b = slots_[i].bounds;
-    if (x >= b.left && x < b.right && y >= b.top && y < b.bottom) {
+    if (x >= b.left - icon_pad && x < b.right + icon_pad &&
+        y >= b.top - icon_pad && y < b.bottom + icon_pad) {
       return static_cast<int>(i);
     }
   }
@@ -697,6 +721,14 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   }
   if (msg == WM_WINDOWPOSCHANGING) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
+  }
+  if (msg == WM_NCHITTEST) {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    const RECT work = HostWorkArea();
+    if (!PtInRect(&work, pt)) {
+      return HTTRANSPARENT;
+    }
+    return HTCLIENT;
   }
   switch (msg) {
     case WM_PAINT: {
@@ -769,11 +801,25 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         UpdateHoverTip(-1);
       }
       return 0;
-    case WM_DPICHANGED:
+    case WM_DPICHANGED: {
+      const RECT* prc = reinterpret_cast<const RECT*>(lparam);
+      if (prc && hwnd_) {
+        SetOverlayScreenPos(hwnd_, prc->left, prc->top, prc->right - prc->left,
+                            prc->bottom - prc->top, SWP_NOZORDER);
+      }
       RelayoutForDpi();
       return 0;
+    }
     case WM_DESTROY:
       FinishInlineRename(false);
+      for (auto& s : slots_) {
+        if (s.icon) {
+          DestroyIcon(s.icon);
+          s.icon = nullptr;
+        }
+      }
+      slots_.clear();
+      ReleaseLayerBuffer();
       tip_ = nullptr;
       hwnd_ = nullptr;
       return 0;
@@ -817,8 +863,10 @@ void DockWindow::Paint(HDC hdc) {
     for (size_t i = 0; i < slots_.size(); ++i) {
       if (static_cast<int>(i) == hover_index_) {
         const auto& s = slots_[i];
-        const int hx = s.bounds.left - glow;
-        const int hy = s.bounds.top - glow;
+        const int icon_pad = (std::max)(0, (btn - icon) / 2);
+        const int hx = s.bounds.left - icon_pad;
+        const int hy = s.bounds.top - icon_pad;
+        (void)glow;
         const int hr = (std::max)(6, radius / 2);
         const int hrr = hr * 2;
         Gdiplus::GraphicsPath hpath;
@@ -879,7 +927,7 @@ void DockWindow::Paint(HDC hdc) {
 }
 
 void DockWindow::Present() {
-  if (!hwnd_) {
+  if (!hwnd_ || !IsWindowVisible(hwnd_)) {
     return;
   }
   RECT wr{};

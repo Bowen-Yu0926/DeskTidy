@@ -673,9 +673,12 @@ bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
     return false;
   }
   // SetWindowPos(hwnd, X) places hwnd AFTER (behind) X, so X is immediately
-  // above hwnd (GW_HWNDPREV). When X is the owner (Progman/WorkerW), Win32
-  // keeps owned windows above their owner (GW_HWNDNEXT == X).
-  return GetWindow(hwnd, GW_HWNDPREV) == insert_after ||
+  // above hwnd (GW_HWNDPREV). Only when X is the owner (Progman/WorkerW) does
+  // Win32 keep owned windows above their owner (GW_HWNDNEXT == X).
+  if (GetWindow(hwnd, GW_HWNDPREV) == insert_after) {
+    return true;
+  }
+  return insert_after == OwnerOf(hwnd) &&
          GetWindow(hwnd, GW_HWNDNEXT) == insert_after;
 }
 

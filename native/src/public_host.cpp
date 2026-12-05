@@ -965,8 +965,12 @@ bool PublicHost::FillMissingIcons() {
   if (!any) {
     return false;
   }
-  if (hwnd_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
-    RefreshLayer();
+  if (hwnd_) {
+    if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+      RefreshLayer();
+    } else if (want_visible_) {
+      ApplyVisibility();
+    }
   }
   return true;
 }
@@ -1205,8 +1209,10 @@ void PublicHost::Layout() {
   POINT band_pt{(min_l + max_r) / 2, (min_t + max_b) / 2};
   const RECT work = WorkAreaAtPoint(band_pt);
   // Invariant: float host bounds must NEVER bleed into the taskbar or outside work area
-  LONG hl = (std::max)(work.left, static_cast<LONG>(min_l - pad));
-  LONG ht = (std::max)(work.top, static_cast<LONG>(min_t - pad));
+  const LONG max_hl = (std::max)(work.left, work.right - static_cast<LONG>(cell_w));
+  const LONG max_ht = (std::max)(work.top, work.bottom - static_cast<LONG>(cell_h));
+  LONG hl = (std::min)(max_hl, (std::max)(work.left, static_cast<LONG>(min_l - pad)));
+  LONG ht = (std::min)(max_ht, (std::max)(work.top, static_cast<LONG>(min_t - pad)));
   LONG hr = (std::min)(work.right, static_cast<LONG>(max_r + pad));
   LONG hb = (std::min)(work.bottom, static_cast<LONG>(max_b + pad));
   if (hr < hl + cell_w) hr = (std::min)(work.right, hl + cell_w);
@@ -1214,10 +1220,12 @@ void PublicHost::Layout() {
   const RECT host_rc = {hl, ht, hr, hb};
   const int origin_x = host_rc.left;
   const int origin_y = host_rc.top;
-  const int w =
-      (std::max)(cell_w, static_cast<int>(host_rc.right - host_rc.left));
-  const int h =
-      (std::max)(cell_h, static_cast<int>(host_rc.bottom - host_rc.top));
+  const int max_w = (std::max)(1, static_cast<int>(work.right - origin_x));
+  const int max_h = (std::max)(1, static_cast<int>(work.bottom - origin_y));
+  const int w = (std::min)(
+      max_w, (std::max)(cell_w, static_cast<int>(host_rc.right - host_rc.left)));
+  const int h = (std::min)(
+      max_h, (std::max)(cell_h, static_cast<int>(host_rc.bottom - host_rc.top)));
   const int icon_pad = (cell_w - icon) / 2;
   for (size_t i = 0; i < slots_.size(); ++i) {
     const RECT& sc = assigned[i];
@@ -1688,6 +1696,7 @@ void PublicHost::ReorderTo(int from, int to) {
   // Swap preferred positions so Layout keeps visual order after persist.
   RECT wa = slots_[static_cast<size_t>(from)].bounds;
   RECT wb = slots_[static_cast<size_t>(to)].bounds;
+  const std::wstring displaced_path = slots_[static_cast<size_t>(to)].item.path;
   Slot moving = std::move(slots_[static_cast<size_t>(from)]);
   slots_.erase(slots_.begin() + from);
   slots_.insert(slots_.begin() + to, std::move(moving));
@@ -1700,13 +1709,11 @@ void PublicHost::ReorderTo(int from, int to) {
   };
   if (from < static_cast<int>(slots_.size()) &&
       to < static_cast<int>(slots_.size())) {
-    // After erase/insert, `to` holds the moved item; update both ends from
-    // the pre-move cell rects so nearest-slot layout sticks.
     UpsertFloatPlacement(&placements_, slots_[static_cast<size_t>(to)].item.path,
                          current_page_, mid_of(wb));
-    if (from != to && from < static_cast<int>(slots_.size())) {
-      // Best-effort: leave others; PersistSlotPlacements after Layout.
-      (void)wa;
+    if (!displaced_path.empty()) {
+      UpsertFloatPlacement(&placements_, displaced_path, current_page_,
+                           mid_of(wa));
     }
   }
   Layout();
@@ -3460,27 +3467,29 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
   }
   if (msg == WM_NCHITTEST) {
-    // While capturing / rubber-banding, keep all moves.
-    if (rubber_ || GetCapture() == hwnd_) {
-      return HTCLIENT;
-    }
     POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-    POINT client = pt;
-    ScreenToClient(hwnd_, &client);
-    const int hit = HitTest(client.x, client.y);
-    // 高频鼠标移动会每秒触发数百次命中测试；逐次写磁盘日志会阻塞桌面 UI
-    // 线程并让日志快速轮转。这里完全移除逐次日志，仅在拖拽开始等低频
-    // 入口保留诊断信息（见 LBUTTONDOWN / BeginOleDrag）。
-    if (hit >= 0) {
-      return HTCLIENT;
-    }
     // Invariant: Never intercept clicks outside the work area (e.g. taskbar, multi-mon borders)
-    // Use the monitor under the point: on a secondary display PrimaryWorkArea
-    // made every click "outside" and passed straight through.
     const RECT work = WorkAreaAtPoint(pt);
     if (pt.y >= work.bottom || pt.y < work.top || pt.x < work.left ||
         pt.x >= work.right) {
       return HTTRANSPARENT;
+    }
+    // 钩子框选若丢失抬起事件，兜底自动复位，避免空白区永久拦截点击。
+    if (rubber_ && GetCapture() != hwnd_ &&
+        (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+      rubber_ = false;
+      rubber_additive_ = false;
+      HideMarqueeBand();
+    }
+    // While capturing / rubber-banding inside work area, keep all moves.
+    if (rubber_ || GetCapture() == hwnd_) {
+      return HTCLIENT;
+    }
+    POINT client = pt;
+    ScreenToClient(hwnd_, &client);
+    const int hit = HitTest(client.x, client.y);
+    if (hit >= 0) {
+      return HTCLIENT;
     }
     // Pass clicks through fence frames under our bounding box so partitions
     // stay clickable (host spans min→max float cells and often overlaps).
@@ -3569,14 +3578,16 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       rubber_additive_ = false;
       const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
       const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+      lbutton_was_selected_ = false;
       if (drag_from_ >= 0) {
         HideMarqueeBand();
         EnsureSelSize();
+        lbutton_was_selected_ = IsSelected(drag_from_);
         if (shift && selection_anchor_ >= 0) {
           SelectRange(selection_anchor_, drag_from_);
         } else if (ctrl) {
           ToggleSelected(drag_from_);
-        } else if (!IsSelected(drag_from_)) {
+        } else if (!lbutton_was_selected_) {
           SelectOnly(drag_from_);
         }
         Present();
@@ -3753,7 +3764,8 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         // Explorer/Fences: plain click collapses; slow second click on the
         // *name* starts inline rename (glyph re-click keeps selection).
         if (hit >= 0 && !ctrl && !shift) {
-          const bool was_selected = IsSelected(hit);
+          const bool was_selected =
+              (hit == drag_from_) && lbutton_was_selected_;
           const DWORD now = GetTickCount();
           const UINT dbl = GetDoubleClickTime();
           if (hit == last_icon_click_ &&
@@ -3895,7 +3907,6 @@ bool PublicHost::IsSelected(int index) const {
 }
 
 void PublicHost::Paint(HDC hdc, bool draw_selection, bool draw_rubber) {
-  const int icon = (std::max)(16, metrics_.icon_size);
   EnsureGdiplus();
   // Process-lifetime brushes — Present/Paint allocates these every frame under
   // rubber-band / selection storms (many apps open → ULW tax).
@@ -3950,7 +3961,9 @@ void PublicHost::Paint(HDC hdc, bool draw_selection, bool draw_rubber) {
         const bool is_cut =
             !cut_set.empty() &&
             cut_set.find(PublicLowerPath(s.item.path)) != cut_set.end();
-        DrawIconCached(gi, s.icon, s.icon_rc.left, s.icon_rc.top, icon,
+        const int draw_icon = (std::max)(
+            16, static_cast<int>(s.icon_rc.right - s.icon_rc.left));
+        DrawIconCached(gi, s.icon, s.icon_rc.left, s.icon_rc.top, draw_icon,
                        is_cut ? kCutOpacity : 255);
       }
     }

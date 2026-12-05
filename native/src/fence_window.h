@@ -80,6 +80,7 @@ class FenceWindow {
   // collisions + clamps + persists per-page geometry (H2/H3).
   using GeometryMovedFn = std::function<void(FenceWindow*)>;
 
+  ~FenceWindow() { Destroy(); }
   bool Create(HINSTANCE instance, const FenceLayout& layout);
   void Destroy();
   HWND Hwnd() const { return hwnd_; }

@@ -270,6 +270,7 @@ class PublicHost {
   WNDPROC rename_proc_ = nullptr;
   int last_icon_click_ = -1;
   DWORD last_icon_click_tick_ = 0;
+  bool lbutton_was_selected_ = false;
   std::wstring typeahead_;
   DWORD typeahead_tick_ = 0;
   HWND tip_ = nullptr;

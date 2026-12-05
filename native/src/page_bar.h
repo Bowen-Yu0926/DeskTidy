@@ -29,6 +29,7 @@ class PageBar {
     std::wstring path;
   };
 
+  ~PageBar() { Destroy(); }
   bool Create(HINSTANCE instance);
   void Destroy();
   void Show();
@@ -108,7 +109,7 @@ class PageBar {
   bool IsFloatStyle() const { return chrome_style_ == ChromeStyle::Float; }
   std::wstring PageLabel(int index) const;
   bool PageLockedAt(int index) const;
-  void DockToRightEdge(int preferred_y);
+  void DockToRightEdge(int preferred_y, bool use_preferred_y = true);
   void ActivateSlot(int index);
   // ReleaseCapture that WM_CAPTURECHANGED recognises as our own teardown.
   void ReleaseCaptureSelf();

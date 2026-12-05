@@ -822,7 +822,7 @@ void App::WireFence(FenceWindow* fence) {
       [this](FenceWindow* f, const std::vector<std::wstring>& paths,
              int at, DWORD proposed) -> DWORD {
         LogLine(L"[app] OnPathsDroppedAt fence=%s paths=%zu at=%d",
-                f ? f->Id().c_str() : "(null)", paths.size(), at);
+                f ? WidenUtf8(f->Id()).c_str() : L"(null)", paths.size(), at);
         // Virtual fence: SetPin + insert order. Portal: real import only —
         // pin_order does not apply (Fences Folder Portal).
         // Alt / Ctrl+Shift: land .lnk on Desktop then pin the shortcut at the
@@ -2743,7 +2743,7 @@ bool App::PinClipboardImage() {
     HBITMAP raw = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
     if (raw) {
       clip_bmp = static_cast<HBITMAP>(
-          CopyImage(raw, IMAGE_BITMAP, 0, 0, LR_COPYRETURNORG));
+          CopyImage(raw, IMAGE_BITMAP, 0, 0, 0));
     }
   }
 
@@ -3255,14 +3255,15 @@ void App::OpenSearch() {
 void App::TogglePeek() {
   peek_active_ = !peek_active_;
   if (peek_active_) {
-    // Peek: raise current-page fences, public floats, and the dock to topmost
-    // (Fences: whole organized layer above apps; loose icons stay clickable).
-    auto raise_topmost = [](HWND hwnd) {
+    // Peek：仅提升到普通窗口顶层（HWND_TOP，绝不使用 HWND_TOPMOST 争抢任务栏层级）。
+    auto raise_peek = [](HWND hwnd) {
       if (!hwnd || !IsWindow(hwnd)) {
         return;
       }
       DetachOverlayFromDesktop(hwnd);
-      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+      SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
       ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     };
@@ -3276,19 +3277,33 @@ void App::TogglePeek() {
       if (!fence->TabGroup().empty() && !fence->TabActive()) {
         continue;
       }
-      raise_topmost(fence->Hwnd());
+      raise_peek(fence->Hwnd());
       fence->RefreshLayer();
     }
     if (public_visible_ && public_host_.Hwnd() && public_host_.HasItems()) {
-      raise_topmost(public_host_.Hwnd());
+      raise_peek(public_host_.Hwnd());
       public_host_.RefreshLayer();
     }
-    if (dock_visible_) {
-      raise_topmost(dock_.Hwnd());
+    if (dock_visible_ && dock_.Hwnd() && dock_.HasItems()) {
+      raise_peek(dock_.Hwnd());
     }
   } else {
-    // Restore the desktop band (re-attach + page visibility).
-    RestoreDesktopChrome();
+    // 退出 Peek 时强制剥离置顶态并重新落座桌面层，避免 apps_quiet 时卡死在应用之上。
+    auto clear_topmost = [](HWND hwnd) {
+      if (hwnd && IsWindow(hwnd)) {
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
+    };
+    for (auto& fence : fences_) {
+      if (fence && fence->Hwnd()) {
+        clear_topmost(fence->Hwnd());
+      }
+    }
+    clear_topmost(public_host_.Hwnd());
+    clear_topmost(dock_.Hwnd());
+    SeatAllFencesUnderApps();
+    ApplyPageVisibility();
   }
 }
 
@@ -4784,18 +4799,19 @@ void App::SeatAllFencesUnderApps() {
       fence->RefreshLayer();
     }
   }
-  if (dock_visible_ && dock_.Hwnd() && dock_.HasItems()) {
+  if (!icons_visible_intent_ && dock_visible_ && dock_.Hwnd() &&
+      dock_.HasItems()) {
     if (seat(dock_.Hwnd()) && IsWindowVisible(dock_.Hwnd()) &&
         !IsIconic(dock_.Hwnd())) {
       dock_.RefreshLayer();
     }
   }
-  if (pet_visible_ && pet_.Hwnd()) {
+  if (!icons_visible_intent_ && pet_visible_ && pet_.Hwnd()) {
     const bool healed = seat(pet_.Hwnd());
-    if (pet_.PagesHwnd()) {
+    if (pet_.PagesHwnd() && IsWindowVisible(pet_.PagesHwnd())) {
       seat(pet_.PagesHwnd());
     }
-    if (pet_.MenuHwnd()) {
+    if (pet_.MenuHwnd() && IsWindowVisible(pet_.MenuHwnd())) {
       seat(pet_.MenuHwnd());
     }
     if (healed && IsWindowVisible(pet_.Hwnd()) && !IsIconic(pet_.Hwnd())) {
@@ -4803,7 +4819,8 @@ void App::SeatAllFencesUnderApps() {
     }
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar =
+      !icons_visible_intent_ && !pet_hosts && prefs_.show_page_indicator;
   if (show_page_bar && page_bar_.Hwnd()) {
     if (seat(page_bar_.Hwnd()) && IsWindowVisible(page_bar_.Hwnd()) &&
         !IsIconic(page_bar_.Hwnd())) {
@@ -5313,6 +5330,9 @@ void App::DeletePageAt(int page) {
       return;
     }
   }
+  if (page < 2 || page >= static_cast<int>(page_names_.size())) {
+    return;
+  }
   page_names_.erase(page_names_.begin() + page);
   // Keep lock flags aligned with page_names_ (same index space).
   if (page < static_cast<int>(page_locked_.size())) {
@@ -5362,6 +5382,9 @@ void App::RenamePageAt(int page) {
       PromptText(settings_.Hwnd(), Tr("rename_page").c_str(),
                  Tr("rename_page_label").c_str(), current);
   if (name.empty() || name == current) {
+    return;
+  }
+  if (page < 2 || page >= static_cast<int>(page_names_.size())) {
     return;
   }
   for (int i = 0; i < static_cast<int>(page_names_.size()); ++i) {
@@ -7559,20 +7582,22 @@ void App::SetPage(int page) {
     ShowWindow(fence->Hwnd(), SW_HIDE);
   }
 
-  // 4. 辅助控件状态平滑保持（无需频繁 Raise 强制 DWM 刷树）
-  if (dock_visible_ && dock_.Hwnd() && dock_.HasItems() &&
-      !IsWindowVisible(dock_.Hwnd())) {
-    dock_.Show();
-  }
-  if (pet_visible_ && pet_.Hwnd() && !IsWindowVisible(pet_.Hwnd())) {
-    pet_.Show();
-  }
-  if (show_page_bar) {
-    if (!page_bar_.Hwnd() || !IsWindowVisible(page_bar_.Hwnd())) {
-      page_bar_.Show();
+  // 4. 辅助控件状态平滑保持（原版桌面模式下不复活覆盖层）
+  if (!icons_visible_intent_) {
+    if (dock_visible_ && dock_.Hwnd() && dock_.HasItems() &&
+        !IsWindowVisible(dock_.Hwnd())) {
+      dock_.Show();
     }
-  } else {
-    page_bar_.Hide();
+    if (pet_visible_ && pet_.Hwnd() && !IsWindowVisible(pet_.Hwnd())) {
+      pet_.Show();
+    }
+    if (show_page_bar) {
+      if (!page_bar_.Hwnd() || !IsWindowVisible(page_bar_.Hwnd())) {
+        page_bar_.Show();
+      }
+    } else {
+      page_bar_.Hide();
+    }
   }
 
   if (message_hwnd_) {
@@ -8020,9 +8045,13 @@ void App::RestoreDesktopChrome() {
     }
     return false;
   };
+  if (peek_active_) {
+    return;
+  }
   // Seat public_host first as the lowest overlay in the desktop band,
   // so that fences, dock, and widgets float safely above public floats.
-  if (public_visible_ && public_host_.Hwnd() && public_host_.HasItems()) {
+  if (!icons_visible_intent_ && public_visible_ && public_host_.Hwnd() &&
+      public_host_.HasItems()) {
     const bool need_present = reattach(public_host_.Hwnd());
     if (need_present && IsWindowVisible(public_host_.Hwnd()) &&
         !IsIconic(public_host_.Hwnd())) {
@@ -8069,17 +8098,18 @@ void App::RestoreDesktopChrome() {
   // preference, not "the dock has icons". A dock whose configured paths all
   // vanished renders nothing, and reattach() would ShowWindow() that empty
   // host on every settle tick after SetItems had hidden it.
-  if (dock_visible_ && dock_.Hwnd() && dock_.HasItems()) {
+  if (!icons_visible_intent_ && dock_visible_ && dock_.Hwnd() &&
+      dock_.HasItems()) {
     reattach(dock_.Hwnd());
   } else if (dock_.Hwnd() && IsWindowVisible(dock_.Hwnd())) {
     dock_.Hide();
   }
-  if (pet_visible_ && pet_.Hwnd()) {
+  if (!icons_visible_intent_ && pet_visible_ && pet_.Hwnd()) {
     const bool need_present = reattach(pet_.Hwnd());
-    if (pet_.PagesHwnd()) {
+    if (pet_.PagesHwnd() && IsWindowVisible(pet_.PagesHwnd())) {
       reattach(pet_.PagesHwnd());
     }
-    if (pet_.MenuHwnd()) {
+    if (pet_.MenuHwnd() && IsWindowVisible(pet_.MenuHwnd())) {
       reattach(pet_.MenuHwnd());
     }
     if (need_present && IsWindowVisible(pet_.Hwnd()) &&
@@ -8088,7 +8118,8 @@ void App::RestoreDesktopChrome() {
     }
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar =
+      !icons_visible_intent_ && !pet_hosts && prefs_.show_page_indicator;
   if (show_page_bar && page_bar_.Hwnd()) {
     const bool need_present = reattach(page_bar_.Hwnd());
     if (need_present && IsWindowVisible(page_bar_.Hwnd()) &&
@@ -8461,13 +8492,17 @@ void App::AddFenceAtRect(const RECT& screen) {
     SetPin(&pins_, path, layout.id);
     EraseFloatPlacement(&float_placements_, path);
   };
+  std::vector<std::wstring> hit_floats;
   for (const auto& kv : float_placements_) {
     if (!kv.second.has_pos || kv.second.page != current_page_) {
       continue;
     }
     if (point_in(FloatScreenPoint(kv.second))) {
-      try_add(kv.second.path);
+      hit_floats.push_back(kv.second.path);
     }
+  }
+  for (const auto& p : hit_floats) {
+    try_add(p);
   }
   for (const auto& pr : public_host_.SlotScreenRects()) {
     if (rect_hits(pr.second)) {
@@ -8560,9 +8595,9 @@ void App::DissolveFence(FenceWindow* fence) {
                    MistMsgTone::Danger)) {
     return;
   }
-  // Find and remove this fence from the live list.
+  // Find and remove this fence from the live list by stable id.
   for (size_t i = 0; i < fences_.size(); ++i) {
-    if (fences_[i].get() != fence) {
+    if (!fences_[i] || fences_[i]->Id() != id) {
       continue;
     }
     // Snapshot pins before Destroy — icons become public floats.

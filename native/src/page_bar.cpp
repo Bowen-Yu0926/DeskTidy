@@ -99,11 +99,13 @@ bool PageBar::Create(HINSTANCE instance) {
   RebuildSlots();
   font_scale_ = 1.f;
   ApplyDesignMetrics(96);
-  const int w = CardMargin() + PadX() * 2 + chip_w_;
+  const int vis_w = VisibleWidth();
   const int h = ContentHeight();
   const RECT work = HostWorkArea();
-  // Both float and tabs start collapsed at the right edge
-  const int x = work.right - VisibleWidth() - kEdgeMargin;
+  // Both float and tabs start collapsed at the right edge, strictly inside work area.
+  const int x = (std::max)(static_cast<int>(work.left),
+                           static_cast<int>(work.right) - vis_w - kEdgeMargin);
+  const int w = (std::max)(1, (std::min)(vis_w, static_cast<int>(work.right) - x));
   const int y = work.top + (work.bottom - work.top - h) / 2;
   hwnd_ = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kClassName,
@@ -127,6 +129,10 @@ void PageBar::Destroy() {
     DestroyWindow(tip_);
     tip_ = nullptr;
   }
+  if (hwnd_) {
+    DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+  }
   delete font_on_;
   delete font_page_;
   delete font_util_;
@@ -136,10 +142,6 @@ void PageBar::Destroy() {
   font_family_ = nullptr;
   fmt_ = nullptr;
   fonts_scale_ = -1.f;
-  if (hwnd_) {
-    DestroyWindow(hwnd_);
-    hwnd_ = nullptr;
-  }
   ReleaseLayerBuffer();
 }
 
@@ -184,7 +186,10 @@ void PageBar::SetChromeStyle(ChromeStyle style) {
   }
   expand_t_ = 0.f;
   expand_target_ = 0.f;
-  ApplyDesignMetrics(SystemDpi());
+  const RECT work = HostWorkArea();
+  const int dpi = DpiAtPoint({(work.left + work.right) / 2,
+                              (work.top + work.bottom) / 2});
+  ApplyDesignMetrics(dpi > 0 ? dpi : SystemDpi());
   Relayout();
 }
 
@@ -196,16 +201,9 @@ int PageBar::PeekWidth() const {
 }
 
 int PageBar::VisibleWidth() const {
-  int full = CardMargin() + PadX() * 2 + chip_w_;
-  if (hwnd_) {
-    RECT rc{};
-    if (GetWindowRect(hwnd_, &rc) && rc.right > rc.left) {
-      full = static_cast<int>(rc.right - rc.left);
-    }
-  }
-  const float e = EaseOutCubic(expand_t_);
   const int peek = PeekWidth();
-  full = (std::max)(peek, full);
+  const int full = (std::max)(peek, CardMargin() + PadX() * 2 + chip_w_);
+  const float e = EaseOutCubic(expand_t_);
   return peek + static_cast<int>((full - peek) * e + 0.5f);
 }
 
@@ -216,14 +214,15 @@ void PageBar::ApplyEdgeX() {
   const RECT work = HostWorkArea();
   RECT rc{};
   GetWindowRect(hwnd_, &rc);
-  const int w = rc.right - rc.left;
   const int h = rc.bottom - rc.top;
   int y = rc.top;
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
-  // Slide: collapsed leaves only the peek portion on-screen; expanded seats flush.
+  // 窗口真实宽度随展开进度动态调整，严格保证 x + w <= work.right。
   const int visible = VisibleWidth();
-  const int x = static_cast<int>(work.right) - visible - kEdgeMargin;
+  const int x = (std::max)(static_cast<int>(work.left),
+                           static_cast<int>(work.right) - visible - kEdgeMargin);
+  const int w = (std::max)(1, (std::min)(visible, static_cast<int>(work.right) - x));
   SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
 }
 
@@ -369,6 +368,9 @@ void PageBar::Show() {
 
 void PageBar::Hide() {
   if (hwnd_) {
+    KillTimer(hwnd_, kTimerExpand);
+    KillTimer(hwnd_, kTimerCollapseDelay);
+    UpdateHoverTip(-1);
     ShowWindow(hwnd_, SW_HIDE);
   }
 }
@@ -481,24 +483,23 @@ void PageBar::RebuildSlots() {
   add_tool(tool_todo_, L"todo", Tr("tool_todo").c_str());
 }
 
-void PageBar::DockToRightEdge(int preferred_y) {
+void PageBar::DockToRightEdge(int preferred_y, bool use_preferred_y) {
   if (!hwnd_) {
     return;
   }
   const RECT work = HostWorkArea();
   RECT rc{};
   GetWindowRect(hwnd_, &rc);
-  const int w = rc.right - rc.left;
   const int max_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
   const int h = (std::min)(static_cast<int>(rc.bottom - rc.top), max_h);
-  int y = preferred_y;
-  if (y < 0) {
-    y = work.top + (work.bottom - work.top - h) / 2;
-  }
+  int y = use_preferred_y ? preferred_y
+                          : (work.top + (work.bottom - work.top - h) / 2);
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
   const int visible = VisibleWidth();
-  const int x = static_cast<int>(work.right) - visible - kEdgeMargin;
+  const int x = (std::max)(static_cast<int>(work.left),
+                           static_cast<int>(work.right) - visible - kEdgeMargin);
+  const int w = (std::max)(1, (std::min)(visible, static_cast<int>(work.right) - x));
   SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
   anchor_y_ = y - static_cast<int>(work.top);
   if (on_moved_) {
@@ -512,7 +513,6 @@ void PageBar::Relayout() {
   }
   RebuildSlots();
   const RECT work = HostWorkArea();
-  const int w = CardMargin() + PadX() * 2 + chip_w_;
   const int max_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
   const int h = (std::min)(ContentHeight(), max_h);
   int y = static_cast<int>(work.top) +
@@ -522,12 +522,12 @@ void PageBar::Relayout() {
   }
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
-  // Compute visible width using the NEW width `w` (GetWindowRect still holds old w).
-  const int peek = PeekWidth();
-  const int full = (std::max)(peek, w);
-  const int visible = peek + static_cast<int>((full - peek) * EaseOutCubic(expand_t_) + 0.5f);
-  const int x = static_cast<int>(work.right) - visible - kEdgeMargin;
-  SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
+  // 窗口实际宽度受限于当前可见宽度与工作区右边界，绝不侵入任务栏或右侧副屏。
+  const int visible = VisibleWidth();
+  const int x = (std::max)(static_cast<int>(work.left),
+                           static_cast<int>(work.right) - visible - kEdgeMargin);
+  const int win_w = (std::max)(1, (std::min)(visible, static_cast<int>(work.right) - x));
+  SetOverlayScreenPos(hwnd_, x, y, win_w, h, SWP_NOZORDER);
   Paint(nullptr);
 }
 
@@ -843,6 +843,26 @@ LRESULT PageBar::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_WINDOWPOSCHANGING) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
   }
+  if (msg == WM_NCHITTEST) {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    const RECT work = HostWorkArea();
+    if (!PtInRect(&work, pt)) {
+      return HTTRANSPARENT;
+    }
+    if (!IsFloatStyle()) {
+      POINT client = pt;
+      ScreenToClient(hwnd_, &client);
+      if (HitTest(client.x, client.y) < 0) {
+        return HTTRANSPARENT;
+      }
+    }
+    return HTCLIENT;
+  }
+  if (msg == WM_DPICHANGED) {
+    const int dpi = HIWORD(wparam);
+    ScaleForDpi(0, dpi > 0 ? dpi : SystemDpi());
+    return 0;
+  }
   switch (msg) {
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
@@ -982,6 +1002,7 @@ LRESULT PageBar::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       KillTimer(hwnd_, kTimerExpand);
       KillTimer(hwnd_, kTimerCollapseDelay);
       tip_ = nullptr;
+      ReleaseLayerBuffer();
       hwnd_ = nullptr;
       return 0;
     default:
@@ -1021,7 +1042,7 @@ void PageBar::EnsureFonts() {
 }
 
 void PageBar::Paint(HDC) {
-  if (!hwnd_) {
+  if (!hwnd_ || !IsWindowVisible(hwnd_)) {
     return;
   }
   if (slots_.empty()) {
@@ -1086,9 +1107,10 @@ void PageBar::Paint(HDC) {
     };
 
     if (float_style) {
+      const int full_w = (std::max)(w, CardMargin() + PadX() * 2 + chip_w_);
       const float card_x = static_cast<float>(card_m);
       const float card_y = 1.f;
-      const float card_w = static_cast<float>(w - card_m - 1);
+      const float card_w = static_cast<float>(full_w - card_m - 1);
       const float card_h = static_cast<float>((std::max)(2, h - 2));
       const float card_rad =
           (std::min)(14.f * font_scale_, (std::min)(card_w, card_h) * 0.22f);
@@ -1129,14 +1151,15 @@ void PageBar::Paint(HDC) {
 
         // Specular gloss sheen across the top-left curve
         const float sheen_h = (std::min)(card_h * 0.38f, 95.f * font_scale_);
-        g.SetClip(&card);
+        const Gdiplus::GraphicsState clip_state = g.Save();
+        g.SetClip(&card, Gdiplus::CombineModeIntersect);
         Gdiplus::LinearGradientBrush sheen(
             Gdiplus::PointF(card_x, card_y),
             Gdiplus::PointF(card_x + card_w * 0.35f, card_y + sheen_h),
             Gdiplus::Color(42, 255, 255, 255),
             Gdiplus::Color(0, 255, 255, 255));
         g.FillRectangle(&sheen, card_x, card_y, card_w, sheen_h);
-        g.ResetClip();
+        g.Restore(clip_state);
 
         // High-refraction luminous white glass rim (specular highlight contours the card cleanly)
         Gdiplus::LinearGradientBrush rim_b(

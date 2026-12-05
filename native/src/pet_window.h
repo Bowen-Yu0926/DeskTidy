@@ -22,6 +22,7 @@ class PetWindow {
   void Destroy();
   void Show();
   void Hide();
+  ~PetWindow() { Destroy(); }
   void SetVisible(bool on);
   HWND Hwnd() const { return hwnd_; }
   HWND PagesHwnd() const { return pages_; }

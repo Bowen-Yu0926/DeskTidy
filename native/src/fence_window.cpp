@@ -975,6 +975,10 @@ void FenceWindow::BlitLayerAtAlpha(BYTE alpha) {
   if (!ResolveLayerSize(&w, &h)) {
     return;
   }
+  if (!layer_dc_ || layer_buf_w_ != w || layer_buf_h_ != h) {
+    PresentLayered();
+    return;
+  }
   HDC screen = GetDC(nullptr);
   if (!screen) {
     return;
@@ -1560,6 +1564,7 @@ void FenceWindow::SetIconGrid(const IconGridMetrics& m) {
 }
 
 void FenceWindow::ScaleGeometryForDpi(int old_dpi, int new_dpi) {
+  dpi_ = new_dpi;
   RECT rc{};
   int x = 0;
   int y = 0;
@@ -1688,7 +1693,10 @@ void FenceWindow::SetCollapsed(bool collapsed, bool persist) {
   } else {
     collapsed_ = false;
     const int h = (std::max)(expanded_h_, kFenceExpandedFloor);
-    SetOverlayScreenPos(hwnd_, rc.left, rc.top, w, h, SWP_NOZORDER);
+    RECT next{rc.left, rc.top, rc.left + w, rc.top + h};
+    SnapRectToWorkArea(&next, 0);
+    SetOverlayScreenPos(hwnd_, next.left, next.top, next.right - next.left,
+                        next.bottom - next.top, SWP_NOZORDER);
   }
   LayoutCells();
   PresentLayered();
@@ -1792,6 +1800,9 @@ void FenceWindow::EnsureDropTarget() {
           },
           [this](const std::wstring& src, const std::vector<std::wstring>& paths,
                  bool commit) -> DWORD {
+            if (content_locked_) {
+              return DROPEFFECT_NONE;
+            }
             POINT pt{};
             GetCursorPos(&pt);
             ScreenToClient(hwnd_, &pt);
@@ -3971,6 +3982,8 @@ void FenceWindow::ActivateHeaderBtn(HeaderBtn btn) {
 
 void FenceWindow::ResetPortalBrowseChrome() {
   // Explorer: entering a folder clears selection / typeahead and scrolls top.
+  CloseFilterEdit();
+  filter_text_.clear();
   typeahead_.clear();
   scroll_y_ = 0;
   if (selected_.size() != cells_.size()) {
@@ -4518,7 +4531,7 @@ int FenceWindow::InsertIndexAt(int x, int y) const {
 }
 
 void FenceWindow::CommitReorder(int insert_index) {
-  if (drag_indices_.empty() || cells_.empty()) {
+  if (FilterActive() || drag_indices_.empty() || cells_.empty()) {
     return;
   }
   // Extract dragged cells (in index order), remove them, then re-insert as a
@@ -6261,6 +6274,15 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_DPICHANGED) {
     // Drop the cached DPI so S() re-queries on the new monitor.
     dpi_ = 0;
+    InvalidatePanelChromeCache();
+    if (hwnd_ && collapsed_) {
+      RECT rc{};
+      GetWindowRect(hwnd_, &rc);
+      SetOverlayScreenPos(hwnd_, rc.left, rc.top, rc.right - rc.left,
+                          S(kCollapsedH0), SWP_NOZORDER);
+    }
+    LayoutCells();
+    PresentLayered();
   }
   if (msg == WM_APP + 60) {
     const int vk = static_cast<int>(wparam);
@@ -6660,6 +6682,14 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         const int y = GET_Y_LPARAM(lparam);
         if (abs(x - rbutton_press_pt_.x) >= kDragThreshold ||
             abs(y - rbutton_press_pt_.y) >= kDragThreshold) {
+          if (content_locked_) {
+            rbutton_press_ = false;
+            rbutton_icon_ = -1;
+            if (GetCapture() == hwnd_) {
+              ReleaseCaptureSelf();
+            }
+            return 0;
+          }
           // Explorer right-drag → OLE; sinks show Copy/Move/Create shortcut.
           rbutton_dragged_ = true;
           rbutton_press_ = false;
@@ -6674,7 +6704,11 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
             ReleaseCaptureSelf();
           }
           if (!paths.empty()) {
-            CommitDragOutPins(std::move(paths));
+            if (!portal_path_.empty()) {
+              ShellDoDragFiles(paths);
+            } else {
+              CommitDragOutPins(std::move(paths));
+            }
           }
           return 0;
         }
@@ -7144,7 +7178,9 @@ if (wparam == kTimerDragScroll) {
         OpenItem(icon, external);
         return 0;
       }
-      if (y < S(kHeaderH0) && HitTestEdge(x, y) == Edge::None) {
+      if (y < S(kHeaderH0) && HitTestEdge(x, y) == Edge::None &&
+          HitTestHeaderBtn(x, y) == HeaderBtn::None &&
+          HitTestTab(x, y) < 0) {
         // Ctrl+title dblclick on portal → Explorer open current folder (Fences).
         if (!portal_path_.empty() &&
             (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) {
@@ -7204,6 +7240,8 @@ if (wparam == kTimerDragScroll) {
         drop_target_->Release();
         drop_target_ = nullptr;
       }
+      ReleaseFonts();
+      ReleaseLayerBuffer();
       hwnd_ = nullptr;
       return 0;
     default:
