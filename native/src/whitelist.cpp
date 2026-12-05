@@ -47,27 +47,25 @@ std::wstring FoldLower(const std::wstring& s) {
 // Case-sensitive fnmatch (Python fnmatch.fnmatchcase). Supports *, ?, [...],
 // ranges (a-z), negation ([!...]) and multiple '*'. Callers pre-fold inputs.
 // ---------------------------------------------------------------------------
+// 迭代回溯版 fnmatch，消除多 '*' 指数级递归回溯 (ReDoS)
 bool FnmatchImpl(const wchar_t* t, const wchar_t* p) {
-  while (*p) {
+  const wchar_t* star_p = nullptr;
+  const wchar_t* star_t = nullptr;
+  auto backtrack = [&]() -> bool {
+    if (!star_p) return false;
+    p = star_p;
+    t = ++star_t;
+    return true;
+  };
+  while (*t) {
     if (*p == L'*') {
-      do {
-        ++p;
-      } while (*p == L'*');
-      if (!*p) {
-        return true;
-      }
-      while (*t) {
-        if (FnmatchImpl(t, p)) {
-          return true;
-        }
-        ++t;
-      }
-      return FnmatchImpl(t, p);
+      while (*p == L'*') ++p;
+      if (!*p) return true;
+      star_p = p;
+      star_t = t;
+      continue;
     }
     if (*p == L'?') {
-      if (!*t) {
-        return false;
-      }
       ++t;
       ++p;
       continue;
@@ -106,25 +104,27 @@ bool FnmatchImpl(const wchar_t* t, const wchar_t* p) {
         }
       }
       if (*p != L']') {
+        if (backtrack()) continue;
         return false;
       }
       ++p;
       if (matched == negate) {
+        if (backtrack()) continue;
         return false;
       }
       ++t;
       continue;
     }
-    if (!*t) {
-      return false;
+    if (*p && *t == *p) {
+      ++t;
+      ++p;
+      continue;
     }
-    if (*t != *p) {
-      return false;
-    }
-    ++t;
-    ++p;
+    if (backtrack()) continue;
+    return false;
   }
-  return *t == 0;
+  while (*p == L'*') ++p;
+  return *p == 0;
 }
 
 bool FnmatchFolded(const std::wstring& text, const std::wstring& pattern) {
@@ -250,11 +250,19 @@ std::vector<std::wstring> LoadWhitelist() {
   const std::string json = ss.str();
   const size_t bracket = json.find('[');
   size_t pos = (bracket == std::string::npos) ? json.size() : bracket + 1;
-  while (true) {
-    const size_t q1 = json.find('"', pos);
-    if (q1 == std::string::npos) {
+  while (pos < json.size()) {
+    while (pos < json.size() &&
+           (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' ||
+            json[pos] == '\n' || json[pos] == ',')) {
+      ++pos;
+    }
+    if (pos >= json.size() || json[pos] == ']') {
       break;
     }
+    if (json[pos] != '"') {
+      break;
+    }
+    const size_t q1 = pos;
     size_t q2 = q1 + 1;
     std::string val;
     while (q2 < json.size() && json[q2] != '"') {
@@ -284,7 +292,7 @@ std::vector<std::wstring> LoadWhitelist() {
     }
     pos = q2 + 1;
     if (!val.empty()) {
-      out.push_back(WidenUtf8(val));
+      out.push_back(WidenUtf8(UnescapeJsonUtf8(json.substr(q1 + 1, q2 - (q1 + 1)))));
     }
   }
   // Strip whitespace and drop empties (Python get_organize_whitelist), then

@@ -260,9 +260,10 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     AttachOverlayToDesktop(g_hwnd, true);
     RaiseOverlayInDesktopBand(g_hwnd);
   } else {
-    SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    // 桌面覆盖层规范：非跟随 Toast 不得抢占 HWND_TOPMOST，置于桌面层即可
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
+    AttachOverlayToDesktop(g_hwnd, true);
+    RaiseOverlayInDesktopBand(g_hwnd);
   }
   InvalidateRect(g_hwnd, nullptr, TRUE);
   ArmDismissTimer(g_hwnd, duration_ms ? duration_ms

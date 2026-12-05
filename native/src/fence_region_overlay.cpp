@@ -14,6 +14,10 @@ bool g_reg = false;
 }  // namespace
 
 bool FenceRegionOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
+  Cancel();
+  dragging_ = false;
+  start_ = {};
+  end_ = {};
   on_done_ = std::move(on_done);
   if (!g_reg) {
     WNDCLASSEXW wc{};
@@ -103,6 +107,14 @@ LRESULT FenceRegionOverlay::HandleMessage(UINT msg, WPARAM wparam,
         dragging_ = false;
         end_ = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         Finish();
+      }
+      return 0;
+    case WM_CANCELMODE:
+      Cancel();
+      return 0;
+    case WM_CAPTURECHANGED:
+      if (reinterpret_cast<HWND>(lparam) != hwnd_) {
+        Cancel();
       }
       return 0;
     case WM_RBUTTONUP:

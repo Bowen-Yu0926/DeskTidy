@@ -379,17 +379,50 @@ std::wstring MistJsonEscape(const std::wstring& s) {
 }
 
 std::wstring MistJsonStringField(const std::wstring& json, const wchar_t* key) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
+  const size_t key_len = wcslen(key);
+  size_t p = std::wstring::npos;
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const wchar_t c = json[i];
+    if (c == L'{' || c == L'[') {
+      ++depth;
+    } else if (c == L'}' || c == L']') {
+      --depth;
+    } else if (c == L'"') {
+      const size_t s = i + 1;
+      size_t e = s;
+      bool esc = false;
+      while (e < json.size() && json[e] != L'"') {
+        if (json[e] == L'\\' && e + 1 < json.size()) {
+          esc = true;
+          e += 2;
+        } else {
+          ++e;
+        }
+      }
+      if (e >= json.size()) break;
+      size_t after = e + 1;
+      while (after < json.size() &&
+             (json[after] == L' ' || json[after] == L'\t' ||
+              json[after] == L'\r' || json[after] == L'\n')) {
+        ++after;
+      }
+      if (depth == 1 && !esc && after < json.size() && json[after] == L':' &&
+          (e - s) == key_len && json.compare(s, key_len, key) == 0) {
+        p = after + 1;
+        break;
+      }
+      i = e;
+    }
+  }
   if (p == std::wstring::npos) {
     return {};
   }
-  p = json.find(L':', p + needle.size());
-  if (p == std::wstring::npos) {
-    return {};
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) {
+    ++p;
   }
-  p = json.find(L'"', p + 1);
-  if (p == std::wstring::npos) {
+  if (p >= json.size() || json[p] != L'"') {
     return {};
   }
   ++p;

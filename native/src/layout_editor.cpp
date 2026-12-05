@@ -360,6 +360,9 @@ void CycleSelectedStyle() {
 }
 
 int SelectedOpacity() {
+  if (!g_state) {
+    return 255;
+  }
   const int idx = PrimarySelected();
   if (idx < 0 || idx >= static_cast<int>(g_state->fences.size())) {
     return 255;
@@ -429,8 +432,16 @@ void DeleteSelected() {
   if (!g_state || g_sel.empty()) {
     return;
   }
-  // Keep at least one fence per page.
-  if (PageFenceIndices().size() <= 1) {
+  // Keep at least one fence per page (including multi-select Ctrl+A).
+  const auto page_indices = PageFenceIndices();
+  size_t sel_on_page = 0;
+  for (int idx : g_sel) {
+    if (std::find(page_indices.begin(), page_indices.end(), idx) !=
+        page_indices.end()) {
+      ++sel_on_page;
+    }
+  }
+  if (page_indices.size() <= 1 || page_indices.size() <= sel_on_page) {
     ShowToast(Tr("layout_keep_one"));
     return;
   }
@@ -681,6 +692,20 @@ void DeletePage(int page) {
     } else if (f.page > page) {
       f.page -= 1;
     }
+    if (!f.pages.empty()) {
+      std::vector<int> remapped;
+      for (int p : f.pages) {
+        if (p == page) continue;
+        const int np = (p > page) ? (p - 1) : p;
+        if (std::find(remapped.begin(), remapped.end(), np) == remapped.end()) {
+          remapped.push_back(np);
+        }
+      }
+      if (remapped.empty()) {
+        remapped.push_back(0);
+      }
+      f.pages = std::move(remapped);
+    }
   }
   g_state->page_names.erase(g_state->page_names.begin() + page);
   // Page indices shift after deletion — page_locked must be reindexed too,
@@ -923,7 +948,9 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     FillRect(hdc, &fillr, fill);
     DeleteObject(fill);
     HBRUSH knob = CreateSolidBrush(RGB(0x1A, 0x23, 0x32));
+    HGDIOBJ old_knob = SelectObject(hdc, knob);
     Ellipse(hdc, fx - 5, r.top + 8, fx + 5, r.top + 18);
+    SelectObject(hdc, old_knob);
     DeleteObject(knob);
     SetTextColor(hdc, RGB(0x1A, 0x23, 0x32));
     RECT tr{r.left, r.top - 2, r.right, r.top + 8};
@@ -1205,18 +1232,24 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
     g_edit_page = (std::min)(g_edit_page,
                              static_cast<int>(g_state->page_names.size()) - 1);
   }
-  WNDCLASSEXW wc{};
-  wc.cbSize = sizeof(wc);
-  wc.lpfnWndProc = EditorProc;
-  wc.hInstance = GetModuleHandleW(nullptr);
-  wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-  wc.hbrBackground = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
-  wc.lpszClassName = kClass;
-  RegisterClassExW(&wc);
+  static bool s_registered = false;
+  HINSTANCE hinst = GetModuleHandleW(nullptr);
+  if (!s_registered) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = EditorProc;
+    wc.hInstance = hinst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
+    wc.lpszClassName = kClass;
+    RegisterClassExW(&wc);
+    s_registered = true;
+  }
   g_hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kClass,
                            Tr("layout_editor").c_str(),
                            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, 80, 80, 860,
-                           620, owner, nullptr, wc.hInstance, nullptr);
+                           620, owner, nullptr, hinst, nullptr);
   if (!g_hwnd) {
     return false;
   }
@@ -1238,6 +1271,10 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
   }
   EnableWindow(owner, TRUE);
   SetForegroundWindow(owner);
+  if (g_hwnd && IsWindow(g_hwnd)) {
+    DestroyWindow(g_hwnd);
+    g_hwnd = nullptr;
+  }
   g_state = nullptr;
   return g_ok;
 }

@@ -138,13 +138,23 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
   constexpr WPARAM kDeferRestore = 1;
   constexpr WPARAM kDeferDelete = 2;
   constexpr WPARAM kDeferRename = 3;
+  bool defer_busy = false;
   dlg.on_deferred = [&](WPARAM op, LPARAM index_lp) {
+    if (defer_busy) {
+      return;
+    }
     const int sel = static_cast<int>(index_lp);
     if (sel < 0 || sel >= static_cast<int>(ctx.list.size())) {
       return;
     }
+    struct BusyGuard {
+      bool& flag;
+      ~BusyGuard() { flag = false; }
+    } busy_guard{defer_busy};
+    defer_busy = true;
     HWND parent = dlg.hwnd ? dlg.hwnd : owner;
-    const auto& item = ctx.list[static_cast<size_t>(sel)];
+    // 按值拷贝，防止模态嵌套消息循环期间列表变化导致悬垂引用
+    const SnapshotInfo item = ctx.list[static_cast<size_t>(sel)];
     if (op == kDeferRestore) {
       const std::wstring ask =
           Tr("snap_restore_ask") + L"\n「" + item.name + L"」";
@@ -172,9 +182,18 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
         return;
       }
       if (DeleteSnapshot(item.path)) {
-        ctx.list.erase(ctx.list.begin() + sel);
-        if (sel < static_cast<int>(ctx.previews.size())) {
-          ctx.previews.erase(ctx.previews.begin() + sel);
+        int cur_idx = -1;
+        for (size_t i = 0; i < ctx.list.size(); ++i) {
+          if (ctx.list[i].path == item.path) {
+            cur_idx = static_cast<int>(i);
+            break;
+          }
+        }
+        if (cur_idx >= 0) {
+          ctx.list.erase(ctx.list.begin() + cur_idx);
+          if (cur_idx < static_cast<int>(ctx.previews.size())) {
+            ctx.previews.erase(ctx.previews.begin() + cur_idx);
+          }
         }
         if (ctx.list.empty()) {
           MistWebDialogClose(&dlg);

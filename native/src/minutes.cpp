@@ -400,6 +400,11 @@ std::wstring CreateAndOpenMinutes(HWND owner) {
   const std::wstring path = JoinPath(folder, name);
   {
     std::ofstream out(path, std::ios::binary);
+    if (!out) {
+      MistAlert(owner, L"会议纪要", L"无法创建会议纪要文件，请检查目录权限。",
+                MistMsgTone::Warn);
+      return {};
+    }
     out << "# 会议纪要\n\n"
         << "- 日期：" << st.wYear << "-" << st.wMonth << "-" << st.wDay << "\n"
         << "- 编号：" << serial << "\n"
@@ -407,6 +412,12 @@ std::wstring CreateAndOpenMinutes(HWND owner) {
         << "- 议程：\n"
         << "- 决议：\n"
         << "- 待办：\n";
+    out.flush();
+    if (!out.good()) {
+      MistAlert(owner, L"会议纪要", L"写入会议纪要失败，请检查磁盘空间。",
+                MistMsgTone::Warn);
+      return {};
+    }
   }
   ShellExecuteW(owner, L"open", L"notepad.exe", path.c_str(), nullptr,
                 SW_SHOWNORMAL);

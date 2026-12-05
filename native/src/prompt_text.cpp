@@ -238,7 +238,8 @@ std::wstring PromptTextWin32(HWND owner, const wchar_t* title,
   }
 
   MSG msg{};
-  while (!ctx.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+  BOOL gm = 0;
+  while (!ctx.done && (gm = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
         msg.hwnd && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd))) {
       Finish(hwnd, &ctx, false);
@@ -249,10 +250,16 @@ std::wstring PromptTextWin32(HWND owner, const wchar_t* title,
       DispatchMessageW(&msg);
     }
   }
-
+  if (!ctx.done && gm == 0) {
+    PostQuitMessage(static_cast<int>(msg.wParam));
+  }
   if (ctx.owner) {
     EnableWindow(ctx.owner, TRUE);
     SetForegroundWindow(ctx.owner);
+  }
+  if (IsWindow(hwnd)) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    DestroyWindow(hwnd);
   }
   return ctx.accepted ? ctx.result : std::wstring{};
 }

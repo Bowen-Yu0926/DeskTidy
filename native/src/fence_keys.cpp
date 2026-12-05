@@ -94,9 +94,14 @@ bool TryTypeAheadChar(DWORD vk, wchar_t* out_ch) {
   if (!GetKeyboardState(state)) {
     return false;
   }
+  // 同步当前 Shift / CapsLock 状态，并用 wFlags=4 保留系统死键状态
+  if (GetAsyncKeyState(VK_SHIFT) & 0x8000) state[VK_SHIFT] |= 0x80;
+  else state[VK_SHIFT] &= ~0x80;
+  if (GetKeyState(VK_CAPITAL) & 0x0001) state[VK_CAPITAL] |= 0x01;
+  else state[VK_CAPITAL] &= ~0x01;
   WCHAR buf[8] = {};
   const int n = ToUnicodeEx(vk, MapVirtualKeyW(vk, MAPVK_VK_TO_VSC), state, buf,
-                            8, 0, GetKeyboardLayout(0));
+                            8, 4, GetKeyboardLayout(0));
   if (n < 1) {
     return false;
   }
@@ -141,6 +146,31 @@ bool HandleFenceKeyDown(DWORD vk) {
   const bool is_new_folder = ctrl && shift && !alt && vk == 'N';
   // Explorer: Shift+F10 → context menu (same as Apps key).
   const bool is_shift_f10 = shift && !ctrl && !alt && vk == VK_F10;
+  // Default Peek chord is Ctrl+Space — never swallow it over fence/public.
+  if (vk == VK_SPACE && ctrl) {
+    return false;
+  }
+  // 先校验前台窗口与跨线程真实焦点（如桌面 F2 重命名 EDIT），绝不破坏其他应用键盘/死键状态
+  if (!ForegroundAllowsFenceKeys()) {
+    return false;
+  }
+  HWND focus = GetFocus();
+  if (!focus) {
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    const DWORD fg_tid = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    if (fg_tid && GetGUIThreadInfo(fg_tid, &gti)) {
+      focus = gti.hwndFocus;
+    }
+  }
+  wchar_t focus_cls[32] = {};
+  if (focus) {
+    GetClassNameW(focus, focus_cls, 32);
+  }
+  if (wcscmp(focus_cls, L"EDIT") == 0 && !IsFenceFilterEdit(focus)) {
+    return false;
+  }
+
   wchar_t type_ch = 0;
   // Shift+letter still typeahead (case-insensitive match); Ctrl/Alt do not.
   const bool is_typeahead =
@@ -152,26 +182,11 @@ bool HandleFenceKeyDown(DWORD vk) {
       !is_filter_chord) {
     return false;
   }
-  // Default Peek chord is Ctrl+Space — never swallow it over fence/public.
-  if (vk == VK_SPACE && ctrl) {
-    return false;
-  }
 
   POINT pt{};
   GetCursorPos(&pt);
   HWND target = ResolveFenceKeyTarget(pt);
   if (!target) {
-    return false;
-  }
-  HWND focus = GetFocus();
-  wchar_t focus_cls[32] = {};
-  if (focus) {
-    GetClassNameW(focus, focus_cls, 32);
-  }
-  // The fence filter box is a popup EDIT that never owns the input queue (the
-  // fence itself is never activated), so its characters must keep coming
-  // through this hook. A rename EDIT is a real focused control — let it be.
-  if (wcscmp(focus_cls, L"EDIT") == 0 && !IsFenceFilterEdit(focus)) {
     return false;
   }
   // lParam: bit0=ctrl, bit1=shift, bit2=typeahead (wParam = Unicode char)

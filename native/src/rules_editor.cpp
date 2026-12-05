@@ -128,8 +128,12 @@ bool EditRulesDialog(
     if (op == kDeferReset) {
       if (MistConfirm(parent, L"整理规则", L"恢复为内置默认规则？",
                       MistMsgTone::Warn)) {
-        *ctx.rules = DefaultRules();
+        // 只更新草稿行，点取消时不破坏调用方原始规则
+        RuleMap tmp = DefaultRules();
+        RuleMap* saved = ctx.rules;
+        ctx.rules = &tmp;
         LoadRows(&ctx);
+        ctx.rules = saved;
         ctx.selected = ctx.rows.empty() ? -1 : 0;
         MistWebDialogPushState(&dlg);
       }

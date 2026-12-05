@@ -9,6 +9,7 @@ class FenceRegionOverlay {
  public:
   using DoneFn = std::function<void(const RECT& screen)>;
 
+  ~FenceRegionOverlay() { Cancel(); }
   bool Begin(HINSTANCE instance, DoneFn on_done);
   void Cancel();
 
