@@ -251,8 +251,8 @@
     }
   };
 
-  document.getElementById('tab-login').onclick    = () => setMode('login');
-  document.getElementById('tab-register').onclick = () => setMode('register');
+  document.getElementById('tab-login').onclick    = () => { if (!busy) setMode('login'); };
+  document.getElementById('tab-register').onclick = () => { if (!busy) setMode('register'); };
   document.getElementById('close').onclick = () => post({ type:'action', id:'cancel' });
   document.getElementById('submit').onclick = submit;
 
@@ -261,17 +261,26 @@
     el.addEventListener('keydown', e => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); submit(); }
-      if (e.key === 'Escape') { e.preventDefault(); post({ type:'action', id:'cancel' }); }
     });
   });
+  document.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') { e.preventDefault(); post({ type:'action', id:'cancel' }); }
+  });
 
-  // Tab key cycles between fields instead of leaving the form
-  document.querySelectorAll('input').forEach((el, i, arr) => {
+  // Tab key cycles only across visible fields (computed style)
+  document.querySelectorAll('input').forEach(el => {
     el.addEventListener('keydown', e => {
       if (e.key === 'Tab') {
         e.preventDefault();
-        const next = arr[(i + (e.shiftKey ? arr.length - 1 : 1)) % arr.length];
-        if (next.closest('.field').style.display !== 'none') next.focus();
+        const vis = Array.from(document.querySelectorAll('input')).filter(x => {
+          const f = x.closest('.field');
+          return !f || getComputedStyle(f).display !== 'none';
+        });
+        if (!vis.length) return;
+        const idx = vis.indexOf(el);
+        const next = vis[(idx + (e.shiftKey ? vis.length - 1 : 1) + vis.length) % vis.length];
+        next.focus();
       }
     });
   });

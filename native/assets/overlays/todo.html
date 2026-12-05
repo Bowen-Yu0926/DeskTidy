@@ -157,8 +157,18 @@
         post({ type: 'action', id: 'toggle', index: i, done: !!e.target.checked });
       };
       const edit = row.querySelector('[data-act=edit]');
-      edit.onchange = () => post({ type: 'action', id: 'edit', index: i, text: edit.value });
+      let editTimer = null;
+      const flushEdit = () => {
+        if (editTimer) { clearTimeout(editTimer); editTimer = null; }
+        post({ type: 'action', id: 'edit', index: i, text: edit.value });
+      };
+      edit.oninput = () => {
+        if (editTimer) clearTimeout(editTimer);
+        editTimer = setTimeout(flushEdit, 250);
+      };
+      edit.onchange = flushEdit;
       edit.onkeydown = e => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') { edit.blur(); }
       };
       row.querySelector('[data-act=del]').onclick = () =>
@@ -174,16 +184,22 @@
   };
   document.getElementById('add').onclick = () => post({ type: 'action', id: 'add' });
   document.getElementById('hide').onclick = () => post({ type: 'action', id: 'hide' });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    post({ type: 'action', id: 'drag_end' });
+  };
   document.getElementById('title').onmousedown = e => {
-    if (e.target.id === 'hide') return;
+    if (e.button !== 0 || e.target.id === 'hide') return;
     dragging = true;
     post({ type: 'action', id: 'drag_start', x: e.screenX, y: e.screenY });
   };
-  window.addEventListener('mouseup', () => {
-    if (dragging) { dragging = false; post({ type: 'action', id: 'drag_end' }); }
-  });
+  window.addEventListener('mouseup', endDrag);
+  window.addEventListener('blur', endDrag);
   window.addEventListener('mousemove', e => {
-    if (dragging) post({ type: 'action', id: 'drag_move', x: e.screenX, y: e.screenY });
+    if (!dragging) return;
+    if ((e.buttons & 1) === 0) { endDrag(); return; }
+    post({ type: 'action', id: 'drag_move', x: e.screenX, y: e.screenY });
   });
   try {
     chrome.webview.addEventListener('message', ev => {

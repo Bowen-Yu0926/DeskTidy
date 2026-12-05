@@ -86,9 +86,11 @@
   function post(msg) {
     try { chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) {}
   }
-  function focusVal() {
+  let userEdited = false;
+  function focusVal(initial) {
     const el = document.getElementById('val');
     if (!el) return;
+    if (initial && userEdited) return;
     el.focus();
     el.select();
   }
@@ -98,30 +100,39 @@
   function keep() {
     const s = stem();
     if (!s) {
-      focusVal();
+      focusVal(false);
       return;
     }
     post({ type: 'action', id: 'keep', value: s });
   }
+  function keepOrFallback() {
+    // 关闭/Esc 始终可退出，空值由后端回退保留原文件名
+    post({ type: 'action', id: 'keep', value: stem() });
+  }
   window.applyState = function(m) {
     if (!m || m.type !== 'state') return;
+    userEdited = false;
     if (m.title) document.getElementById('title').textContent = m.title;
     if (m.hint) document.getElementById('hint').textContent = m.hint;
     document.getElementById('folder').textContent = m.folder || '';
     document.getElementById('val').value = m.value || '';
     document.getElementById('ext').textContent = m.ext || '.mp4';
-    focusVal();
-    setTimeout(focusVal, 50);
-    setTimeout(focusVal, 160);
+    focusVal(true);
+    setTimeout(() => focusVal(true), 50);
+    setTimeout(() => focusVal(true), 160);
   };
+  document.getElementById('val').addEventListener('input', () => { userEdited = true; });
   document.getElementById('keep').onclick = keep;
   document.getElementById('discard').onclick = () => post({ type: 'action', id: 'discard' });
-  // Help contract: Esc / × keep the file (same as 保留 with current name).
-  document.getElementById('close').onclick = keep;
+  document.getElementById('close').onclick = keepOrFallback;
   document.getElementById('val').onkeydown = e => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') { e.preventDefault(); keep(); }
-    if (e.key === 'Escape') { e.preventDefault(); keep(); }
   };
+  document.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') { e.preventDefault(); keepOrFallback(); }
+  });
   try {
     chrome.webview.addEventListener('message', ev => {
       let m = ev.data; if (typeof m === 'string') { try { m = JSON.parse(m); } catch(e) { return; } }

@@ -88,21 +88,17 @@
     var sel = document.getElementById('mic');
     sel.innerHTML = '';
     var devs = devices || [];
-    if (devs.length === 0) {
-      var none = document.createElement('option');
-      none.value = '';
-      none.textContent = '未检测到麦克风';
-      sel.appendChild(none);
-      sel.value = '';
-      return;
-    }
+    var none = document.createElement('option');
+    none.value = '';
+    none.textContent = devs.length === 0 ? '未检测到麦克风（不录音）' : '不录音';
+    sel.appendChild(none);
     devs.forEach(function (d) {
       var o = document.createElement('option');
       o.value = d;
       o.textContent = d;
       sel.appendChild(o);
     });
-    sel.value = (selected && devs.indexOf(selected) >= 0) ? selected : devs[0];
+    sel.value = (selected && devs.indexOf(selected) >= 0) ? selected : '';
   }
   window.applyState = function(m) {
     if (!m || m.type !== 'state') return;

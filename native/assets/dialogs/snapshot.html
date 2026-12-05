@@ -93,7 +93,9 @@
     list.querySelectorAll('.item').forEach(el => {
       el.onclick = () => {
         sel = +el.dataset.i;
-        render();
+        list.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.i === sel));
+        const cur = items[sel];
+        document.getElementById('preview').textContent = cur && cur.preview ? cur.preview : '选择左侧快照查看详情';
         post({ type: 'action', id: 'select', index: sel });
       };
       el.ondblclick = () => document.getElementById('restore').click();

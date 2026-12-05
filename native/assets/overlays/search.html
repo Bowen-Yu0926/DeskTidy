@@ -122,7 +122,7 @@
   }
   .item .name { font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item .path { font-size: 11px; color: var(--muted); margin-top: 3px; word-break: break-all; line-height: 1.35; }
-  mark.hit { background: rgba(56,189,248,.32); color: #e0f2fe; border-radius: 2px; padding: 0 1px; }
+  mark.hit { background: #FEF08A; color: #152033; border-radius: 2px; padding: 0 2px; font-weight: 700; }
   #empty { color: var(--muted); text-align: center; padding: 56px 16px; line-height: 1.6; }
   .foot {
     display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--border);
@@ -200,13 +200,18 @@
   // ever reaches innerHTML, so a filename containing markup cannot inject.
   let lastQuery = '';
   function highlight(text, query) {
-    const safe = esc(text);
-    const terms = String(query || '').split(/[\s]+/).filter(Boolean)
-      .map(esc).filter(Boolean);
-    if (!terms.length) return safe;
+    const raw = String(text || '');
+    const terms = String(query || '').split(/[\s]+/).filter(Boolean);
+    if (!terms.length) return esc(raw);
     const re = new RegExp('(' + terms
       .map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
-    return safe.replace(re, '<mark class="hit">$1</mark>');
+    const parts = raw.split(re);
+    let out = '';
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      out += (i % 2 === 1) ? ('<mark class="hit">' + esc(parts[i]) + '</mark>') : esc(parts[i]);
+    }
+    return out;
   }
   function selectedTypes() {
     return Array.from(document.querySelectorAll('#types input[data-type]:checked'))
@@ -368,6 +373,7 @@
   };
   document.getElementById('go').onclick = () => doSearch();
   document.getElementById('q').onkeydown = e => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') doSearch();
     if (e.key === 'Escape') post({ type: 'action', id: 'hide' });
   };
@@ -380,16 +386,22 @@
   document.getElementById('open').onclick = () => { if (sel >= 0) post({ type: 'action', id: 'open', index: sel }); };
   document.getElementById('reveal').onclick = () => { if (sel >= 0) post({ type: 'action', id: 'reveal', index: sel }); };
   document.getElementById('hide').onclick = () => post({ type: 'action', id: 'hide' });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    post({ type: 'action', id: 'drag_end' });
+  };
   document.getElementById('title').onmousedown = e => {
-    if (e.target.id === 'hide') return;
+    if (e.button !== 0 || e.target.id === 'hide') return;
     dragging = true;
     post({ type: 'action', id: 'drag_start', x: e.screenX, y: e.screenY });
   };
-  window.addEventListener('mouseup', () => {
-    if (dragging) { dragging = false; post({ type: 'action', id: 'drag_end' }); }
-  });
+  window.addEventListener('mouseup', endDrag);
+  window.addEventListener('blur', endDrag);
   window.addEventListener('mousemove', e => {
-    if (dragging) post({ type: 'action', id: 'drag_move', x: e.screenX, y: e.screenY });
+    if (!dragging) return;
+    if ((e.buttons & 1) === 0) { endDrag(); return; }
+    post({ type: 'action', id: 'drag_move', x: e.screenX, y: e.screenY });
   });
   try {
     chrome.webview.addEventListener('message', ev => {

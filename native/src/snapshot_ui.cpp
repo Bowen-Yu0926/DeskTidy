@@ -231,11 +231,12 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
       return false;
     }
     const std::wstring id = MistJsonStringField(json, L"id");
-    if (id == L"ready" || id == L"select") {
-      if (id == L"select") {
-        ctx.sel = MistJsonIntField(json, L"index", ctx.sel);
-      }
+    if (id == L"ready") {
       MistWebDialogPushState(&dlg);
+      return false;
+    }
+    if (id == L"select") {
+      ctx.sel = MistJsonIntField(json, L"index", ctx.sel);
       return false;
     }
     if (id == L"restore" || id == L"delete" || id == L"rename") {

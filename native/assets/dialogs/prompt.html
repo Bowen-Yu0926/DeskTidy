@@ -152,11 +152,14 @@
       e.preventDefault();
       document.getElementById('ok').click();
     }
+  };
+  document.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       document.getElementById('cancel').click();
     }
-  };
+  });
   try {
     chrome.webview.addEventListener('message', ev => {
       let m = ev.data; if (typeof m === 'string') { try { m = JSON.parse(m); } catch(e) { return; } }

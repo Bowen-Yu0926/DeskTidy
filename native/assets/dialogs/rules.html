@@ -131,15 +131,18 @@
     list.querySelectorAll('.item').forEach(el => {
       el.onclick = () => {
         sel = +el.dataset.i;
+        list.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.i === sel));
         post({ type: 'action', id: 'select', index: sel });
-        render();
       };
       el.ondblclick = () => openForm(true);
     });
   }
   function fillFences(selected) {
     const selEl = document.getElementById('f-fence');
-    const opts = fences.length ? fences : [{ id: 'system_common', title: 'system_common' }];
+    const opts = fences.length ? fences.slice() : [{ id: 'system_common', title: 'system_common' }];
+    if (selected && !opts.some(f => f.id === selected)) {
+      opts.push({ id: selected, title: selected });
+    }
     selEl.innerHTML = opts.map(f =>
       `<option value="${esc(f.id)}"${f.id===selected?' selected':''}>${esc(f.id)}${f.title && f.title!==f.id ? ' — '+esc(f.title) : ''}</option>`
     ).join('');

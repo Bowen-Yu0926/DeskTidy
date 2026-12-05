@@ -201,6 +201,7 @@
     const no = document.getElementById('btn-no');
     const cancel = document.getElementById('btn-cancel');
     const danger = !!m.danger || tone === 'danger';
+    window.__isDanger = danger;
     if (m.yes_label) {
       yes.textContent = m.yes_label;
     } else if (mode === 'alert') {
@@ -228,10 +229,17 @@
     finish(mode === 'alert' ? 'ok' : 'cancel');
   };
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') document.getElementById('close').click();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      document.getElementById('close').click();
+      return;
+    }
     if (e.key === 'Enter') {
-      const danger = document.body.classList.contains('danger');
-      if (danger && mode === 'confirm') return; // Enter 不误删；需点红色按钮
+      const ae = document.activeElement;
+      // 焦点已在按钮上时交由按钮原生点击，避免在「取消/否」按回车反而触发确定
+      if (ae && ae.tagName === 'BUTTON') return;
+      e.preventDefault();
+      if (window.__isDanger && mode !== 'alert') return;
       document.getElementById('btn-yes').click();
     }
   });

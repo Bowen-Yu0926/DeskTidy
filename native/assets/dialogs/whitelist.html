@@ -118,7 +118,10 @@
     list.innerHTML = items.map((n, i) =>
       `<div class="item${i===sel?' sel':''}" data-i="${i}">${esc(n)}</div>`).join('');
     list.querySelectorAll('.item').forEach(el => {
-      el.onclick = () => { sel = +el.dataset.i; render(); };
+      el.onclick = () => {
+        sel = +el.dataset.i;
+        list.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.i === sel));
+      };
       el.ondblclick = () => openForm(true);
     });
   }
@@ -153,6 +156,7 @@
     else post({ type: 'action', id: 'add', value: v });
   };
   document.getElementById('form-val').onkeydown = e => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') document.getElementById('form-ok').click();
     if (e.key === 'Escape') document.getElementById('form-cancel').click();
   };

@@ -84,7 +84,10 @@
         <div class="path">${esc(it.path)}</div>
       </div>`).join('');
     list.querySelectorAll('.item').forEach(el => {
-      el.onclick = () => { sel = +el.dataset.i; render(); };
+      el.onclick = () => {
+        sel = +el.dataset.i;
+        list.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.i === sel));
+      };
       el.ondblclick = () => document.getElementById('rename').click();
     });
   }
