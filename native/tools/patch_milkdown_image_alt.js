@@ -91,10 +91,13 @@ replaceOnce(
         let altText = rawAlt;
         let ratio = 1;
         if (bar >= 0) {
-          const n = Number.parseFloat(rawAlt.slice(bar + 1));
-          if (Number.isFinite(n) && n > 0) {
-            ratio = n;
-            altText = rawAlt.slice(0, bar);
+          const suffix = rawAlt.slice(bar + 1).trim();
+          if (/^\d+(?:\.\d+)?$/.test(suffix)) {
+            const n = Number(suffix);
+            if (Number.isFinite(n) && n >= 0.05 && n <= 4) {
+              ratio = n;
+              altText = rawAlt.slice(0, bar);
+            }
           }
         }
         state.addNode(type, {

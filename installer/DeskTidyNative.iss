@@ -37,7 +37,7 @@ VersionInfoDescription=DeskTidy Native
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 CloseApplications=yes
-CloseApplicationsFilter=desktidy_native.exe
+CloseApplicationsFilter=desktidy_native.exe,deskNote.exe
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
@@ -51,6 +51,12 @@ Type: files; Name: "{app}\desktidy_dev.marker"
 
 [Files]
 Source: "{#SourceDir}\native\build\Release\desktidy_native.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\native\build\Release\deskNote.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\native\build\Release\assets\*"; DestDir: "{app}\assets"; Excludes: "笔记\*,录屏\*,纪要\*,邮件\*,logs\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\assets\fd\fd.exe"; DestDir: "{app}\assets\fd"; Flags: ignoreversion nocompression skipifsourcedoesntexist
+Source: "{#SourceDir}\config\default_settings.json"; DestDir: "{app}\config"; Flags: ignoreversion onlyifdoesntexist skipifsourcedoesntexist
+Source: "{#SourceDir}\docs\desktidy.html"; DestDir: "{app}\docs"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SourceDir}\docs\desknote.html"; DestDir: "{app}\docs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\native\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\docs\cpp-greenfield.md"; DestDir: "{app}\docs"; Flags: ignoreversion skipifsourcedoesntexist
 

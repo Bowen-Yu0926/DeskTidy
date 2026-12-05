@@ -217,6 +217,9 @@ target_link_libraries(desktidy_native PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2-x64/WebView2LoaderStatic.lib
 )
 
+# 避免 desktidy_native 与 deskNote 的 POST_BUILD 并发复制相同资产文件引发共享冲突
+add_dependencies(desktidy_native deskNote)
+
 add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory
           $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor

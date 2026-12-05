@@ -355,7 +355,7 @@ const blockEditConfig = {
         item.onRun = (ctx) => {
           const view = ctx.get(editorViewCtx)
           if (isSelectionInListItem(view.state)) {
-            ctx.get(clearTextInCurrentBlockCommand.key)()
+            ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key)
             return
           }
           origRun(ctx)
@@ -367,7 +367,7 @@ const blockEditConfig = {
       const imgItem = advGroup.items.find((it) => it.key === 'image')
       if (imgItem) {
         imgItem.onRun = (ctx) => {
-          ctx.get(clearTextInCurrentBlockCommand.key)()
+          ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key)
           insertInlineImageNode(ctx, '', '')
         }
       }
@@ -654,6 +654,13 @@ export function createDeskNoteEditor(options) {
           imgs.push(file)
         }
         const imageType = imageSchema.type(uCtx)
+        // 在异步上传前先采样插入点上下文，避免上传期间文档变化导致 insertPos 错位
+        let inlineCtx = true
+        try {
+          const v0 = uCtx.get(editorViewCtx)
+          const p0 = Math.max(0, Math.min(v0.state.doc.content.size, insertPos))
+          inlineCtx = !!v0.state.doc.resolve(p0).parent.inlineContent
+        } catch (_) {}
         const nodes = (
           await Promise.all(
             imgs.map(async (img) => {
@@ -668,13 +675,7 @@ export function createDeskNoteEditor(options) {
           )
         ).filter(Boolean)
         if (!nodes.length) return Fragment.empty
-        const view = uCtx.get(editorViewCtx)
-        const safePos = Math.max(
-          0,
-          Math.min(view.state.doc.content.size, insertPos),
-        )
-        const $pos = view.state.doc.resolve(safePos)
-        if ($pos.parent.inlineContent) {
+        if (inlineCtx) {
           return Fragment.from(nodes)
         }
         const pType = schema.nodes.paragraph
@@ -735,12 +736,11 @@ export function createDeskNoteEditor(options) {
               fixTr.removeMark(pos, pos + node.nodeSize, mark.type)
             })
           }
-          if (fixTr) return fixTr
         }
 
         // Normalize any heading that ended up inside a list_item into a paragraph.
         if (pType && trsHaveHeadingInListItem(trs, oldState.doc, newState.doc)) {
-          fixTr = newState.tr
+          if (!fixTr) fixTr = newState.tr
           newState.doc.descendants((node, pos) => {
             if (node.type.name === 'list_item') {
               node.descendants((child, childOffset) => {
@@ -753,7 +753,6 @@ export function createDeskNoteEditor(options) {
             }
             return true
           })
-          return fixTr
         }
 
         // After an interactive inline image upload/paste completes, place the
@@ -785,9 +784,20 @@ export function createDeskNoteEditor(options) {
                   Math.min(newState.doc.content.size, to),
                   (node, pos) => {
                     if (node.type.name === 'image' && node.attrs.src) {
+                      // 逆向映射到 oldState 坐标再比对，避免图片前编辑导致旧图误判为新图
+                      let mappedOld = pos
+                      let existed = true
+                      for (let t = trs.length - 1; t >= 0; t--) {
+                        const mr = trs[t].mapping.invert().mapResult(mappedOld, -1)
+                        if (mr.deleted) {
+                          existed = false
+                          break
+                        }
+                        mappedOld = mr.pos
+                      }
                       const oldNode =
-                        pos < oldState.doc.content.size
-                          ? oldState.doc.nodeAt(pos)
+                        existed && mappedOld >= 0 && mappedOld < oldState.doc.content.size
+                          ? oldState.doc.nodeAt(mappedOld)
                           : null
                       const wasSameImg =
                         oldNode &&
@@ -809,13 +819,14 @@ export function createDeskNoteEditor(options) {
           ) {
             const $after = newState.doc.resolve(afterImgPos)
             if ($after.parent.inlineContent) {
-              return newState.tr.setSelection(
-                TextSelection.create(newState.doc, afterImgPos),
+              if (!fixTr) fixTr = newState.tr
+              fixTr.setSelection(
+                TextSelection.create(fixTr.doc, afterImgPos),
               )
             }
           }
         }
-        return null
+        return fixTr
       },
       view() {
         const syncTopBar = (view) => {
@@ -969,9 +980,11 @@ export function createDeskNoteEditor(options) {
       })
     },
     insertImage(url, alt) {
+      if (!isReady) return false
       crepe.editor.action((ctx) => {
         insertInlineImageNode(ctx, url, alt)
       })
+      return true
     },
     insertTable(rows, cols) {
       if (!isReady) return false
@@ -1042,6 +1055,7 @@ export function createDeskNoteEditor(options) {
     // node, because Crepe's node view gives no handle to the ProseMirror
     // position. posAtDOM resolves it, then a plain transaction edits the node.
     deleteImage(el) {
+      if (!isReady) return false
       return crepe.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx)
         const pos = imagePosOf(ctx, view, el)
@@ -1054,10 +1068,13 @@ export function createDeskNoteEditor(options) {
       })
     },
     setImageRatio(el, ratio) {
+      if (!isReady) return false
       return crepe.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx)
         const pos = imagePosOf(ctx, view, el)
         if (pos < 0) return false
+        const node = view.state.doc.nodeAt(pos)
+        if (!node || node.type !== imageBlockSchema.type(ctx)) return false
         const n = Math.max(0.05, Math.min(4, Number(ratio) || 1))
         view.dispatch(
           view.state.tr.setNodeAttribute(pos, 'ratio', Number(n.toFixed(3))),
@@ -1066,19 +1083,23 @@ export function createDeskNoteEditor(options) {
       })
     },
     insertHardBreak() {
+      if (!isReady) return false
       crepe.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx)
         const type = view.state.schema.nodes.hardbreak
         if (!type) return
         view.dispatch(view.state.tr.replaceSelectionWith(type.create()))
       })
+      return true
     },
     insertText(text) {
+      if (!isReady) return false
       crepe.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx)
         view.dispatch(view.state.tr.insertText(text || ''))
         view.focus()
       })
+      return true
     },
     destroy: () => crepe.destroy(),
   }

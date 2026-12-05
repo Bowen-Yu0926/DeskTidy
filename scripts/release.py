@@ -73,7 +73,7 @@ def build_installer(*, dry_run: bool) -> Path:
         return ROOT / "dist" / f"DeskTidy_Setup_{ver}.exe"
     if not INSTALLER_BAT.is_file():
         raise SystemExit(f"missing {INSTALLER_BAT}")
-    run(str(INSTALLER_BAT), dry_run=False, shell=True)
+    run(["cmd", "/c", str(INSTALLER_BAT)], dry_run=False, shell=False)
     ver = read_version()
     setup = ROOT / "dist" / f"DeskTidy_Setup_{ver}.exe"
     if not setup.is_file():
@@ -152,6 +152,10 @@ def github_release(
     title = f"DeskTidy {version}"
     body = notes_with_checksum(notes, setup, sidecar)
     assets = [str(setup), str(sidecar)]
+    man = Path(str(setup) + ".manifest")
+    sig = Path(str(setup) + ".sig")
+    if man.is_file() and sig.is_file():
+        assets.extend([str(man), str(sig)])
     # Replace existing tag/release assets when re-running the same version.
     view = subprocess.run(
         ["gh", "release", "view", tag, "--repo", RELEASES_REPO],
@@ -281,6 +285,22 @@ def main(argv: list[str] | None = None) -> int:
         update_download_links(version, dry_run=args.dry_run)
     setup = build_installer(dry_run=args.dry_run)
     sidecar = write_sha256_sidecar(setup, dry_run=args.dry_run)
+    # 若本地提供了签名私钥（环境变量 UPDATE_SIGNING_KEY_PATH），同步签发 .manifest/.sig
+    key_path = Path(__import__("os").environ.get("UPDATE_SIGNING_KEY_PATH", ""))
+    if key_path.is_file():
+        run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "update_signing.py"),
+                "sign",
+                str(setup),
+                "--version",
+                version,
+                "--key",
+                str(key_path),
+            ],
+            dry_run=args.dry_run,
+        )
     if not args.no_github:
         github_release(
             version, setup, sidecar, args.notes, dry_run=args.dry_run

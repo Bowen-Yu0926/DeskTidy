@@ -195,8 +195,15 @@ jobs:
             if (-not (Test-Path "$setup.manifest") -or -not (Test-Path "$setup.sig")) {
               throw 'manifest/.sig missing after signing'
             }
-            python scripts/update_signing.py verify "$setup.manifest" "$setup.sig" --key $keyFile
-            if ($LASTEXITCODE -ne 0) { throw 'signature self-check failed' }
+            # 使用客户端源码中内置的公钥做交叉验签，防止私钥与客户端公钥不匹配
+            $uvText = Get-Content -Raw native/src/update_verify.cpp
+            if ($uvText -match 'kBuiltinSigningKeyB64\[\]\s*=\s*"([^"]+)"') {
+              $embeddedPub = $Matches[1]
+              python scripts/update_signing.py verify "$setup.manifest" "$setup.sig" --pubkey $embeddedPub
+            } else {
+              python scripts/update_signing.py verify "$setup.manifest" "$setup.sig" --key $keyFile
+            }
+            if ($LASTEXITCODE -ne 0) { throw 'signature cross-check against builtin pubkey failed' }
           } finally {
             Remove-Item $keyFile -Force -ErrorAction SilentlyContinue
           }
@@ -216,11 +223,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          RELEASE_NOTES: ${{ github.event.inputs.notes }}
         run: |
           if (-not $env:GH_TOKEN) { throw 'GH_TOKEN secret is required' }
           $version = $env:RELEASE_VERSION
           $tag = "v$version"
-          $notes = "${{ github.event.inputs.notes }}"
+          $notes = $env:RELEASE_NOTES
           if (-not $notes) { $notes = "DeskTidy $version" }
           $assets = @("dist\DeskTidy_Setup_$version.exe", "dist\DeskTidy_Setup_$version.exe.sha256")
           # Attach the signature sidecars only when signing actually ran.
@@ -234,6 +242,7 @@ jobs:
           $existing = gh release view $tag --repo $repo 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'GitHub release asset upload failed' }
             gh release edit $tag --repo $repo --title "DeskTidy $version" --notes $notes
           } else {
             gh release create $tag @assets --repo $repo --title "DeskTidy $version" --notes $notes

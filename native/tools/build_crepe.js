@@ -23,35 +23,29 @@ const entry = path.join(here, "crepe_entry.js");
 execFileSync(process.execPath, [path.join(here, "patch_milkdown_image_alt.js"),
   path.join(here, "node_modules")], { stdio: "inherit" });
 
-const esbuild = path.join(
-  here,
-  "node_modules",
-  "@esbuild",
-  process.platform === "win32" ? "win32-x64" : "linux-x64",
-  process.platform === "win32" ? "esbuild.exe" : "esbuild",
-);
-if (!fs.existsSync(esbuild)) {
-  console.error("esbuild not found at " + esbuild + " — run npm install first");
+let esbuildApi;
+try {
+  esbuildApi = require(path.join(here, "node_modules", "esbuild"));
+} catch (e) {
+  console.error("esbuild not found in node_modules — run npm install first");
   process.exit(2);
 }
 fs.mkdirSync(outDir, { recursive: true });
 
-execFileSync(
-  esbuild,
-  [
-    entry,
-    "--bundle",
-    "--format=iife",
-    "--minify",
-    "--target=chrome110",
-    "--loader:.css=css",
-    "--loader:.woff=dataurl",
-    "--loader:.woff2=dataurl",
-    "--loader:.ttf=dataurl",
-    "--outfile=" + path.join(outDir, "desknote-editor.js"),
-  ],
-  { stdio: "inherit" },
-);
+esbuildApi.buildSync({
+  entryPoints: [entry],
+  bundle: true,
+  format: "iife",
+  minify: true,
+  target: ["chrome110"],
+  loader: {
+    ".css": "css",
+    ".woff": "dataurl",
+    ".woff2": "dataurl",
+    ".ttf": "dataurl",
+  },
+  outfile: path.join(outDir, "desknote-editor.js"),
+});
 
 for (const f of ["desknote-editor.js", "desknote-editor.css"]) {
   const p = path.join(outDir, f);
