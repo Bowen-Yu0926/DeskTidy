@@ -381,7 +381,7 @@ bool SaveBitmapToFile(HBITMAP bmp, const std::wstring& path) {
   return bitmap.Save(path.c_str(), &clsid, nullptr) == Gdiplus::Ok;
 }
 
-std::wstring ShowSaveAsDialog() {
+std::wstring ShowSaveAsDialog(HWND owner) {
   SYSTEMTIME st{};
   GetLocalTime(&st);
   wchar_t name[64];
@@ -391,6 +391,7 @@ std::wstring ShowSaveAsDialog() {
   wcscpy_s(file, name);
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = owner;
   ofn.lpstrFile = file;
   ofn.nMaxFile = MAX_PATH;
   ofn.lpstrFilter = L"PNG 图片\0*.png\0JPEG 图片\0*.jpg;*.jpeg;*.jfif\0位图\0*.bmp\0";
@@ -932,6 +933,7 @@ bool CaptureOverlay::ClientRectOfWindow(HWND target, RECT* out_client) const {
 }
 
 bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
+  Cancel();
   Gdi();
   instance_ = instance;
   on_done_ = std::move(on_done);
@@ -950,6 +952,7 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
   if (!g_reg) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = CaptureOverlay::WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_CROSS);
@@ -964,6 +967,7 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
       vs.top, vs.right - vs.left, vs.bottom - vs.top, nullptr, nullptr,
       instance, this);
   if (!hwnd_) {
+    ReleaseFrozenFrame();
     return false;
   }
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -1586,12 +1590,14 @@ void CaptureOverlay::OnToolbarCommand(int id) {
       stroke_width_ = kWidths[width_index_];
       break;
     case TbCopy:
-      FinishSelection(FinishAction::Copy);
-      Cancel();
+      if (FinishSelection(FinishAction::Copy)) {
+        Cancel();
+      }
       return;
     case TbSave:
-      FinishSelection(FinishAction::Save);
-      Cancel();
+      if (FinishSelection(FinishAction::Save)) {
+        Cancel();
+      }
       return;
     case TbCancel:
       Cancel();
@@ -1842,13 +1848,33 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
 
   std::wstring path;
   if (action == FinishAction::Save) {
-    path = ShowSaveAsDialog();
+    // 模态另存为期间临时卸载 Esc 钩子并降级全屏遮罩，避免遮挡对话框或吞 Esc
+    UninstallCaptureEscHook(this);
+    if (hwnd_) {
+      SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if (toolbar_) {
+      SetWindowPos(toolbar_, HWND_NOTOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    path = ShowSaveAsDialog(hwnd_);
+    if (hwnd_ && IsWindow(hwnd_)) {
+      SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      if (toolbar_ && IsWindow(toolbar_)) {
+        SetWindowPos(toolbar_, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
+      InstallCaptureEscHook(this);
+    }
     if (path.empty()) {
-      path = default_shot_path();
+      DeleteObject(bmp);
+      return false;
     }
     if (!SaveBitmapToFile(bmp, path)) {
       DeleteObject(bmp);
-      MistAlert(nullptr, L"区域截图", L"截图保存失败，请检查路径或磁盘空间。",
+      MistAlert(hwnd_, L"区域截图", L"截图保存失败，请检查路径或磁盘空间。",
                 MistMsgTone::Danger);
       return false;
     }
@@ -2181,8 +2207,9 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_LBUTTONDBLCLK: {
       if (mode_ == Mode::Annotating && sel_ok_) {
-        FinishSelection(FinishAction::Copy);
-        Cancel();
+        if (FinishSelection(FinishAction::Copy)) {
+          Cancel();
+        }
       }
       return 0;
     }
@@ -2209,13 +2236,15 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       if (wparam == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
-        FinishSelection(FinishAction::Copy);
-        Cancel();
+        if (FinishSelection(FinishAction::Copy)) {
+          Cancel();
+        }
         return 0;
       }
       if (wparam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) {
-        FinishSelection(FinishAction::Save);
-        Cancel();
+        if (FinishSelection(FinishAction::Save)) {
+          Cancel();
+        }
         return 0;
       }
       if (wparam == VK_RETURN) {
@@ -2223,8 +2252,9 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           CommitInlineText();
           return 0;
         }
-        FinishSelection(FinishAction::Copy);
-        Cancel();
+        if (FinishSelection(FinishAction::Copy)) {
+          Cancel();
+        }
         return 0;
       }
       return 0;

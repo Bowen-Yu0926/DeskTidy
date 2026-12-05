@@ -247,8 +247,18 @@ void PinnedImage::Zoom(float factor, POINT anchor_screen) {
   const int old_w = (std::max)(1, static_cast<int>(rc.right - rc.left));
   const int old_h = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
 
-  const int new_w = (std::max)(40, static_cast<int>(orig_w_ * next_zoom));
-  const int new_h = (std::max)(40, static_cast<int>(orig_h_ * next_zoom));
+  constexpr int kMaxPinnedDim = 6144;
+  int new_w = (std::max)(40, static_cast<int>(orig_w_ * next_zoom));
+  int new_h = (std::max)(40, static_cast<int>(orig_h_ * next_zoom));
+  if (new_w > kMaxPinnedDim || new_h > kMaxPinnedDim) {
+    const float cap = (std::min)(static_cast<float>(kMaxPinnedDim) / orig_w_,
+                                 static_cast<float>(kMaxPinnedDim) / orig_h_);
+    if (cap < next_zoom) {
+      next_zoom = cap;
+      new_w = (std::max)(40, static_cast<int>(orig_w_ * next_zoom));
+      new_h = (std::max)(40, static_cast<int>(orig_h_ * next_zoom));
+    }
+  }
 
   // 以鼠标在屏幕上的物理坐标为不动点锚点进行缩放，视觉体验极其平滑自然
   const float rx = static_cast<float>(anchor_screen.x - rc.left) / old_w;
@@ -283,7 +293,7 @@ void PinnedImage::SaveAs() {
   ofn.lpstrFile = file;
   ofn.nMaxFile = MAX_PATH;
   ofn.lpstrFilter = L"PNG 图片\0*.png\0JPEG 图片\0*.jpg;*.jpeg\0BMP 图片\0*.bmp\0";
-  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   ofn.lpstrDefExt = L"png";
 
   SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,
@@ -553,11 +563,28 @@ void PinnedImage::Paint(HDC hdc) {
   // 复用双缓冲 DC 和位图，避免重绘或鼠标滑动关闭按钮时反复申请/销毁 GDI 资源
   if (!mem_dc_ || !mem_bmp_ || mem_w_ != w || mem_h_ != h) {
     FreeDoubleBuffer();
-    mem_dc_ = CreateCompatibleDC(hdc);
-    mem_bmp_ = CreateCompatibleBitmap(hdc, w, h);
-    old_mem_bmp_ = SelectObject(mem_dc_, mem_bmp_);
-    mem_w_ = w;
-    mem_h_ = h;
+    HDC dc = CreateCompatibleDC(hdc);
+    HBITMAP bm = dc ? CreateCompatibleBitmap(hdc, w, h) : nullptr;
+    if (dc && bm) {
+      mem_dc_ = dc;
+      mem_bmp_ = bm;
+      old_mem_bmp_ = SelectObject(mem_dc_, mem_bmp_);
+      mem_w_ = w;
+      mem_h_ = h;
+    } else {
+      if (bm) DeleteObject(bm);
+      if (dc) DeleteDC(dc);
+      // 分配失败时直接降级 StretchBlt 到目标 DC，避免黑屏
+      HDC src_dc = CreateCompatibleDC(hdc);
+      if (src_dc) {
+        HGDIOBJ old_src = SelectObject(src_dc, bmp_);
+        SetStretchBltMode(hdc, HALFTONE);
+        StretchBlt(hdc, 0, 0, w, h, src_dc, 0, 0, orig_w_, orig_h_, SRCCOPY);
+        SelectObject(src_dc, old_src);
+        DeleteDC(src_dc);
+      }
+      return;
+    }
   }
 
   if (scaled_bmp_) {
@@ -566,6 +593,15 @@ void PinnedImage::Paint(HDC hdc) {
     BitBlt(mem_dc_, 0, 0, w, h, src_dc, 0, 0, SRCCOPY);
     SelectObject(src_dc, old_src);
     DeleteDC(src_dc);
+  } else {
+    HDC src_dc = CreateCompatibleDC(hdc);
+    if (src_dc) {
+      HGDIOBJ old_src = SelectObject(src_dc, bmp_);
+      SetStretchBltMode(mem_dc_, HALFTONE);
+      StretchBlt(mem_dc_, 0, 0, w, h, src_dc, 0, 0, orig_w_, orig_h_, SRCCOPY);
+      SelectObject(src_dc, old_src);
+      DeleteDC(src_dc);
+    }
   }
 
   {

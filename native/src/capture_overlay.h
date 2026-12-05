@@ -13,6 +13,7 @@ class CaptureOverlay {
  public:
   using DoneFn = std::function<void(const std::wstring& png_path)>;
 
+  ~CaptureOverlay() { Cancel(); }
   bool Begin(HINSTANCE instance, DoneFn on_done);
   void Cancel();
   HWND Hwnd() const { return hwnd_; }

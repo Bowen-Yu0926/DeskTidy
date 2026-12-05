@@ -65,6 +65,7 @@ bool g_class_reg = false;
 bool g_border_class_reg = false;
 bool g_paused = false;
 std::atomic<bool> g_merging{false};
+std::thread g_merge_thread;
 DWORD g_rec_start_tick = 0;
 DWORD g_paused_accum_ms = 0;
 DWORD g_pause_tick = 0;
@@ -593,6 +594,9 @@ LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       break;
+    case WM_CAPTURECHANGED:
+      g_badge_dragging = false;
+      return 0;
     case WM_LBUTTONUP: {
       if (g_badge_dragging) {
         g_badge_dragging = false;
@@ -864,9 +868,14 @@ bool RunConcatForCmd(const RecCmd& cmd_cfg, const std::wstring& list_path,
     LogLineA("[record] concat: CreateProcess failed");
     return false;
   }
-  WaitForSingleObject(pi.hProcess, 120000);
+  const DWORD wr = WaitForSingleObject(pi.hProcess, 120000);
   DWORD code = 1;
-  GetExitCodeProcess(pi.hProcess, &code);
+  if (wr == WAIT_OBJECT_0) {
+    GetExitCodeProcess(pi.hProcess, &code);
+  } else {
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 2000);
+  }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
   if (code != 0) {
@@ -906,7 +915,14 @@ std::wstring MergeSegmentsForCmd(const RecCmd& cmd_cfg,
         c = L'/';
       }
     }
-    playlist += "file '" + NarrowUtf8(p) + "'\n";
+    const std::string u8 = NarrowUtf8(p);
+    std::string esc;
+    esc.reserve(u8.size() + 4);
+    for (char ch : u8) {
+      if (ch == '\'') esc += "'\\''";
+      else esc.push_back(ch);
+    }
+    playlist += "file '" + esc + "'\n";
   }
   const std::wstring list_path =
       JoinPath(cmd_cfg.out_dir, cmd_cfg.stem + L".concat.txt");
@@ -936,8 +952,9 @@ std::wstring MergeSegments() {
 }
 
 ULONGLONG FileSizeOf(const std::wstring& path) {
-  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (f == INVALID_HANDLE_VALUE) {
     return 0;
   }
@@ -1034,9 +1051,14 @@ bool RunFfmpegCaptureStderr(const std::wstring& cmd, DWORD timeout_ms,
              static_cast<unsigned long>(GetLastError()));
   }
   if (spawned) {
-    WaitForSingleObject(pi.hProcess, timeout_ms);
+    const DWORD wr = WaitForSingleObject(pi.hProcess, timeout_ms);
     DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
+    if (wr == WAIT_OBJECT_0) {
+      GetExitCodeProcess(pi.hProcess, &code);
+    } else {
+      TerminateProcess(pi.hProcess, 1);
+      WaitForSingleObject(pi.hProcess, 2000);
+    }
     if (exit_code) {
       *exit_code = static_cast<int>(code);
     }
@@ -1260,6 +1282,7 @@ bool RecoverDeadRecord(const std::wstring& exe, const std::wstring& out_dir,
                                 last_beat);
   if (final.empty()) {
     LogLineA("[record] interrupted merge failed — keeping segments");
+    ClearRecordState();
     ShowToast(L"上次录制恢复失败，分段已保留：" + JoinPath(out_dir, stem));
     return false;
   }
@@ -1521,9 +1544,14 @@ void FinalizeAndMergeAsync() {
   g_capture_rc_set = false;
   g_capture_rc = RECT{};
 
+  if (g_merge_thread.joinable()) {
+    g_merge_thread.join();
+  }
   g_merging.store(true);
-  std::thread([proc, stdin_wr, adopted, out_path = std::move(out_path),
-               segments = std::move(segments), cmd = std::move(cmd)]() mutable {
+  g_merge_thread = std::thread([proc, stdin_wr, adopted,
+                                     out_path = std::move(out_path),
+                                     segments = std::move(segments),
+                                     cmd = std::move(cmd)]() mutable {
     if (proc) {
       if (stdin_wr) {
         DWORD written = 0;
@@ -1549,7 +1577,6 @@ void FinalizeAndMergeAsync() {
     }
     const std::wstring saved = MergeSegmentsForCmd(cmd, segments);
     ClearRecordState();
-    g_merging.store(false);
     if (!saved.empty() && g_done_hwnd) {
       auto* heap_saved = new std::wstring(saved);
       if (!PostMessageW(g_done_hwnd, kMsgRecDonePrompt, 0,
@@ -1557,7 +1584,8 @@ void FinalizeAndMergeAsync() {
         delete heap_saved;
       }
     }
-  }).detach();
+    g_merging.store(false);
+  });
 }
 
 bool StartRecording(HWND owner) {
@@ -1722,6 +1750,7 @@ void PauseScreenRecord(bool pause) {
       if (!SpawnSegment(static_cast<int>(g_segments.size()) + 1, timed)) {
         LogLineA("[record] resume: spawn failed");
         g_paused = true;
+        g_pause_tick = GetTickCount();
       }
       if (budget > 0) {
         g_cmd.seconds = budget;  // keep original budget for next pause/resume
@@ -1841,8 +1870,8 @@ bool RecoverInterruptedRecording() {
 }
 
 void ReapScreenRecordOnExit() {
-  for (int i = 0; i < 150 && g_merging.load(); ++i) {
-    Sleep(20);
+  if (g_merge_thread.joinable()) {
+    g_merge_thread.join();
   }
   // P1-25: clean exit merges segments instead of deleting them. Crash path
   // leaves screen_record_state.json so the next launch can AdoptOrphan…

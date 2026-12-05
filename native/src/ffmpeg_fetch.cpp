@@ -207,6 +207,11 @@ LRESULT CALLBACK ProgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       EndPaint(hwnd, &ps);
       return 0;
     }
+    case WM_DESTROY:
+      if (g_prog_hwnd == hwnd) {
+        g_prog_hwnd = nullptr;
+      }
+      return 0;
     default:
       break;
   }
@@ -246,10 +251,14 @@ void CloseProgress() {
 void Pump() {
   MSG m;
   while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+    if (m.message == WM_QUIT) {
+      PostQuitMessage(static_cast<int>(m.wParam));
+      return;
+    }
     TranslateMessage(&m);
     DispatchMessageW(&m);
   }
-  if (g_prog_hwnd) {
+  if (g_prog_hwnd && IsWindow(g_prog_hwnd)) {
     InvalidateRect(g_prog_hwnd, nullptr, FALSE);
     UpdateWindow(g_prog_hwnd);
   }
@@ -310,18 +319,16 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
     } else {
       ULONGLONG total = 0;
       DWORD len = 0;
-      if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
-                              WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &len,
-                              WINHTTP_NO_HEADER_INDEX) ==
-              ERROR_INSUFFICIENT_BUFFER &&
-          len >= sizeof(ULONGLONG)) {
-        wchar_t* v = static_cast<wchar_t*>(calloc(len, 1));
-        if (v && WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
-                                     WINHTTP_HEADER_NAME_BY_INDEX, v, &len,
-                                     WINHTTP_NO_HEADER_INDEX)) {
-          total = _wcstoui64(v, nullptr, 10);
+      if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
+                               WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &len,
+                               WINHTTP_NO_HEADER_INDEX) &&
+          GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0) {
+        std::vector<wchar_t> v(len / sizeof(wchar_t) + 2, L'\0');
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
+                                WINHTTP_HEADER_NAME_BY_INDEX, v.data(), &len,
+                                WINHTTP_NO_HEADER_INDEX)) {
+          total = _wcstoui64(v.data(), nullptr, 10);
         }
-        free(v);
       }
       g_prog_total.store(total);
       g_prog_done.store(0);
@@ -378,10 +385,17 @@ bool RunAndWait(const std::wstring& cmd) {
                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
     return false;
   }
-  WaitForSingleObject(pi.hProcess, 120000);
+  const DWORD wr = WaitForSingleObject(pi.hProcess, 120000);
+  DWORD code = 1;
+  if (wr == WAIT_OBJECT_0) {
+    GetExitCodeProcess(pi.hProcess, &code);
+  } else {
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 2000);
+  }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
-  return true;
+  return wr == WAIT_OBJECT_0 && code == 0;
 }
 
 bool ExtractZip(const std::wstring& zip, const std::wstring& dest_dir,
@@ -444,13 +458,39 @@ std::wstring DirOf(const std::wstring& path) {
   return (slash != std::wstring::npos) ? path.substr(0, slash) : path;
 }
 
-bool FetchAndInstall(std::wstring* error) {
+void RemoveTreeRecursive(const std::wstring& dir) {
+  if (dir.empty()) return;
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW(JoinPath(dir, L"*").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
+        continue;
+      }
+      const std::wstring child = JoinPath(dir, fd.cFileName);
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        RemoveTreeRecursive(child);
+      } else {
+        SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(child.c_str());
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  RemoveDirectoryW(dir.c_str());
+}
+
+bool FetchAndInstall(std::wstring* error, std::wstring* installed_exe) {
   const std::wstring cache = FfmpegCacheDir();
   const std::wstring staging =
       JoinPath(GetEnvW(L"TEMP").empty() ? L"C:\\Windows\\Temp"
                                         : GetEnvW(L"TEMP"),
                L"desktidy-ffmpeg-" + std::to_wstring(GetTickCount()));
   CreateDirectoryW(staging.c_str(), nullptr);
+  struct StagingGuard {
+    std::wstring dir;
+    ~StagingGuard() { RemoveTreeRecursive(dir); }
+  } staging_guard{staging};
   const std::wstring zip = JoinPath(staging, L"ffmpeg.zip");
 
   std::wstring dl_err;
@@ -522,6 +562,9 @@ bool FetchAndInstall(std::wstring* error) {
     return false;
   }
   LogLine(L"[ffmpeg] installed + validated: %s", installed.c_str());
+  if (installed_exe) {
+    *installed_exe = installed;
+  }
   return true;
 }
 
@@ -556,7 +599,8 @@ bool EnsureFfmpegForRecording(HWND owner, std::wstring* out_exe) {
 
   ShowProgress(GetModuleHandleW(nullptr));
   std::wstring err;
-  const bool ok = FetchAndInstall(&err);
+  std::wstring installed;
+  const bool ok = FetchAndInstall(&err, &installed);
   CloseProgress();
   if (!ok) {
     LogLine(L"[ffmpeg] fetch failed: %s", err.c_str());
@@ -568,7 +612,7 @@ bool EnsureFfmpegForRecording(HWND owner, std::wstring* out_exe) {
     return false;
   }
   if (out_exe) {
-    *out_exe = FindFfmpegExe();
+    *out_exe = !installed.empty() ? installed : FindFfmpegExe();
   }
   return true;
 }

@@ -427,8 +427,31 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
     }
   }
 
-  pcm->QueryInterface(IID_IContextMenu2, reinterpret_cast<void**>(&g_pcm2));
-  pcm->QueryInterface(IID_IContextMenu3, reinterpret_cast<void**>(&g_pcm3));
+  IContextMenu2* local_pcm2 = nullptr;
+  IContextMenu3* local_pcm3 = nullptr;
+  pcm->QueryInterface(IID_IContextMenu2, reinterpret_cast<void**>(&local_pcm2));
+  pcm->QueryInterface(IID_IContextMenu3, reinterpret_cast<void**>(&local_pcm3));
+  struct ScopedGlobalPcm {
+    IContextMenu2* prev2;
+    IContextMenu3* prev3;
+    IContextMenu2*& cur2;
+    IContextMenu3*& cur3;
+    bool released = false;
+    ScopedGlobalPcm(IContextMenu2*& c2, IContextMenu3*& c3)
+        : prev2(g_pcm2), prev3(g_pcm3), cur2(c2), cur3(c3) {
+      g_pcm2 = cur2;
+      g_pcm3 = cur3;
+    }
+    void ReleaseNow() {
+      if (released) return;
+      released = true;
+      g_pcm2 = prev2;
+      g_pcm3 = prev3;
+      if (cur3) { cur3->Release(); cur3 = nullptr; }
+      if (cur2) { cur2->Release(); cur2 = nullptr; }
+    }
+    ~ScopedGlobalPcm() { ReleaseNow(); }
+  } pcm_guard(local_pcm2, local_pcm3);
 
   HWND track = g_host ? g_host : owner;
   if (!track) {
@@ -436,14 +459,6 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
     g_pending_extras = nullptr;
     g_desktidy_extras_injected = false;
     DestroyMenu(menu);
-    if (g_pcm3) {
-      g_pcm3->Release();
-      g_pcm3 = nullptr;
-    }
-    if (g_pcm2) {
-      g_pcm2->Release();
-      g_pcm2 = nullptr;
-    }
     return -1;
   }
   // TrackPopupMenu REQUIRES the owner to be the foreground window. Without it
@@ -472,6 +487,8 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
   if (owner) {
     PostMessageW(owner, WM_NULL, 0, 0);
   }
+  // 菜单关闭后立即恢复并释放 g_pcm2/g_pcm3，避免 InvokeCommand/回调重入泄漏
+  pcm_guard.ReleaseNow();
 
   int result = 0;
   if (cmd >= static_cast<int>(kCustomIdFirst) &&
@@ -514,14 +531,7 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
     }
   }
 
-  if (g_pcm3) {
-    g_pcm3->Release();
-    g_pcm3 = nullptr;
-  }
-  if (g_pcm2) {
-    g_pcm2->Release();
-    g_pcm2 = nullptr;
-  }
+  pcm_guard.ReleaseNow();
   g_desktidy_sub = nullptr;
   g_pending_extras = nullptr;
   g_desktidy_extras_injected = false;
@@ -729,6 +739,11 @@ bool InvokeShellFolderVerb(HWND owner, const std::wstring& folder,
   if (FAILED(AcquireBackgroundContextMenu(host, folder, &pcm)) || !pcm) {
     return false;
   }
+  // CDefFolderMenu 需先 QueryContextMenu 初始化命令映射与背景扩展处理器
+  HMENU tmp_menu = CreatePopupMenu();
+  if (tmp_menu) {
+    pcm->QueryContextMenu(tmp_menu, 0, 1, 0x7FFF, CMF_NORMAL);
+  }
   char verb_a[64] = {};
   WideCharToMultiByte(CP_ACP, 0, verb, -1, verb_a, 63, nullptr, nullptr);
   CMINVOKECOMMANDINFOEX info{};
@@ -740,6 +755,9 @@ bool InvokeShellFolderVerb(HWND owner, const std::wstring& folder,
   info.nShow = SW_SHOWNORMAL;
   const HRESULT hr =
       pcm->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&info));
+  if (tmp_menu) {
+    DestroyMenu(tmp_menu);
+  }
   pcm->Release();
   if (FAILED(hr)) {
     LogLine(L"[menu] InvokeShellFolderVerb(%s) failed hr=0x%08lx", verb,

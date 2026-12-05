@@ -93,7 +93,11 @@ bool ClipboardSetFilesWin32(HWND owner, const std::vector<std::wstring>& paths,
     CloseClipboard();
     return false;
   }
-  SetClipboardData(CF_HDROP, hdrop);
+  if (!SetClipboardData(CF_HDROP, hdrop)) {
+    GlobalFree(hdrop);
+    CloseClipboard();
+    return false;
+  }
 
   const UINT fmt = PreferredDropEffectFormat();
   if (fmt) {
@@ -103,7 +107,9 @@ bool ClipboardSetFilesWin32(HWND owner, const std::vector<std::wstring>& paths,
       if (pe) {
         *pe = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
         GlobalUnlock(effect);
-        SetClipboardData(fmt, effect);
+        if (!SetClipboardData(fmt, effect)) {
+          GlobalFree(effect);
+        }
       } else {
         GlobalFree(effect);
       }
@@ -112,8 +118,8 @@ bool ClipboardSetFilesWin32(HWND owner, const std::vector<std::wstring>& paths,
   const UINT name_fmt = FileNameWFormat();
   if (name_fmt) {
     HGLOBAL name = MakeFileNameW(paths[0]);
-    if (name) {
-      SetClipboardData(name_fmt, name);
+    if (name && !SetClipboardData(name_fmt, name)) {
+      GlobalFree(name);
     }
   }
   CloseClipboard();
@@ -215,24 +221,17 @@ bool ClipboardPathIsCut(const std::wstring& path) {
   static std::vector<std::wstring> cached;
   const DWORD seq = GetClipboardSequenceNumber();
   if (seq != cached_seq) {
-    cached_seq = seq;
-    cached.clear();
     std::vector<std::wstring> files;
-    if (ClipboardGetFiles(&files) && OpenClipboard(nullptr)) {
-      const UINT fmt = PreferredDropEffectFormat();
-      HANDLE data = fmt ? GetClipboardData(fmt) : nullptr;
-      DWORD effect = DROPEFFECT_COPY;
-      if (data) {
-        auto* pe = static_cast<DWORD*>(GlobalLock(data));
-        if (pe) {
-          effect = *pe;
-          GlobalUnlock(data);
-        }
-      }
-      CloseClipboard();
-      if (effect == DROPEFFECT_MOVE) {
-        cached = std::move(files);
-      }
+    bool is_cut = false;
+    // 优先走 OleGetClipboard + 位掩码；仅在确认读到或剪贴板不含文件时缓存 seq
+    if (ClipboardGetFilesWithEffect(&files, &is_cut)) {
+      cached_seq = seq;
+      cached = is_cut ? std::move(files) : std::vector<std::wstring>{};
+    } else if (!IsClipboardFormatAvailable(CF_HDROP)) {
+      cached_seq = seq;
+      cached.clear();
+    } else {
+      cached.clear();
     }
   }
   for (const auto& p : cached) {
@@ -262,9 +261,12 @@ bool ClipboardSetText(HWND owner, const std::wstring& text) {
   }
   memcpy(locked, text.c_str(), bytes);
   GlobalUnlock(mem);
-  SetClipboardData(CF_UNICODETEXT, mem);
+  const bool ok = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+  if (!ok) {
+    GlobalFree(mem);
+  }
   CloseClipboard();
-  return true;
+  return ok;
 }
 
 bool ClipboardSetFiles(HWND owner, const std::vector<std::wstring>& paths,
