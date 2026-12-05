@@ -2074,7 +2074,7 @@ NotesWindow::~NotesWindow() {
 
 void NotesWindow::Destroy() {
   if (hwnd_) {
-    if (!in_elevated_save_) {
+    if (!in_elevated_save_ && dirty_) {
       Save(true);
     }
     PersistTabs();
@@ -2110,6 +2110,16 @@ void NotesWindow::Destroy() {
   web_.Destroy();
   preview_web_.Destroy();
   library_web_.Destroy();
+  if (accel_) {
+    DestroyAcceleratorTable(accel_);
+    accel_ = nullptr;
+  }
+  if (hwnd_) {
+    SetClassLongPtrW(hwnd_, GCLP_HBRBACKGROUND,
+                     reinterpret_cast<LONG_PTR>(GetStockObject(WHITE_BRUSH)));
+    DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+  }
   if (font_) {
     DeleteObject(font_);
     font_ = nullptr;
@@ -2125,16 +2135,6 @@ void NotesWindow::Destroy() {
   if (title_font_) {
     DeleteObject(title_font_);
     title_font_ = nullptr;
-  }
-  if (accel_) {
-    DestroyAcceleratorTable(accel_);
-    accel_ = nullptr;
-  }
-  if (hwnd_) {
-    SetClassLongPtrW(hwnd_, GCLP_HBRBACKGROUND,
-                     reinterpret_cast<LONG_PTR>(GetStockObject(WHITE_BRUSH)));
-    DestroyWindow(hwnd_);
-    hwnd_ = nullptr;
   }
   // Clear AFTER the final Save() above: saving an online/synced note enqueues a
   // cloud push, and that path re-registers hwnd_. Clearing earlier would be
@@ -5269,7 +5269,8 @@ void NotesWindow::CloseTabOnly() {
     return;
   }
   // Silent autosave (Notepad++ / Fences-class: closing a tab does not discard).
-  if (!path_.empty()) {
+  // 仅当有未保存改动时才写盘，避免静默覆盖外部编辑器的修改。
+  if (!path_.empty() && dirty_) {
     Save(true);
   }
   const std::wstring closing_path = path_;
@@ -5426,6 +5427,7 @@ void NotesWindow::DeleteAndCloseTabAt(int index, bool ask_confirm) {
     if (SeedBlankDraftTab()) {
       ActivateSeededBlankDraft(path);
     }
+    ReleaseFolderMappingIfUnused(path);
     return;
   }
   if (deleting_current) {
@@ -5434,6 +5436,7 @@ void NotesWindow::DeleteAndCloseTabAt(int index, bool ask_confirm) {
     }
     SidebarRemovePaths({path});
     SyncTabsAndSidebar(true, false);
+    ReleaseFolderMappingIfUnused(path);
     return;
   }
     // Other tab deleted — keep the live editor; drop one tree row + chips.
@@ -5444,6 +5447,7 @@ void NotesWindow::DeleteAndCloseTabAt(int index, bool ask_confirm) {
   tab_chips_dirty_ = true;
   RebuildTabControl();
   SchedulePersistTabs();
+  ReleaseFolderMappingIfUnused(path);
 }
 
 void NotesWindow::CloseTab() {
@@ -5543,6 +5547,7 @@ void NotesWindow::Load() {
   bookmarks_.clear();
   loading_ = true;
   dirty_ = false;
+  lossy_decode_ = false;
   // 全文统计缓存按文档失效：否则切到长度/哈希相同的另一篇（尤其是两个
   // 空草稿）后会一直显示上一篇的字数。
   status_full_text_dirty_ = true;
@@ -5612,7 +5617,14 @@ void NotesWindow::Load() {
   }
   std::ifstream in(path_, std::ios::binary);
   if (!in) {
-    std::ifstream legacy(JoinPath(NativeDataDir(), L"notes.txt"), std::ios::binary);
+    const std::wstring default_note =
+        NormalizePathKey(JoinPath(NativeDataDir(), L"notes.md"));
+    const bool is_default_note =
+        _wcsicmp(NormalizePathKey(path_).c_str(), default_note.c_str()) == 0;
+    std::ifstream legacy;
+    if (is_default_note) {
+      legacy.open(JoinPath(NativeDataDir(), L"notes.txt"), std::ios::binary);
+    }
     if (!legacy) {
       // The tab points at a file that is gone (deleted/renamed in Explorer).
       // Leaving the previous tab's body in the editor would let the next
@@ -5655,6 +5667,7 @@ void NotesWindow::Load() {
     if (!DecodeTextFileBytes(data, &wide, &enc)) {
       // Last resort: lossy UTF-8 so the user can still read; do not save
       // until they Save As (refuse overwrite of undecodable originals).
+      lossy_decode_ = true;
       wide = WidenUtf8(data);
       text_enc_ = TextFileEncoding::Utf8;
       SetWindowTextW(edit_, wide.c_str());
@@ -5662,6 +5675,9 @@ void NotesWindow::Load() {
       SyncCurrentTabTitleHint();
       UpdateStatusBar();
       RefreshGutter();
+      if (status_) {
+        SetWindowTextW(status_, L"文件编码有损解码，已禁止直接覆盖，请使用「另存为」");
+      }
       return;
     }
     text_enc_ = enc;
@@ -5828,6 +5844,12 @@ void NotesWindow::ShowEditMode() {
 
 void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
   if (in_elevated_save_) {
+    return;
+  }
+  if (lossy_decode_) {
+    if (status_) {
+      SetWindowTextW(status_, L"文件编码有损解码，已禁止直接覆盖，请使用「另存为」");
+    }
     return;
   }
   // Arm before Pull/SetWindowText — EN_CHANGE + Toast posts during Save must
@@ -6258,10 +6280,12 @@ void NotesWindow::CloseOtherTabs(int keep_index) {
   // Keep the requested tab + locked tabs (账号库 / user lock).
   std::vector<std::wstring> next_paths;
   std::vector<TabState> next_states;
+  std::vector<std::wstring> closed_paths;
   next_paths.reserve(tab_paths_.size());
   next_states.reserve(tab_paths_.size());
   for (size_t i = 0; i < tab_paths_.size(); ++i) {
     if (static_cast<int>(i) != keep_index && !PathIsLocked(tab_paths_[i])) {
+      closed_paths.push_back(tab_paths_[i]);
       continue;
     }
     next_paths.push_back(tab_paths_[i]);
@@ -6289,6 +6313,9 @@ void NotesWindow::CloseOtherTabs(int keep_index) {
   RebuildTabControl();
   SwitchToTab(tab_index_, false);
   PersistTabs();
+  for (const auto& cp : closed_paths) {
+    ReleaseFolderMappingIfUnused(cp);
+  }
 }
 
 void NotesWindow::CloseTabsToTheRight(int index) {
@@ -6299,10 +6326,12 @@ void NotesWindow::CloseTabsToTheRight(int index) {
   EnsureTabStates();
   std::vector<std::wstring> next_paths;
   std::vector<TabState> next_states;
+  std::vector<std::wstring> closed_paths;
   next_paths.reserve(tab_paths_.size());
   next_states.reserve(tab_paths_.size());
   for (size_t i = 0; i < tab_paths_.size(); ++i) {
     if (static_cast<int>(i) > index && !PathIsLocked(tab_paths_[i])) {
+      closed_paths.push_back(tab_paths_[i]);
       continue;
     }
     next_paths.push_back(tab_paths_[i]);
@@ -6326,6 +6355,9 @@ void NotesWindow::CloseTabsToTheRight(int index) {
   RebuildTabControl();
   SwitchToTab(tab_index_, false);
   PersistTabs();
+  for (const auto& cp : closed_paths) {
+    ReleaseFolderMappingIfUnused(cp);
+  }
 }
 
 void NotesWindow::InsertMdStrike() {
@@ -7204,17 +7236,36 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
       }
       RegisterDropOnSubtree(preview_web_.Host());
     }
+    auto hide_temp_preview = [&]() {
+      if (!preview_ && preview_web_.Host()) {
+        preview_web_.Hide();
+      }
+    };
     if (!preview_web_.Ready()) {
       preview_web_.Show();
       const DWORD start = GetTickCount();
       MSG msg{};
       while (!preview_web_.Ready() && GetTickCount() - start < 5000) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+          if (msg.message == WM_QUIT) {
+            PostQuitMessage(static_cast<int>(msg.wParam));
+            hide_temp_preview();
+            return false;
+          }
           TranslateMessage(&msg);
           DispatchMessageW(&msg);
         }
+        if (!hwnd_ || !IsWindow(hwnd_)) {
+          return false;
+        }
         Sleep(15);
       }
+    }
+    if (!preview_web_.Ready()) {
+      hide_temp_preview();
+      MistAlert(hwnd_, L"导出失败", L"PDF 预览引擎初始化超时，请稍后重试。",
+                MistMsgTone::Warn);
+      return false;
     }
     preview_web_.SetPreview(md_text, base_dir);
     // 等预览真正渲染完成（mermaid 图表与图片都是异步的），超时再退回固定延时。
@@ -7223,14 +7274,24 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
       MSG msg{};
       while (GetTickCount() - wait_start < 450) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+          if (msg.message == WM_QUIT) {
+            PostQuitMessage(static_cast<int>(msg.wParam));
+            hide_temp_preview();
+            return false;
+          }
           TranslateMessage(&msg);
           DispatchMessageW(&msg);
+        }
+        if (!hwnd_ || !IsWindow(hwnd_)) {
+          return false;
         }
         Sleep(15);
       }
     }
     std::wstring err;
-    if (!preview_web_.PrintToPdf(dst_file, &err)) {
+    const bool printed = preview_web_.PrintToPdf(dst_file, &err);
+    hide_temp_preview();
+    if (!printed) {
       MistAlert(hwnd_, L"导出失败", (L"PDF 导出失败：" + (err.empty() ? L"未知错误" : err)).c_str(), MistMsgTone::Danger);
       return false;
     }
@@ -7455,9 +7516,9 @@ void NotesWindow::ToggleToast() {
   LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
   LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
   if (toast_) {
-    // Yellow sticky strip (optional mode) — keep desktop-band overlay.
-    ex |= WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST;
-    ex &= ~WS_EX_APPWINDOW;
+    // 桌面便签覆盖层严格归属桌面层，严禁 WS_EX_TOPMOST / HWND_TOPMOST。
+    ex |= WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+    ex &= ~(WS_EX_APPWINDOW | WS_EX_TOPMOST);
     style = (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_CAPTION |
             WS_SYSMENU | WS_THICKFRAME;
     SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex);
@@ -7467,7 +7528,7 @@ void NotesWindow::ToggleToast() {
       POINT pt{};
       GetCursorPos(&pt);
       const int dpi = DpiAtPoint(pt);
-      SetWindowPos(hwnd_, HWND_TOPMOST, ScalePxForDpi(40, dpi),
+      SetWindowPos(hwnd_, HWND_NOTOPMOST, ScalePxForDpi(40, dpi),
                    ScalePxForDpi(40, dpi), ScalePxForDpi(280, dpi),
                    ScalePxForDpi(140, dpi), SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
@@ -8249,17 +8310,36 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
     RegisterDropOnSubtree(preview_web_.Host());
   }
 
+  auto hide_temp_preview = [&]() {
+    if (!preview_ && preview_web_.Host()) {
+      preview_web_.Hide();
+    }
+  };
   if (!preview_web_.Ready()) {
     preview_web_.Show();
     const DWORD start = GetTickCount();
     MSG msg{};
     while (!preview_web_.Ready() && GetTickCount() - start < 5000) {
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+          PostQuitMessage(static_cast<int>(msg.wParam));
+          hide_temp_preview();
+          return;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
       }
+      if (!hwnd_ || !IsWindow(hwnd_)) {
+        return;
+      }
       Sleep(15);
     }
+  }
+  if (!preview_web_.Ready()) {
+    hide_temp_preview();
+    MistAlert(hwnd_, L"导出 PDF", L"PDF 预览引擎初始化超时，请稍后重试。",
+              MistMsgTone::Warn);
+    return;
   }
 
   std::wstring md_text;
@@ -8277,12 +8357,7 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
       if (it != online_body_cache_.end()) {
         md_text = it->second.body;
       } else {
-        // Do not block the UI thread on a network fetch here: VaultHttpGetNote
-        // retries with blocking sleeps (worst case tens of seconds) and export
-        // runs synchronously on the UI thread. If the body is not cached yet,
-        // ask the user to open the note first (opening fills the cache in the
-        // background). Exporting an empty body would silently produce a blank
-        // document.
+        hide_temp_preview();
         MistAlert(hwnd_, L"导出", L"云端笔记正文尚未加载。请先打开该笔记，稍候再导出。",
                   MistMsgTone::Info);
         return;
@@ -8310,15 +8385,25 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
     MSG msg{};
     while (GetTickCount() - wait_start < 450) {
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+          PostQuitMessage(static_cast<int>(msg.wParam));
+          hide_temp_preview();
+          return;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+      }
+      if (!hwnd_ || !IsWindow(hwnd_)) {
+        return;
       }
       Sleep(15);
     }
   }
 
   std::wstring err;
-  if (!preview_web_.PrintToPdf(file, &err)) {
+  const bool printed = preview_web_.PrintToPdf(file, &err);
+  hide_temp_preview();
+  if (!printed) {
     MistAlert(hwnd_, L"导出 PDF",
               (L"PDF 导出失败：" + (err.empty() ? L"未知错误" : err)).c_str(),
               MistMsgTone::Danger);
@@ -8410,7 +8495,9 @@ void NotesWindow::OpenLibrary() {
 
 void NotesWindow::SaveAs() {
   wchar_t file[MAX_PATH] = {};
-  wcsncpy_s(file, path_.c_str(), _TRUNCATE);
+  if (!IsOnlineNotePath(path_)) {
+    wcsncpy_s(file, path_.c_str(), _TRUNCATE);
+  }
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = hwnd_;
@@ -8421,8 +8508,32 @@ void NotesWindow::SaveAs() {
   if (!GetSaveFileNameW(&ofn)) {
     return;
   }
-  AdoptPath(file);
-  Save();
+  const std::wstring dest = NormalizePathKey(file);
+  if (dest.empty()) {
+    return;
+  }
+  // 不调用 AdoptPath（其会先 Save 原文件再 Load 新文件清空编辑区）；
+  // 直接将当前编辑内容绑定到目标路径并写盘。
+  EnsureTabStates();
+  const bool keep_locked_tab =
+      IsLockedAccountsTab(tab_index_) || IsOnlineNotePath(path_);
+  if (keep_locked_tab || tab_paths_.empty() || tab_index_ < 0 ||
+      tab_index_ >= static_cast<int>(tab_paths_.size())) {
+    tab_paths_.push_back(dest);
+    tab_states_.push_back(TabState{});
+    tab_index_ = static_cast<int>(tab_paths_.size()) - 1;
+  } else {
+    tab_paths_[static_cast<size_t>(tab_index_)] = dest;
+    if (tab_index_ < static_cast<int>(tab_states_.size())) {
+      tab_states_[static_cast<size_t>(tab_index_)].title_hint.clear();
+    }
+  }
+  path_ = dest;
+  lossy_decode_ = false;
+  Save(true);
+  RebuildTabControl();
+  RefreshTitle();
+  PersistTabs();
 }
 
 void NotesWindow::FindAgain(bool down) {
@@ -9201,14 +9312,14 @@ void NotesWindow::CenterCaret() {
 }
 
 bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
-                              std::wstring* status_out) {
+                              std::wstring* status_out, bool sync_wysiwyg) {
   if (!edit_ || find_what_[0] == 0) {
     if (status_out) {
       *status_out = L"请输入查找内容";
     }
     return false;
   }
-  if (wysiwyg_) {
+  if (wysiwyg_ && sync_wysiwyg) {
     SyncFromWysiwyg();
   }
 
@@ -9240,15 +9351,28 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
     CHARRANGE sel{};
     SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&sel));
     auto try_forward = [&](size_t from) -> bool {
-      std::wsmatch m;
-      const std::wstring slice = hay.substr(from);
-      if (!std::regex_search(slice, m, re) || m.empty()) {
+      if (from > hay.size()) {
         return false;
       }
-      const LONG start = static_cast<LONG>(from + static_cast<size_t>(m.position(0)));
-      const LONG end = start + static_cast<LONG>(m.length(0));
-      select_range(start, end);
-      return true;
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        std::wsmatch m;
+        const std::wstring slice = hay.substr(from);
+        if (!std::regex_search(slice, m, re) || m.empty()) {
+          return false;
+        }
+        const size_t abs_start = from + static_cast<size_t>(m.position(0));
+        const size_t len = static_cast<size_t>(m.length(0));
+        // 零宽匹配原地命中时前进 1 字符，防止重复查找死锁。
+        if (len == 0 && abs_start == from && attempt == 0 && from < hay.size()) {
+          ++from;
+          continue;
+        }
+        const LONG start = static_cast<LONG>(abs_start);
+        const LONG end = start + static_cast<LONG>(len);
+        select_range(start, end);
+        return true;
+      }
+      return false;
     };
     auto try_backward = [&](size_t until) -> bool {
       bool found = false;
@@ -9281,13 +9405,15 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
     };
     bool found = false;
     if (down) {
-      const size_t from = static_cast<size_t>((std::max)(0L, sel.cpMax));
+      const size_t from =
+          (std::min)(hay.size(), static_cast<size_t>((std::max)(0L, sel.cpMax)));
       found = try_forward(from);
       if (!found && wrap) {
         found = try_forward(0);
       }
     } else {
-      const size_t until = static_cast<size_t>((std::max)(0L, sel.cpMin));
+      const size_t until =
+          (std::min)(hay.size(), static_cast<size_t>((std::max)(0L, sel.cpMin)));
       found = try_backward(until);
       if (!found && wrap) {
         found = try_backward(hay.size());
@@ -9384,9 +9510,21 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
         }
       }
     } else {
-      SendMessageW(edit_, EM_REPLACESEL, TRUE,
-                   reinterpret_cast<LPARAM>(replace_with_));
-      replaced = true;
+      const std::wstring hay = EditTextCpAligned();
+      if (sel.cpMin >= 0 && static_cast<size_t>(sel.cpMax) <= hay.size()) {
+        const std::wstring selected =
+            hay.substr(static_cast<size_t>(sel.cpMin),
+                       static_cast<size_t>(sel.cpMax - sel.cpMin));
+        const std::wstring target = find_what_;
+        const bool same = match_case
+                              ? (selected == target)
+                              : (_wcsicmp(selected.c_str(), target.c_str()) == 0);
+        if (same) {
+          SendMessageW(edit_, EM_REPLACESEL, TRUE,
+                       reinterpret_cast<LPARAM>(replace_with_));
+          replaced = true;
+        }
+      }
     }
   }
   if (replaced && wysiwyg_) {
@@ -9464,7 +9602,7 @@ int NotesWindow::RunReplaceAll(bool match_case, bool whole) {
   top.cpMin = 0;
   top.cpMax = 0;
   SendMessageW(edit_, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&top));
-  while (RunFindOnce(true, false, match_case, whole, nullptr)) {
+  while (RunFindOnce(true, false, match_case, whole, nullptr, false)) {
     SendMessageW(edit_, EM_REPLACESEL, TRUE,
                  reinterpret_cast<LPARAM>(replace_with_));
     ++n;
@@ -9603,6 +9741,10 @@ int NotesWindow::RunReplaceAllTabs(bool match_case, bool whole) {
       continue;
     }
     const std::wstring& path = tab_paths_[i];
+    if (PathIsLocked(path) || IsOnlineNotePath(path) ||
+        IsVaultAccountsNotePath(path)) {
+      continue;
+    }
     std::ifstream in(path, std::ios::binary);
     if (!in) {
       continue;
@@ -9631,6 +9773,16 @@ int NotesWindow::RunReplaceAllTabs(bool match_case, bool whole) {
     }
     if (AtomicWriteUtf8File(path, bytes, false)) {
       total += n;
+      if (PathIsCloudSynced(path)) {
+        if (const auto* L = FindNoteCloudLink(cloud_sync_, path)) {
+          std::wstring title = NoteDisplayName(path, false);
+          if (title.size() > 3 &&
+              _wcsicmp(title.c_str() + title.size() - 3, L".md") == 0) {
+            title.resize(title.size() - 3);
+          }
+          QueueCloudNotePush(L->note_id, title, wide);
+        }
+      }
     }
   }
   return total;
@@ -14812,6 +14964,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     case WM_DESTROY:
+      if (hwnd_) {
+        SetClassLongPtrW(hwnd_, GCLP_HBRBACKGROUND,
+                         reinterpret_cast<LONG_PTR>(GetStockObject(WHITE_BRUSH)));
+      }
       hwnd_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -14866,19 +15022,21 @@ bool NotesWindow::ConfirmCloseAll() {
     PersistViewSettings();
     return true;
   }
-  // Notepad++ style: close always autosaves (no discard prompt).
-  if (!path_.empty()) {
-    Save(true);
-  } else if (edit_) {
-    path_ = MakeNewNotePath();
-    if (tab_index_ >= 0 &&
-        tab_index_ < static_cast<int>(tab_paths_.size())) {
-      tab_paths_[static_cast<size_t>(tab_index_)] = path_;
-    } else {
-      tab_paths_.push_back(path_);
-      tab_index_ = static_cast<int>(tab_paths_.size()) - 1;
+  // Notepad++ style: close autosaves unsaved edits; clean tabs stay untouched.
+  if (dirty_) {
+    if (!path_.empty()) {
+      Save(true);
+    } else if (edit_) {
+      path_ = MakeNewNotePath();
+      if (tab_index_ >= 0 &&
+          tab_index_ < static_cast<int>(tab_paths_.size())) {
+        tab_paths_[static_cast<size_t>(tab_index_)] = path_;
+      } else {
+        tab_paths_.push_back(path_);
+        tab_index_ = static_cast<int>(tab_paths_.size()) - 1;
+      }
+      Save(true);
     }
-    Save(true);
   }
   PersistTabs();
   PersistViewSettings();

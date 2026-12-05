@@ -66,7 +66,7 @@ class SearchWindow {
 
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
-  LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
+  LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
   bool CreateWebView();
   void DestroyWebView();
   void ResizeWebView();
@@ -88,6 +88,10 @@ class SearchWindow {
   HWND host_ = nullptr;
   void* controller_ = nullptr;
   void* webview_ = nullptr;
+  int64_t msg_token_ = 0;
+  int64_t nav_token_ = 0;
+  int pending_ctx_index_ = -1;
+  POINT pending_ctx_pt_{};
   bool web_available_ = false;
   bool web_ready_ = false;
   // Set while the async WebView2 environment/controller creation is in flight,

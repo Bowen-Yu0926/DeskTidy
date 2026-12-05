@@ -207,7 +207,7 @@ class NotesWindow {
   void ApplyUiFonts();
   // Returns true if a match was selected. Updates status_out when non-null.
   bool RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
-                   std::wstring* status_out);
+                   std::wstring* status_out, bool sync_wysiwyg = true);
   bool RunReplaceOnce(bool match_case, bool whole, bool wrap,
                       std::wstring* status_out);
   int RunReplaceAll(bool match_case, bool whole);
@@ -513,6 +513,7 @@ class NotesWindow {
   WNDPROC status_proc_ = nullptr;
   HACCEL accel_ = nullptr;
   bool always_on_top_ = false;
+  bool lossy_decode_ = false;
   int tab_drag_from_ = -1;
   bool tab_dragging_ = false;
   POINT tab_drag_origin_{};

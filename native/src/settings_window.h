@@ -22,6 +22,7 @@ class SettingsWindow {
   void Destroy();
   void Show();
   void Hide();
+  ~SettingsWindow() { Destroy(); }
   // Prefetch WebView2 so the first tray open is not a cold start.
   void WarmWebView();
   HWND Hwnd() const { return hwnd_; }
@@ -369,5 +370,7 @@ class SettingsWindow {
   bool org_watch_on_ = false;
   int selected_ = 0;
   std::wstring focus_sub_;
+  int64_t msg_token_ = 0;
+  int64_t nav_token_ = 0;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

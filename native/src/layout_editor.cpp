@@ -1219,6 +1219,10 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 }  // namespace
 
 bool ShowLayoutEditor(HWND owner, AppState* state) {
+  if (g_hwnd && IsWindow(g_hwnd)) {
+    SetForegroundWindow(g_hwnd);
+    return false;
+  }
   g_state = state;
   g_ok = false;
   g_drag = -1;

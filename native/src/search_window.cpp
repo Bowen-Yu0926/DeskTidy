@@ -386,7 +386,7 @@ std::vector<std::wstring> FdSearchRoots(
     cmd += L" -e ";
     cmd += e;
   }
-  cmd += L" ";
+  cmd += L" -- ";
   cmd += QuoteCmdArg(needle);
   for (const auto& root : roots) {
     std::wstring path = root;
@@ -579,7 +579,7 @@ bool SearchWindow::CreateWebView() {
   CreateDirectoryW(user_data.c_str(), nullptr);
   web_init_in_flight_ = true;
   const auto state = shared_state_;
-  CreateCoreWebView2EnvironmentWithOptions(
+  const HRESULT hr_env = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, user_data.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [this, state](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
@@ -591,7 +591,7 @@ bool SearchWindow::CreateWebView() {
               web_init_in_flight_ = false;
               return S_OK;
             }
-            env->CreateCoreWebView2Controller(
+            const HRESULT hr_ctl = env->CreateCoreWebView2Controller(
                 host_,
                 Callback<
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -622,52 +622,83 @@ bool SearchWindow::CreateWebView() {
                       web_available_ = true;
                       ResizeWebView();
                       controller->put_IsVisible(TRUE);
-                      web->add_WebMessageReceived(
-                          Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                              [this](ICoreWebView2*,
-                                     ICoreWebView2WebMessageReceivedEventArgs*
-                                         args) -> HRESULT {
-                                LPWSTR raw = nullptr;
-                                if (SUCCEEDED(args->TryGetWebMessageAsString(
-                                        &raw)) &&
-                                    raw) {
-                                  OnWebMessage(raw);
-                                  CoTaskMemFree(raw);
-                                }
-                                return S_OK;
-                              })
-                              .Get(),
-                          nullptr);
-                      web->add_NavigationCompleted(
-                          Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                              [this](ICoreWebView2*,
-                                     ICoreWebView2NavigationCompletedEventArgs*
-                                         args) -> HRESULT {
-                                BOOL ok = FALSE;
-                                if (args) {
-                                  args->get_IsSuccess(&ok);
-                                }
-                                if (ok) {
-                                  web_ready_ = true;
-                                  PushState();
-                                }
-                                return S_OK;
-                              })
-                              .Get(),
-                          nullptr);
+                      EventRegistrationToken msg_tok{};
+                      if (SUCCEEDED(web->add_WebMessageReceived(
+                              Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                                  [this, state](ICoreWebView2*,
+                                                ICoreWebView2WebMessageReceivedEventArgs*
+                                                    args) -> HRESULT {
+                                    if (!state || !state->alive.load()) {
+                                      return S_OK;
+                                    }
+                                    LPWSTR raw = nullptr;
+                                    if (SUCCEEDED(args->TryGetWebMessageAsString(
+                                            &raw)) &&
+                                        raw) {
+                                      OnWebMessage(raw);
+                                      CoTaskMemFree(raw);
+                                    }
+                                    return S_OK;
+                                  })
+                                  .Get(),
+                              &msg_tok))) {
+                        msg_token_ = msg_tok.value;
+                      }
+                      EventRegistrationToken nav_tok{};
+                      if (SUCCEEDED(web->add_NavigationCompleted(
+                              Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                  [this, state](ICoreWebView2*,
+                                                ICoreWebView2NavigationCompletedEventArgs*
+                                                    args) -> HRESULT {
+                                    if (!state || !state->alive.load()) {
+                                      return S_OK;
+                                    }
+                                    BOOL ok = FALSE;
+                                    if (args) {
+                                      args->get_IsSuccess(&ok);
+                                    }
+                                    if (ok) {
+                                      web_ready_ = true;
+                                      PushState();
+                                    }
+                                    return S_OK;
+                                  })
+                                  .Get(),
+                              &nav_tok))) {
+                        nav_token_ = nav_tok.value;
+                      }
                       NavigateHome();
                       return S_OK;
                     })
                     .Get());
+            if (FAILED(hr_ctl)) {
+              web_init_in_flight_ = false;
+            }
             return S_OK;
           })
           .Get());
+  if (FAILED(hr_env)) {
+    web_init_in_flight_ = false;
+    return false;
+  }
   return true;
 }
 
 void SearchWindow::DestroyWebView() {
-  // Close before releasing: the controller owns the browser message pump and
-  // its handlers capture `this` by raw pointer.
+  web_init_in_flight_ = false;
+  if (webview_) {
+    auto* web = static_cast<ICoreWebView2*>(webview_);
+    if (msg_token_ != 0) {
+      EventRegistrationToken t{msg_token_};
+      web->remove_WebMessageReceived(t);
+      msg_token_ = 0;
+    }
+    if (nav_token_ != 0) {
+      EventRegistrationToken t{nav_token_};
+      web->remove_NavigationCompleted(t);
+      nav_token_ = 0;
+    }
+  }
   if (controller_) {
     static_cast<ICoreWebView2Controller*>(controller_)->Close();
     static_cast<ICoreWebView2Controller*>(controller_)->Release();
@@ -932,8 +963,12 @@ void SearchWindow::OnWebMessage(const std::wstring& json) {
   } else if (id == L"reveal") {
     RevealAt(MistJsonIntField(json, L"index", -1));
   } else if (id == L"context") {
-    ContextAt(MistJsonIntField(json, L"index", -1),
-              MistJsonIntField(json, L"x", 0), MistJsonIntField(json, L"y", 0));
+    pending_ctx_index_ = MistJsonIntField(json, L"index", -1);
+    pending_ctx_pt_ = {MistJsonIntField(json, L"x", 0),
+                       MistJsonIntField(json, L"y", 0)};
+    if (hwnd_) {
+      PostMessageW(hwnd_, WM_APP + 82, 0, 0);
+    }
   } else if (id == L"drag_start") {
     dragging_ = true;
     drag_origin_ = {MistJsonIntField(json, L"x", 0),
@@ -1099,6 +1134,7 @@ void SearchWindow::Show() {
 
 void SearchWindow::Hide() {
   if (hwnd_) {
+    KillTimer(hwnd_, kTimerDebounce);
     ShowWindow(hwnd_, SW_HIDE);
   }
   // Cancel an in-flight scan: without a new generation the worker keeps
@@ -1167,13 +1203,13 @@ std::vector<std::wstring> SearchWindow::BuildRoots() const {
 
 void SearchWindow::RunSearch(const std::wstring& needle) {
   results_.clear();
+  const unsigned gen = ++shared_state_->gen;
   if (needle.empty()) {
     searching_ = false;
     progress_pct_ = 0;
     PushState(Tr("search_hint"));
     return;
   }
-  const unsigned gen = ++shared_state_->gen;
   searching_ = true;
   progress_pct_ = 0;
   PushState(L"搜索中…");
@@ -1293,11 +1329,20 @@ LRESULT CALLBACK SearchWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
-  return self->HandleMessage(msg, wparam, lparam);
+  return self->HandleMessage(hwnd, msg, wparam, lparam);
 }
 
-LRESULT SearchWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
+LRESULT SearchWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam,
+                                    LPARAM lparam) {
   switch (msg) {
+    case WM_APP + 82:
+      if (pending_ctx_index_ >= 0) {
+        const int idx = pending_ctx_index_;
+        const POINT pt = pending_ctx_pt_;
+        pending_ctx_index_ = -1;
+        ContextAt(idx, pt.x, pt.y);
+      }
+      return 0;
     case kMsgSearchUi: {
       auto* m = reinterpret_cast<SearchUiMsg*>(lparam);
       if (!m) {
@@ -1353,8 +1398,11 @@ LRESULT SearchWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       DestroyWebView();
       hwnd_ = nullptr;
       return 0;
+    case WM_NCDESTROY:
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
     default:
       break;
   }
-  return DefWindowProcW(hwnd_, msg, wparam, lparam);
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
 }

@@ -206,35 +206,77 @@ std::wstring JsonStringField(const std::wstring& json, const wchar_t* key) {
   return v;
 }
 
-int JsonIntField(const std::wstring& json, const wchar_t* key, int fallback) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
-    return fallback;
+size_t FindSettingsKeyColon(const std::wstring& json, const wchar_t* key) {
+  const std::wstring target = key ? key : L"";
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const wchar_t c = json[i];
+    if (c == L'{' || c == L'[') {
+      ++depth;
+      continue;
+    }
+    if (c == L'}' || c == L']') {
+      if (depth > 0) --depth;
+      continue;
+    }
+    if (c == L'"') {
+      const size_t s = i + 1;
+      ++i;
+      while (i < json.size()) {
+        if (json[i] == L'\\' && i + 1 < json.size()) {
+          i += 2;
+          continue;
+        }
+        if (json[i] == L'"') {
+          break;
+        }
+        ++i;
+      }
+      if (i >= json.size()) {
+        return std::wstring::npos;
+      }
+      if (depth == 1 && (i - s) == target.size() &&
+          json.compare(s, target.size(), target) == 0) {
+        size_t q = i + 1;
+        while (q < json.size() &&
+               (json[q] == L' ' || json[q] == L'\t' || json[q] == L'\r' ||
+                json[q] == L'\n')) {
+          ++q;
+        }
+        if (q < json.size() && json[q] == L':') {
+          return q;
+        }
+      }
+    }
   }
-  p = json.find(L':', p + needle.size());
+  return std::wstring::npos;
+}
+
+int JsonIntField(const std::wstring& json, const wchar_t* key, int fallback) {
+  size_t p = FindSettingsKeyColon(json, key);
   if (p == std::wstring::npos) {
     return fallback;
   }
   ++p;
-  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t')) {
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) {
     ++p;
+  }
+  if (p >= json.size() ||
+      !(json[p] == L'-' || (json[p] >= L'0' && json[p] <= L'9'))) {
+    return fallback;
   }
   return _wtoi(json.c_str() + p);
 }
 
 bool JsonBoolField(const std::wstring& json, const wchar_t* key, bool fallback) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
-    return fallback;
-  }
-  p = json.find(L':', p + needle.size());
+  size_t p = FindSettingsKeyColon(json, key);
   if (p == std::wstring::npos) {
     return fallback;
   }
   ++p;
-  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t')) {
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) {
     ++p;
   }
   if (json.compare(p, 4, L"true") == 0) {
@@ -423,46 +465,50 @@ bool SettingsWindow::CreateWebView() {
                       controller->put_IsVisible(TRUE);
                       ResizeWebView();
                       EventRegistrationToken token{};
-                      web->add_WebMessageReceived(
-                          Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                              [this, alive](ICoreWebView2*,
-                                            ICoreWebView2WebMessageReceivedEventArgs*
-                                                args) -> HRESULT {
-                                if (!alive || !*alive) return S_OK;
-                                LPWSTR raw = nullptr;
-                                if (SUCCEEDED(args->TryGetWebMessageAsString(
-                                        &raw)) &&
-                                    raw) {
-                                  OnWebMessage(raw);
-                                  CoTaskMemFree(raw);
-                                }
-                                return S_OK;
-                              })
-                              .Get(),
-                          &token);
+                      if (SUCCEEDED(web->add_WebMessageReceived(
+                              Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                                  [this, alive](ICoreWebView2*,
+                                                ICoreWebView2WebMessageReceivedEventArgs*
+                                                    args) -> HRESULT {
+                                    if (!alive || !*alive) return S_OK;
+                                    LPWSTR raw = nullptr;
+                                    if (SUCCEEDED(args->TryGetWebMessageAsString(
+                                            &raw)) &&
+                                        raw) {
+                                      OnWebMessage(raw);
+                                      CoTaskMemFree(raw);
+                                    }
+                                    return S_OK;
+                                  })
+                                  .Get(),
+                              &token))) {
+                        msg_token_ = token.value;
+                      }
                       EventRegistrationToken nav_token{};
-                      web->add_NavigationCompleted(
-                          Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                              [this, alive](ICoreWebView2*,
-                                            ICoreWebView2NavigationCompletedEventArgs*
-                                                args) -> HRESULT {
-                                if (!alive || !*alive) return S_OK;
-                                BOOL ok = FALSE;
-                                if (args) {
-                                  args->get_IsSuccess(&ok);
-                                }
-                                if (!ok) {
-                                  NavigateFallback();
-                                  return S_OK;
-                                }
-                                HWND host = host_;
-                                if (host && IsWindow(host)) {
-                                  SetTimer(host, 7701, 2000, nullptr);
-                                }
-                                return S_OK;
-                              })
-                              .Get(),
-                          &nav_token);
+                      if (SUCCEEDED(web->add_NavigationCompleted(
+                              Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                  [this, alive](ICoreWebView2*,
+                                                ICoreWebView2NavigationCompletedEventArgs*
+                                                    args) -> HRESULT {
+                                    if (!alive || !*alive) return S_OK;
+                                    BOOL ok = FALSE;
+                                    if (args) {
+                                      args->get_IsSuccess(&ok);
+                                    }
+                                    if (!ok) {
+                                      NavigateFallback();
+                                      return S_OK;
+                                    }
+                                    HWND host = host_;
+                                    if (host && IsWindow(host)) {
+                                      SetTimer(host, 7701, 2000, nullptr);
+                                    }
+                                    return S_OK;
+                                  })
+                                  .Get(),
+                              &nav_token))) {
+                        nav_token_ = nav_token.value;
+                      }
                       NavigateHome();
                       return S_OK;
                     })
@@ -519,11 +565,23 @@ void SettingsWindow::NavigateHome() {
 }
 
 void SettingsWindow::DestroyWebView() {
-  // Close the controller BEFORE dropping the ICoreWebView2 reference: the
-  // controller owns the browser process and its message pump, and the
-  // WebMessageReceived handler captures `this` with a bare pointer. Releasing
-  // the WebView first left a live pump able to call into this half-destroyed
-  // object. (Same ordering bug fixed in NotesWebView.)
+  if (alive_) {
+    *alive_ = false;
+  }
+  alive_ = std::make_shared<bool>(true);
+  if (webview_) {
+    auto* web = static_cast<ICoreWebView2*>(webview_);
+    if (msg_token_ != 0) {
+      EventRegistrationToken t{msg_token_};
+      web->remove_WebMessageReceived(t);
+      msg_token_ = 0;
+    }
+    if (nav_token_ != 0) {
+      EventRegistrationToken t{nav_token_};
+      web->remove_NavigationCompleted(t);
+      nav_token_ = 0;
+    }
+  }
   if (controller_) {
     static_cast<ICoreWebView2Controller*>(controller_)->Close();
     static_cast<ICoreWebView2Controller*>(controller_)->Release();

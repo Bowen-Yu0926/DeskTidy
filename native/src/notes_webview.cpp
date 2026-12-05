@@ -45,10 +45,7 @@ std::wstring UrlDecodePath(const std::wstring& in) {
         continue;
       }
     }
-    if (in[i] == L'+') {
-      utf8.push_back(' ');
-      continue;
-    }
+    // file:/// 路径中 '+' 是合法字面字符，不能按表单规则转为空格。
     if (in[i] <= 0x7F) {
       utf8.push_back(static_cast<char>(in[i]));
     } else {
@@ -164,13 +161,54 @@ std::wstring JsonEscape(const std::wstring& s) {
   return o;
 }
 
-std::wstring JsonStringField(const std::wstring& json, const wchar_t* key) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
-    return {};
+size_t FindJsonKeyColonW(const std::wstring& json, const wchar_t* key) {
+  const std::wstring target = key ? key : L"";
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const wchar_t c = json[i];
+    if (c == L'{' || c == L'[') {
+      ++depth;
+      continue;
+    }
+    if (c == L'}' || c == L']') {
+      if (depth > 0) --depth;
+      continue;
+    }
+    if (c == L'"') {
+      const size_t s = i + 1;
+      ++i;
+      while (i < json.size()) {
+        if (json[i] == L'\\' && i + 1 < json.size()) {
+          i += 2;
+          continue;
+        }
+        if (json[i] == L'"') {
+          break;
+        }
+        ++i;
+      }
+      if (i >= json.size()) {
+        return std::wstring::npos;
+      }
+      if (depth == 1 && (i - s) == target.size() &&
+          json.compare(s, target.size(), target) == 0) {
+        size_t q = i + 1;
+        while (q < json.size() &&
+               (json[q] == L' ' || json[q] == L'\t' || json[q] == L'\r' ||
+                json[q] == L'\n')) {
+          ++q;
+        }
+        if (q < json.size() && json[q] == L':') {
+          return q;
+        }
+      }
+    }
   }
-  p = json.find(L':', p + needle.size());
+  return std::wstring::npos;
+}
+
+std::wstring JsonStringField(const std::wstring& json, const wchar_t* key) {
+  size_t p = FindJsonKeyColonW(json, key);
   if (p == std::wstring::npos) {
     return {};
   }
@@ -237,32 +275,29 @@ std::wstring JsonStringField(const std::wstring& json, const wchar_t* key) {
 
 double JsonDoubleField(const std::wstring& json, const wchar_t* key,
                        double fallback) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
-    return fallback;
-  }
-  p = json.find(L':', p + needle.size());
+  size_t p = FindJsonKeyColonW(json, key);
   if (p == std::wstring::npos) {
     return fallback;
   }
   ++p;
-  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t')) {
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) {
     ++p;
   }
-  if (p >= json.size()) {
+  if (p >= json.size() ||
+      !(json[p] == L'-' || json[p] == L'.' ||
+        (json[p] >= L'0' && json[p] <= L'9'))) {
     return fallback;
   }
   return _wtof(json.c_str() + p);
 }
 
 bool JsonBoolField(const std::wstring& json, const wchar_t* key, bool fallback) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
+  size_t p = FindJsonKeyColonW(json, key);
   if (p == std::wstring::npos) return fallback;
-  p = json.find(L':', p + needle.size());
-  if (p == std::wstring::npos) return fallback;
-  while (p < json.size() && (json[p] == L':' || json[p] == L' ' || json[p] == L'\t')) ++p;
+  ++p;
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) ++p;
   if (json.compare(p, 4, L"true") == 0) return true;
   if (json.compare(p, 5, L"false") == 0) return false;
   return fallback;
@@ -374,11 +409,13 @@ bool NotesWebView::Create(HWND parent) {
   CreateDirectoryW(udir.c_str(), nullptr);
 
   const HWND host_guard = host_;
+  const auto alive = alive_;
   const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, udir.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [this, host_guard](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
-            if (FAILED(result) || !env || !IsWindow(host_guard) ||
+          [this, host_guard, alive](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+            if (!alive || !*alive || FAILED(result) || !env ||
+                !IsWindow(host_guard) ||
                 GetWindowLongPtrW(host_guard, GWLP_USERDATA) !=
                     reinterpret_cast<LONG_PTR>(this)) {
               return S_OK;
@@ -386,8 +423,12 @@ bool NotesWebView::Create(HWND parent) {
             env->CreateCoreWebView2Controller(
                 host_guard,
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [this, host_guard](HRESULT result2,
+                    [this, host_guard, alive](HRESULT result2,
                            ICoreWebView2Controller* controller) -> HRESULT {
+                      if (!alive || !*alive) {
+                        if (controller) controller->Close();
+                        return S_OK;
+                      }
                       if (FAILED(result2) || !controller) {
                         return S_OK;
                       }
@@ -418,10 +459,10 @@ bool NotesWebView::Create(HWND parent) {
                         EventRegistrationToken accel_tok{};
                         controller->add_AcceleratorKeyPressed(
                             Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-                                [this](ICoreWebView2Controller* ctrl,
-                                       ICoreWebView2AcceleratorKeyPressedEventArgs*
-                                           args) -> HRESULT {
-                                  if (!args) {
+                                [this, alive](ICoreWebView2Controller* ctrl,
+                                              ICoreWebView2AcceleratorKeyPressedEventArgs*
+                                                  args) -> HRESULT {
+                                  if (!alive || !*alive || !args) {
                                     return S_OK;
                                   }
                                   COREWEBVIEW2_KEY_EVENT_KIND kind =
@@ -556,9 +597,12 @@ bool NotesWebView::Create(HWND parent) {
                       EventRegistrationToken token{};
                       web->add_WebMessageReceived(
                           Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                              [this](ICoreWebView2*,
-                                     ICoreWebView2WebMessageReceivedEventArgs*
-                                         args) -> HRESULT {
+                              [this, alive](ICoreWebView2*,
+                                            ICoreWebView2WebMessageReceivedEventArgs*
+                                                args) -> HRESULT {
+                                if (!alive || !*alive) {
+                                  return S_OK;
+                                }
                                 LPWSTR raw = nullptr;
                                 if (SUCCEEDED(args->TryGetWebMessageAsString(
                                         &raw)) &&
@@ -576,10 +620,10 @@ bool NotesWebView::Create(HWND parent) {
                       EventRegistrationToken start_tok{};
                       web->add_NavigationStarting(
                           Callback<ICoreWebView2NavigationStartingEventHandler>(
-                              [this](ICoreWebView2*,
-                                     ICoreWebView2NavigationStartingEventArgs*
-                                         args) -> HRESULT {
-                                if (!args) {
+                              [this, alive](ICoreWebView2*,
+                                            ICoreWebView2NavigationStartingEventArgs*
+                                                args) -> HRESULT {
+                                if (!alive || !*alive || !args) {
                                   return S_OK;
                                 }
                                 LPWSTR uri_raw = nullptr;
@@ -615,9 +659,12 @@ bool NotesWebView::Create(HWND parent) {
                       EventRegistrationToken nav_tok{};
                       web->add_NavigationCompleted(
                           Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                              [this](ICoreWebView2*,
-                                     ICoreWebView2NavigationCompletedEventArgs*
-                                         args) -> HRESULT {
+                              [this, alive](ICoreWebView2*,
+                                            ICoreWebView2NavigationCompletedEventArgs*
+                                                args) -> HRESULT {
+                                if (!alive || !*alive) {
+                                  return S_OK;
+                                }
                                 BOOL ok = FALSE;
                                 if (args) {
                                   args->get_IsSuccess(&ok);
@@ -1355,11 +1402,15 @@ bool NotesWebView::WaitRendered(DWORD timeout_ms) {
   if (render_token_ == 0) {
     return false;  // Nothing was pushed yet — caller falls back to a delay.
   }
+  const auto alive = alive_;
   const DWORD start = GetTickCount();
-  while (render_done_token_ != render_token_ &&
+  while (alive && *alive && render_done_token_ != render_token_ &&
          GetTickCount() - start < timeout_ms) {
     PumpWebViewWaitMessages(parent_);
     Sleep(5);
+  }
+  if (!alive || !*alive) {
+    return false;
   }
   return render_done_token_ == render_token_;
 }
@@ -1369,12 +1420,18 @@ double NotesWebView::RequestScrollRatio(DWORD timeout_ms) {
   if (!web || !ready_) {
     return scroll_ratio_;
   }
+  const double fallback_ratio = scroll_ratio_;
+  const auto alive = alive_;
   got_scroll_ = false;
   web->PostWebMessageAsJson(L"{\"type\":\"getScroll\"}");
   const DWORD start = GetTickCount();
-  while (!got_scroll_ && GetTickCount() - start < timeout_ms) {
+  while (alive && *alive && !got_scroll_ &&
+         GetTickCount() - start < timeout_ms) {
     PumpWebViewWaitMessages(parent_);
     Sleep(5);
+  }
+  if (!alive || !*alive) {
+    return fallback_ratio;
   }
   return scroll_ratio_;
 }
@@ -1418,9 +1475,15 @@ bool NotesWebView::PrintToPdf(const std::wstring& path, std::wstring* err) {
     return false;
   }
   const DWORD start = GetTickCount();
-  while (!print_done_ && GetTickCount() - start < 30000) {
+  while (alive && *alive && !print_done_ && GetTickCount() - start < 30000) {
     PumpWebViewWaitMessages(parent_);
     Sleep(10);
+  }
+  if (!alive || !*alive) {
+    if (err) {
+      *err = L"窗口已关闭";
+    }
+    return false;
   }
   // Verify output file exists and is non-empty.
   const DWORD attr = GetFileAttributesW(path.c_str());
@@ -1540,9 +1603,12 @@ std::wstring NotesWebView::PullMarkdown(
           })
           .Get());
   const DWORD start = GetTickCount();
-  while (!got_md_ && GetTickCount() - start < timeout_ms) {
+  while (alive && *alive && !got_md_ && GetTickCount() - start < timeout_ms) {
     PumpWebViewWaitMessages(parent_);
     Sleep(5);
+  }
+  if (!alive || !*alive) {
+    return cache_before;
   }
   pulling_md_ = false;
   // Stale-document guard: the WebView renders asynchronously on tab switch. A
@@ -1587,6 +1653,10 @@ LRESULT CALLBACK NotesWebView::HostProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
   return self->HandleHost(msg, wparam, lparam);
 }
 
@@ -1600,6 +1670,9 @@ LRESULT NotesWebView::HandleHost(UINT msg, WPARAM wparam, LPARAM lparam) {
   }
   if (msg == WM_DESTROY) {
     host_ = nullptr;
+    if (controller_ || webview_) {
+      Destroy();
+    }
     return 0;
   }
   return DefWindowProcW(host_, msg, wparam, lparam);

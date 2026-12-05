@@ -487,17 +487,56 @@ std::wstring MistJsonStringField(const std::wstring& json, const wchar_t* key) {
 }
 
 int MistJsonIntField(const std::wstring& json, const wchar_t* key, int fallback) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
+  const std::wstring target = key ? key : L"";
+  size_t colon = std::wstring::npos;
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const wchar_t c = json[i];
+    if (c == L'{' || c == L'[') {
+      ++depth;
+      continue;
+    }
+    if (c == L'}' || c == L']') {
+      if (depth > 0) --depth;
+      continue;
+    }
+    if (c == L'"') {
+      const size_t s = i + 1;
+      ++i;
+      while (i < json.size()) {
+        if (json[i] == L'\\' && i + 1 < json.size()) {
+          i += 2;
+          continue;
+        }
+        if (json[i] == L'"') {
+          break;
+        }
+        ++i;
+      }
+      if (i >= json.size()) {
+        return fallback;
+      }
+      if (depth == 1 && (i - s) == target.size() &&
+          json.compare(s, target.size(), target) == 0) {
+        size_t q = i + 1;
+        while (q < json.size() &&
+               (json[q] == L' ' || json[q] == L'\t' || json[q] == L'\r' ||
+                json[q] == L'\n')) {
+          ++q;
+        }
+        if (q < json.size() && json[q] == L':') {
+          colon = q;
+          break;
+        }
+      }
+    }
+  }
+  if (colon == std::wstring::npos) {
     return fallback;
   }
-  p = json.find(L':', p + needle.size());
-  if (p == std::wstring::npos) {
-    return fallback;
-  }
-  ++p;
-  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t')) {
+  size_t p = colon + 1;
+  while (p < json.size() && (json[p] == L' ' || json[p] == L'\t' ||
+                             json[p] == L'\r' || json[p] == L'\n')) {
     ++p;
   }
   if (p >= json.size() ||

@@ -392,6 +392,10 @@ std::wstring PromptPassword(HWND owner, const wchar_t* title,
       DispatchMessageW(&msg);
     }
   }
+  if (IsWindow(hwnd)) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    DestroyWindow(hwnd);
+  }
   if (ctx.owner && IsWindow(ctx.owner)) {
     EnableWindow(ctx.owner, TRUE);
     SetForegroundWindow(ctx.owner);
@@ -659,10 +663,10 @@ bool OnlineNotesWindow::CreateWebView() {
 
 void OnlineNotesWindow::DestroyWebView() {
   web_init_in_flight_ = false;
-  web_init_in_flight_ = false;
   if (alive_) {
     *alive_ = false;
   }
+  alive_ = std::make_shared<bool>(true);
   // Close before releasing: the controller owns the browser message pump and
   // its handlers capture `this` by raw pointer.
   if (controller_) {

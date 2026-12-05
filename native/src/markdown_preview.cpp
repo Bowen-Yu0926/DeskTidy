@@ -584,19 +584,35 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
   bool quote_open = false;
   int skip_depth = 0;
 
+  auto flush_list_item = [&]() {
+    const std::wstring t = TrimLine(buf);
+    buf.clear();
+    if (!t.empty()) {
+      const size_t depth = list_stack.empty() ? 0 : list_stack.size() - 1;
+      std::wstring indent(depth * 2, L' ');
+      std::wstring marker = L"- ";
+      if (!list_stack.empty() && list_stack.back() == L'o') {
+        list_counter.back() += 1;
+        marker = std::to_wstring(list_counter.back()) + L". ";
+      }
+      md += indent + marker + InlineToMd(t) + L"\n";
+    }
+  };
   auto flush_text = [&]() {
+    if (!list_stack.empty()) {
+      // 列表项内的 <p> 等块级标签不丢弃 buf，留待 </li> 或嵌套列表统一输出。
+      return;
+    }
     std::wstring t = TrimLine(buf);
     if (t.empty()) {
       buf.clear();
       return;
     }
     const std::wstring line = InlineToMd(t);
-    if (list_stack.empty()) {
-      if (!md.empty() && md.back() != L'\n') {
-        md += L'\n';
-      }
-      md += (quote_open ? L"> " : L"") + line + L"\n\n";
+    if (!md.empty() && md.back() != L'\n') {
+      md += L'\n';
     }
+    md += (quote_open ? L"> " : L"") + line + L"\n\n";
     buf.clear();
   };
 
@@ -645,7 +661,11 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
           buf += close ? L"</" + name + L">" : L"<" + name + L">";
         }
       } else if (name == L"ul" || name == L"ol") {
-        flush_text();
+        if (!list_stack.empty()) {
+          flush_list_item();
+        } else {
+          flush_text();
+        }
         if (!close) {
           list_stack.push_back(name == L"ol" ? L'o' : L'u');
           list_counter.push_back(0);
@@ -723,7 +743,12 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
         }
       } else if (name == L"tr") {
         if (close) {
-          table_rows.push_back(cur_row);
+          if (!cur_row.empty() && cur_row.back() == L'\t') {
+            cur_row.pop_back();
+          }
+          if (!cur_row.empty()) {
+            table_rows.push_back(cur_row);
+          }
           cur_row.clear();
         }
       } else if (name == L"th" || name == L"td") {
