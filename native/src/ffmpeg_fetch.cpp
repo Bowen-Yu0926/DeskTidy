@@ -99,10 +99,15 @@ bool RunCapture(const std::wstring& exe, const std::wstring& args,
     }
     if (avail == 0) {
       if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
-        break;  // 进程已退出且管道已排空
+        DWORD tail = 0;
+        if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &tail, nullptr) || tail == 0) {
+          break;  // 进程已退出且管道确认已排空
+        }
+        avail = tail;
+      } else {
+        Sleep(10);
+        continue;
       }
-      Sleep(10);
-      continue;
     }
     if (!ReadFile(rd, chunk, (std::min)(static_cast<DWORD>(sizeof(chunk)), avail),
                   &read, nullptr) || read == 0) {
@@ -349,7 +354,12 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
           if (!WinHttpReadData(req, chunk.data(), avail, &read) || read == 0) {
             break;
           }
-          fwrite(chunk.data(), 1, read, f);
+          if (fwrite(chunk.data(), 1, read, f) != read) {
+            if (error) {
+              *error = L"写入文件失败（磁盘空间不足）";
+            }
+            break;
+          }
           done += read;
           g_prog_done.store(done);
           Pump();
@@ -407,9 +417,18 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& dest_dir,
   if (FileExistsW(tar)) {
     cmd = L"\"" + tar + L"\" -xf \"" + zip + L"\" -C \"" + dest_dir + L"\"";
   } else {
+    auto esc_sq = [](const std::wstring& s) {
+      std::wstring o;
+      o.reserve(s.size() + 4);
+      for (wchar_t c : s) {
+        if (c == L'\'') o += L"''";
+        else o.push_back(c);
+      }
+      return o;
+    };
     cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
           L"\"Expand-Archive -LiteralPath '" +
-          zip + L"' -DestinationPath '" + dest_dir + L"' -Force\"";
+          esc_sq(zip) + L"' -DestinationPath '" + esc_sq(dest_dir) + L"' -Force\"";
   }
   if (!RunAndWait(cmd)) {
     if (error) {
@@ -519,10 +538,19 @@ bool FetchAndInstall(std::wstring* error, std::wstring* installed_exe) {
     }
     return false;
   }
+  std::wstring val_err;
+  if (!ValidateRecordingFfmpeg(found_exe, &val_err)) {
+    LogLine(L"[ffmpeg] staging validation failed: %s", val_err.c_str());
+    if (error) {
+      *error = L"下载的 FFmpeg 校验失败：" + val_err;
+    }
+    return false;
+  }
   const std::wstring bin = DirOf(found_exe);
   // Copy ffmpeg.exe + runtime DLLs, skipping ffplay/ffprobe.
   WIN32_FIND_DATAW fd{};
   HANDLE h = FindFirstFileW(JoinPath(bin, L"*").c_str(), &fd);
+  bool copy_ok = true;
   if (h != INVALID_HANDLE_VALUE) {
     do {
       if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -546,14 +574,22 @@ bool FetchAndInstall(std::wstring* error, std::wstring* installed_exe) {
       if (!is_exe && !is_dll) {
         continue;
       }
-      CopyFileW(JoinPath(bin, base).c_str(), JoinPath(cache, base).c_str(),
-                FALSE);
+      if (!CopyFileW(JoinPath(bin, base).c_str(), JoinPath(cache, base).c_str(),
+                     FALSE)) {
+        copy_ok = false;
+        break;
+      }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
   }
+  if (!copy_ok) {
+    if (error) {
+      *error = L"安装 FFmpeg 失败（文件可能被占用或磁盘已满）";
+    }
+    return false;
+  }
 
   const std::wstring installed = JoinPath(cache, L"ffmpeg.exe");
-  std::wstring val_err;
   if (!ValidateRecordingFfmpeg(installed, &val_err)) {
     LogLine(L"[ffmpeg] validation failed: %s", val_err.c_str());
     if (error) {

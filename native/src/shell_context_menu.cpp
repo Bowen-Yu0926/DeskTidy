@@ -163,6 +163,9 @@ HRESULT AcquireContextMenu(HWND host, const std::vector<std::wstring>& paths,
     hr = SHBindToParent(pidl, IID_IShellFolder, reinterpret_cast<void**>(&psf),
                         &child);
     if (FAILED(hr) || !psf || !child) {
+      if (psf) {
+        psf->Release();
+      }
       CoTaskMemFree(pidl);
       return FAILED(hr) ? hr : E_FAIL;
     }
@@ -417,9 +420,10 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
     HMENU sub = CreatePopupMenu();
     if (sub && AppendShellExtras(sub, extras)) {
       const bool had_shell = GetMenuItemCount(menu) > 0;
-      InsertMenuW(menu, 0, MF_BYPOSITION | MF_POPUP,
-                  reinterpret_cast<UINT_PTR>(sub), L"DeskTidy");
-      if (had_shell) {
+      if (!InsertMenuW(menu, 0, MF_BYPOSITION | MF_POPUP,
+                       reinterpret_cast<UINT_PTR>(sub), L"DeskTidy")) {
+        DestroyMenu(sub);
+      } else if (had_shell) {
         InsertMenuW(menu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
       }
     } else if (sub) {

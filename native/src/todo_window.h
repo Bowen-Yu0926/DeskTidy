@@ -3,8 +3,6 @@
 #include <Windows.h>
 
 #include <memory>
-#include <memory>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -57,4 +55,5 @@ class TodoWindow {
   std::vector<Item> items_;
   std::string ui_theme_ = "mist";
   bool dirty_ = false;
+  bool loaded_ = false;
 };

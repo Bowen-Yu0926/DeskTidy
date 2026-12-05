@@ -508,8 +508,8 @@ HICON TrimIconTransparentPadding(HICON src) {
     BYTE* dst_row = dst + static_cast<size_t>(y) * cw * 4;
     memcpy(dst_row, src_row, static_cast<size_t>(cw) * 4);
   }
-  // 1-bit mask from alpha.
-  const int mask_stride = ((cw + 31) / 32) * 4;
+  // 1-bit mask from alpha (CreateBitmap 要求扫描线按 WORD 2字节对齐).
+  const int mask_stride = ((cw + 15) / 16) * 2;
   std::vector<BYTE> mask_bits(static_cast<size_t>(mask_stride) * ch, 0xFF);
   for (int y = 0; y < ch; ++y) {
     const BYTE* row = dst + static_cast<size_t>(y) * cw * 4;

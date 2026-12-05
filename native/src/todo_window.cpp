@@ -499,6 +499,9 @@ bool MigratePythonTodos(const std::wstring& json_path) {
 }  // namespace
 
 bool TodoWindow::Create(HINSTANCE instance) {
+  if (hwnd_) {
+    Destroy();
+  }
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = TodoWindow::WndProc;
@@ -578,7 +581,7 @@ bool TodoWindow::CreateWebView() {
               web_init_in_flight_ = false;
               return S_OK;
             }
-            env->CreateCoreWebView2Controller(
+            const HRESULT hr2 = env->CreateCoreWebView2Controller(
                 host_,
                 Callback<
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -648,6 +651,9 @@ bool TodoWindow::CreateWebView() {
                       return S_OK;
                     })
                     .Get());
+            if (FAILED(hr2)) {
+              web_init_in_flight_ = false;
+            }
             return S_OK;
           })
           .Get());
@@ -840,7 +846,9 @@ void TodoWindow::OnWebMessage(const std::wstring& json) {
 
 void TodoWindow::Destroy() {
   PersistGeo();
-  Save();
+  if (loaded_ && dirty_) {
+    Save();
+  }
   DestroyWebView();
   if (hwnd_) {
     DestroyWindow(hwnd_);
@@ -864,7 +872,9 @@ void TodoWindow::Show() {
 
 void TodoWindow::Hide() {
   PersistGeo();
-  Save();
+  if (loaded_ && dirty_) {
+    Save();
+  }
   if (hwnd_) {
     ShowWindow(hwnd_, SW_HIDE);
   }
@@ -934,9 +944,11 @@ void TodoWindow::Load() {
   }
   if (!have_file) {
     items_.push_back(NewTodoItem(Tr("todo_sample"), false));
+    loaded_ = true;
     return;
   }
   ParseTodosJson(json, &items_);
+  loaded_ = true;
 }
 
 void TodoWindow::Save() {
@@ -976,7 +988,16 @@ LRESULT TodoWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       ResizeWebView();
       return 0;
     case WM_EXITSIZEMOVE:
-      PersistGeo();
+      if (hwnd_) {
+        RECT rc{};
+        GetWindowRect(hwnd_, &rc);
+        ClampRectToWorkArea(&rc);
+        SetWindowPos(hwnd_, nullptr, rc.left, rc.top, rc.right - rc.left,
+                     rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        PersistGeo();
+        AttachOverlayToDesktop(hwnd_, true);
+        PlaceOverlayInDesktopBand(hwnd_, true);
+      }
       return 0;
     case WM_CLOSE:
       Hide();

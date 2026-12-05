@@ -245,11 +245,24 @@ bool MoveOrCopyFileIntoDir(HWND owner, const std::wstring& src,
   //    portal folder must not rename it via UniqueDestPath's "name (2)").
   //  - COPY into its own folder must still create a duplicate ("name - 副本"),
   //    otherwise Ctrl+C → paste-on-desktop reported success but showed nothing.
+  if (IsStrictPathPrefix(src, dest_dir)) {
+    return false;
+  }
   if (move) {
+    auto norm_dir = [](std::wstring d) {
+      for (auto& c : d) {
+        if (c == L'/') c = L'\\';
+      }
+      while (d.size() > 3 && d.back() == L'\\') {
+        d.pop_back();
+      }
+      return d;
+    };
     const size_t slash = src.find_last_of(L"\\/");
     const std::wstring parent =
-        slash == std::wstring::npos ? std::wstring() : src.substr(0, slash);
-    if (!parent.empty() && _wcsicmp(parent.c_str(), dest_dir.c_str()) == 0) {
+        slash == std::wstring::npos ? std::wstring() : norm_dir(src.substr(0, slash));
+    const std::wstring norm_dest = norm_dir(dest_dir);
+    if (!parent.empty() && _wcsicmp(parent.c_str(), norm_dest.c_str()) == 0) {
       if (landed) {
         *landed = src;
       }

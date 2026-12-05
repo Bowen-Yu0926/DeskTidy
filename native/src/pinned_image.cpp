@@ -100,12 +100,14 @@ bool PinnedImage::Create(HINSTANCE instance, const std::wstring& path,
 
   static int g_stack = 0;
   const int stagger = (g_stack++ % 8) * 28;
-  const int sw = GetSystemMetrics(SM_CXSCREEN);
-  const int sh = GetSystemMetrics(SM_CYSCREEN);
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  const int sw = (std::max)(320, static_cast<int>(work.right - work.left));
+  const int sh = (std::max)(240, static_cast<int>(work.bottom - work.top));
   int init_w = orig_w_;
   int init_h = orig_h_;
 
-  // 若图片大于屏幕 80%，初次贴图适度等比缩放到 80% 以免遮挡全屏
+  // 若图片大于工作区 80%，初次贴图适度等比缩放到 80% 以免遮挡全屏或任务栏
   if (init_w > sw * 0.8f || init_h > sh * 0.8f) {
     const float scale_w = (sw * 0.8f) / init_w;
     const float scale_h = (sh * 0.8f) / init_h;
@@ -113,10 +115,16 @@ bool PinnedImage::Create(HINSTANCE instance, const std::wstring& path,
     init_w = (std::max)(64, static_cast<int>(orig_w_ * zoom_));
     init_h = (std::max)(64, static_cast<int>(orig_h_ * zoom_));
   }
+  const int ix = (std::max)(static_cast<int>(work.left),
+                            (std::min)(static_cast<int>(work.left) + (sw - init_w) / 2 + stagger,
+                                       static_cast<int>(work.right) - init_w));
+  const int iy = (std::max)(static_cast<int>(work.top),
+                            (std::min)(static_cast<int>(work.top) + (sh - init_h) / 3 + stagger,
+                                       static_cast<int>(work.bottom) - init_h));
 
   hwnd_ = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST, kClass, L"贴图",
-      WS_POPUP, (sw - init_w) / 2 + stagger, (sh - init_h) / 3 + stagger,
+      WS_POPUP, ix, iy,
       init_w, init_h, nullptr, nullptr, instance, this);
   if (!hwnd_) {
     DeleteObject(bmp_);
@@ -152,8 +160,10 @@ bool PinnedImage::CreateFromHBitmap(HINSTANCE instance, HBITMAP hbmp,
 
   static int g_stack = 0;
   const int stagger = (g_stack++ % 8) * 28;
-  const int sw = GetSystemMetrics(SM_CXSCREEN);
-  const int sh = GetSystemMetrics(SM_CYSCREEN);
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  const int sw = (std::max)(320, static_cast<int>(work.right - work.left));
+  const int sh = (std::max)(240, static_cast<int>(work.bottom - work.top));
   int init_w = orig_w_;
   int init_h = orig_h_;
 
@@ -164,10 +174,16 @@ bool PinnedImage::CreateFromHBitmap(HINSTANCE instance, HBITMAP hbmp,
     init_w = (std::max)(64, static_cast<int>(orig_w_ * zoom_));
     init_h = (std::max)(64, static_cast<int>(orig_h_ * zoom_));
   }
+  const int ix = (std::max)(static_cast<int>(work.left),
+                            (std::min)(static_cast<int>(work.left) + (sw - init_w) / 2 + stagger,
+                                       static_cast<int>(work.right) - init_w));
+  const int iy = (std::max)(static_cast<int>(work.top),
+                            (std::min)(static_cast<int>(work.top) + (sh - init_h) / 3 + stagger,
+                                       static_cast<int>(work.bottom) - init_h));
 
   hwnd_ = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST, kClass, L"贴图",
-      WS_POPUP, (sw - init_w) / 2 + stagger, (sh - init_h) / 3 + stagger,
+      WS_POPUP, ix, iy,
       init_w, init_h, nullptr, nullptr, instance, this);
   if (!hwnd_) {
     DeleteObject(bmp_);
@@ -296,11 +312,15 @@ void PinnedImage::SaveAs() {
   ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   ofn.lpstrDefExt = L"png";
 
+  const auto alive = alive_;
   SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   const BOOL ok = GetSaveFileNameW(&ofn);
-  SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
-               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  if (!alive || !*alive) return;
+  if (hwnd_ && IsWindow(hwnd_)) {
+    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
   if (!ok) return;
 
   const std::wstring dest = file;
@@ -348,15 +368,25 @@ void PinnedImage::ShowContextMenu(POINT screen) {
   AppendMenuW(opa, MF_STRING | (alpha_ == 200 ? MF_CHECKED : 0), 11, L"80%");
   AppendMenuW(opa, MF_STRING | (alpha_ == 150 ? MF_CHECKED : 0), 12, L"60%");
   AppendMenuW(opa, MF_STRING | (alpha_ == 100 ? MF_CHECKED : 0), 13, L"40%");
-  AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(opa), L"透明度 (Ctrl+滚轮)");
+  if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(opa),
+                   L"透明度 (Ctrl+滚轮)")) {
+    DestroyMenu(opa);
+  }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, 9, L"关闭贴图 (双击 / Esc)");
 
+  const auto alive = alive_;
   SetForegroundWindow(hwnd_);
   const int cmd =
       TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y,
                      0, hwnd_, nullptr);
   DestroyMenu(menu);
+  if (!alive || !*alive) {
+    return;
+  }
+  if (hwnd_ && IsWindow(hwnd_)) {
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+  }
 
   if (cmd == 1) {
     SaveAs();
@@ -444,6 +474,11 @@ LRESULT PinnedImage::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_MOUSEMOVE: {
+      TRACKMOUSEEVENT tme{};
+      tme.cbSize = sizeof(tme);
+      tme.dwFlags = TME_LEAVE;
+      tme.hwndTrack = hwnd_;
+      TrackMouseEvent(&tme);
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       const bool hover = InCloseButton(pt);
       if (hover != close_hover_) {
@@ -459,6 +494,12 @@ LRESULT PinnedImage::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     }
+    case WM_MOUSELEAVE:
+      if (close_hover_) {
+        close_hover_ = false;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+      }
+      return 0;
     case WM_LBUTTONUP:
       dragging_ = false;
       ReleaseCapture();
@@ -499,6 +540,19 @@ LRESULT PinnedImage::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       break;
     }
     case WM_DESTROY:
+      if (alive_) {
+        *alive_ = false;
+      }
+      FreeDoubleBuffer();
+      if (scaled_bmp_) {
+        DeleteObject(scaled_bmp_);
+        scaled_bmp_ = nullptr;
+        cache_w_ = cache_h_ = 0;
+      }
+      if (bmp_) {
+        DeleteObject(bmp_);
+        bmp_ = nullptr;
+      }
       hwnd_ = nullptr;
       if (owner_ && IsWindow(owner_)) {
         PostMessageW(owner_, kMsgPrunePins, 0, 0);

@@ -414,12 +414,15 @@ std::wstring CreateAndOpenMinutes(HWND owner) {
         << "- 待办：\n";
     out.flush();
     if (!out.good()) {
+      out.close();
+      DeleteFileW(path.c_str());
       MistAlert(owner, L"会议纪要", L"写入会议纪要失败，请检查磁盘空间。",
                 MistMsgTone::Warn);
       return {};
     }
   }
-  ShellExecuteW(owner, L"open", L"notepad.exe", path.c_str(), nullptr,
+  const std::wstring arg = L"\"" + path + L"\"";
+  ShellExecuteW(owner, L"open", L"notepad.exe", arg.c_str(), nullptr,
                 SW_SHOWNORMAL);
   return path;
 }

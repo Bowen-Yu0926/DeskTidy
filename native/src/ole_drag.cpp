@@ -1163,7 +1163,11 @@ std::vector<std::wstring> PathDropTarget::ExtractPaths(IDataObject* data) const 
   }
   FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
   STGMEDIUM stg{};
-  if (FAILED(data->GetData(&fe, &stg)) || !stg.hGlobal) {
+  if (FAILED(data->GetData(&fe, &stg))) {
+    return out;
+  }
+  if (!stg.hGlobal) {
+    ReleaseStgMedium(&stg);
     return out;
   }
   const UINT count = DragQueryFileW(static_cast<HDROP>(stg.hGlobal), 0xFFFFFFFF,
@@ -1204,29 +1208,35 @@ bool PathDropTarget::ExtractPinTransfer(IDataObject* data, std::wstring* src,
   FORMATETC fe{PinTransferFormat(), nullptr, DVASPECT_CONTENT, -1,
                TYMED_HGLOBAL};
   STGMEDIUM stg{};
-  if (FAILED(data->GetData(&fe, &stg)) || !stg.hGlobal) {
+  if (FAILED(data->GetData(&fe, &stg))) {
     return false;
   }
+  if (!stg.hGlobal) {
+    ReleaseStgMedium(&stg);
+    return false;
+  }
+  const size_t max_chars = GlobalSize(stg.hGlobal) / sizeof(wchar_t);
   const auto* buf = static_cast<const wchar_t*>(GlobalLock(stg.hGlobal));
-  if (buf) {
+  if (buf && max_chars > 0) {
+    const wchar_t* end = buf + max_chars;
     std::wstring s;
     const wchar_t* p = buf;
-    while (*p && *p != L'\n') {
+    while (p < end && *p && *p != L'\n') {
       s.push_back(*p++);
     }
     *src = s;
-    if (*p == L'\n') {
+    if (p < end && *p == L'\n') {
       ++p;
     }
-    while (*p) {
+    while (p < end && *p) {
       std::wstring path;
-      while (*p && *p != L'\n') {
+      while (p < end && *p && *p != L'\n') {
         path.push_back(*p++);
       }
       if (!path.empty()) {
         paths->push_back(path);
       }
-      if (*p == L'\n') {
+      if (p < end && *p == L'\n') {
         ++p;
       }
     }

@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 
+#include <memory>
 #include <string>
 
 constexpr UINT kMsgPrunePins = WM_APP + 62;
@@ -52,4 +53,5 @@ class PinnedImage {
   HGDIOBJ old_mem_bmp_ = nullptr;
   int mem_w_ = 0;
   int mem_h_ = 0;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

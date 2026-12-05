@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -208,7 +209,7 @@ std::string JsonEscapeUtf8(const std::string& s) {
 }
 
 void WriteRecordState() {
-  if (g_proc_pid == 0 || g_out_path.empty()) {
+  if ((g_proc_pid == 0 || g_out_path.empty()) && g_segments.empty()) {
     return;
   }
   std::ostringstream out;
@@ -774,21 +775,30 @@ bool SpawnSegment(int index, bool timed) {
   }
   SetHandleInformation(wr, HANDLE_FLAG_INHERIT, 0);
 
+  HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
   si.hStdInput = rd;
-  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  si.hStdOutput = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdError = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_ERROR_HANDLE);
   PROCESS_INFORMATION pi{};
   std::vector<wchar_t> buf(cmd.begin(), cmd.end());
   buf.push_back(L'\0');
   if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE,
                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (nul != INVALID_HANDLE_VALUE) {
+      CloseHandle(nul);
+    }
     CloseHandle(rd);
     CloseHandle(wr);
     return false;
+  }
+  if (nul != INVALID_HANDLE_VALUE) {
+    CloseHandle(nul);
   }
   CloseHandle(rd);
   CloseHandle(pi.hThread);
@@ -801,9 +811,10 @@ bool SpawnSegment(int index, bool timed) {
     g_rec_start_tick = GetTickCount();
     g_paused_accum_ms = 0;
     g_pause_tick = 0;
-    g_started_at = static_cast<ULONGLONG>(time(nullptr));
-    g_last_beat = g_started_at;
   }
+  // 每次启动新分段都重置当前分段心跳起止时间，避免崩溃恢复用整次总时长裁剪最后一段。
+  g_started_at = static_cast<ULONGLONG>(time(nullptr));
+  g_last_beat = g_started_at;
   WriteRecordState();
   ShowBadges(GetModuleHandleW(nullptr));
   return true;
@@ -1033,12 +1044,15 @@ bool RunFfmpegCaptureStderr(const std::wstring& cmd, DWORD timeout_ms,
   if (err_file == INVALID_HANDLE_VALUE) {
     return false;
   }
+  HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
   si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdOutput = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_OUTPUT_HANDLE);
   si.hStdError = err_file;
   PROCESS_INFORMATION pi{};
   std::vector<wchar_t> buf(cmd.begin(), cmd.end());
@@ -1046,6 +1060,9 @@ bool RunFfmpegCaptureStderr(const std::wstring& cmd, DWORD timeout_ms,
   bool spawned = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE,
                                 CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi) !=
                  0;
+  if (nul != INVALID_HANDLE_VALUE) {
+    CloseHandle(nul);
+  }
   if (!spawned) {
     LogLineA("[record] ffmpeg spawn failed (err=%lu)",
              static_cast<unsigned long>(GetLastError()));
@@ -1463,22 +1480,30 @@ void RunKeepDiscardRenameDialog(std::wstring saved) {
   RevealRecordFile(saved);
 }
 
+static std::deque<std::wstring> g_done_prompt_queue;
+
 LRESULT CALLBACK RecDoneWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                                 LPARAM lparam) {
   if (msg == kMsgRecDonePrompt) {
     std::unique_ptr<std::wstring> param_path(
         reinterpret_cast<std::wstring*>(lparam));
-    if (g_done_prompt_open) {
-      return 0;
-    }
-    std::wstring path = param_path ? std::move(*param_path)
-                                   : std::move(g_pending_done_path);
+    std::wstring incoming = param_path ? std::move(*param_path)
+                                       : std::move(g_pending_done_path);
     g_pending_done_path.clear();
-    if (path.empty()) {
+    if (!incoming.empty()) {
+      g_done_prompt_queue.push_back(std::move(incoming));
+    }
+    if (g_done_prompt_open || g_done_prompt_queue.empty()) {
       return 0;
     }
     g_done_prompt_open = true;
-    RunKeepDiscardRenameDialog(std::move(path));
+    while (!g_done_prompt_queue.empty()) {
+      std::wstring path = std::move(g_done_prompt_queue.front());
+      g_done_prompt_queue.pop_front();
+      if (!path.empty()) {
+        RunKeepDiscardRenameDialog(std::move(path));
+      }
+    }
     g_done_prompt_open = false;
     return 0;
   }
@@ -1645,8 +1670,32 @@ bool StartRecording(HWND owner) {
     }
   }
   if (!mic.empty()) {
+    auto esc_win_quoted = [](const std::wstring& s) {
+      std::wstring out;
+      out.reserve(s.size() + 8);
+      size_t bs = 0;
+      for (wchar_t c : s) {
+        if (c == L'\\') {
+          ++bs;
+        } else if (c == L'"') {
+          out.append(bs * 2 + 1, L'\\');
+          out.push_back(L'"');
+          bs = 0;
+        } else {
+          if (bs) {
+            out.append(bs, L'\\');
+            bs = 0;
+          }
+          out.push_back(c);
+        }
+      }
+      if (bs) {
+        out.append(bs * 2, L'\\');
+      }
+      return out;
+    };
     g_cmd.with_audio = true;
-    g_cmd.audio_in = L" -f dshow -i audio=\"" + mic + L"\"";
+    g_cmd.audio_in = L" -f dshow -i audio=\"" + esc_win_quoted(mic) + L"\"";
   }
 
   g_segments.clear();

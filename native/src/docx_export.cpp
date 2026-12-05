@@ -134,25 +134,67 @@ std::wstring ProbeImagePath(const std::wstring& src, const std::wstring& base_di
   std::wstring norm = s;
   for (auto& c : norm) if (c == L'/') c = L'\\';
 
+  auto is_real_file = [](const std::wstring& path) {
+    const DWORD attr = GetFileAttributesW(path.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+  };
   if (norm.size() >= 2 && norm[1] == L':') {
-    if (GetFileAttributesW(norm.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (is_real_file(norm)) {
       return norm;
     }
   }
   if (!base_dir.empty()) {
     std::wstring p1 = JoinPath(base_dir, norm);
-    if (GetFileAttributesW(p1.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (is_real_file(p1)) {
       return p1;
     }
     size_t sl = norm.find_last_of(L"\\/");
     std::wstring leaf = (sl == std::wstring::npos) ? norm : norm.substr(sl + 1);
     std::wstring p2 = JoinPath(JoinPath(base_dir, L"assets"), leaf);
-    if (GetFileAttributesW(p2.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (is_real_file(p2)) {
       return p2;
     }
   }
 
   return L"";
+}
+
+std::wstring ParseMarkdownImageSrc(std::wstring raw) {
+  while (!raw.empty() &&
+         (raw.front() == L' ' || raw.front() == L'\t' || raw.front() == L'\r')) {
+    raw.erase(raw.begin());
+  }
+  while (!raw.empty() &&
+         (raw.back() == L' ' || raw.back() == L'\t' || raw.back() == L'\r')) {
+    raw.pop_back();
+  }
+  if (!raw.empty() && raw.front() == L'<') {
+    const size_t close = raw.find(L'>');
+    if (close != std::wstring::npos) {
+      raw = raw.substr(1, close - 1);
+    } else {
+      raw.erase(raw.begin());
+    }
+  } else {
+    // 仅剥离 Markdown 可选标题（"title" 或 'title'），保留本地路径中的空格。
+    const size_t q = raw.find_first_of(L"\"'");
+    if (q != std::wstring::npos) {
+      size_t cut = q;
+      while (cut > 0 && (raw[cut - 1] == L' ' || raw[cut - 1] == L'\t')) {
+        --cut;
+      }
+      if (cut > 0 && cut < q) {
+        raw.resize(cut);
+      }
+    }
+  }
+  while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'"')) {
+    raw.erase(raw.begin());
+  }
+  while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'"')) {
+    raw.pop_back();
+  }
+  return WidenUtf8(DecodeHtmlEntities(NarrowUtf8(raw)));
 }
 
 bool ReadImageSizeGdiplus(const std::wstring& disk_path, int* w, int* h) {
@@ -173,12 +215,21 @@ bool ReadImageSizeGdiplus(const std::wstring& disk_path, int* w, int* h) {
 }
 
 std::string ExtOfPath(const std::wstring& p) {
-  size_t dot = p.find_last_of(L'.');
-  if (dot == std::wstring::npos) return "png";
+  const size_t slash = p.find_last_of(L"\\/");
+  const size_t dot = p.find_last_of(L'.');
+  if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) {
+    return "png";
+  }
   std::string s = NarrowUtf8(p.substr(dot + 1));
-  for (auto& c : s) c = static_cast<char>(tolower(c));
+  for (auto& c : s) {
+    c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+  }
   if (s == "jpg") s = "jpeg";
-  return s;
+  if (s == "png" || s == "jpeg" || s == "gif" || s == "bmp" || s == "webp" ||
+      s == "tif" || s == "tiff" || s == "svg") {
+    return s;
+  }
+  return "png";
 }
 
 void RemoveDirectoryRecursive(const std::wstring& dir) {
@@ -351,7 +402,9 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
       if (images[k].original_src == raw_src) return k;
     }
     std::wstring disk_p = ProbeImagePath(raw_src, base_dir);
-    if (disk_p.empty() || GetFileAttributesW(disk_p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    const DWORD attr =
+        disk_p.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(disk_p.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
       return static_cast<size_t>(-1);
     }
     ImgItem item;
@@ -364,7 +417,9 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     ReadImageSizeGdiplus(disk_p, &item.width_px, &item.height_px);
 
     std::wstring target_media = word_media_dir + L"\\" + item.media_filename;
-    CopyFileW(disk_p.c_str(), target_media.c_str(), FALSE);
+    if (!CopyFileW(disk_p.c_str(), target_media.c_str(), FALSE)) {
+      return static_cast<size_t>(-1);
+    }
 
     images.push_back(item);
     return images.size() - 1;
@@ -378,13 +433,11 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
       if (alt_end != std::wstring::npos && alt_end + 1 < md_text.size() && md_text[alt_end + 1] == L'(') {
         size_t src_end = md_text.find(L")", alt_end + 2);
         if (src_end != std::wstring::npos) {
-          std::wstring raw_src = md_text.substr(alt_end + 2, src_end - (alt_end + 2));
-          size_t sp = raw_src.find(L' ');
-          if (sp != std::wstring::npos) raw_src = raw_src.substr(0, sp);
-          while (!raw_src.empty() && (raw_src.front() == L' ' || raw_src.front() == L'<' || raw_src.front() == L'"')) raw_src.erase(raw_src.begin());
-          while (!raw_src.empty() && (raw_src.back() == L' ' || raw_src.back() == L'>' || raw_src.back() == L'"')) raw_src.pop_back();
-          raw_src = WidenUtf8(DecodeHtmlEntities(NarrowUtf8(raw_src)));
-          find_image(raw_src);
+          const std::wstring raw_src = ParseMarkdownImageSrc(
+              md_text.substr(alt_end + 2, src_end - (alt_end + 2)));
+          if (!raw_src.empty()) {
+            find_image(raw_src);
+          }
           pos = src_end + 1;
           continue;
         }
@@ -411,6 +464,10 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     ct << "  <Default Extension=\"svg\" ContentType=\"image/svg+xml\"/>\n";
     ct << "  <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n";
     ct << "</Types>\n";
+    if (!ct.good()) {
+      RemoveDirectoryRecursive(tmp_root);
+      return false;
+    }
   }
 
   // 4. Write _rels/.rels
@@ -420,6 +477,10 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     rels << "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n";
     rels << "  <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\n";
     rels << "</Relationships>\n";
+    if (!rels.good()) {
+      RemoveDirectoryRecursive(tmp_root);
+      return false;
+    }
   }
 
   // 5. Write word/_rels/document.xml.rels
@@ -433,6 +494,10 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
             << NarrowUtf8(im.media_filename) << "\"/>\n";
     }
     wrels << "</Relationships>\n";
+    if (!wrels.good()) {
+      RemoveDirectoryRecursive(tmp_root);
+      return false;
+    }
   }
 
   // 6. Write word/document.xml
@@ -559,13 +624,8 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
         if (alt_end != std::string::npos && alt_end + 1 < line.size() && line[alt_end + 1] == '(') {
           size_t src_end = line.find(")", alt_end + 2);
           if (src_end != std::string::npos) {
-            std::string raw_u8 = line.substr(alt_end + 2, src_end - (alt_end + 2));
-            size_t sp = raw_u8.find(' ');
-            if (sp != std::string::npos) raw_u8 = raw_u8.substr(0, sp);
-            while (!raw_u8.empty() && (raw_u8.front() == ' ' || raw_u8.front() == '<' || raw_u8.front() == '"')) raw_u8.erase(raw_u8.begin());
-            while (!raw_u8.empty() && (raw_u8.back() == ' ' || raw_u8.back() == '>' || raw_u8.back() == '"')) raw_u8.pop_back();
-
-            const std::wstring raw_w = WidenUtf8(raw_u8);
+            const std::wstring raw_w = ParseMarkdownImageSrc(
+                WidenUtf8(line.substr(alt_end + 2, src_end - (alt_end + 2))));
             for (const auto& im : images) {
               if (im.original_src == raw_w) {
                 // Calculate EMU size (1 px = 9525 EMU; max width A4 printable = 5486400)
@@ -647,6 +707,10 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     doc << "    </w:sectPr>\n";
     doc << "  </w:body>\n";
     doc << "</w:document>\n";
+    if (!doc.good()) {
+      RemoveDirectoryRecursive(tmp_root);
+      return false;
+    }
   }
 
   // 7. Repack directory into target .docx（不提前删除旧目标，靠最后 MoveFileExW 原子替换）
@@ -718,10 +782,31 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     };
     const std::wstring ps_src = ps_escape_sq(tmp_root);
     const std::wstring ps_dst = ps_escape_sq(temp_zip);
-
-    std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command \""
-                       L"[Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null; "
-                       L"[IO.Compression.ZipFile]::CreateFromDirectory('" + ps_src + L"', '" + ps_dst + L"', [IO.Compression.CompressionLevel]::Optimal, $false)\"";
+    const std::wstring ps_script =
+        L"[Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null; "
+        L"[IO.Compression.ZipFile]::CreateFromDirectory('" + ps_src + L"', '" + ps_dst +
+        L"', [IO.Compression.CompressionLevel]::Optimal, $false)";
+    auto b64_utf16le = [](const std::wstring& s) {
+      static constexpr wchar_t kTbl[] =
+          L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      const auto* bytes = reinterpret_cast<const unsigned char*>(s.data());
+      const size_t n = s.size() * sizeof(wchar_t);
+      std::wstring out;
+      out.reserve(((n + 2) / 3) * 4);
+      for (size_t i = 0; i < n; i += 3) {
+        const unsigned v0 = bytes[i];
+        const unsigned v1 = (i + 1 < n) ? bytes[i + 1] : 0;
+        const unsigned v2 = (i + 2 < n) ? bytes[i + 2] : 0;
+        const unsigned triple = (v0 << 16) | (v1 << 8) | v2;
+        out.push_back(kTbl[(triple >> 18) & 0x3F]);
+        out.push_back(kTbl[(triple >> 12) & 0x3F]);
+        out.push_back((i + 1 < n) ? kTbl[(triple >> 6) & 0x3F] : L'=');
+        out.push_back((i + 2 < n) ? kTbl[triple & 0x3F] : L'=');
+      }
+      return out;
+    };
+    std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " +
+                       b64_utf16le(ps_script);
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);

@@ -1858,26 +1858,31 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
       SetWindowPos(toolbar_, HWND_NOTOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
-    path = ShowSaveAsDialog(hwnd_);
-    if (hwnd_ && IsWindow(hwnd_)) {
-      SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-      if (toolbar_ && IsWindow(toolbar_)) {
-        SetWindowPos(toolbar_, HWND_TOPMOST, 0, 0, 0, 0,
+    auto restore_topmost = [&]() {
+      if (hwnd_ && IsWindow(hwnd_)) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (toolbar_ && IsWindow(toolbar_)) {
+          SetWindowPos(toolbar_, HWND_TOPMOST, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        InstallCaptureEscHook(this);
       }
-      InstallCaptureEscHook(this);
-    }
+    };
+    path = ShowSaveAsDialog(hwnd_);
     if (path.empty()) {
       DeleteObject(bmp);
+      restore_topmost();
       return false;
     }
     if (!SaveBitmapToFile(bmp, path)) {
       DeleteObject(bmp);
       MistAlert(hwnd_, L"区域截图", L"截图保存失败，请检查路径或磁盘空间。",
                 MistMsgTone::Danger);
+      restore_topmost();
       return false;
     }
+    restore_topmost();
   } else {
     // Copy / toolbar complete: always land a file for the recent-shot stack
     // (F2 re-pins from history; capturing itself no longer pins anything).
@@ -2256,6 +2261,14 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           Cancel();
         }
         return 0;
+      }
+      return 0;
+    case WM_CAPTURECHANGED:
+      if (reinterpret_cast<HWND>(lparam) != hwnd_) {
+        dragging_ = false;
+        resizing_ = false;
+        drawing_ = false;
+        has_draft_ = false;
       }
       return 0;
     case WM_DESTROY:

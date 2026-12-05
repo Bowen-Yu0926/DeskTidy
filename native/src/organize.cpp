@@ -190,6 +190,18 @@ std::vector<std::wstring> OrganizePreviewVirtualPins(
     if (!FenceIdAlive(target, fences)) {
       continue;
     }
+    if (fences) {
+      bool locked = false;
+      for (const auto& f : *fences) {
+        if (f.id == target) {
+          locked = f.content_locked;
+          break;
+        }
+      }
+      if (locked) {
+        continue;
+      }
+    }
     const std::wstring name = it.name.empty() ? it.path : it.name;
     lines.push_back(name + L" → " + TitleForFence(target, fence_titles));
     if (lines.size() >= 80) {
