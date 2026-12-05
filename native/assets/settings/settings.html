@@ -1526,7 +1526,8 @@
         if (ev.target.closest('button')) return;
         selectPage(i, true);
       });
-      row.addEventListener('dblclick', () => {
+      row.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('button,input,select')) return;
         selectPage(i, true);
         post({ type: 'action', id: 'rename_page' });
       });
@@ -1674,7 +1675,12 @@
       const title = c.title || ('分区 ' + (i + 1));
       const pct = Math.max(35, Math.min(100, Number(c.opacity_pct) || 70));
       const sid = c.style_id || state.theme_id || 'navy';
-      const colors = STYLE_COLORS[sid] || STYLE_COLORS.navy;
+      const baseColors = STYLE_COLORS[sid] || STYLE_COLORS.navy;
+      const hexOk = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+      const colors = {
+        bg: (c.has_custom_colors && hexOk(c.custom_bg)) ? c.custom_bg : baseColors.bg,
+        accent: (c.has_custom_colors && hexOk(c.custom_accent)) ? c.custom_accent : baseColors.accent,
+      };
       const alpha = Math.max(0.35, Math.min(1, pct / 100));
       const chips = styles.map((t) => {
         const id = t.id || '';
@@ -1758,11 +1764,13 @@
           (isVisible ? '' : ' · 已隐藏');
       }
       el.addEventListener('click', (ev) => {
-        if (ev.target.closest('button,input')) return;
+        if (ev.target.closest('button,input,select,option,label')) return;
+        if (state.selected === i) return;
         state.selected = i;
         renderFenceCards();
       });
-      el.addEventListener('dblclick', () => {
+      el.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('button,input,select,option,label')) return;
         state.selected = i;
         openFenceEdit(c);
       });
@@ -2254,7 +2262,8 @@
         state.snap_selected = i;
         renderSnapshots();
       });
-      el.addEventListener('dblclick', () => {
+      el.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('button,input,select')) return;
         post({ type: 'action', id: 'snap_apply', index: i });
       });
       const prevBtn = el.querySelector('[data-snap-preview]');
@@ -2428,7 +2437,7 @@
   }
 
   function beginExtHotkeyListen(input) {
-    if (!input) return;
+    if (!input || input.classList.contains('listening')) return;
     const hkId = input.getAttribute('data-hk');
     if (!hkId) return;
     input.classList.add('listening');
@@ -2453,7 +2462,8 @@
         }
       });
       el.addEventListener('keydown', (ev) => {
-        if (!el.classList.contains('listening') && ev.key !== 'Tab') {
+        if (ev.key === 'Tab') return;
+        if (!el.classList.contains('listening')) {
           beginExtHotkeyListen(el);
         }
         if (ev.key === 'Escape') {
@@ -2591,12 +2601,14 @@
   }
 
   function formatEventChord(ev) {
+    if (ev.isComposing || ev.keyCode === 229) return null;
     const parts = [];
     if (ev.ctrlKey) parts.push('Ctrl');
     if (ev.altKey) parts.push('Alt');
     if (ev.shiftKey) parts.push('Shift');
     const k = ev.key;
-    if (!k || k === 'Control' || k === 'Alt' || k === 'Shift' || k === 'Meta') {
+    if (!k || k === 'Control' || k === 'Alt' || k === 'Shift' || k === 'Meta' ||
+        k === 'Process' || k === 'Dead' || k === 'Unidentified' || k === 'Tab') {
       return null;
     }
     if (k === ' ') parts.push('Space');
@@ -2670,6 +2682,7 @@
           }
         });
         chord.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Tab') return;
           if (ev.key === 'Escape') {
             chord.blur();
             ev.preventDefault();
@@ -2866,6 +2879,7 @@
     ['minutes_folder','notepad_folder','wallpaper_folder','record_dir','record_mic',
      'minutes_folder_default','notepad_folder_default','record_dir_default',
      'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','lang','app_version'].forEach(copyStr);
+    if (Array.isArray(msg.record_mics)) state.record_mics = msg.record_mics;
     if (Array.isArray(msg.page_folders)) state.page_folders = msg.page_folders;
     if (Array.isArray(msg.whitelist)) state.whitelist = msg.whitelist;
     if (Array.isArray(msg.dock_items)) state.dock_items = msg.dock_items;
@@ -3129,6 +3143,7 @@
   const wlEdit = document.getElementById('whitelist-edit');
   if (wlEdit) {
     wlEdit.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') {
         ev.preventDefault();
         whitelistAddTyped();
@@ -3157,6 +3172,7 @@
   const fenceEditName = document.getElementById('fence-edit-name');
   if (fenceEditName) {
     fenceEditName.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') { ev.preventDefault(); saveFenceEdit(); }
       if (ev.key === 'Escape') { ev.preventDefault(); closeFenceEdit(); }
     });
