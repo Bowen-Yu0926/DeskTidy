@@ -44,25 +44,8 @@ constexpr const wchar_t* kObsoleteFlat[] = {
 };
 
 void DeleteKeyTree(const std::wstring& root) {
-  const std::wstring shell_sub = root + L"\\shell";
-  HKEY sk = nullptr;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, shell_sub.c_str(), 0, KEY_READ, &sk) ==
-      ERROR_SUCCESS) {
-    for (;;) {
-      wchar_t name[256] = {};
-      DWORD name_len = 256;
-      if (RegEnumKeyExW(sk, 0, name, &name_len, nullptr, nullptr, nullptr,
-                        nullptr) != ERROR_SUCCESS) {
-        break;
-      }
-      const std::wstring child = shell_sub + L"\\" + name;
-      RegDeleteTreeW(HKEY_CURRENT_USER, (child + L"\\command").c_str());
-      RegDeleteTreeW(HKEY_CURRENT_USER, child.c_str());
-    }
-    RegCloseKey(sk);
-    RegDeleteTreeW(HKEY_CURRENT_USER, shell_sub.c_str());
-  }
-  RegDeleteTreeW(HKEY_CURRENT_USER, (root + L"\\command").c_str());
+  // RegDeleteTreeW deletes the key and all subkeys recursively; avoid an
+  // unbounded RegEnumKeyExW(index=0) loop that hangs if a child key is locked.
   RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str());
 }
 

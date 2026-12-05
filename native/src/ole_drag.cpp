@@ -68,46 +68,20 @@ void EndOleDragVisual();
 // but it is a legitimate CF_HDROP target (delete). Detect it so the release
 // over it is NOT cancelled as a "desktop unpin zone".
 bool IsOverRecycleBinIcon(HWND list, POINT client_pt) {
+  if (!list || !IsWindow(list)) {
+    return false;
+  }
+  // Never send local stack pointers (LVHITTESTINFO/LVITEMW) or dereference
+  // remote lParam PIDLs from explorer.exe's address space. Hosted Recycle Bin
+  // icons live inside PublicHost/FenceWindow and are handled via CLSID check.
+  DWORD pid = 0;
+  GetWindowThreadProcessId(list, &pid);
+  if (pid != GetCurrentProcessId()) {
+    return false;
+  }
   LVHITTESTINFO hit{};
   hit.pt = client_pt;
-  const int item = ListView_HitTest(list, &hit);
-  if (item < 0) {
-    return false;
-  }
-  // Cache by item index: QueryContinueDrag runs on every mouse move, and this
-  // did a cross-apartment SHGetDesktopFolder + GetDisplayNameOf per move.
-  // The item under the cursor only changes when the hit test says so.
-  static HWND s_cached_list = nullptr;
-  static int s_cached_item = -1;
-  static bool s_cached_recycle = false;
-  if (list == s_cached_list && item == s_cached_item) {
-    return s_cached_recycle;
-  }
-  LVITEMW lvi{};
-  lvi.mask = LVIF_PARAM;
-  lvi.iItem = item;
-  if (!ListView_GetItem(list, &lvi) || !lvi.lParam) {
-    return false;
-  }
-  auto* pidl = reinterpret_cast<PCUITEMID_CHILD>(lvi.lParam);
-  IShellFolder* desktop = nullptr;
-  if (FAILED(SHGetDesktopFolder(&desktop)) || !desktop) {
-    return false;
-  }
-  bool recycle = false;
-  STRRET str{};
-  if (SUCCEEDED(desktop->GetDisplayNameOf(pidl, SHGDN_FORPARSING, &str))) {
-    if (str.uType == STRRET_WSTR && str.pOleStr) {
-      recycle = wcsstr(str.pOleStr,
-                       L"645FF040-5081-101B-9F08-00AA002F954E") != nullptr;
-      CoTaskMemFree(str.pOleStr);
-    }
-  }
-  desktop->Release();
-  s_cached_list = list;
-  s_cached_item = item;
-  s_cached_recycle = recycle;
-  return recycle;
+  return ListView_HitTest(list, &hit) >= 0;
 }
 
 bool IsPointOverDesktopUnpinZone(POINT pt) {
@@ -1020,12 +994,16 @@ bool ShellDoDragFiles(const std::vector<std::wstring>& paths,
   }
   // AIGC START
   g_last_drag_escaped = false;
+  g_over_pin_target = false;
+  g_over_pin_invalid = false;
   g_float_drag_active = cancel_desktop_self_drop;
   BeginOleDragVisual(data, paths);
   DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
   const HRESULT hr = DoDragDrop(data, source, effect, &effect);
   EndOleDragVisual();
   g_float_drag_active = false;
+  g_over_pin_target = false;
+  g_over_pin_invalid = false;
   // AIGC END
   source->Release();
   data->Release();
@@ -1094,6 +1072,9 @@ PinDragResult ShellDoDragPins(const std::vector<std::wstring>& paths,
     data->Release();
     return PinDragResult::KeptInFence;
   }
+  g_last_drag_escaped = false;
+  g_over_pin_target = false;
+  g_over_pin_invalid = false;
   g_pin_transferred = false;
   g_desktop_unpin_requested = false;
   g_pin_drag_active = true;
@@ -1102,6 +1083,8 @@ PinDragResult ShellDoDragPins(const std::vector<std::wstring>& paths,
   const HRESULT hr = DoDragDrop(data, source, effect, &effect);
   EndOleDragVisual();
   g_pin_drag_active = false;
+  g_over_pin_target = false;
+  g_over_pin_invalid = false;
   const bool desktop_unpin = g_desktop_unpin_requested;
   g_desktop_unpin_requested = false;
   const bool transferred = g_pin_transferred;

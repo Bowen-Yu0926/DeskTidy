@@ -708,7 +708,15 @@ void ShowAppHelp(HWND owner) { ShowAppHelpCenter(owner); }
 
 void OpenUpdatePage(HWND owner) { CheckForUpdates(owner); }
 
-bool SendPathsToRecycleBin(const std::vector<std::wstring>& paths) {
+bool SendPathsToRecycleBin(const std::vector<std::wstring>& raw_paths,
+                           HWND owner) {
+  std::vector<std::wstring> paths;
+  paths.reserve(raw_paths.size());
+  for (const auto& p : raw_paths) {
+    if (!p.empty()) {
+      paths.push_back(p);
+    }
+  }
   if (paths.empty()) {
     return false;
   }
@@ -723,6 +731,7 @@ bool SendPathsToRecycleBin(const std::vector<std::wstring>& paths) {
     dest += p.size() + 1;
   }
   SHFILEOPSTRUCTW op{};
+  op.hwnd = owner;
   op.wFunc = FO_DELETE;
   op.pFrom = buf.data();
   op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;

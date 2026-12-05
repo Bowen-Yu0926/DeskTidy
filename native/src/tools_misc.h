@@ -22,4 +22,5 @@ std::wstring BrowseFolderDialog(HWND owner, const wchar_t* title);
 void OpenCalculator();
 void ShowAppHelp(HWND owner);
 void OpenUpdatePage(HWND owner = nullptr);  // GitHub API compare + optional open Releases
-bool SendPathsToRecycleBin(const std::vector<std::wstring>& paths);
+bool SendPathsToRecycleBin(const std::vector<std::wstring>& paths,
+                           HWND owner = nullptr);

@@ -49,7 +49,11 @@ bool IsReservedName(const std::wstring& stem) {
 
 std::wstring UniqueDestPath(const std::wstring& dest_dir,
                             const std::wstring& name) {
-  std::wstring dest = dest_dir + L"\\" + name;
+  const bool trailing_sep =
+      !dest_dir.empty() &&
+      (dest_dir.back() == L'\\' || dest_dir.back() == L'/');
+  const std::wstring prefix = trailing_sep ? dest_dir : (dest_dir + L"\\");
+  std::wstring dest = prefix + name;
   if (GetFileAttributesW(dest.c_str()) == INVALID_FILE_ATTRIBUTES) {
     return dest;
   }
@@ -62,7 +66,7 @@ std::wstring UniqueDestPath(const std::wstring& dest_dir,
     ext = name.substr(dot);
   }
   for (int i = 2;; ++i) {
-    dest = dest_dir + L"\\" + stem + L" (" + std::to_wstring(i) + L")" + ext;
+    dest = prefix + stem + L" (" + std::to_wstring(i) + L")" + ext;
     if (GetFileAttributesW(dest.c_str()) == INVALID_FILE_ATTRIBUTES) {
       return dest;
     }
@@ -73,10 +77,10 @@ bool SameVolume(const std::wstring& a, const std::wstring& b) {
   wchar_t va[MAX_PATH] = {};
   wchar_t vb[MAX_PATH] = {};
   if (!GetVolumePathNameW(a.c_str(), va, MAX_PATH)) {
-    wcscpy_s(va, a.c_str());
+    wcsncpy_s(va, a.c_str(), _TRUNCATE);
   }
   if (!GetVolumePathNameW(b.c_str(), vb, MAX_PATH)) {
-    wcscpy_s(vb, b.c_str());
+    wcsncpy_s(vb, b.c_str(), _TRUNCATE);
   }
   return _wcsicmp(va, vb) == 0;
 }
@@ -275,7 +279,7 @@ bool MoveOrCopyFileIntoDir(HWND owner, const std::wstring& src,
   op.wFunc = move ? FO_MOVE : FO_COPY;
   op.pFrom = from.c_str();
   op.pTo = to.c_str();
-  op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+  op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
   const int rc = SHFileOperationW(&op);
   const bool ok = rc == 0 && !op.fAnyOperationsAborted &&
                   GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -316,8 +320,12 @@ RenamePlan PlanRename(const std::wstring& old_path,
   const bool old_has_ext = old_dot != std::wstring::npos && old_dot > 0;
   const size_t new_dot = final.find_last_of(L'.');
   const bool new_has_ext = new_dot != std::wstring::npos && new_dot > 0;
-  // Extension protection: stem-only edits keep the original extension.
-  if (old_has_ext && !new_has_ext) {
+  // Extension protection: stem-only edits keep the original extension for files
+  // only (do not re-append ".0" when renaming a folder like "v1.0" -> "v2").
+  const DWORD old_attr = GetFileAttributesW(old_path.c_str());
+  const bool is_dir = old_attr != INVALID_FILE_ATTRIBUTES &&
+                      (old_attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  if (!is_dir && old_has_ext && !new_has_ext) {
     final += old_name.substr(old_dot);
   }
   if (final == old_name) {
@@ -409,7 +417,8 @@ IconFsResult RenameShellPath(HWND owner, const std::wstring& path,
     ShowToast(plan.error);
     return IconFsResult::Failed;
   }
-  if (GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+  if (_wcsicmp(path.c_str(), plan.dest.c_str()) != 0 &&
+      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
     ShowToast(L"该名称已存在");
     return IconFsResult::Failed;
   }
@@ -499,8 +508,15 @@ bool ShowShellPathsProperties(HWND owner,
 }
 
 IconFsResult RecycleShellPaths(HWND owner,
-                              const std::vector<std::wstring>& paths,
+                              const std::vector<std::wstring>& raw_paths,
                               bool permanent) {
+  std::vector<std::wstring> paths;
+  paths.reserve(raw_paths.size());
+  for (const auto& p : raw_paths) {
+    if (!p.empty()) {
+      paths.push_back(p);
+    }
+  }
   if (paths.empty()) {
     return IconFsResult::Cancelled;
   }
@@ -517,10 +533,13 @@ IconFsResult RecycleShellPaths(HWND owner,
     return IconFsResult::Cancelled;
   }
   // P1-11: capture namespace CLSID before delete so Explorer icons can return.
-  std::vector<std::wstring> ns_clsids;
-  ns_clsids.reserve(paths.size());
+  std::vector<std::pair<std::wstring, std::wstring>> ns_entries;
+  ns_entries.reserve(paths.size());
   for (const auto& p : paths) {
-    ns_clsids.push_back(GetLnkNamespaceClsid(p));
+    const std::wstring clsid = GetLnkNamespaceClsid(p);
+    if (!clsid.empty()) {
+      ns_entries.emplace_back(p, clsid);
+    }
   }
   std::wstring from;
   for (const auto& p : paths) {
@@ -535,14 +554,16 @@ IconFsResult RecycleShellPaths(HWND owner,
   // Explorer: Del → recycle (FOF_ALLOWUNDO); Shift+Del → permanent.
   op.fFlags = (permanent ? 0 : FOF_ALLOWUNDO) | FOF_NOCONFIRMATION | FOF_SILENT;
   const int rc = SHFileOperationW(&op);
-  if (rc != 0 || op.fAnyOperationsAborted) {
-    ShowToast(permanent ? L"未能永久删除" : L"未能移到回收站");
-    return IconFsResult::Failed;
-  }
-  for (const auto& clsid : ns_clsids) {
-    if (!clsid.empty()) {
-      ReturnNamespaceIconToDesktop(clsid);
+  const bool ok = (rc == 0 && !op.fAnyOperationsAborted);
+  for (const auto& entry : ns_entries) {
+    if (ok || GetFileAttributesW(entry.first.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      ReturnNamespaceIconToDesktop(entry.second);
     }
+  }
+  if (!ok) {
+    ShowToast(permanent ? L"部分或全部项未能永久删除"
+                        : L"部分或全部项未能移到回收站");
+    return IconFsResult::Failed;
   }
   return IconFsResult::Ok;
 }

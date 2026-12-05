@@ -112,6 +112,20 @@ int OrganizeApplyDefaultPins(
     }
     const std::string* existing = FindPin(*pins, it.path);
     const std::string prev = existing ? *existing : std::string();
+    auto is_fence_locked = [&](const std::string& fid) -> bool {
+      if (!fences || fid.empty()) {
+        return false;
+      }
+      for (const auto& f : *fences) {
+        if (f.id == fid) {
+          return f.content_locked;
+        }
+      }
+      return false;
+    };
+    if (reassign && !prev.empty() && is_fence_locked(prev)) {
+      continue;
+    }
     std::string target = ResolveCategoryFenceId(it.path, cat_map, filename_rules);
     if (target.empty() && !custom_rules.empty()) {
       PinMap no_pins;
@@ -128,7 +142,7 @@ int OrganizeApplyDefaultPins(
     target = NormalizeOrganizeTarget(std::move(target));
     // Dead fence_id (deleted partition / stale category map) → skip. Pinning
     // to a ghost id hides the icon from every fence and the public strip.
-    if (!FenceIdAlive(target, fences)) {
+    if (!FenceIdAlive(target, fences) || is_fence_locked(target)) {
       continue;
     }
     if (!prev.empty() && prev == target) {
@@ -456,9 +470,11 @@ struct PortalCacheEntry {
 // portal poll / organize worker paths can reach ScanPortalItems concurrently.
 std::mutex g_portal_scan_mutex;
 std::unordered_map<std::wstring, PortalCacheEntry> g_portal_scan_cache;
+uint64_t g_portal_scan_gen = 0;
 
 void InvalidatePortalScanCache() {
   std::lock_guard<std::mutex> lock(g_portal_scan_mutex);
+  ++g_portal_scan_gen;
   g_portal_scan_cache.clear();
 }
 
@@ -470,6 +486,7 @@ std::vector<DesktopItem> ScanPortalItems(
     return out;
   }
   const ULONGLONG now = GetTickCount64();
+  uint64_t start_gen = 0;
   {
     std::lock_guard<std::mutex> lock(g_portal_scan_mutex);
     const auto it = g_portal_scan_cache.find(portal_dir);
@@ -478,17 +495,24 @@ std::vector<DesktopItem> ScanPortalItems(
       // Return by value so the caller owns a copy independent of the cache.
       return it->second.items;
     }
+    start_gen = g_portal_scan_gen;
   }
+  const bool trailing_sep =
+      !portal_dir.empty() &&
+      (portal_dir.back() == L'\\' || portal_dir.back() == L'/');
+  const std::wstring prefix = trailing_sep ? portal_dir : (portal_dir + L"\\");
   WIN32_FIND_DATAW fd{};
-  const std::wstring pattern = portal_dir + L"\\*";
+  const std::wstring pattern = prefix + L"*";
   HANDLE find = FindFirstFileW(pattern.c_str(), &fd);
   if (find == INVALID_HANDLE_VALUE) {
     // Remember the empty result briefly so a missing/locked portal does not
     // trigger a fresh walk on every refresh.
     std::lock_guard<std::mutex> lock(g_portal_scan_mutex);
-    PortalCacheEntry& entry = g_portal_scan_cache[portal_dir];
-    entry.items.clear();
-    entry.tick = now;
+    if (g_portal_scan_gen == start_gen) {
+      PortalCacheEntry& entry = g_portal_scan_cache[portal_dir];
+      entry.items.clear();
+      entry.tick = now;
+    }
     return out;
   }
   do {
@@ -502,7 +526,7 @@ std::vector<DesktopItem> ScanPortalItems(
       continue;
     }
     DesktopItem item;
-    item.path = portal_dir + L"\\" + fd.cFileName;
+    item.path = prefix + fd.cFileName;
     item.name = fd.cFileName;
     item.is_link =
         item.name.size() >= 4 &&
@@ -517,9 +541,11 @@ std::vector<DesktopItem> ScanPortalItems(
   FindClose(find);
   {
     std::lock_guard<std::mutex> lock(g_portal_scan_mutex);
-    PortalCacheEntry& entry = g_portal_scan_cache[portal_dir];
-    entry.items = out;
-    entry.tick = now;
+    if (g_portal_scan_gen == start_gen) {
+      PortalCacheEntry& entry = g_portal_scan_cache[portal_dir];
+      entry.items = out;
+      entry.tick = now;
+    }
   }
   return out;
 }

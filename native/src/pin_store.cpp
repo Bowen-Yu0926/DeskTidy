@@ -184,14 +184,29 @@ std::wstring NormalizePinKey(const std::wstring& path) {
       key = key.substr(4);
     }
   }
-  for (auto& ch : key) {
+  std::wstring norm;
+  norm.reserve(key.size());
+  const bool is_unc =
+      key.size() >= 2 && (key[0] == L'\\' || key[0] == L'/') &&
+      (key[1] == L'\\' || key[1] == L'/');
+  for (size_t i = 0; i < key.size(); ++i) {
+    wchar_t ch = key[i];
     if (ch == L'/') {
       ch = L'\\';
     } else if (ch >= L'A' && ch <= L'Z') {
       ch = static_cast<wchar_t>(ch - L'A' + L'a');
     }
+    if (ch == L'\\' && !norm.empty() && norm.back() == L'\\') {
+      if (!(is_unc && norm.size() == 1)) {
+        continue;
+      }
+    }
+    norm.push_back(ch);
   }
-  return key;
+  while (norm.size() > 3 && norm.back() == L'\\') {
+    norm.pop_back();
+  }
+  return norm;
 }
 
 std::wstring PinFilePath() {

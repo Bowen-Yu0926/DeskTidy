@@ -326,14 +326,18 @@ std::wstring ResolveCachedLinkDisplayName(const std::wstring& path,
   return name;
 }
 
+static uint64_t g_scan_gen = 0;
+
 std::vector<DesktopItem> ScanDesktopItems() {
   const ULONGLONG now = GetTickCount64();
+  uint64_t start_gen = 0;
   {
     // Fast path: warm cache hit returns a copy, never the shared vector.
     std::lock_guard<std::mutex> lk(g_scan_mu);
     if (g_scan_valid && now - g_scan_tick < kScanCacheTtlMs) {
       return g_scan_cache;
     }
+    start_gen = g_scan_gen;
   }
 
   // Build outside the lock: the FS walk is slow and must not block a UI thread
@@ -363,15 +367,18 @@ std::vector<DesktopItem> ScanDesktopItems() {
   }
   {
     std::lock_guard<std::mutex> lk(g_scan_mu);
-    g_scan_cache = unique;
-    g_scan_tick = now;
-    g_scan_valid = true;
+    if (g_scan_gen == start_gen) {
+      g_scan_cache = unique;
+      g_scan_tick = now;
+      g_scan_valid = true;
+    }
   }
   return unique;
 }
 
 void InvalidateDesktopScanCache() {
   std::lock_guard<std::mutex> lk(g_scan_mu);
+  ++g_scan_gen;
   g_scan_cache.clear();
   g_scan_tick = 0;
   g_scan_valid = false;
@@ -647,8 +654,8 @@ HICON LoadItemIcon(const std::wstring& path, int size_px) {
       DestroyIcon(master);
       return CopyIcon(result.first->second);
     }
+    return CopyIcon(master);
   }
-  return CopyIcon(master);
 }
 
 bool ItemIconCached(const std::wstring& path, int size_px) {
