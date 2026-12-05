@@ -57,12 +57,7 @@ size_t FindTopLevelKeyColon(const std::string& json, const char* key) {
       i = end;
     }
   }
-  const std::string needle = std::string("\"") + key + "\"";
-  const size_t p = json.find(needle);
-  if (p == std::string::npos) {
-    return std::string::npos;
-  }
-  return json.find(':', p + needle.size());
+  return std::string::npos;
 }
 
 }  // namespace
@@ -72,8 +67,12 @@ std::string JsonStringField(const std::string& json, const char* key) {
   if (colon == std::string::npos) {
     return {};
   }
-  size_t p = json.find('"', colon + 1);
-  if (p == std::string::npos) {
+  size_t p = colon + 1;
+  while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
+                             json[p] == '\r' || json[p] == '\n')) {
+    ++p;
+  }
+  if (p >= json.size() || json[p] != '"') {
     return {};
   }
   ++p;
@@ -149,13 +148,16 @@ size_t JsonObjectEnd(const std::string& json, size_t start) {
 // into one "element" and only the first (or none) was ever considered.
 template <typename Fn>
 void ForEachArrayObjectImpl(const std::string& json, const char* key, Fn fn) {
-  const std::string needle = std::string("\"") + key + "\"";
-  const size_t k = json.find(needle);
-  if (k == std::string::npos) {
+  const size_t colon = FindTopLevelKeyColon(json, key);
+  if (colon == std::string::npos) {
     return;
   }
-  size_t i = json.find('[', k + needle.size());
-  if (i == std::string::npos) {
+  size_t i = colon + 1;
+  while (i < json.size() && (json[i] == ' ' || json[i] == '\t' ||
+                             json[i] == '\r' || json[i] == '\n')) {
+    ++i;
+  }
+  if (i >= json.size() || json[i] != '[') {
     return;
   }
   int depth = 0;

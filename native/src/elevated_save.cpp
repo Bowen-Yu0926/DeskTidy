@@ -252,20 +252,35 @@ bool DirectWriteFileBytes(const std::wstring& path, const void* data, size_t siz
   // partial WriteFile (e.g. disk full) would otherwise truncate/mix the live
   // file with no way back. Keep the original so we can restore it on failure.
   std::string backup;
+  bool backup_ok = true;
   {
     LARGE_INTEGER zero{};
     SetFilePointerEx(h, zero, nullptr, FILE_BEGIN);
     char buf[65536];
     DWORD got = 0;
     for (;;) {
-      if (!ReadFile(h, buf, sizeof(buf), &got, nullptr) || got == 0) {
+      if (!ReadFile(h, buf, sizeof(buf), &got, nullptr)) {
+        g_last_write_err = GetLastError();
+        backup_ok = false;
+        break;
+      }
+      if (got == 0) {
         break;
       }
       backup.append(buf, got);
       if (backup.size() > (64u * 1024u * 1024u)) {
-        break;  // sanity cap; a >64MB config file is not something we rewrite
+        g_last_write_err = ERROR_FILE_TOO_LARGE;
+        backup_ok = false;
+        break;  // 拒绝在不完整备份下原地覆写超大文件
       }
     }
+  }
+  if (!backup_ok) {
+    CloseHandle(h);
+    if (was_readonly) {
+      SetFileAttributesW(path.c_str(), orig_attrs);
+    }
+    return false;
   }
 
   SetFilePointer(h, 0, nullptr, FILE_BEGIN);
@@ -417,6 +432,7 @@ bool WriteFileBytes(const std::wstring& path, const void* data, size_t size) {
     } else {
       g_last_write_err = err ? err : ERROR_WRITE_FAULT;
       DeleteFileW(tmp.c_str());
+      return false;
     }
   } else {
     g_last_write_err = GetLastError();
@@ -467,6 +483,13 @@ void PurgeOrphanElevatedPending() {
 bool ConsumeElevatedPending(const std::wstring& target) {
   std::string json;
   if (!ReadPendingFile(&json)) {
+    return false;
+  }
+  double written_at = 0.0;
+  if (!ExtractJsonNumberField(json, "written_at", &written_at) ||
+      (NowUnixS() - written_at) > kPendingMaxAgeS) {
+    LogLine(L"[elevated] reject stale pending file");
+    ClearElevatedPending();
     return false;
   }
   std::string target_u8;

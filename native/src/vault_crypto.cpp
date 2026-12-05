@@ -144,8 +144,10 @@ bool GcmCrypt(bool encrypt, const std::vector<BYTE>& key,
 
 std::vector<BYTE> VaultNewSalt(size_t n) {
   std::vector<BYTE> salt(n);
-  BCryptGenRandom(nullptr, salt.data(), static_cast<ULONG>(n),
-                  BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  if (n > 0 && BCryptGenRandom(nullptr, salt.data(), static_cast<ULONG>(n),
+                               BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    return {};
+  }
   return salt;
 }
 
@@ -252,8 +254,10 @@ std::wstring VaultEncryptField(const std::wstring& plain,
   }
   const std::string utf8 = Narrow(plain);
   BYTE nonce[kVaultNonceLen] = {};
-  BCryptGenRandom(nullptr, nonce, kVaultNonceLen,
-                  BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  if (BCryptGenRandom(nullptr, nonce, kVaultNonceLen,
+                      BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    return {};
+  }
   BYTE tag[kVaultTagLen] = {};
   std::vector<BYTE> cipher;
   if (!GcmCrypt(true, key, nonce, kVaultNonceLen,
@@ -302,6 +306,10 @@ std::wstring VaultMakeKeyCheck(const std::vector<BYTE>& key) {
 
 bool VaultVerifyKeyCheck(const std::wstring& key_check,
                          const std::vector<BYTE>& key) {
+  // 必须为 "v1:" 密文，禁止明文 key_check 绕过主密码校验
+  if (Narrow(key_check).rfind(kPrefix, 0) != 0) {
+    return false;
+  }
   const std::wstring plain = VaultDecryptField(key_check, key);
   return Narrow(plain) == kKeyCheckPlain;
 }

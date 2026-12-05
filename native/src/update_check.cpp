@@ -118,6 +118,13 @@ std::wstring UrlFilename(const std::wstring& url) {
   if (q != std::wstring::npos) {
     name.resize(q);
   }
+  // 拒绝路径遍历或非法路径字符
+  if (name.empty() || name == L"." || name == L".." ||
+      name.find(L'\\') != std::wstring::npos ||
+      name.find(L':') != std::wstring::npos ||
+      name.find(L"..") != std::wstring::npos) {
+    return {};
+  }
   return name;
 }
 
@@ -206,25 +213,30 @@ bool HttpGetJson(std::string* body, std::wstring* err) {
   return true;
 }
 
+bool QueryRedirectLocation(HINTERNET req, std::wstring* loc) {
+  DWORD len = 0;
+  if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
+                           WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &len,
+                           WINHTTP_NO_HEADER_INDEX) &&
+      GetLastError() == ERROR_INSUFFICIENT_BUFFER && len > 0) {
+    std::wstring buf(len / sizeof(wchar_t) + 1, L'\0');
+    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
+                            WINHTTP_HEADER_NAME_BY_INDEX, buf.data(), &len,
+                            WINHTTP_NO_HEADER_INDEX)) {
+      buf.resize(len / sizeof(wchar_t));
+      while (!buf.empty() && buf.back() == L'\0') {
+        buf.pop_back();
+      }
+      *loc = std::move(buf);
+      return !loc->empty();
+    }
+  }
+  return false;
+}
+
 // Generic HTTPS GET (text) restricted to the allow-list — used for digest files.
 bool HttpGetTextUrl(const std::wstring& url, std::string* body,
                     std::wstring* err) {
-  if (!AllowedDownloadHost(url)) {
-    *err = L"拒绝从非白名单主机下载";
-    return false;
-  }
-  URL_COMPONENTS uc{};
-  wchar_t host[256] = {};
-  wchar_t path[2048] = {};
-  uc.dwStructSize = sizeof(uc);
-  uc.lpszHostName = host;
-  uc.dwHostNameLength = 256;
-  uc.lpszUrlPath = path;
-  uc.dwUrlPathLength = 2048;
-  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
-    *err = L"无法解析链接";
-    return false;
-  }
   HINTERNET session =
       WinHttpOpen(L"DeskTidyNative-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -233,57 +245,99 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
     return false;
   }
   WinHttpSetTimeouts(session, 8000, 8000, 8000, 8000);
-  HINTERNET conn =
-      WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
-  HINTERNET req = conn ? WinHttpOpenRequest(
-                             conn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
-                             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                       : nullptr;
-  if (!req) {
-    *err = L"open request failed";
-    if (conn) {
-      WinHttpCloseHandle(conn);
+  std::wstring cur_url = url;
+  for (int hop = 0; hop < 6; ++hop) {
+    if (!AllowedDownloadHost(cur_url)) {
+      *err = L"拒绝从非白名单主机下载";
+      WinHttpCloseHandle(session);
+      return false;
     }
-    WinHttpCloseHandle(session);
-    return false;
-  }
-  if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                          WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-      !WinHttpReceiveResponse(req, nullptr)) {
-    *err = L"request failed";
+    URL_COMPONENTS uc{};
+    wchar_t host[256] = {};
+    wchar_t path[2048] = {};
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(cur_url.c_str(), 0, 0, &uc)) {
+      *err = L"无法解析链接";
+      WinHttpCloseHandle(session);
+      return false;
+    }
+    const INTERNET_PORT port =
+        uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT;
+    HINTERNET conn = WinHttpConnect(session, host, port, 0);
+    HINTERNET req = conn ? WinHttpOpenRequest(
+                               conn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                               WINHTTP_DEFAULT_ACCEPT_TYPES,
+                               WINHTTP_FLAG_SECURE)
+                         : nullptr;
+    if (!req) {
+      *err = L"open request failed";
+      if (conn) WinHttpCloseHandle(conn);
+      WinHttpCloseHandle(session);
+      return false;
+    }
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy,
+                     sizeof(policy));
+    if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req, nullptr)) {
+      *err = L"request failed";
+      WinHttpCloseHandle(req);
+      WinHttpCloseHandle(conn);
+      WinHttpCloseHandle(session);
+      return false;
+    }
+    DWORD status = 0;
+    DWORD status_sz = sizeof(status);
+    WinHttpQueryHeaders(req,
+                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz,
+                        WINHTTP_NO_HEADER_INDEX);
+    if (status == 301 || status == 302 || status == 303 || status == 307 ||
+        status == 308) {
+      std::wstring next_url;
+      const bool has_loc = QueryRedirectLocation(req, &next_url);
+      WinHttpCloseHandle(req);
+      WinHttpCloseHandle(conn);
+      if (!has_loc) {
+        *err = L"重定向缺少 Location";
+        WinHttpCloseHandle(session);
+        return false;
+      }
+      cur_url = std::move(next_url);
+      continue;
+    }
+    std::string out;
+    for (;;) {
+      DWORD avail = 0;
+      if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) {
+        break;
+      }
+      std::string chunk(avail, '\0');
+      DWORD read = 0;
+      if (!WinHttpReadData(req, chunk.data(), avail, &read)) {
+        break;
+      }
+      chunk.resize(read);
+      out += chunk;
+    }
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(conn);
     WinHttpCloseHandle(session);
-    return false;
-  }
-  DWORD status = 0;
-  DWORD status_sz = sizeof(status);
-  WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                      WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz,
-                      WINHTTP_NO_HEADER_INDEX);
-  std::string out;
-  for (;;) {
-    DWORD avail = 0;
-    if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) {
-      break;
+    if (status < 200 || status >= 300) {
+      *err = L"HTTP " + std::to_wstring(status);
+      return false;
     }
-    std::string chunk(avail, '\0');
-    DWORD read = 0;
-    if (!WinHttpReadData(req, chunk.data(), avail, &read)) {
-      break;
-    }
-    chunk.resize(read);
-    out += chunk;
+    *body = std::move(out);
+    return true;
   }
-  WinHttpCloseHandle(req);
-  WinHttpCloseHandle(conn);
   WinHttpCloseHandle(session);
-  if (status < 200 || status >= 300) {
-    *err = L"HTTP " + std::to_wstring(status);
-    return false;
-  }
-  *body = std::move(out);
-  return true;
+  *err = L"重定向次数过多";
+  return false;
 }
 
 std::string FindHex64(const std::string& text) {
@@ -327,20 +381,29 @@ std::string FindSha256InText(const std::string& text,
       p += asset_name.size();
     }
   }
-  // No per-line match: a single-asset body with one hash is still unambiguous.
-  const std::string only = FindHex64(text);
-  if (!only.empty()) {
-    size_t first = 0;
-    size_t hits = 0;
-    while ((first = text.find(only, first)) != std::string::npos) {
-      ++hits;
-      first += only.size();
-    }
-    if (hits == 1) {
-      return only;
+  // No per-line match: 仅当正文总共只出现 1 个 64 位十六进制哈希时才返回
+  std::string only;
+  size_t total_hex64 = 0;
+  size_t i = 0;
+  while (i < text.size()) {
+    if (isxdigit(static_cast<unsigned char>(text[i]))) {
+      size_t j = i;
+      while (j < text.size() && isxdigit(static_cast<unsigned char>(text[j]))) {
+        ++j;
+      }
+      if (j - i == 64) {
+        if (++total_hex64 == 1) {
+          only = text.substr(i, 64);
+        } else {
+          return {};
+        }
+      }
+      i = j;
+    } else {
+      ++i;
     }
   }
-  return {};
+  return total_hex64 == 1 ? only : std::string{};
 }
 
 // sha256 for an asset: release body near the name, then a sidecar digest file.
@@ -394,22 +457,6 @@ std::string FindChecksum(const std::string& json, const std::string& asset_name)
 bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
                    HWND progress_hwnd, std::wstring* err,
                    std::wstring* out_path, long long* out_bytes) {
-  if (!AllowedDownloadHost(url)) {
-    *err = L"拒绝从非白名单主机下载";
-    return false;
-  }
-  URL_COMPONENTS uc{};
-  wchar_t host[256] = {};
-  wchar_t path[2048] = {};
-  uc.dwStructSize = sizeof(uc);
-  uc.lpszHostName = host;
-  uc.dwHostNameLength = 256;
-  uc.lpszUrlPath = path;
-  uc.dwUrlPathLength = 2048;
-  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
-    *err = L"无法解析下载地址";
-    return false;
-  }
   std::wstring fname = UrlFilename(url);
   if (fname.empty()) {
     fname = L"DeskTidy_Setup_download.exe";
@@ -424,27 +471,85 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
     return false;
   }
   WinHttpSetTimeouts(session, 8000, 8000, 120000, 120000);
-  HINTERNET conn =
-      WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
-  HINTERNET req = conn ? WinHttpOpenRequest(
-                             conn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
-                             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                       : nullptr;
-  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-  if (req) {
-    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy,
-                     sizeof(policy));
-  }
-  if (!req || !WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                  WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-      !WinHttpReceiveResponse(req, nullptr)) {
-    *err = L"下载失败";
+  HINTERNET conn = nullptr;
+  HINTERNET req = nullptr;
+  std::wstring cur_url = url;
+  bool connected = false;
+  for (int hop = 0; hop < 6; ++hop) {
+    if (!AllowedDownloadHost(cur_url)) {
+      *err = L"拒绝从非白名单主机下载";
+      WinHttpCloseHandle(session);
+      return false;
+    }
+    URL_COMPONENTS uc{};
+    wchar_t host[256] = {};
+    wchar_t path[2048] = {};
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(cur_url.c_str(), 0, 0, &uc)) {
+      *err = L"无法解析下载地址";
+      WinHttpCloseHandle(session);
+      return false;
+    }
+    const INTERNET_PORT port =
+        uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT;
+    conn = WinHttpConnect(session, host, port, 0);
+    req = conn ? WinHttpOpenRequest(conn, L"GET", path, nullptr,
+                                    WINHTTP_NO_REFERER,
+                                    WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                    WINHTTP_FLAG_SECURE)
+               : nullptr;
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     if (req) {
+      WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy,
+                       sizeof(policy));
+    }
+    if (!req || !WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req, nullptr)) {
+      *err = L"下载失败";
+      if (req) WinHttpCloseHandle(req);
+      if (conn) WinHttpCloseHandle(conn);
+      WinHttpCloseHandle(session);
+      return false;
+    }
+    DWORD status = 0;
+    DWORD status_sz = sizeof(status);
+    WinHttpQueryHeaders(req,
+                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz,
+                        WINHTTP_NO_HEADER_INDEX);
+    if (status == 301 || status == 302 || status == 303 || status == 307 ||
+        status == 308) {
+      std::wstring next_url;
+      const bool has_loc = QueryRedirectLocation(req, &next_url);
       WinHttpCloseHandle(req);
-    }
-    if (conn) {
       WinHttpCloseHandle(conn);
+      req = nullptr;
+      conn = nullptr;
+      if (!has_loc) {
+        *err = L"重定向缺少 Location";
+        WinHttpCloseHandle(session);
+        return false;
+      }
+      cur_url = std::move(next_url);
+      continue;
     }
+    if (status < 200 || status >= 300) {
+      *err = L"HTTP " + std::to_wstring(status);
+      WinHttpCloseHandle(req);
+      WinHttpCloseHandle(conn);
+      WinHttpCloseHandle(session);
+      return false;
+    }
+    connected = true;
+    break;
+  }
+  if (!connected) {
+    *err = L"重定向次数过多";
     WinHttpCloseHandle(session);
     return false;
   }
@@ -542,17 +647,30 @@ bool ComputeSha256Hex(const std::wstring& path, std::string* hex) {
     return false;
   }
   char buf[65536];
+  bool hash_ok = true;
   while (in) {
     in.read(buf, sizeof(buf));
     const std::streamsize n = in.gcount();
     if (n > 0) {
-      BCryptHashData(h, reinterpret_cast<PUCHAR>(buf), static_cast<ULONG>(n), 0);
+      if (BCryptHashData(h, reinterpret_cast<PUCHAR>(buf),
+                         static_cast<ULONG>(n), 0) != 0) {
+        hash_ok = false;
+        break;
+      }
     }
   }
+  if (in.bad()) {
+    hash_ok = false;
+  }
   BYTE digest[32] = {};
-  BCryptFinishHash(h, digest, 32, 0);
+  if (hash_ok && BCryptFinishHash(h, digest, 32, 0) != 0) {
+    hash_ok = false;
+  }
   BCryptDestroyHash(h);
   BCryptCloseAlgorithmProvider(alg, 0);
+  if (!hash_ok) {
+    return false;
+  }
   static const char* kHex = "0123456789abcdef";
   std::string out;
   out.reserve(64);

@@ -58,11 +58,12 @@ std::wstring Widen(const std::string& s) {
 }
 
 void EnsureSnapGdiplus() {
-  static ULONG_PTR token = 0;
-  if (!token) {
+  static std::once_flag once;
+  std::call_once(once, []() {
+    static ULONG_PTR token = 0;
     Gdiplus::GdiplusStartupInput input;
     Gdiplus::GdiplusStartup(&token, &input, nullptr);
-  }
+  });
 }
 
 int SnapPngEncoderClsid(CLSID* clsid) {
@@ -406,7 +407,7 @@ bool LoadPinsFromPath(const std::wstring& path, PinMap* pins) {
       ++pos;
     }
   }
-  return !pins->empty();
+  return true;
 }
 
 int CountPinnedInFence(const PinMap& pins, const std::string& fence_id) {
@@ -721,9 +722,17 @@ SnapshotCardData BuildSnapshotCard(const SnapshotInfo& info,
     }
     return file;
   };
+  auto lower_w = [](std::wstring s) {
+    for (wchar_t& c : s) {
+      if (c >= L'A' && c <= L'Z') {
+        c = static_cast<wchar_t>(c - L'A' + L'a');
+      }
+    }
+    return s;
+  };
   for (const auto& kv : pins) {
     pinned_keys.insert(NormalizePinKey(kv.first));
-    const std::wstring stem = stem_of(kv.first);
+    const std::wstring stem = lower_w(stem_of(kv.first));
     if (!stem.empty()) {
       pinned_keys.insert(stem);
     }
@@ -734,7 +743,7 @@ SnapshotCardData BuildSnapshotCard(const SnapshotInfo& info,
         pinned_keys.count(NormalizePinKey(path)) != 0) {
       return true;
     }
-    if (!name.empty() && pinned_keys.count(name) != 0) {
+    if (!name.empty() && pinned_keys.count(lower_w(name)) != 0) {
       return true;
     }
     return false;

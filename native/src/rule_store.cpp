@@ -414,7 +414,11 @@ bool ParseUnitValue(const std::wstring& token, bool is_age, long long* out) {
       return false;
     }
   }
-  *out = static_cast<long long>(number * static_cast<double>(mult) + 0.5);
+  const double scaled = number * static_cast<double>(mult) + 0.5;
+  if (!(scaled >= 0.0) || scaled >= 9223372036854774784.0) {
+    return false;
+  }
+  *out = static_cast<long long>(scaled);
   return true;
 }
 

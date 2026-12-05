@@ -899,25 +899,32 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
   }
   const auto pages_key = FindJsonKeyColon(json, "pages", 1);
   if (pages_key != std::string::npos) {
-    const auto lb = json.find('[', pages_key);
-    const auto rb = lb == std::string::npos ? std::string::npos : json.find(']', lb);
-    if (lb != std::string::npos && rb != std::string::npos) {
-      const std::string arr = json.substr(lb, rb - lb + 1);
-      size_t q = 0;
-      while (true) {
-        const size_t a = arr.find('"', q);
-        if (a == std::string::npos) {
+    size_t p = pages_key + 1;
+    while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
+                               json[p] == '\r' || json[p] == '\n')) {
+      ++p;
+    }
+    if (p < json.size() && json[p] == '[') {
+      ++p;
+      while (p < json.size()) {
+        while (p < json.size() &&
+               (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' ||
+                json[p] == '\n' || json[p] == ',')) {
+          ++p;
+        }
+        if (p >= json.size() || json[p] == ']') {
           break;
         }
-        size_t b = a;
+        if (json[p] != '"') {
+          break;
+        }
         std::string name;
-        if (!ParseJsonStringAt(arr, &b, &name)) {
+        if (!ParseJsonStringAt(json, &p, &name)) {
           break;
         }
         if (!name.empty()) {
           state.page_names.push_back(Widen(name));
         }
-        q = b;
       }
     }
   }
@@ -1012,7 +1019,7 @@ bool SaveAppState(const AppState& state) {
     // so plug/unplug intermediates never survive as donor profiles.
     // Also drop rows we are about to rewrite (profile_fp and live).
     if (!FindString(obj, "fp", &fp) || fp.empty() || fp == profile_fp ||
-        fp == live || FingerprintIsTransient(fp)) {
+        FingerprintIsTransient(fp)) {
       continue;
     }
     if (!FindString(obj, "id", &id)) {
@@ -1547,6 +1554,7 @@ bool PrepareDestinationProfileForDisplayChange(const RECT& old_work,
   for (auto& f : state.fences) {
     SyncPageGeometryFromTopLevel(&f, f.page);
   }
+  state.last_display_fingerprint = DisplayFingerprint();
   if (n <= 0) {
     // Still rewrite page_geometries sync even when heal was a no-op.
     return SaveAppState(state);

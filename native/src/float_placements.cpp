@@ -40,19 +40,83 @@ size_t FindObjectEnd(const std::string& body, size_t from) {
   return body.size();
 }
 
+size_t FindKeyValueStartNear(const std::string& body, size_t from,
+                             size_t limit, const char* key) {
+  if (!key) {
+    return std::string::npos;
+  }
+  const size_t key_len = std::strlen(key);
+  for (size_t i = from; i < limit; ++i) {
+    if (body[i] != '"') {
+      continue;
+    }
+    const size_t start = i + 1;
+    size_t end = start;
+    bool has_esc = false;
+    while (end < limit && body[end] != '"') {
+      if (body[end] == '\\' && end + 1 < limit) {
+        has_esc = true;
+        end += 2;
+      } else {
+        ++end;
+      }
+    }
+    if (end >= limit) {
+      break;
+    }
+    size_t after = end + 1;
+    while (after < limit &&
+           (body[after] == ' ' || body[after] == '\t' ||
+            body[after] == '\r' || body[after] == '\n')) {
+      ++after;
+    }
+    if (after < limit && body[after] == ':' && !has_esc &&
+        (end - start) == key_len && body.compare(start, key_len, key) == 0) {
+      size_t val = after + 1;
+      while (val < limit &&
+             (body[val] == ' ' || body[val] == '\t' ||
+              body[val] == '\r' || body[val] == '\n')) {
+        ++val;
+      }
+      return val;
+    }
+    i = end;
+  }
+  return std::string::npos;
+}
+
+bool FindStringNear(const std::string& body, size_t from, size_t limit,
+                    const char* key, std::string* out) {
+  if (!out) {
+    return false;
+  }
+  const size_t val = FindKeyValueStartNear(body, from, limit, key);
+  if (val == std::string::npos || val >= limit || body[val] != '"') {
+    return false;
+  }
+  size_t i = val + 1;
+  while (i < limit && body[i] != '"') {
+    if (body[i] == '\\' && i + 1 < limit) {
+      i += 2;
+    } else {
+      ++i;
+    }
+  }
+  if (i >= limit) {
+    return false;
+  }
+  *out = UnescapeJsonUtf8(body.substr(val + 1, i - (val + 1)));
+  return true;
+}
+
 bool FindDoubleNear(const std::string& body, size_t from, size_t limit,
                     const char* key, double* out) {
   if (!out || !key) {
     return false;
   }
-  const std::string needle = std::string("\"") + key + "\":";
-  const size_t pos = body.find(needle, from);
-  if (pos == std::string::npos || pos >= limit) {
+  const size_t i = FindKeyValueStartNear(body, from, limit, key);
+  if (i == std::string::npos || i >= limit) {
     return false;
-  }
-  size_t i = pos + needle.size();
-  while (i < limit && (body[i] == ' ' || body[i] == '\t')) {
-    ++i;
   }
   try {
     size_t consumed = 0;
@@ -78,14 +142,9 @@ bool FindBoolNear(const std::string& body, size_t from, size_t limit,
   if (!out || !key) {
     return false;
   }
-  const std::string needle = std::string("\"") + key + "\":";
-  const size_t pos = body.find(needle, from);
-  if (pos == std::string::npos || pos >= limit) {
+  const size_t i = FindKeyValueStartNear(body, from, limit, key);
+  if (i == std::string::npos || i >= limit) {
     return false;
-  }
-  size_t i = pos + needle.size();
-  while (i < limit && (body[i] == ' ' || body[i] == '\t')) {
-    ++i;
   }
   if (i + 4 <= limit && body.compare(i, 4, "true") == 0) {
     *out = true;
@@ -110,67 +169,63 @@ FloatPlacementMap LoadFloatPlacements() {
   if (!ReadUtf8FileWithBak(FloatPlacementsPath(), &json) || json.empty()) {
     return map;
   }
-  size_t pos = 0;
-  while (true) {
-    const size_t pkey = json.find("\"path\"", pos);
-    if (pkey == std::string::npos) {
+  const size_t items_key = json.find("\"items\"");
+  const size_t arr_start =
+      items_key == std::string::npos ? 0 : json.find('[', items_key);
+  size_t pos = arr_start == std::string::npos ? 0 : arr_start + 1;
+  while (pos < json.size()) {
+    size_t obj_start = std::string::npos;
+    bool in_str = false;
+    for (size_t i = pos; i < json.size(); ++i) {
+      if (in_str) {
+        if (json[i] == '\\' && i + 1 < json.size()) {
+          ++i;
+        } else if (json[i] == '"') {
+          in_str = false;
+        }
+      } else if (json[i] == '"') {
+        in_str = true;
+      } else if (json[i] == '{') {
+        obj_start = i;
+        break;
+      } else if (json[i] == ']') {
+        break;
+      }
+    }
+    if (obj_start == std::string::npos) {
       break;
     }
-    const size_t obj_end = FindObjectEnd(json, pkey);
-    const size_t colon = json.find(':', pkey);
-    const size_t q0 = json.find('"', colon == std::string::npos ? pkey : colon + 1);
-    if (q0 == std::string::npos || q0 >= obj_end) {
+    const size_t obj_end = FindObjectEnd(json, obj_start + 1);
+    if (obj_end >= json.size()) {
       break;
     }
     std::string path_u8;
-    size_t i = q0 + 1;
-    while (i < obj_end && json[i] != '"') {
-      if (json[i] == '\\' && i + 1 < obj_end) {
-        ++i;
-        switch (json[i]) {
-          case 'n':
-            path_u8.push_back('\n');
-            break;
-          case 'r':
-            path_u8.push_back('\r');
-            break;
-          case 't':
-            path_u8.push_back('\t');
-            break;
-          default:
-            path_u8.push_back(json[i]);
-            break;
-        }
-      } else {
-        path_u8.push_back(json[i]);
+    if (FindStringNear(json, obj_start + 1, obj_end, "path", &path_u8)) {
+      FloatPlacement fp;
+      fp.path = WidenUtf8(path_u8);
+      FindIntNear(json, obj_start + 1, obj_end, "page", &fp.page);
+      double rx = 0.05;
+      double ry = 0.05;
+      const bool has_rx =
+          FindDoubleNear(json, obj_start + 1, obj_end, "rx", &rx);
+      const bool has_ry =
+          FindDoubleNear(json, obj_start + 1, obj_end, "ry", &ry);
+      fp.rx = Clamp01(rx);
+      fp.ry = Clamp01(ry);
+      fp.has_pos = has_rx && has_ry;
+      int ox = 0;
+      int oy = 0;
+      const bool has_ox = FindIntNear(json, obj_start + 1, obj_end, "ox", &ox);
+      const bool has_oy = FindIntNear(json, obj_start + 1, obj_end, "oy", &oy);
+      if (has_ox && has_oy) {
+        fp.ox = ox;
+        fp.oy = oy;
+        fp.has_origin = true;
       }
-      ++i;
-    }
-    if (i >= obj_end) {
-      break;
-    }
-    FloatPlacement fp;
-    fp.path = WidenUtf8(path_u8);
-    FindIntNear(json, pkey, obj_end, "page", &fp.page);
-    double rx = 0.05;
-    double ry = 0.05;
-    const bool has_rx = FindDoubleNear(json, pkey, obj_end, "rx", &rx);
-    const bool has_ry = FindDoubleNear(json, pkey, obj_end, "ry", &ry);
-    fp.rx = Clamp01(rx);
-    fp.ry = Clamp01(ry);
-    fp.has_pos = has_rx && has_ry;
-    int ox = 0;
-    int oy = 0;
-    const bool has_ox = FindIntNear(json, pkey, obj_end, "ox", &ox);
-    const bool has_oy = FindIntNear(json, pkey, obj_end, "oy", &oy);
-    if (has_ox && has_oy) {
-      fp.ox = ox;
-      fp.oy = oy;
-      fp.has_origin = true;
-    }
-    FindBoolNear(json, pkey, obj_end, "page_local", &fp.page_local);
-    if (!fp.path.empty()) {
-      map[NormalizePinKey(fp.path)] = fp;
+      FindBoolNear(json, obj_start + 1, obj_end, "page_local", &fp.page_local);
+      if (!fp.path.empty()) {
+        map[NormalizePinKey(fp.path)] = fp;
+      }
     }
     pos = obj_end + 1;
   }
