@@ -2214,12 +2214,6 @@ bool FenceWindow::Show() {
   const bool above = attached && IsOverlayAboveDefView(hwnd_);
   const bool buried = was_visible && attached && !above;
 
-  // Fences-class: 分层位图先就绪并提交显存，确保映射第一帧饱满无暇，杜绝先显示后绘制的白屏/黑边闪烁
-  if (!was_visible || was_iconic || buried || layer_dirty_) {
-    LayoutCells();
-    PresentLayered();
-  }
-
   if (!attached) {
     AttachToDesktopLayer();
   } else if (buried || !above) {
@@ -2230,6 +2224,13 @@ bool FenceWindow::Show() {
     ShowWindow(hwnd_, SW_RESTORE);
   } else if (!was_visible) {
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  }
+
+  // Win11: never UpdateLayeredWindow while hidden or before SoftSeatToOwner
+  // (results in a blank frame after Show). Present once mapped and seated.
+  if (!was_visible || was_iconic || buried || layer_dirty_) {
+    LayoutCells();
+    PresentLayered();
   }
   return true;
 }
@@ -2389,6 +2390,42 @@ void FenceWindow::ApplyVisibleItems(std::vector<DesktopItem> items) {
       return;
     }
   }
+  // Capture live rename/selection paths before cells_ is rebuilt so a
+  // background desktop watch never redirects rename_index_ onto an unrelated
+  // file or wipes the user's active selection.
+  std::wstring prev_rename_key;
+  if (rename_edit_ && rename_index_ >= 0 &&
+      rename_index_ < static_cast<int>(cells_.size()) &&
+      !cells_[static_cast<size_t>(rename_index_)].item.path.empty()) {
+    prev_rename_key =
+        NormalizePinKey(cells_[static_cast<size_t>(rename_index_)].item.path);
+  }
+  if (icon_dragging_) {
+    icon_dragging_ = false;
+    drag_indices_.clear();
+    drag_paths_.clear();
+    ReleaseCaptureSelf();
+  }
+  std::unordered_set<std::wstring> prev_sel_keys;
+  std::wstring prev_anchor_key;
+  std::wstring prev_focus_key;
+  for (size_t i = 0; i < cells_.size() && i < selected_.size(); ++i) {
+    if (selected_[i] && !cells_[i].item.path.empty()) {
+      prev_sel_keys.insert(NormalizePinKey(cells_[i].item.path));
+    }
+  }
+  if (selection_anchor_ >= 0 &&
+      selection_anchor_ < static_cast<int>(cells_.size()) &&
+      !cells_[static_cast<size_t>(selection_anchor_)].item.path.empty()) {
+    prev_anchor_key = NormalizePinKey(
+        cells_[static_cast<size_t>(selection_anchor_)].item.path);
+  }
+  if (selection_focus_ >= 0 &&
+      selection_focus_ < static_cast<int>(cells_.size()) &&
+      !cells_[static_cast<size_t>(selection_focus_)].item.path.empty()) {
+    prev_focus_key = NormalizePinKey(
+        cells_[static_cast<size_t>(selection_focus_)].item.path);
+  }
   std::unordered_map<std::wstring, HICON> reuse;
   reuse.reserve(cells_.size());
   for (auto& c : cells_) {
@@ -2480,10 +2517,38 @@ void FenceWindow::ApplyVisibleItems(std::vector<DesktopItem> items) {
     ClearIconCache();
   }
   if (!same_seats) {
-    scroll_y_ = 0;
     selected_.assign(cells_.size(), 0);
     selection_anchor_ = -1;
     selection_focus_ = -1;
+    tip_index_ = -1;
+    last_icon_click_ = -1;
+    last_label_click_ = -1;
+    int remapped_rename = -1;
+    for (size_t i = 0; i < cells_.size(); ++i) {
+      if (cells_[i].item.path.empty()) {
+        continue;
+      }
+      const std::wstring k = NormalizePinKey(cells_[i].item.path);
+      if (prev_sel_keys.count(k)) {
+        selected_[i] = 1;
+      }
+      if (!prev_anchor_key.empty() && k == prev_anchor_key) {
+        selection_anchor_ = static_cast<int>(i);
+      }
+      if (!prev_focus_key.empty() && k == prev_focus_key) {
+        selection_focus_ = static_cast<int>(i);
+      }
+      if (!prev_rename_key.empty() && k == prev_rename_key) {
+        remapped_rename = static_cast<int>(i);
+      }
+    }
+    if (rename_edit_) {
+      if (remapped_rename >= 0) {
+        rename_index_ = remapped_rename;
+      } else {
+        FinishInlineRename(false);
+      }
+    }
   }
   LayoutCells();
   if (!hwnd_) {
@@ -4388,11 +4453,17 @@ bool FenceWindow::RecycleDroppedPaths(std::vector<std::wstring> paths) {
     return false;
   }
   const bool ok = RecycleShellPaths(hwnd_, paths) == IconFsResult::Ok;
-  if (ok) {
+  std::vector<std::wstring> removed;
+  for (const auto& p : paths) {
+    if (ok || GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      removed.push_back(p);
+    }
+  }
+  if (!removed.empty()) {
     // Drop may include paths not pinned here (desktop float / other fence);
     // on_unpin_ ClearPins globally and RemovePinOrder is a no-op when absent.
-    RemovePinOrder(paths);
-    for (const auto& p : paths) {
+    RemovePinOrder(removed);
+    for (const auto& p : removed) {
       if (on_unpin_) {
         // File is gone — no float seat.
         on_unpin_(this, p, nullptr);
@@ -4762,9 +4833,11 @@ void FenceWindow::ApplySelectionCommand(int cmd, int clicked) {
     CopyShellPathText(hwnd_, text);
     return;
   }
-  if (cmd == 9 && RecycleShellPaths(hwnd_, paths) == IconFsResult::Ok) {
+  if (cmd == 9) {
+    const bool ok = RecycleShellPaths(hwnd_, paths) == IconFsResult::Ok;
     for (const auto& p : paths) {
-      if (on_unpin_) {
+      if ((ok || GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) &&
+          on_unpin_) {
         on_unpin_(this, p, nullptr);
       }
     }
@@ -5194,13 +5267,19 @@ void FenceWindow::DeleteSelection(bool permanent) {
       }
     }
   }
-  if (RecycleShellPaths(hwnd_, paths, permanent) != IconFsResult::Ok) {
-    return;
-  }
+  const bool ok =
+      RecycleShellPaths(hwnd_, paths, permanent) == IconFsResult::Ok;
+  bool any_removed = false;
   for (const auto& p : paths) {
-    if (on_unpin_) {
-      on_unpin_(this, p, nullptr);
+    if (ok || GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      any_removed = true;
+      if (on_unpin_) {
+        on_unpin_(this, p, nullptr);
+      }
     }
+  }
+  if (!any_removed) {
+    return;
   }
   if (!next_path.empty()) {
     for (size_t i = 0; i < cells_.size(); ++i) {
@@ -5292,6 +5371,12 @@ LRESULT CALLBACK FilterEditProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (msg == WM_KEYDOWN && wparam == VK_RETURN) {
     // Enter keeps the narrowed result but hands the keyboard back to the
     // desktop — a popup EDIT that kept focus swallowed every later key.
+    if (self) {
+      self->CloseFilterEdit();
+    }
+    return 0;
+  }
+  if (msg == WM_KILLFOCUS) {
     if (self) {
       self->CloseFilterEdit();
     }

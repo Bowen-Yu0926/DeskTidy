@@ -672,9 +672,11 @@ bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
   if (!insert_after || !IsWindow(insert_after)) {
     return false;
   }
-  // SetWindowPos(hwnd, X) puts hwnd IN FRONT OF X, so a settled seat means X is
-  // the window immediately BEHIND hwnd — i.e. hwnd's GW_HWNDNEXT.
-  return GetWindow(hwnd, GW_HWNDNEXT) == insert_after;
+  // SetWindowPos(hwnd, X) places hwnd AFTER (behind) X, so X is immediately
+  // above hwnd (GW_HWNDPREV). When X is the owner (Progman/WorkerW), Win32
+  // keeps owned windows above their owner (GW_HWNDNEXT == X).
+  return GetWindow(hwnd, GW_HWNDPREV) == insert_after ||
+         GetWindow(hwnd, GW_HWNDNEXT) == insert_after;
 }
 
 bool CoversMonitorRect(HWND hwnd, const RECT& mon) {
@@ -710,7 +712,7 @@ struct CoverEnumCtx {
 
 BOOL CALLBACK EnumFullscreenCoverProc(HWND hwnd, LPARAM lp) {
   auto* ctx = reinterpret_cast<CoverEnumCtx*>(lp);
-  if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+  if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsWindowDwmCloaked(hwnd)) {
     return TRUE;
   }
   DWORD pid = 0;
@@ -751,12 +753,19 @@ HWND FindFullscreenCoverWindow() {
     g_cover_tick = now;
     return nullptr;
   }
-  if (fg && IsWindowVisible(fg) && !IsIconic(fg) &&
-      !IsShellFullscreenClass(fg) && CoversMonitorRect(fg, mi.rcMonitor)) {
-    g_cover_cache = fg;
-    g_cover_valid = true;
-    g_cover_tick = now;
-    return fg;
+  const DWORD own_pid = GetCurrentProcessId();
+  if (fg && IsWindowVisible(fg) && !IsIconic(fg) && !IsWindowDwmCloaked(fg) &&
+      !IsShellFullscreenClass(fg)) {
+    DWORD fg_pid = 0;
+    GetWindowThreadProcessId(fg, &fg_pid);
+    const LONG_PTR fg_ex = GetWindowLongPtrW(fg, GWL_EXSTYLE);
+    if (fg_pid != own_pid && (fg_ex & WS_EX_TOOLWINDOW) == 0 &&
+        CoversMonitorRect(fg, mi.rcMonitor)) {
+      g_cover_cache = fg;
+      g_cover_valid = true;
+      g_cover_tick = now;
+      return fg;
+    }
   }
   CoverEnumCtx ctx;
   ctx.mon = mi.rcMonitor;
@@ -978,32 +987,35 @@ bool IsOverlayAboveDefView(HWND hwnd, const DefViewHost* cached) {
   // the desktop made the health check report success without looking at Z order
   // at all, which is the failure mode that hid buried fences. Callers that must
   // not repair during a switcher gate on QueryDesktopBandState() themselves.
+  // 1) Walk DOWN (GW_HWNDNEXT) to verify the desktop host sits behind us.
+  // If we reach the bottom without seeing host.defview / host.host, the
+  // overlay is buried behind the desktop surface.
+  bool above_desktop = false;
   for (HWND cur = GetWindow(hwnd, GW_HWNDNEXT); cur;
        cur = GetWindow(cur, GW_HWNDNEXT)) {
     if (cur == host.defview || cur == host.host) {
-      return true;  // overlay sits in front of DefView
+      above_desktop = true;
+      break;
     }
-    wchar_t cur_cls[64] = {};
-    GetClassNameW(cur, cur_cls, 64);
-    // The WorkerW that hosts DefView is the desktop surface itself, not an
-    // occluder. Counting it made the health check report "buried" on every
-    // pass, which re-armed the settle timer forever.
-    if (wcscmp(cur_cls, L"WorkerW") == 0 ||
-        wcscmp(cur_cls, L"Progman") == 0) {
-      continue;
+  }
+  if (!above_desktop) {
+    return false;
+  }
+  // 2) Walk UP (GW_HWNDPREV) to check whether a real desktop-surface sibling
+  // (e.g. another WorkerW or stray shell host) is covering the overlay.
+  const DWORD own_pid = GetCurrentProcessId();
+  for (HWND cur = GetWindow(hwnd, GW_HWNDPREV); cur;
+       cur = GetWindow(cur, GW_HWNDPREV)) {
+    if (cur == host.defview || cur == host.host) {
+      return false;  // desktop host sits above us
     }
-    if (!IsWindowVisible(cur) || IsIconic(cur)) {
-      continue;
-    }
-    // Visible per Win32 but not composited by DWM (other virtual desktop,
-    // suspended UWP, TextInputHost overlay) — it cannot hide anything.
-    if (IsWindowDwmCloaked(cur)) {
+    if (!IsWindowVisible(cur) || IsIconic(cur) || IsWindowDwmCloaked(cur)) {
       continue;
     }
     DWORD pid = 0;
     GetWindowThreadProcessId(cur, &pid);
-    if (pid == GetCurrentProcessId()) {
-      continue;  // our own other overlays don't occlude us
+    if (pid == own_pid) {
+      continue;
     }
     wchar_t cls[64] = {};
     GetClassNameW(cur, cls, 64);
@@ -1011,23 +1023,21 @@ bool IsOverlayAboveDefView(HWND hwnd, const DefViewHost* cached) {
         wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
       continue;  // taskbar lives above the band by design
     }
+    // Only consider WorkerW/Progman desktop shells as burial occluders; normal
+    // user application windows are supposed to sit above desktop overlays.
+    if (wcscmp(cls, L"WorkerW") != 0 && wcscmp(cls, L"Progman") != 0) {
+      continue;
+    }
     RECT rc{};
-    if (!GetWindowRect(cur, &rc)) {
+    if (!GetWindowRect(cur, &rc) || rc.right <= rc.left || rc.bottom <= rc.top) {
       continue;
     }
-    // Zero/negative-size helpers (DummyDWMListenerWindow and friends) render
-    // nothing — they cannot hide the overlay.
-    if (rc.right <= rc.left || rc.bottom <= rc.top) {
-      continue;
-    }
-    // Only an actual rectangle overlap hides the overlay.
     if (rc.right <= self_rc.left || rc.left >= self_rc.right ||
         rc.bottom <= self_rc.top || rc.top >= self_rc.bottom) {
       continue;
     }
-    return false;  // a real window covers the overlay
+    return false;  // a desktop WorkerW/Progman covers the overlay
   }
-  // Walked to the top without meeting a covering window: not buried.
   return true;
 }
 

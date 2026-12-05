@@ -489,7 +489,8 @@ void PageBar::DockToRightEdge(int preferred_y) {
   RECT rc{};
   GetWindowRect(hwnd_, &rc);
   const int w = rc.right - rc.left;
-  const int h = rc.bottom - rc.top;
+  const int max_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
+  const int h = (std::min)(static_cast<int>(rc.bottom - rc.top), max_h);
   int y = preferred_y;
   if (y < 0) {
     y = work.top + (work.bottom - work.top - h) / 2;
@@ -510,9 +511,10 @@ void PageBar::Relayout() {
     return;
   }
   RebuildSlots();
-  const int w = CardMargin() + PadX() * 2 + chip_w_;
-  const int h = ContentHeight();
   const RECT work = HostWorkArea();
+  const int w = CardMargin() + PadX() * 2 + chip_w_;
+  const int max_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
+  const int h = (std::min)(ContentHeight(), max_h);
   int y = static_cast<int>(work.top) +
           (static_cast<int>(work.bottom - work.top) - h) / 2;
   if (anchor_y_ >= 0) {
@@ -520,7 +522,10 @@ void PageBar::Relayout() {
   }
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
-  const int visible = VisibleWidth();
+  // Compute visible width using the NEW width `w` (GetWindowRect still holds old w).
+  const int peek = PeekWidth();
+  const int full = (std::max)(peek, w);
+  const int visible = peek + static_cast<int>((full - peek) * EaseOutCubic(expand_t_) + 0.5f);
   const int x = static_cast<int>(work.right) - visible - kEdgeMargin;
   SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
   Paint(nullptr);

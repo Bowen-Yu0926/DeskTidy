@@ -1,5 +1,6 @@
 #include "desktop_dblclick.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -56,15 +57,19 @@ bool IsOwnOverlay(HWND hwnd) {
   return false;
 }
 
+bool ClassIsTaskbarHost(const wchar_t* cls) {
+  return wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+         wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+         wcscmp(cls, L"XamlExplorerHostIslandWindow") == 0;
+}
+
 bool ClassIsDesktop(const wchar_t* cls) {
   return wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
-         wcscmp(cls, L"SHELLDLL_DefView") == 0 ||
-         wcscmp(cls, L"SysListView32") == 0 ||
-         wcscmp(cls, L"DirectUIHWND") == 0 ||
-         wcscmp(cls, L"DesktopWindowContentBridge") == 0 ||
-         wcscmp(cls, L"Windows.UI.Composition.DesktopWindowContentBridge") ==
-             0;
+         wcscmp(cls, L"SHELLDLL_DefView") == 0;
 }
+
+DWORD g_last_blank_click_ms = 0;
+POINT g_last_blank_click_pt = {0, 0};
 
 LRESULT CALLBACK LowLevelMouseProc(int code, WPARAM wparam, LPARAM lparam) {
   if (code == HC_ACTION) {
@@ -75,6 +80,7 @@ LRESULT CALLBACK LowLevelMouseProc(int code, WPARAM wparam, LPARAM lparam) {
             wparam == WM_MBUTTONDOWN || wparam == WM_XBUTTONDOWN) {
           if (!IsPointOnWin32Menu(info->pt)) {
             PostMessageW(g_popup_menu_owner, WM_CANCELMODE, 0, 0);
+            return CallNextHookEx(g_mouse_hook, code, wparam, lparam);
           }
         }
       }
@@ -89,18 +95,38 @@ LRESULT CALLBACK LowLevelMouseProc(int code, WPARAM wparam, LPARAM lparam) {
       // Blank desktop (DefView / Progman). Also used when the transparent
       // listview sits above a fence: click never reaches the fence HWND, so
       // deselection must be driven from this hook (Explorer / Fences parity).
-      if (wparam == WM_LBUTTONDOWN && g_down_msg && g_notify &&
-          IsWindow(g_notify) && IsDesktopBlankPoint(info->pt.x, info->pt.y)) {
+      if (wparam == WM_LBUTTONDOWN && g_notify && IsWindow(g_notify) &&
+          IsDesktopBlankPoint(info->pt.x, info->pt.y)) {
         const DWORD now = GetTickCount();
-        if (now - g_last_down_ms >= 80) {
-          g_last_down_ms = now;
-          g_rubber_dragging = true;
+        // WH_MOUSE_LL never delivers WM_LBUTTONDBLCLK; synthesize double-click
+        // from two consecutive blank-desktop WM_LBUTTONDOWN events.
+        const UINT dbl_ms = GetDoubleClickTime();
+        const int dbl_dx = (std::max)(4, GetSystemMetrics(SM_CXDOUBLECLK));
+        const int dbl_dy = (std::max)(4, GetSystemMetrics(SM_CYDOUBLECLK));
+        const bool is_dbl =
+            g_last_blank_click_ms != 0 &&
+            (now - g_last_blank_click_ms) <= dbl_ms &&
+            abs(info->pt.x - g_last_blank_click_pt.x) <= dbl_dx &&
+            abs(info->pt.y - g_last_blank_click_pt.y) <= dbl_dy;
+        if (is_dbl && g_msg && (now - g_last_fire_ms) >= 400) {
+          g_last_fire_ms = now;
+          g_last_blank_click_ms = 0;
+          g_rubber_dragging = false;
           g_rubber_moved = false;
-          g_rubber_origin = {info->pt.x, info->pt.y};
-          g_last_rubber_move_ms = 0;
-          PostMessageW(g_notify, g_down_msg, 0,
-                       MAKELPARAM(static_cast<WORD>(info->pt.x),
-                                  static_cast<WORD>(info->pt.y)));
+          PostMessageW(g_notify, g_msg, 0, 0);
+        } else {
+          g_last_blank_click_ms = now;
+          g_last_blank_click_pt = {info->pt.x, info->pt.y};
+          if (g_down_msg && now - g_last_down_ms >= 80) {
+            g_last_down_ms = now;
+            g_rubber_dragging = true;
+            g_rubber_moved = false;
+            g_rubber_origin = {info->pt.x, info->pt.y};
+            g_last_rubber_move_ms = 0;
+            PostMessageW(g_notify, g_down_msg, 0,
+                         MAKELPARAM(static_cast<WORD>(info->pt.x),
+                                    static_cast<WORD>(info->pt.y)));
+          }
         }
       }
       // Feed the desktop marquee from the hook — but only after the press has
@@ -240,6 +266,9 @@ bool IsDesktopBlankPoint(int screen_x, int screen_y) {
   while (cur) {
     cls[0] = 0;
     GetClassNameW(cur, cls, 128);
+    if (ClassIsTaskbarHost(cls)) {
+      return false;
+    }
     if (ClassIsDesktop(cls)) {
       return true;
     }
@@ -249,6 +278,9 @@ bool IsDesktopBlankPoint(int screen_x, int screen_y) {
   if (root) {
     cls[0] = 0;
     GetClassNameW(root, cls, 128);
+    if (ClassIsTaskbarHost(cls)) {
+      return false;
+    }
     if (ClassIsDesktop(cls)) {
       return true;
     }

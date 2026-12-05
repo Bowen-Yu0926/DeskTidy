@@ -82,6 +82,11 @@ std::vector<std::wstring> SplitDockCsv(const std::wstring& csv) {
 }
 
 void DockWindow::ApplyPaths(const std::vector<std::wstring>& paths) {
+  if (rename_edit_) {
+    FinishInlineRename(false);
+  }
+  press_index_ = -1;
+  hover_index_ = -1;
   for (auto& s : slots_) {
     if (s.icon) {
       DestroyIcon(s.icon);
@@ -277,6 +282,11 @@ void DockWindow::AttachToDesktopLayer() {
 }
 
 void DockWindow::SetItems(std::vector<DesktopItem> items) {
+  if (rename_edit_) {
+    FinishInlineRename(false);
+  }
+  press_index_ = -1;
+  hover_index_ = -1;
   for (auto& s : slots_) {
     if (s.icon) {
       DestroyIcon(s.icon);
@@ -438,9 +448,12 @@ void DockWindow::LayoutSlots() {
   const int edge_pad = MulDiv(12, metrics_.dpi, 96);
   int x = 0, y = 0, w = 0, h = 0;
   if (edge_ == L"left" || edge_ == L"right") {
+    const int max_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
     w = my * 2 + btn;
-    h = mx * 2 + n * btn + (std::max)(0, n - 1) * gap;
+    h = (std::min)(mx * 2 + n * btn + (std::max)(0, n - 1) * gap, max_h);
     y = work.top + ((work.bottom - work.top) - h) / 2;
+    y = (std::max)(static_cast<int>(work.top),
+                   (std::min)(y, static_cast<int>(work.bottom) - h));
     x = edge_ == L"left" ? work.left + edge_pad : work.right - w - edge_pad;
     SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
     int top = mx;

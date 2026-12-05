@@ -1765,7 +1765,9 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
 void PetWindow::EndDrag(POINT release) {
   dragging_ = false;
   press_captured_ = false;
-  ReleaseCapture();
+  if (GetCapture() == hwnd_) {
+    ReleaseCapture();
+  }
   const DWORD now = GetTickCount();
   PushDragSample(release);
 
@@ -2559,8 +2561,14 @@ void PetWindow::PlacePages() {
   int h = kPageChipH + kPagePointer + 4;
   LayoutChrome(nullptr, &w, &h);
   const int head_clear = PageHeadClearancePx(pet_h);
-  const int x = static_cast<int>(pos_x_) + (pet_w - w) / 2;
-  const int y = static_cast<int>(pos_y_) - h - head_clear;
+  const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + pet_w / 2,
+                                     static_cast<LONG>(pos_y_) + pet_h / 2});
+  int x = static_cast<int>(pos_x_) + (pet_w - w) / 2;
+  int y = static_cast<int>(pos_y_) - h - head_clear;
+  x = (std::max)(static_cast<int>(work.left),
+                 (std::min)(x, static_cast<int>(work.right) - w));
+  y = (std::max)(static_cast<int>(work.top),
+                 (std::min)(y, static_cast<int>(work.bottom) - h));
   SetWindowPos(pages_, nullptr, x, y, w, h,
                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
   PaintPages(nullptr);
@@ -2627,6 +2635,15 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
   }
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  if (msg == WM_SYSCOMMAND && FilterDesktopChromeSysCommand(wparam)) {
+    return 0;
+  }
+  if (msg == WM_WINDOWPOSCHANGING) {
+    FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
+  }
+  if (msg == WM_MOUSEACTIVATE) {
+    return MA_NOACTIVATE;
   }
   if (msg == WM_PAINT) {
     PAINTSTRUCT ps{};
@@ -2775,11 +2792,18 @@ void PetWindow::PlaceMenu() {
       kActionPad * 2 + cols * kActionBtn + (cols - 1) * kActionGap;
   const int panel_h =
       kActionPad * 2 + rows * kActionBtn + (rows - 1) * kActionGap;
-  // Grow to the RIGHT of the pet so actions never cover hair.
+  // Grow to the RIGHT of the pet, clamped strictly inside the host work area.
+  const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + ScaledW() / 2,
+                                     static_cast<LONG>(pos_y_) + pet_h / 2});
   const int w = menu_open_ ? kMenuBtn + 4 + panel_w : kMenuBtn;
   const int h = menu_open_ ? (std::max)(kMenuBtn, panel_h) : kMenuBtn;
-  const int x = static_cast<int>(pos_x_) + ScaledW() - kMenuBtn - 2;
-  SetWindowPos(menu_, nullptr, x, menu_y, w, h,
+  int x = static_cast<int>(pos_x_) + ScaledW() - kMenuBtn - 2;
+  int y = menu_y;
+  x = (std::max)(static_cast<int>(work.left),
+                 (std::min)(x, static_cast<int>(work.right) - w));
+  y = (std::max)(static_cast<int>(work.top),
+                 (std::min)(y, static_cast<int>(work.bottom) - h));
+  SetWindowPos(menu_, nullptr, x, y, w, h,
                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
   PaintMenu(nullptr);
 }
@@ -2908,6 +2932,15 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
   }
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  if (msg == WM_SYSCOMMAND && FilterDesktopChromeSysCommand(wparam)) {
+    return 0;
+  }
+  if (msg == WM_WINDOWPOSCHANGING) {
+    FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
+  }
+  if (msg == WM_MOUSEACTIVATE) {
+    return MA_NOACTIVATE;
   }
   if (msg == WM_PAINT) {
     PAINTSTRUCT ps{};
@@ -3599,13 +3632,10 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_CAPTURECHANGED:
-      if (dragging_) {
-        POINT cur{};
-        GetCursorPos(&cur);
-        EndDrag(cur);
-      } else {
-        press_captured_ = false;
-      }
+      // External capture loss cancels drag cleanly without triggering throw physics.
+      dragging_ = false;
+      press_captured_ = false;
+      drag_sample_n_ = 0;
       return 0;
     case WM_RBUTTONUP: {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};

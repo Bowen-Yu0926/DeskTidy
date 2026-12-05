@@ -400,18 +400,21 @@ void PublicHost::EnsureDropTarget() {
           // Explorer: drop on Recycle Bin float → delete, never import.
           const std::wstring clsid = GetLnkNamespaceClsid(p);
           if (clsid == L"{645FF040-5081-101B-9F08-00AA002F954E}") {
-            if (RecycleShellPaths(hwnd_, paths) != IconFsResult::Ok) {
-              return DROPEFFECT_NONE;
-            }
+            const IconFsResult del_res = RecycleShellPaths(hwnd_, paths);
+            std::vector<std::wstring> removed;
             for (const auto& src : paths) {
-              if (on_removed_) {
-                on_removed_(src);
+              if (del_res == IconFsResult::Ok ||
+                  GetFileAttributesW(src.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                removed.push_back(src);
               }
             }
-            if (on_refresh_) {
-              on_refresh_();
+            if (!removed.empty()) {
+              NotifyRemovedPaths(removed);
+              if (on_refresh_) {
+                on_refresh_();
+              }
             }
-            return DROPEFFECT_MOVE;
+            return del_res == IconFsResult::Ok ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
           }
           const DWORD attr = GetFileAttributesW(p.c_str());
           if (attr != INVALID_FILE_ATTRIBUTES &&
@@ -459,10 +462,8 @@ void PublicHost::EnsureDropTarget() {
             }
           }
           // Moved off the float seat — drop placement/pin immediately.
-          for (const auto& p : moved_paths) {
-            if (on_removed_) {
-              on_removed_(p);
-            }
+          if (!moved_paths.empty()) {
+            NotifyRemovedPaths(moved_paths);
           }
           if (on_refresh_) {
             on_refresh_();
@@ -642,6 +643,30 @@ void PublicHost::Show() { SetVisible(true); }
 
 void PublicHost::Hide() { SetVisible(false); }
 
+void PublicHost::ReleaseCaptureSelf() {
+  if (GetCapture() != hwnd_) {
+    return;
+  }
+  self_releasing_capture_ = true;
+  ReleaseCapture();
+  self_releasing_capture_ = false;
+}
+
+void PublicHost::NotifyRemovedPaths(const std::vector<std::wstring>& paths) {
+  if (paths.empty()) {
+    return;
+  }
+  if (on_removed_batch_) {
+    on_removed_batch_(paths);
+    return;
+  }
+  if (on_removed_) {
+    for (const auto& p : paths) {
+      on_removed_(p);
+    }
+  }
+}
+
 void PublicHost::BeginDeferPresent() { defer_present_ = true; }
 
 void PublicHost::EndDeferPresent() { defer_present_ = false; }
@@ -756,6 +781,26 @@ void PublicHost::SetPlacements(FloatPlacementMap placements) {
 void PublicHost::SetItems(std::vector<DesktopItem> items) {
   if (rename_edit_) {
     FinishInlineRename(false);
+  }
+  std::unordered_set<std::wstring> prev_sel_keys;
+  std::wstring prev_anchor_key;
+  std::wstring prev_focus_key;
+  for (size_t i = 0; i < slots_.size() && i < selected_.size(); ++i) {
+    if (selected_[i] && !slots_[i].item.path.empty()) {
+      prev_sel_keys.insert(NormalizePinKey(slots_[i].item.path));
+    }
+  }
+  if (selection_anchor_ >= 0 &&
+      selection_anchor_ < static_cast<int>(slots_.size()) &&
+      !slots_[static_cast<size_t>(selection_anchor_)].item.path.empty()) {
+    prev_anchor_key = NormalizePinKey(
+        slots_[static_cast<size_t>(selection_anchor_)].item.path);
+  }
+  if (selection_focus_ >= 0 &&
+      selection_focus_ < static_cast<int>(slots_.size()) &&
+      !slots_[static_cast<size_t>(selection_focus_)].item.path.empty()) {
+    prev_focus_key = NormalizePinKey(
+        slots_[static_cast<size_t>(selection_focus_)].item.path);
   }
   // Premultiplied bitmap cache is keyed by HICON — clear only when icons are
   // replaced/destroyed so same-seat desktop watches keep warm Present caches.
@@ -873,11 +918,31 @@ void PublicHost::SetItems(std::vector<DesktopItem> items) {
   selected_.clear();
   selection_anchor_ = -1;
   selection_focus_ = -1;
-  rubber_ = false;
-  rubber_additive_ = false;
+  if (rubber_) {
+    rubber_ = false;
+    rubber_additive_ = false;
+    ReleaseCaptureSelf();
+  }
   HideMarqueeBand();
   ClearRubberBaseCache();
   EnsureSelSize();
+  if (!prev_sel_keys.empty()) {
+    for (size_t i = 0; i < slots_.size(); ++i) {
+      if (slots_[i].item.path.empty()) {
+        continue;
+      }
+      const std::wstring k = NormalizePinKey(slots_[i].item.path);
+      if (prev_sel_keys.count(k)) {
+        selected_[i] = 1;
+      }
+      if (!prev_anchor_key.empty() && k == prev_anchor_key) {
+        selection_anchor_ = static_cast<int>(i);
+      }
+      if (!prev_focus_key.empty() && k == prev_focus_key) {
+        selection_focus_ = static_cast<int>(i);
+      }
+    }
+  }
   Layout();
   ApplyVisibility();
 }
@@ -1006,8 +1071,32 @@ void PublicHost::Layout() {
     }
   }
   if (candidates.empty()) {
-    // No placement yet: seed on the monitor under the cursor, which is where
-    // the user expects the first loose icon to appear.
+    // No free grid cell found: try a finer scan across monitors before falling
+    // back to a raw top-left coordinate so new icons do not land under fences.
+    for (const auto& mon : monitors) {
+      const RECT& w = mon.work;
+      const int m = ScalePxForDpi(kMargin0, DpiAtPoint({(w.left + w.right) / 2,
+                                                        (w.top + w.bottom) / 2}));
+      for (int y = w.top + m; y + cell_h <= w.bottom - m;
+           y += (std::max)(16, step_y / 2)) {
+        for (int x = w.left + m; x + cell_w <= w.right - m;
+             x += (std::max)(16, step_x / 2)) {
+          const RECT slot{x, y, x + cell_w, y + cell_h};
+          if (!intersects_blocked(blocked_, slot)) {
+            candidates.push_back(slot);
+            break;
+          }
+        }
+        if (!candidates.empty()) {
+          break;
+        }
+      }
+      if (!candidates.empty()) {
+        break;
+      }
+    }
+  }
+  if (candidates.empty()) {
     POINT cursor{};
     GetCursorPos(&cursor);
     const RECT work = WorkAreaAtPoint(cursor);
@@ -1018,7 +1107,19 @@ void PublicHost::Layout() {
   }
   while (candidates.size() < slots_.size()) {
     RECT last = candidates.back();
+    const RECT w = WorkAreaAtPoint({(last.left + last.right) / 2,
+                                    (last.top + last.bottom) / 2});
     OffsetRect(&last, step_x, 0);
+    if (last.right > w.right) {
+      last.left = w.left + ScalePxForDpi(kMargin0, SystemDpi());
+      last.right = last.left + cell_w;
+      last.top += step_y;
+      last.bottom = last.top + cell_h;
+      if (last.bottom > w.bottom) {
+        last.top = w.top + ScalePxForDpi(kMargin0, SystemDpi());
+        last.bottom = last.top + cell_h;
+      }
+    }
     candidates.push_back(last);
   }
 
@@ -1418,14 +1519,15 @@ void PublicHost::ShowSlotMenu(int index, POINT screen) {
     if (!verb_ran) {
       return;
     }
-    bool any_gone = false;
+    std::vector<std::wstring> gone_paths;
     for (const auto& p : paths) {
       if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        any_gone = true;
-        if (on_removed_) {
-          on_removed_(p);
-        }
+        gone_paths.push_back(p);
       }
+    }
+    const bool any_gone = !gone_paths.empty();
+    if (any_gone) {
+      NotifyRemovedPaths(gone_paths);
     }
     // Create shortcut / New → keep new Desktop items as floats (not auto-pin).
     if (last_verb == L"link" || last_verb == L"createlink" ||
@@ -2750,14 +2852,18 @@ void PublicHost::DeleteSelection(bool permanent) {
       }
     }
   }
-  if (RecycleShellPaths(hwnd_, paths, permanent) != IconFsResult::Ok) {
-    return;
-  }
+  const IconFsResult del_res = RecycleShellPaths(hwnd_, paths, permanent);
+  std::vector<std::wstring> removed;
   for (const auto& p : paths) {
-    if (on_removed_) {
-      on_removed_(p);
+    if (del_res == IconFsResult::Ok ||
+        GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      removed.push_back(p);
     }
   }
+  if (removed.empty()) {
+    return;
+  }
+  NotifyRemovedPaths(removed);
   if (on_refresh_) {
     on_refresh_();
   }
@@ -3167,9 +3273,7 @@ void PublicHost::BeginOleDrag() {
   rubber_ = false;
   rubber_additive_ = false;
   HideMarqueeBand();
-  if (GetCapture() == hwnd_) {
-    ReleaseCapture();
-  }
+  ReleaseCaptureSelf();
   // AIGC START
   // Fences/Explorer: shell drag the selection. Do not rewrite float geometry
   // aggressively after DoDragDrop — that stacked multi-select on one point or
@@ -3285,13 +3389,12 @@ void PublicHost::BeginOleDrag() {
     }
   }
   bool placements_dirty = false;
+  std::vector<std::wstring> removed_paths;
   for (const auto& p : paths) {
     if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
       EraseFloatPlacement(&placements_, p);
       placements_dirty = true;
-      if (on_removed_) {
-        on_removed_(p);
-      }
+      removed_paths.push_back(p);
       continue;
     }
     if (!dropped && !modifier_landed && !drag_escaped) {
@@ -3319,6 +3422,9 @@ void PublicHost::BeginOleDrag() {
     // Esc cancel: keep prior seats. Successful drop while file still exists
     // (e.g. pinned by a fence): RebuildPublicItems heals via FindPin — do not
     // EraseFloat here or icons vanish for a frame / forever if heal races.
+  }
+  if (!removed_paths.empty()) {
+    NotifyRemovedPaths(removed_paths);
   }
   if (placements_dirty && on_placements_changed_) {
     on_placements_changed_(placements_);
@@ -3422,6 +3528,25 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       // MA_NOACTIVATE, never MA_NOACTIVATEANDEAT. ANDEAT discards the mouse message
       // which prevents WM_LBUTTONDOWN / selection / drag / double-click from firing.
       return MA_NOACTIVATE;
+    case WM_CAPTURECHANGED: {
+      if (self_releasing_capture_ ||
+          reinterpret_cast<HWND>(lparam) == hwnd_) {
+        return 0;
+      }
+      const bool was_rubber = rubber_;
+      rubber_ = false;
+      rubber_additive_ = false;
+      drag_from_ = -1;
+      drag_moved_ = false;
+      rbutton_press_ = false;
+      rbutton_dragged_ = false;
+      rbutton_icon_ = -1;
+      HideMarqueeBand();
+      if (was_rubber) {
+        Present();
+      }
+      return 0;
+    }
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       BeginPaint(hwnd_, &ps);
@@ -3500,9 +3625,7 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           rbutton_press_ = false;
           drag_from_ = rbutton_icon_;
           rbutton_icon_ = -1;
-          if (GetCapture() == hwnd_) {
-            ReleaseCapture();
-          }
+          ReleaseCaptureSelf();
           BeginOleDrag();
           return 0;
         }
@@ -3582,33 +3705,13 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       if (hit != drag_from_) {
-        // Explorer: seat-drag onto Recycle Bin float → delete.
+        // Dragging onto Recycle Bin goes through OLE drop (PathDropTarget) so
+        // simply hovering past Recycle Bin never interrupts drag with a prompt.
         if (hit >= 0 && hit < static_cast<int>(slots_.size())) {
           const std::wstring& p = slots_[static_cast<size_t>(hit)].item.path;
           if (GetLnkNamespaceClsid(p) ==
               L"{645FF040-5081-101B-9F08-00AA002F954E}") {
-            auto paths = SelectedPaths();
-            if (paths.empty() && drag_from_ >= 0 &&
-                drag_from_ < static_cast<int>(slots_.size())) {
-              paths.push_back(
-                  slots_[static_cast<size_t>(drag_from_)].item.path);
-            }
-            drag_from_ = -1;
-            drag_moved_ = false;
-            if (GetCapture() == hwnd_) {
-              ReleaseCapture();
-            }
-            if (!paths.empty() &&
-                RecycleShellPaths(hwnd_, paths) == IconFsResult::Ok) {
-              for (const auto& src : paths) {
-                if (on_removed_) {
-                  on_removed_(src);
-                }
-              }
-              if (on_refresh_) {
-                on_refresh_();
-              }
-            }
+            BeginOleDrag();
             return 0;
           }
         }
@@ -3622,9 +3725,7 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_LBUTTONUP: {
       const int x = GET_X_LPARAM(lparam);
       const int y = GET_Y_LPARAM(lparam);
-      if (GetCapture() == hwnd_) {
-        ReleaseCapture();
-      }
+      ReleaseCaptureSelf();
       if (rubber_) {
         rubber_rc_ = {rubber_origin_.x, rubber_origin_.y, x, y};
         // Tiny drag = click blank, not a marquee (Explorer threshold).
@@ -3747,8 +3848,8 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       rbutton_press_ = false;
       rbutton_dragged_ = false;
       rbutton_icon_ = -1;
-      if (GetCapture() == hwnd_ && !drag_moved_) {
-        ReleaseCapture();
+      if (!drag_moved_) {
+        ReleaseCaptureSelf();
       }
       if (was_drag) {
         return 0;

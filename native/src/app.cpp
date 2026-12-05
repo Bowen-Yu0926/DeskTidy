@@ -1464,12 +1464,60 @@ bool App::Init(HINSTANCE instance) {
   dock_.Create(instance);
   pet_.Create(instance);
   pet_.SetOnTrash([this](const std::vector<std::wstring>& paths) -> bool {
-    if (SendPathsToRecycleBin(paths)) {
-      RefreshDesktopIcons();
-      return true;
+    std::vector<std::pair<std::wstring, std::wstring>> ns_entries;
+    for (const auto& p : paths) {
+      const std::wstring clsid = GetLnkNamespaceClsid(p);
+      if (!clsid.empty()) {
+        ns_entries.emplace_back(p, clsid);
+      }
     }
-    ShowToast(L"移入回收站失败");
-    return false;
+    const bool ok = SendPathsToRecycleBin(paths, pet_.Hwnd() ? pet_.Hwnd() : message_hwnd_);
+    for (const auto& entry : ns_entries) {
+      if (ok || GetFileAttributesW(entry.first.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        ReturnNamespaceIconToDesktop(entry.second);
+      }
+    }
+    bool float_dirty = false;
+    bool pins_dirty = false;
+    bool layout_dirty = false;
+    for (const auto& p : paths) {
+      if (!ok && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        continue;
+      }
+      const size_t before_f = float_placements_.size();
+      EraseFloatPlacement(&float_placements_, p);
+      if (float_placements_.size() != before_f) {
+        float_dirty = true;
+      }
+      if (const std::string* cur = FindPin(pins_, p)) {
+        for (auto& f : fences_) {
+          if (f && f->Id() == *cur) {
+            f->RemovePinOrder({p});
+            layout_dirty = true;
+            break;
+          }
+        }
+        ClearPin(&pins_, p);
+        pins_dirty = true;
+      }
+    }
+    if (float_dirty) {
+      SaveFloatPlacements(float_placements_);
+    }
+    if (layout_dirty) {
+      PersistLayouts();
+    }
+    if (pins_dirty) {
+      BumpPinsEpoch();
+      SavePins(pins_);
+    }
+    if (ok || float_dirty || pins_dirty || layout_dirty) {
+      RefreshDesktopIcons();
+    }
+    if (!ok) {
+      ShowToast(L"部分或全部项移入回收站失败");
+    }
+    return ok;
   });
   pet_.SetOnPage([this](int page) { SetPage(page); });
   pet_.SetOnCreateFence([this](int page) { CreateFenceOnPage(page); });
@@ -1541,22 +1589,46 @@ bool App::Init(HINSTANCE instance) {
       [this](const std::wstring& from, const std::wstring& to) {
         RetargetPin(from, to);
       });
-  public_host_.SetOnRemoved([this](const std::wstring& path) {
-    EraseFloatPlacement(&float_placements_, path);
-    SaveFloatPlacements(float_placements_);
-    if (const std::string* cur = FindPin(pins_, path)) {
-      for (auto& f : fences_) {
-        if (f && f->Id() == *cur) {
-          f->RemovePinOrder({path});
-          PersistLayouts();
-          break;
-        }
+  auto remove_public_batch = [this](const std::vector<std::wstring>& paths) {
+    if (paths.empty()) {
+      return;
+    }
+    bool float_dirty = false;
+    bool pins_dirty = false;
+    bool layout_dirty = false;
+    for (const auto& path : paths) {
+      const size_t before_f = float_placements_.size();
+      EraseFloatPlacement(&float_placements_, path);
+      if (float_placements_.size() != before_f) {
+        float_dirty = true;
       }
-      ClearPin(&pins_, path);
+      if (const std::string* cur = FindPin(pins_, path)) {
+        for (auto& f : fences_) {
+          if (f && f->Id() == *cur) {
+            f->RemovePinOrder({path});
+            layout_dirty = true;
+            break;
+          }
+        }
+        ClearPin(&pins_, path);
+        pins_dirty = true;
+      }
+    }
+    if (float_dirty) {
+      SaveFloatPlacements(float_placements_);
+    }
+    if (layout_dirty) {
+      PersistLayouts();
+    }
+    if (pins_dirty) {
       BumpPinsEpoch();
       SavePins(pins_);
     }
     RebuildPublicItems();
+  };
+  public_host_.SetOnRemovedBatch(remove_public_batch);
+  public_host_.SetOnRemoved([remove_public_batch](const std::wstring& path) {
+    remove_public_batch({path});
   });
   // Same path as fence refresh: drop scan TTL cache then rebuild fences + floats.
   // RebuildPublicItems alone kept a warm ScanDesktopItems cache and skipped

@@ -74,6 +74,10 @@ class PublicHost {
   void SetOnRemoved(std::function<void(const std::wstring&)> fn) {
     on_removed_ = std::move(fn);
   }
+  void SetOnRemovedBatch(
+      std::function<void(const std::vector<std::wstring>&)> fn) {
+    on_removed_batch_ = std::move(fn);
+  }
   void SetOnRefresh(std::function<void()> fn) { on_refresh_ = std::move(fn); }
   void SetOnOpenSettings(std::function<void()> fn) { on_open_settings_ = std::move(fn); }
   void SetOnNewFence(std::function<void(POINT)> fn) { on_new_fence_ = std::move(fn); }
@@ -203,6 +207,7 @@ class PublicHost {
   // Explorer right-drag → OLE Copy/Move/Create-shortcut menu.
   bool rbutton_press_ = false;
   bool rbutton_dragged_ = false;
+  bool self_releasing_capture_ = false;
   int rbutton_icon_ = -1;
   POINT rbutton_press_pt_{};
   bool rename_finishing_ = false;
@@ -272,6 +277,8 @@ class PublicHost {
   // TME_LEAVE is one-shot; re-armed on the next mouse move.
   bool tracking_mouse_ = false;
   std::wstring tip_text_;
+  void ReleaseCaptureSelf();
+  void NotifyRemovedPaths(const std::vector<std::wstring>& paths);
   void EnsureTooltip();
   void UpdateHoverTip(int index);
   bool CaptionFitsLabel(const std::wstring& text, const RECT& label) const;
@@ -285,6 +292,7 @@ class PublicHost {
   std::vector<std::wstring> page_names_;
   std::function<void(const std::wstring&, const std::wstring&)> on_path_replaced_;
   std::function<void(const std::wstring&)> on_removed_;
+  std::function<void(const std::vector<std::wstring>&)> on_removed_batch_;
   std::function<void()> on_refresh_;
   std::function<void()> on_open_settings_;
   std::function<void(POINT)> on_new_fence_;
