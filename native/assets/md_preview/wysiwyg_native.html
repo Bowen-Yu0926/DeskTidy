@@ -1378,17 +1378,18 @@
         return dataUrl;
       }
       return new Promise(function (resolve) {
+        var gen = docGen;
         var id = "up_" + (++uploadSeq) + "_" + Date.now();
         var timer = setTimeout(function () {
           if (pendingUploads[id]) {
             delete pendingUploads[id];
-            resolve(dataUrl);
+            resolve(gen === docGen ? dataUrl : "");
           }
         }, 5000);
         pendingUploads[id] = function (savedUrl) {
           clearTimeout(timer);
           delete pendingUploads[id];
-          resolve(savedUrl || dataUrl);
+          resolve(gen === docGen ? (savedUrl || dataUrl) : "");
         };
         post({
           type: "uploadImage",
@@ -1407,13 +1408,16 @@
 
   // When false, body-only files keep no leading "# …" until the user types a title.
   var emitTitleLine = true;
+  var frontMatterPrefix = "";
+  var titleHashes = "#";
+  var docGen = 0;
+  var suppressTimer = null;
 
   // Leading ATX heading ↔ native title strip; remainder is the body (Typora).
   function splitTitleBody(md) {
     var raw = String(md || "");
     if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
     var prefix = "";
-    // Keep YAML front matter with the body; title is first heading after it.
     if (/^---\r?\n/.test(raw)) {
       var fmEnd = raw.indexOf("\n---", 4);
       if (fmEnd >= 0) {
@@ -1424,30 +1428,34 @@
         }
       }
     }
+    frontMatterPrefix = prefix;
     var m = /^(#{1,6})[ \t]*(.*?)[ \t]*\r?\n([\s\S]*)$/.exec(raw);
     if (m) {
       emitTitleLine = true;
+      titleHashes = m[1];
       return {
         title: trimStr(m[2].replace(/\s+#+\s*$/, "")),
-        body: prefix + m[3].replace(/^\r?\n*/, "")
+        body: m[3].replace(/^\r?\n*/, "")
       };
     }
     m = /^(#{1,6})[ \t]*(.*?)\s*$/.exec(raw);
     if (m) {
       emitTitleLine = true;
-      return { title: trimStr(m[2].replace(/\s+#+\s*$/, "")), body: prefix };
+      titleHashes = m[1];
+      return { title: trimStr(m[2].replace(/\s+#+\s*$/, "")), body: "" };
     }
     emitTitleLine = false;
-    return { title: "", body: prefix + raw };
+    titleHashes = "#";
+    return { title: "", body: raw };
   }
 
   function joinTitleBody(title, body) {
     var t = trimStr(title).replace(/[\r\n]+/g, " ");
     var b = String(body || "").replace(/^\r?\n+/, "");
     // Body-only notes: do not invent an empty "# \n\n" on first save.
-    if (!t && !emitTitleLine) return b;
+    if (!t && !emitTitleLine) return frontMatterPrefix + b;
     emitTitleLine = true;
-    return "# " + t + "\n\n" + b;
+    return frontMatterPrefix + (titleHashes || "#") + " " + t + "\n\n" + b;
   }
 
   // Host owns the visible title; keep a shadow string for compose/save.
@@ -1462,7 +1470,15 @@
   function composedMarkdown() {
     var body = "";
     if (editorApi) {
-      try { body = editorApi.getMarkdown() || ""; } catch (e) { body = ""; }
+      try {
+        body = editorApi.getMarkdown() || "";
+      } catch (e) {
+        body = splitTitleBody(latestMd).body;
+      }
+    } else {
+      // 编辑器尚未加载完时保留原正文，绝不用空串清空整篇笔记
+      var src = (pendingBoot && typeof pendingBoot.md === "string") ? pendingBoot.md : latestMd;
+      body = splitTitleBody(src).body;
     }
     return joinTitleBody(currentTitle(), body);
   }
@@ -1471,13 +1487,21 @@
   window.__desknoteSetHostTitle = function (t) {
     hostTitle = String(t || "").replace(/[\r\n]+/g, " ");
     if (hostTitle) emitTitleLine = true;
+    if (!editorApi) {
+      latestMd = composedMarkdown();
+      if (pendingBoot) pendingBoot.md = latestMd;
+      return;
+    }
     if (suppress) {
       latestMd = composedMarkdown();
       return;
     }
     mdDirty = true;
     refreshLatestMd();
-    if (Date.now() < ignoreDirtyPostsUntil) return;
+    if (Date.now() < ignoreDirtyPostsUntil) {
+      scheduleChangePost();
+      return;
+    }
     post({ type: "changed", md: latestMd });
   };
 
@@ -1487,14 +1511,13 @@
   }
 
   function scheduleChangePost() {
-    if (Date.now() < ignoreDirtyPostsUntil) return;
     if (changePostTimer) return;
+    var wait = Math.max(CHANGE_POST_MS, ignoreDirtyPostsUntil - Date.now() + 20);
     changePostTimer = setTimeout(function () {
       changePostTimer = null;
-      if (Date.now() < ignoreDirtyPostsUntil) return;
       if (mdDirty) refreshLatestMd();
       post({ type: "changed", md: latestMd });
-    }, CHANGE_POST_MS);
+    }, wait);
   }
 
   function signalDirty() {
@@ -1691,6 +1714,8 @@
     }
     var elLive = document.getElementById("editor");
     if (elLive) elLive.classList.remove("desknote-body-pending");
+    docGen += 1;
+    if (suppressTimer) { clearTimeout(suppressTimer); suppressTimer = null; }
     suppress = true;
     try {
       editorApi.setAssetBaseUrl(assetBaseUrl);
@@ -1699,7 +1724,8 @@
     } catch (e) {
       post({ type: "contentReady" });
     } finally {
-      setTimeout(function () {
+      suppressTimer = setTimeout(function () {
+        suppressTimer = null;
         suppress = false;
         window.__desknoteWysiwygResize(window.innerHeight);
         try { focusBody(); } catch (e) {}
@@ -1766,6 +1792,8 @@
     if (!root || root.__desknoteSoftBound) return;
     root.__desknoteSoftBound = true;
     root.addEventListener("keydown", function (e) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.target && e.target.closest && e.target.closest(".cm-editor, input, textarea")) return;
       if (e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey ||
           e.metaKey) {
         return;

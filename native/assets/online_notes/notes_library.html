@@ -269,7 +269,7 @@
   function showMenuAt(x, y, it, kind) {
     const m = document.getElementById('menu');
     menuCtx = { it, kind };
-    const hasPath = !!(it && it.path);
+    const hasPath = !!(it && it.path && !/^online:\/\//i.test(it.path));
     const pinned = !!(it && (it.pinned === true || it.pinned === 'true'));
     const locked = !!(it && (it.locked === true || it.locked === 'true'));
     let html = '';
@@ -507,26 +507,21 @@
     });
     el.addEventListener('dragend', function () {
       el.classList.remove('dragging');
-      // Do NOT clear dragEl here: drop fires before dragend in some engines,
-      // and commitOrder still needs it. It is cleared there instead.
+      dragEl = null;
     });
     el.addEventListener('dragover', function (e) {
-      if (!dragEl || dragEl === el) return;
-      // Same section only — moving between 在线/本地 is 转云/转本地, a different
-      // operation with its own buttons. Both sections share #list, so compare
-      // the derived section rather than parentNode.
+      if ((state.query || '').trim()) return;
+      if (!dragEl || !dragEl.isConnected || dragEl === el) return;
       if (sectionOf(dragEl) !== sectionOf(el)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
       var r = el.getBoundingClientRect();
       var after = (e.clientY - r.top) > r.height / 2;
-      // Skip the move when the row is already where it would land; without
-      // this, dragover fires continuously and the row jitters.
       if (after) {
-        if (dragEl.nextSibling === el) return;
+        if (dragEl.previousSibling === el) return;
         el.parentNode.insertBefore(dragEl, el.nextSibling);
       } else {
-        if (dragEl.previousSibling === el) return;
+        if (dragEl.nextSibling === el) return;
         el.parentNode.insertBefore(dragEl, el);
       }
     });
@@ -538,7 +533,10 @@
     });
   }
   function commitOrder(draggedEl) {
-    if (!draggedEl) return;
+    if (!draggedEl || (state.query || '').trim()) {
+      dragEl = null;
+      return;
+    }
     var kind = draggedEl.dataset.kind || 'local';
     var section = (kind === 'online' || kind === 'synced') ? 'online' : 'local';
     // Online and local rows share the same #list container, so collect only
@@ -685,10 +683,17 @@
         // title during a search.
         span.innerHTML = highlightMatches(title || '未命名', state.query);
       }
-      if (title) {
-        r.dataset.title = title;
-      }
+      r.dataset.title = title || '';
     });
+    const syncList = (arr) => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach((it) => {
+        const k = (it.path && it.path.length) ? it.path : ('online://' + (it.id || ''));
+        if (normKey(k) === want) it.title = title || '';
+      });
+    };
+    syncList(state.online);
+    syncList(state.local);
   };
   window.applyState = function (m) {
     if (!m || typeof m !== 'object') return;

@@ -190,18 +190,35 @@
       el.onclick = () => post({ type: 'action', id: 'open', note_id: Number(el.dataset.id) });
     });
   }
+  let lastRenderedId = -1;
+  let lastRenderedTitle = '';
+  let lastRenderedBody = '';
   function renderChrome() {
     document.getElementById('user').textContent = state.logged_in
       ? (state.session || '已登录') : '未登录';
     document.getElementById('btn-auth').textContent = state.logged_in ? '退出' : '登录';
     document.getElementById('status').textContent = state.status || '';
+    const hasNote = !!state.current_id;
     const titleEl = document.getElementById('note-title');
-    titleEl.disabled = !state.current_id;
-    titleEl.value = state.title || '';
-    ensureEditor();
-    if (editor) {
-      const md = state.body || '';
-      try { editor.setMarkdown(md); } catch (e) {}
+    titleEl.disabled = !hasNote;
+    const btnSave = document.getElementById('btn-save');
+    const btnDel = document.getElementById('btn-del');
+    const btnToLocal = document.getElementById('btn-to-local');
+    if (btnSave) btnSave.disabled = !hasNote;
+    if (btnDel) btnDel.disabled = !hasNote;
+    if (btnToLocal) btnToLocal.disabled = !hasNote;
+    const changed = state.current_id !== lastRenderedId ||
+      (state.title || '') !== lastRenderedTitle ||
+      (state.body || '') !== lastRenderedBody;
+    if (changed) {
+      lastRenderedId = state.current_id;
+      lastRenderedTitle = state.title || '';
+      lastRenderedBody = state.body || '';
+      titleEl.value = lastRenderedTitle;
+      ensureEditor();
+      if (editor) {
+        try { editor.setMarkdown(lastRenderedBody); } catch (e) {}
+      }
     }
     renderList();
   }
@@ -238,15 +255,25 @@
   document.getElementById('btn-del').onclick = () => post({ type: 'action', id: 'delete' });
   document.getElementById('btn-auth').onclick = () => post({ type: 'action', id: 'auth' });
   document.getElementById('search').oninput = renderList;
+  let isDragging = false;
+  const endDrag = () => {
+    if (!isDragging) return;
+    isDragging = false;
+    post({ type: 'action', id: 'drag_end' });
+  };
   document.getElementById('title-bar').onmousedown = (e) => {
+    if (e.button !== 0) return;
     if (e.target && e.target.id === 'hide') return;
+    isDragging = true;
     post({ type: 'action', id: 'drag_begin', x: e.screenX, y: e.screenY });
   };
   window.addEventListener('mousemove', (e) => {
-    if ((e.buttons & 1) === 0) return;
+    if (!isDragging) return;
+    if ((e.buttons & 1) === 0) { endDrag(); return; }
     post({ type: 'action', id: 'drag_move', x: e.screenX, y: e.screenY });
   });
-  window.addEventListener('mouseup', () => post({ type: 'action', id: 'drag_end' }));
+  window.addEventListener('mouseup', endDrag);
+  window.addEventListener('blur', endDrag);
   post({ type: 'ready' });
 </script>
 </body>

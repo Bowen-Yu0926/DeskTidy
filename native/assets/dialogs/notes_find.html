@@ -213,13 +213,16 @@
     if (box) box.addEventListener('change', syncChips);
   });
 
+  var initializedFocus = false;
   window.applyState = function(m) {
     if (!m || m.type !== 'state') return;
     if (m.replace_mode) document.body.classList.add('replace');
     else document.body.classList.remove('replace');
     document.getElementById('title').textContent = m.replace_mode ? '替换' : '查找';
-    if (typeof m.find === 'string') document.getElementById('find').value = m.find;
-    if (typeof m.replace === 'string') document.getElementById('replace').value = m.replace;
+    var findEl = document.getElementById('find');
+    var repEl = document.getElementById('replace');
+    if (typeof m.find === 'string' && document.activeElement !== findEl) findEl.value = m.find;
+    if (typeof m.replace === 'string' && document.activeElement !== repEl) repEl.value = m.replace;
     document.getElementById('case').checked = !!m.match_case;
     document.getElementById('word').checked = !!m.whole_word;
     document.getElementById('regex').checked = !!m.regex;
@@ -227,7 +230,10 @@
     document.getElementById('all_tabs').checked = !!m.all_tabs;
     if (typeof m.status === 'string') document.getElementById('status').textContent = m.status;
     syncChips();
-    setTimeout(function () { var el = document.getElementById('find'); el.focus(); el.select(); }, 40);
+    if (!initializedFocus) {
+      initializedFocus = true;
+      setTimeout(function () { findEl.focus(); findEl.select(); }, 40);
+    }
   };
 
   document.getElementById('btn-next').onclick = function () { post(payload('find_next')); };
@@ -237,10 +243,12 @@
   document.getElementById('btn-replace-all').onclick = function () { post(payload('replace_all')); };
   document.getElementById('close').onclick = function () { post({ type: 'action', id: 'close' }); };
   document.getElementById('find').onkeydown = function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') post(payload(e.shiftKey ? 'find_prev' : 'find_next'));
     if (e.key === 'Escape') post({ type: 'action', id: 'close' });
   };
   document.getElementById('replace').onkeydown = function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') post(payload('replace'));
     if (e.key === 'Escape') post({ type: 'action', id: 'close' });
   };

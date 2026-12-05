@@ -9,7 +9,7 @@
   function post(msg) {
     try {
       if (window.chrome && chrome.webview && chrome.webview.postMessage) {
-        chrome.webview.postMessage(msg);
+        chrome.webview.postMessage(typeof msg === "string" ? msg : JSON.stringify(msg));
       }
     } catch (e) {}
   }
@@ -148,7 +148,7 @@
     tpl.innerHTML = html;
     var doc = tpl.content;
     var blocked = doc.querySelectorAll(
-      "script, iframe, object, embed, applet, meta, base, link, form"
+      "script, iframe, object, embed, applet, meta, base, link, form, style, svg, math, template, animate, set, use"
     );
     for (var i = 0; i < blocked.length; i++) {
       if (blocked[i].parentNode) {
@@ -174,10 +174,12 @@
           name === "formaction"
         ) {
           var cleanVal = val.replace(/[\u0000- ]+/g, "").toLowerCase();
+          var badData = cleanVal.indexOf("data:") === 0 &&
+            !/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(cleanVal);
           if (
             cleanVal.indexOf("javascript:") === 0 ||
             cleanVal.indexOf("vbscript:") === 0 ||
-            cleanVal.indexOf("data:text/html") === 0
+            badData
           ) {
             el.removeAttribute(attrs[k].name);
           }
@@ -362,7 +364,7 @@
       ev.preventDefault();
       var q = {};
       href.replace(/[?&]([^=]+)=([^&]*)/g, function (_, k, v) {
-        q[k] = decodeURIComponent(v || "");
+        try { q[k] = decodeURIComponent(v || ""); } catch (e) { q[k] = v || ""; }
       });
       post({
         type: "vaultCopy",
