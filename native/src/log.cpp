@@ -88,7 +88,7 @@ void CrashWrite(const wchar_t* message) {
               &written, nullptr);
   }
   if (message && *message) {
-    char body[1024];
+    char body[2048];
     const int body_len = WideCharToMultiByte(
         CP_UTF8, 0, message, -1, body, static_cast<int>(sizeof(body)), nullptr,
         nullptr);
@@ -244,6 +244,7 @@ void LogShutdown() {
   static const char kShutdown[] = "[log] shutdown";
   WriteCore(kShutdown, strlen(kShutdown));
   EnterCriticalSection(&g_lock);
+  g_inited = false;
   if (g_log_file != INVALID_HANDLE_VALUE) {
     FlushFileBuffers(g_log_file);
     CloseHandle(g_log_file);

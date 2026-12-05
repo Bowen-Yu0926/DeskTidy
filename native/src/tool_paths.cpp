@@ -55,14 +55,16 @@ std::wstring FindFfmpegExe() {
       add(data_dir + L"\\ffmpeg\\ffmpeg.exe");
     }
   }
-  for (int i = 0; i < 5; ++i) {
-    const size_t slash = up.find_last_of(L'\\');
-    if (slash == std::wstring::npos) {
-      break;
+  if (IsDevRuntime()) {
+    for (int i = 0; i < 5; ++i) {
+      const size_t slash = up.find_last_of(L'\\');
+      if (slash == std::wstring::npos) {
+        break;
+      }
+      up.resize(slash);
+      add(up + L"\\assets\\ffmpeg\\ffmpeg.exe");
+      add(up + L"\\ffmpeg\\ffmpeg.exe");
     }
-    up.resize(slash);
-    add(up + L"\\assets\\ffmpeg\\ffmpeg.exe");
-    add(up + L"\\ffmpeg\\ffmpeg.exe");
   }
   // Runtime on-demand fetch location (Python ffmpeg_fetch parity).
   const wchar_t* profile = _wgetenv(L"USERPROFILE");
@@ -105,13 +107,15 @@ std::wstring FindFdExe() {
   };
   add(dir + L"\\fd.exe");
   add(dir + L"\\assets\\fd\\fd.exe");
-  for (int i = 0; i < 5; ++i) {
-    const size_t slash = up.find_last_of(L'\\');
-    if (slash == std::wstring::npos) {
-      break;
+  if (IsDevRuntime()) {
+    for (int i = 0; i < 5; ++i) {
+      const size_t slash = up.find_last_of(L'\\');
+      if (slash == std::wstring::npos) {
+        break;
+      }
+      up.resize(slash);
+      add(up + L"\\assets\\fd\\fd.exe");
     }
-    up.resize(slash);
-    add(up + L"\\assets\\fd\\fd.exe");
   }
   wchar_t found[MAX_PATH] = {};
   if (SearchPathW(nullptr, L"fd.exe", nullptr, MAX_PATH, found, nullptr)) {

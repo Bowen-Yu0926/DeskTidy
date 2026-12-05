@@ -175,11 +175,19 @@ bool ShowTipCard(HWND owner, TipCtx* ctx) {
   ShowWindow(tip, SW_SHOW);
   SetForegroundWindow(tip);
   MSG msg{};
-  while (!ctx->done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+  BOOL gm = 0;
+  while (!ctx->done && (gm = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
     if (!IsDialogMessageW(tip, &msg)) {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
+  }
+  if (!ctx->done && gm == 0) {
+    PostQuitMessage(static_cast<int>(msg.wParam));
+  }
+  if (IsWindow(tip)) {
+    SetWindowLongPtrW(tip, GWLP_USERDATA, 0);
+    DestroyWindow(tip);
   }
   return ctx->next && !ctx->skip;
 }
@@ -259,7 +267,7 @@ void MaybeShowFirstRun(HWND owner) {
 
   // Default-on: finish the first-run guide with Start with Windows enabled
   // (installer task is also checked by default).
-  if (!IsNativeAutostartEnabled()) {
+  if (!IsPortableMode() && !IsNativeAutostartEnabled()) {
     SetNativeAutostart(true);
   }
 

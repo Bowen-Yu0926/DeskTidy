@@ -259,6 +259,8 @@ bool DecodeTextFileBytes(const std::string& raw, std::wstring* out,
       static_cast<unsigned char>(raw[1]) == 0xBB &&
       static_cast<unsigned char>(raw[2]) == 0xBF) {
     if (DecodeCodePage(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data() + 3,
+                       static_cast<int>(raw.size() - 3), out) ||
+        DecodeCodePage(CP_UTF8, 0, raw.data() + 3,
                        static_cast<int>(raw.size() - 3), out)) {
       enc = TextFileEncoding::Utf8Bom;
       if (detected) {
@@ -558,9 +560,10 @@ bool ReadUtf8FileWithBak(const std::wstring& path, std::string* out) {
   }
   out->clear();
   for (const std::wstring& candidate : {path, path + L".bak"}) {
-    HANDLE h = CreateFileW(candidate.c_str(), GENERIC_READ,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(
+        candidate.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
       continue;
     }

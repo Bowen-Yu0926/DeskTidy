@@ -4,6 +4,7 @@
 #include "log.h"
 
 #include <Windows.h>
+#include <ShlObj.h>
 
 #include <string>
 
@@ -189,6 +190,7 @@ bool RegisterNoteFileAssociations() {
   }
   WriteOpenWithProgids();
   WriteApplicationsKey();
+  SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
   LogLineA("[assoc] registered DeskNote.Document + Applications\\deskNote.exe");
   return true;
 }
@@ -216,6 +218,7 @@ bool UnregisterNoteFileAssociations() {
            L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") +
        kAppKey)
           .c_str());
+  SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
   LogLineA("[assoc] unregistered DeskNote file associations");
   return true;
 }

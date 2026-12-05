@@ -46,7 +46,8 @@ void KillOtherNativeInstances() {
       if (pe.th32ProcessID == self) {
         continue;
       }
-      if (_wcsicmp(pe.szExeFile, L"desktidy_native.exe") != 0) {
+      if (_wcsicmp(pe.szExeFile, L"desktidy_native.exe") != 0 &&
+          _wcsicmp(pe.szExeFile, L"deskNote.exe") != 0) {
         continue;
       }
       HANDLE proc =
@@ -118,6 +119,9 @@ void ClearReadOnlyRecursive(const std::wstring& dir) {
       continue;
     }
     const std::wstring p = dir + L"\\" + fd.cFileName;
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+      continue;  // 跳过符号链接/Junction，防止穿透修改外部目录
+    }
     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
       ClearReadOnlyRecursive(p);
     } else {
@@ -163,6 +167,8 @@ void CleanNativeDataDir() {
     LogLineA("[cleanup] refuse to clean suspicious data dir");
     return;
   }
+  // 先释放当前进程持有的 desktidy.log 句柄再删除 logs 目录
+  LogShutdown();
   const wchar_t* dirs[] = {L"logs",      L"snapshots", L"wallpapers",
                            L".public_system", L"settings",  L"md_preview",
                            L"pets"};
@@ -222,8 +228,11 @@ void RunNativeCleanup(HWND owner) {
 
   KillOtherNativeInstances();
   SetDesktopIconsVisible(true);
+  RestoreNamespaceIcons();
   UnregisterNativeShellVerbs();
+  UnregisterNoteFileAssociations();
   SetNativeAutostart(false);
+  DeleteRunValues();
   RemoveDesktopShortcuts();
 
   if (wipe == MistMsgResult::Yes) {

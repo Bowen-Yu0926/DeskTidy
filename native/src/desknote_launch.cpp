@@ -145,13 +145,12 @@ void ReleaseDeskNoteInstanceLock() {
 }
 
 bool IsDeskNoteRunning() {
-  HANDLE m = CreateMutexW(nullptr, FALSE, kDeskNoteMutex);
+  HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kDeskNoteMutex);
   if (!m) {
     return false;
   }
-  const bool exists = (GetLastError() == ERROR_ALREADY_EXISTS);
   CloseHandle(m);
-  return exists;
+  return true;
 }
 
 bool ForwardToDeskNote(const std::wstring& action) {
@@ -163,9 +162,10 @@ bool ForwardToDeskNote(const std::wstring& action) {
   cds.dwData = kDeskNoteCliMsg;
   cds.cbData = static_cast<DWORD>((action.size() + 1) * sizeof(wchar_t));
   cds.lpData = const_cast<wchar_t*>(action.c_str());
-  SendMessageTimeoutW(hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
-                      SMTO_ABORTIFHUNG, 4000, nullptr);
-  return true;
+  DWORD_PTR res = 0;
+  return SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
+                             reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG,
+                             4000, &res) != 0;
 }
 
 bool LaunchOrFocusDeskNote(const std::vector<std::wstring>& paths) {
@@ -191,25 +191,50 @@ bool LaunchOrFocusDeskNote(const std::vector<std::wstring>& paths) {
     return false;
   }
 
+  auto quote_win32_arg = [](const std::wstring& arg) -> std::wstring {
+    std::wstring out;
+    out.push_back(L'"');
+    size_t backslashes = 0;
+    for (wchar_t c : arg) {
+      if (c == L'\\') {
+        ++backslashes;
+      } else if (c == L'"') {
+        out.append(backslashes * 2 + 1, L'\\');
+        out.push_back(L'"');
+        backslashes = 0;
+      } else {
+        if (backslashes > 0) {
+          out.append(backslashes, L'\\');
+          backslashes = 0;
+        }
+        out.push_back(c);
+      }
+    }
+    if (backslashes > 0) {
+      out.append(backslashes * 2, L'\\');
+    }
+    out.push_back(L'"');
+    return out;
+  };
   std::wstring args;
   if (!paths.empty()) {
     for (size_t i = 0; i < paths.size(); ++i) {
       if (i) {
         args += L' ';
       }
-      args += L'"';
-      args += paths[i];
-      args += L'"';
+      args += quote_win32_arg(paths[i]);
     }
   }
 
+  // 必须存为局部变量，避免临时 std::wstring 析构导致 lpDirectory 悬空指针 UAF
+  const std::wstring work_dir = ModuleDir();
   SHELLEXECUTEINFOW sei{};
   sei.cbSize = sizeof(sei);
   sei.fMask = SEE_MASK_NOCLOSEPROCESS;
   sei.lpVerb = L"open";
   sei.lpFile = exe.c_str();
   sei.lpParameters = args.empty() ? nullptr : args.c_str();
-  sei.lpDirectory = ModuleDir().c_str();
+  sei.lpDirectory = work_dir.c_str();
   sei.nShow = SW_SHOWNORMAL;
   if (!ShellExecuteExW(&sei)) {
     return false;
@@ -223,9 +248,6 @@ bool LaunchOrFocusDeskNote(const std::vector<std::wstring>& paths) {
       Sleep(40);
     }
     CloseHandle(sei.hProcess);
-  }
-  if (!paths.empty()) {
-    ForwardToDeskNote(action);
   }
   return true;
 }

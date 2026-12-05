@@ -5,36 +5,59 @@
 #include <Windows.h>
 #include <string>
 
-bool ForwardCliToRunningInstance(const std::wstring& action) {
-  HWND hwnd = FindWindowW(kNativeMsgWindowClass, L"DeskTidyNative");
-  if (!hwnd) {
-    // If the sender is on a different desktop (e.g. background console, service,
-    // or detached runner), switch thread desktop to the interactive input desktop.
-    HDESK input_desk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
-    if (input_desk) {
-      SetThreadDesktop(input_desk);
-      hwnd = FindWindowW(kNativeMsgWindowClass, L"DeskTidyNative");
-      CloseDesktop(input_desk);
-    }
+bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
+  if (out_pid) {
+    *out_pid = 0;
   }
-  if (!hwnd || action.empty()) {
+  if (action.empty()) {
     return false;
   }
-  COPYDATASTRUCT cds{};
-  cds.dwData = kCliActionMsg;
-  cds.cbData = static_cast<DWORD>((action.size() + 1) * sizeof(wchar_t));
-  cds.lpData = const_cast<wchar_t*>(action.c_str());
-  SendMessageTimeoutW(hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
-                      SMTO_ABORTIFHUNG, 3000, nullptr);
-  return true;
+  HDESK orig_desk = nullptr;
+  HDESK input_desk = nullptr;
+  bool switched = false;
+  HWND hwnd = FindWindowW(kNativeMsgWindowClass, L"DeskTidyNative");
+  if (!hwnd) {
+    // 仅申请最小桌面权限，并在转发完成后恢复原线程桌面
+    input_desk = OpenInputDesktop(
+        0, FALSE, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS);
+    if (input_desk) {
+      orig_desk = GetThreadDesktop(GetCurrentThreadId());
+      if (SetThreadDesktop(input_desk)) {
+        switched = true;
+        hwnd = FindWindowW(kNativeMsgWindowClass, L"DeskTidyNative");
+      }
+    }
+  }
+  bool ok = false;
+  if (hwnd) {
+    if (out_pid) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(hwnd, &pid);
+      *out_pid = pid;
+    }
+    COPYDATASTRUCT cds{};
+    cds.dwData = kCliActionMsg;
+    cds.cbData = static_cast<DWORD>((action.size() + 1) * sizeof(wchar_t));
+    cds.lpData = const_cast<wchar_t*>(action.c_str());
+    DWORD_PTR res = 0;
+    ok = SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
+                             reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG,
+                             3000, &res) != 0;
+  }
+  if (switched && orig_desk) {
+    SetThreadDesktop(orig_desk);
+  }
+  if (input_desk) {
+    CloseDesktop(input_desk);
+  }
+  return ok;
 }
 
 bool IsNativeInstanceRunning() {
-  HANDLE m = CreateMutexW(nullptr, FALSE, kNativeInstanceMutexName);
+  HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kNativeInstanceMutexName);
   if (!m) {
     return false;
   }
-  const bool exists = (GetLastError() == ERROR_ALREADY_EXISTS);
   CloseHandle(m);
-  return exists;
+  return true;
 }

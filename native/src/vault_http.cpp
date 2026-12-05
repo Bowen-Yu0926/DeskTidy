@@ -548,7 +548,9 @@ bool SaveSession(const Session& s) {
   }
   out << "\n}\n";
   const std::wstring path = SessionPath();
-  const bool ok = AtomicWriteUtf8File(path, out.str());
+  // 禁用 .bak 避免凭据以父目录默认 ACL 滞留磁盘
+  DeleteFileW((path + L".bak").c_str());
+  const bool ok = AtomicWriteUtf8File(path, out.str(), false);
   if (ok) {
     // Owner-only DACL: the file carries a bearer token plus the KDF salt and
     // key_check, which is enough to attack the master password offline.
@@ -559,7 +561,9 @@ bool SaveSession(const Session& s) {
 
 void ClearSessionFile() {
   std::lock_guard<std::mutex> lock(g_session_mutex);
-  DeleteFileW(SessionPath().c_str());
+  const std::wstring path = SessionPath();
+  DeleteFileW(path.c_str());
+  DeleteFileW((path + L".bak").c_str());
 }
 
 struct HttpResponse {

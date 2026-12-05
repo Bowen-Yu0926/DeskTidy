@@ -34,29 +34,65 @@ bool WaitForInstanceExit(DWORD pid, DWORD timeout_ms, DWORD* exit_code) {
   if (exit_code) {
     *exit_code = 0;
   }
-  if (!pid) {
-    return true;
-  }
-  HANDLE proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                            FALSE, pid);
-  if (!proc) {
-    return true;  // already gone
-  }
-  const DWORD r = WaitForSingleObject(proc, timeout_ms);
-  DWORD code = 0;
-  if (r == WAIT_OBJECT_0) {
-    GetExitCodeProcess(proc, &code);
-    if (exit_code) {
-      *exit_code = code;
+  if (pid) {
+    HANDLE proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                              FALSE, pid);
+    if (proc) {
+      const DWORD r = WaitForSingleObject(proc, timeout_ms);
+      DWORD code = 0;
+      if (r == WAIT_OBJECT_0) {
+        GetExitCodeProcess(proc, &code);
+        if (exit_code) {
+          *exit_code = code;
+        }
+      }
+      CloseHandle(proc);
+      return r == WAIT_OBJECT_0;
+    }
+    if (GetLastError() != ERROR_ACCESS_DENIED) {
+      return !IsNativeInstanceRunning();
     }
   }
-  CloseHandle(proc);
-  return r == WAIT_OBJECT_0;
+  // 跨桌面或目标提权时回退轮询单实例互斥量，避免误报已退出
+  const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+  while (IsNativeInstanceRunning()) {
+    if (GetTickCount64() >= deadline) {
+      return false;
+    }
+    Sleep(50);
+  }
+  return true;
 }
 
-std::wstring FindCliAction(LPWSTR cmd) {
-  if (!cmd) {
-    return {};
+std::vector<std::wstring> CurrentArgv() {
+  std::vector<std::wstring> out;
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv) {
+    return out;
+  }
+  for (int i = 1; i < argc; ++i) {
+    if (argv[i]) {
+      out.emplace_back(argv[i]);
+    }
+  }
+  LocalFree(argv);
+  return out;
+}
+
+bool HasCliFlag(const std::vector<std::wstring>& args, const wchar_t* flag) {
+  for (const auto& a : args) {
+    if (_wcsicmp(a.c_str(), flag) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::wstring FindCliActionFromArgs(const std::vector<std::wstring>& args,
+                                   std::wstring* notes_path_out) {
+  if (notes_path_out) {
+    notes_path_out->clear();
   }
   const wchar_t* keys[] = {
       L"--settings",        L"--options",        L"--refresh-fences", L"--refresh",
@@ -65,17 +101,23 @@ std::wstring FindCliAction(LPWSTR cmd) {
       L"--shot",            L"--todos",          L"--peek",
       L"--new-fence",       L"--show-window",
       L"--quit-silent",     L"--quit",           L"--status"};
-  for (const wchar_t* k : keys) {
-    if (wcsstr(cmd, k)) {
-      // Normalize legacy DeskNote launchers to --notes.
-      if (wcscmp(k, L"--notepad") == 0 || wcscmp(k, L"--desknote") == 0 ||
-          wcscmp(k, L"--desk-note") == 0) {
-        return L"--notes";
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::wstring& tok = args[i];
+    for (const wchar_t* k : keys) {
+      if (_wcsicmp(tok.c_str(), k) == 0) {
+        if (wcscmp(k, L"--notes") == 0 || wcscmp(k, L"--notepad") == 0 ||
+            wcscmp(k, L"--desknote") == 0 || wcscmp(k, L"--desk-note") == 0) {
+          if (notes_path_out && i + 1 < args.size() &&
+              args[i + 1].rfind(L"--", 0) != 0) {
+            *notes_path_out = args[i + 1];
+          }
+          return L"--notes";
+        }
+        if (wcscmp(k, L"--options") == 0) {
+          return L"--settings";
+        }
+        return k;
       }
-      if (wcscmp(k, L"--options") == 0) {
-        return L"--settings";
-      }
-      return k;
     }
   }
   return {};
@@ -199,9 +241,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
           NativeDisplayVersion().c_str(), NativeExeDir().c_str(),
           full_cmd.c_str());
 
-  // Installer-driven headless cleanup: run before any UI / instance lock so it
-  // can stop a live instance and clear its state. Never enters the app loop.
-  if (full_cmd.find(L"--uninstall-cleanup") != std::wstring::npos) {
+  const std::vector<std::wstring> cli_args = CurrentArgv();
+
+  // Installer-driven headless cleanup: 按独立参数 token 精确匹配，防止文件路径劫持
+  if (HasCliFlag(cli_args, L"--uninstall-cleanup")) {
     LogLineA("[uninstall] handling --uninstall-cleanup");
     const int rc = RunUninstallCleanup();
     LogLine(L"[uninstall] cleanup finished rc=%d", rc);
@@ -211,7 +254,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
   }
 
   // P1-28: elevated hotkey sidecar — separate process, no instance lock / UI.
-  if (full_cmd.find(L"--hotkey-helper") != std::wstring::npos) {
+  if (HasCliFlag(cli_args, L"--hotkey-helper")) {
     LogLineA("[boot] --hotkey-helper");
     const int rc = RunHotkeyHelperFromCmd(full_cmd);
     LogLine(L"[boot] hotkey-helper exit rc=%d", rc);
@@ -238,7 +281,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
     }
   }
 
-  const std::wstring action = FindCliAction(cmd_line);
+  std::wstring notes_arg_path;
+  const std::wstring action = FindCliActionFromArgs(cli_args, &notes_arg_path);
 
   // T6: --status reports run state + version without starting or locking.
   if (action == L"--status") {
@@ -251,9 +295,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
   // instance opens the file (N11) instead of just toggling the notes window.
   std::wstring effective_action = action;
   if (action == L"--notes") {
-    const std::wstring notes_action = NotesActionFromCmd(full_cmd);
-    if (!notes_action.empty()) {
-      effective_action = notes_action;
+    if (!notes_arg_path.empty()) {
+      effective_action = L"--notes " + notes_arg_path;
+    } else {
+      const std::wstring notes_action = NotesActionFromCmd(full_cmd);
+      if (!notes_action.empty()) {
+        effective_action = notes_action;
+      }
     }
   }
   // T6: attach optional x/y coordinates onto --new-fence (shell-verb parity).
@@ -267,8 +315,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
       // "already running" dialog.
       effective_action = L"--focus";
     }
-    const DWORD instance_pid = FindInstancePid();
-    if (ForwardCliToRunningInstance(effective_action)) {
+    DWORD instance_pid = FindInstancePid();
+    DWORD fwd_pid = 0;
+    if (ForwardCliToRunningInstance(effective_action, &fwd_pid)) {
+      if (fwd_pid != 0) {
+        instance_pid = fwd_pid;
+      }
       LogLine(L"[boot] forwarded CLI action to running instance: %s",
               effective_action.c_str());
       // B1: --quit-silent / --quit wait for the main process to actually exit

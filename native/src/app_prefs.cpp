@@ -110,8 +110,12 @@ std::string ParseStringField(const std::string& json, const char* key) {
   if (colon == std::string::npos) {
     return {};
   }
-  p = json.find('"', colon + 1);
-  if (p == std::string::npos) {
+  p = colon + 1;
+  while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
+                             json[p] == '\r' || json[p] == '\n')) {
+    ++p;
+  }
+  if (p >= json.size() || json[p] != '"') {
     return {};
   }
   ++p;
@@ -145,59 +149,51 @@ std::vector<std::wstring> ParseStringArrayField(const std::string& json,
   if (p == std::string::npos) {
     return out;
   }
-  p = json.find('[', p + needle.size());
-  if (p == std::string::npos) {
+  const size_t colon = json.find(':', p + needle.size());
+  if (colon == std::string::npos) {
     return out;
   }
-  const size_t end = json.find(']', p);
-  if (end == std::string::npos) {
+  p = colon + 1;
+  while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
+                             json[p] == '\r' || json[p] == '\n')) {
+    ++p;
+  }
+  if (p >= json.size() || json[p] != '[') {
     return out;
   }
   size_t q = p + 1;
-  while (q < end) {
-    while (q < end && (json[q] == ' ' || json[q] == '\t' || json[q] == '\n' ||
-                       json[q] == '\r' || json[q] == ',')) {
+  while (q < json.size()) {
+    while (q < json.size() && (json[q] == ' ' || json[q] == '\t' ||
+                               json[q] == '\n' || json[q] == '\r' ||
+                               json[q] == ',')) {
       ++q;
     }
-    if (q >= end || json[q] != '"') {
+    if (q >= json.size() || json[q] == ']') {
+      break;
+    }
+    if (json[q] != '"') {
       break;
     }
     ++q;
-    std::string raw;
-    while (q < end && json[q] != '"') {
-      if (json[q] == '\\' && q + 1 < end) {
-        ++q;
-        if (json[q] == 'n') {
-          raw.push_back('\n');
-        } else if (json[q] == 'r') {
-          raw.push_back('\r');
-        } else if (json[q] == 't') {
-          raw.push_back('\t');
-        } else {
-          raw.push_back(json[q]);
-        }
+    const size_t begin = q;
+    while (q < json.size() && json[q] != '"') {
+      if (json[q] == '\\' && q + 1 < json.size()) {
+        q += 2;
       } else {
-        raw.push_back(json[q]);
+        ++q;
       }
-      ++q;
     }
-    if (q < end && json[q] == '"') {
-      ++q;
+    if (q >= json.size()) {
+      break;
     }
-    out.push_back(WidenUtf8(raw));
+    out.push_back(WidenUtf8(UnescapeJsonUtf8(json.substr(begin, q - begin))));
+    ++q;
   }
   return out;
 }
 
 bool ReadTextFile(const std::wstring& path, std::string* out) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    return false;
-  }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  *out = ss.str();
-  return true;
+  return ReadUtf8FileWithBak(path, out);
 }
 
 // A prefs file is usable if it is non-empty and has a brace pair (not a

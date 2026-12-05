@@ -1,6 +1,7 @@
 #include "autostart.h"
 
 #include "log.h"
+#include "paths_util.h"
 
 #include <ShlObj.h>
 #include <shobjidl.h>
@@ -131,6 +132,22 @@ bool RunValuePresent() {
   RegCloseKey(key);
   return rc == ERROR_SUCCESS;
 }
+
+bool IsStartupApprovedDisabled() {
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, kApprovedKeyPath, 0, KEY_QUERY_VALUE,
+                    &key) != ERROR_SUCCESS) {
+    return false;
+  }
+  BYTE data[16] = {};
+  DWORD type = 0;
+  DWORD size = sizeof(data);
+  const LONG rc =
+      RegQueryValueExW(key, kRunValueName, nullptr, &type, data, &size);
+  RegCloseKey(key);
+  return rc == ERROR_SUCCESS && type == REG_BINARY && size >= 1 &&
+         (data[0] & 1) != 0;
+}
 }  // namespace
 
 std::wstring NativeExePath() {
@@ -143,7 +160,7 @@ bool IsNativeAutostartEnabled() {
   // U5: state = HKCU Run value presence (Python is_auto_start_enabled). Fall
   // back to the legacy Startup lnk only for migration detection on old installs.
   if (RunValuePresent()) {
-    return true;
+    return !IsStartupApprovedDisabled();
   }
   const std::wstring dir = StartupDir();
   if (dir.empty()) {
@@ -194,23 +211,31 @@ bool PythonStartupShortcutPresent() {
 }
 
 void MigratePythonAutostartOnce() {
-  // Capture the legacy enabled state FIRST — deleting the Python lnk before
-  // reading it would lose the flag and skip the Run retarget.
-  const bool run_present = RunValuePresent();
+  if (IsPortableMode() || IsDevRuntime()) {
+    return;
+  }
+  // 尊重任务管理器禁用状态，绝不每次启动强行覆盖用户禁用选择
+  if (IsStartupApprovedDisabled()) {
+    return;
+  }
   const bool python_lnk = PythonStartupShortcutPresent();
-  const bool native_lnk = IsNativeAutostartEnabled();
-  const bool was_enabled = run_present || python_lnk || native_lnk;
+  const std::wstring dir = StartupDir();
+  const std::wstring native_lnk_path =
+      dir.empty() ? std::wstring{} : (dir + L"\\" + kShortcutName);
+  const DWORD attrs = native_lnk_path.empty()
+                          ? INVALID_FILE_ATTRIBUTES
+                          : GetFileAttributesW(native_lnk_path.c_str());
+  const bool native_lnk =
+      attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 
+  if (!python_lnk && !native_lnk) {
+    return;
+  }
   RemoveLegacyShortcuts();
   RemoveLegacyApproved();
-
-  // If the user already had DeskTidy autostart (Run value or a leftover lnk),
-  // retarget Run to this native exe so Task Manager stays consistent.
-  if (was_enabled) {
-    const std::wstring exe = NativeExePath();
-    SetRunValue(L"\"" + exe + L"\"");
-    WriteApprovedEnabled();
-    LogLine(L"[autostart] migrated Run value → %s (run=%d py_lnk=%d)",
-            exe.c_str(), run_present ? 1 : 0, python_lnk ? 1 : 0);
-  }
+  const std::wstring exe = NativeExePath();
+  SetRunValue(L"\"" + exe + L"\"");
+  WriteApprovedEnabled();
+  LogLine(L"[autostart] migrated legacy shortcut → %s (py_lnk=%d native_lnk=%d)",
+          exe.c_str(), python_lnk ? 1 : 0, native_lnk ? 1 : 0);
 }

@@ -179,23 +179,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     LogLine(L"[elevated] helper write done ok=%d", elev_save_ok ? 1 : 0);
     // --elevated-save-reopen: write-only helper hands the saved file back to a
     // normal (non-elevated) DeskNote instance before exiting.
-    if (elev_save_ok && cmd.elev_reopen) {
-      LaunchOrFocusDeskNote({cmd.elev_save_target});
+    // 严禁在管理员提权助手中直接拉起高权限 WebView2 进程，仅尝试转发给已有普通实例
+    if (elev_save_ok && cmd.elev_reopen && !cmd.elev_save_target.empty()) {
+      ForwardToDeskNote(L"--open\n" + cmd.elev_save_target);
     }
     LogShutdown();
     return elev_save_ok ? 0 : 1;
   }
   PurgeOrphanElevatedPending();
 
-  bool lock_acquired = false;
-  for (int i = 0; i < 40; ++i) {
-    if (AcquireDeskNoteInstanceLock()) {
-      lock_acquired = true;
-      break;
-    }
-    Sleep(50);
-  }
-
+  bool lock_acquired = AcquireDeskNoteInstanceLock();
   if (!lock_acquired) {
     std::wstring action = L"--focus";
     if (!cmd.paths.empty()) {
@@ -205,18 +198,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         action += p;
       }
     }
-    // The owning process can hold the mutex before its hidden IPC window
-    // exists (CreateMsgWindow happens after lock acquisition). Wait briefly
-    // for that window so double-clicking a .md is not silently dropped.
+    // 热启动优先直接转发，不再盲等 2 秒；若目标正在启动或刚退出则短重试
     bool forwarded = false;
-    for (int i = 0; i < 40 && !forwarded; ++i) {
-      forwarded = ForwardToDeskNote(action);
-      if (!forwarded) {
-        Sleep(50);
+    for (int i = 0; i < 40; ++i) {
+      if (ForwardToDeskNote(action)) {
+        forwarded = true;
+        break;
       }
+      if (AcquireDeskNoteInstanceLock()) {
+        lock_acquired = true;
+        break;
+      }
+      Sleep(50);
     }
-    LogShutdown();
-    return forwarded ? 0 : 1;
+    if (!lock_acquired) {
+      LogShutdown();
+      return forwarded ? 0 : 1;
+    }
   }
 
   const HRESULT hr = OleInitialize(nullptr);
@@ -227,7 +225,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
 
   LoadLanguage();
-  RegisterNoteFileAssociations();
+  if (!IsPortableMode()) {
+    RegisterNoteFileAssociations();
+  }
   // Overlap Edge/WebView2 profile bring-up with window chrome construction.
   NotesWarmWebViewEnv();
   MistWarmMessageEnv();
