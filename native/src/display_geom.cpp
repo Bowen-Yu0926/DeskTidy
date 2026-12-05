@@ -53,16 +53,17 @@ UINT MonitorDpi(HMONITOR mon) {
   return 96;
 }
 
+std::mutex g_mm_mu;
+std::unordered_map<std::wstring, std::pair<int, int>> g_mm_cache;
+
 void PhysicalMm(const MonitorInfo& m, int* mm_w, int* mm_h) {
   *mm_w = 520;
   *mm_h = 290;
-  static std::mutex s_mm_mu;
-  static std::unordered_map<std::wstring, std::pair<int, int>> s_cache;
   const std::wstring dev_key = m.device[0] ? m.device : L"DEFAULT";
   {
-    std::lock_guard<std::mutex> lock(s_mm_mu);
-    auto it = s_cache.find(dev_key);
-    if (it != s_cache.end()) {
+    std::lock_guard<std::mutex> lock(g_mm_mu);
+    auto it = g_mm_cache.find(dev_key);
+    if (it != g_mm_cache.end()) {
       *mm_w = it->second.first;
       *mm_h = it->second.second;
       return;
@@ -71,8 +72,8 @@ void PhysicalMm(const MonitorInfo& m, int* mm_w, int* mm_h) {
   HDC dc = CreateDCW(L"DISPLAY", m.device[0] ? m.device : nullptr, nullptr,
                      nullptr);
   if (!dc) {
-    std::lock_guard<std::mutex> lock(s_mm_mu);
-    s_cache[dev_key] = {*mm_w, *mm_h};
+    std::lock_guard<std::mutex> lock(g_mm_mu);
+    g_mm_cache[dev_key] = {*mm_w, *mm_h};
     return;
   }
   const int w = GetDeviceCaps(dc, HORZSIZE);
@@ -84,8 +85,8 @@ void PhysicalMm(const MonitorInfo& m, int* mm_w, int* mm_h) {
   if (h > 0) {
     *mm_h = h;
   }
-  std::lock_guard<std::mutex> lock(s_mm_mu);
-  s_cache[dev_key] = {*mm_w, *mm_h};
+  std::lock_guard<std::mutex> lock(g_mm_mu);
+  g_mm_cache[dev_key] = {*mm_w, *mm_h};
 }
 
 std::string FormatDpr(double dpr) {
@@ -151,6 +152,17 @@ std::vector<MonitorInfo> CachedMonitors() {
 }
 
 }  // namespace
+
+void InvalidateDisplayGeomCache() {
+  {
+    std::lock_guard<std::mutex> lock(g_mon_mu);
+    g_mon_valid = false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mm_mu);
+    g_mm_cache.clear();
+  }
+}
 
 std::vector<MonitorInfo> EnumMonitors() {
   std::vector<MonitorInfo> out;
@@ -596,12 +608,15 @@ IconGridMetrics QueryIconGridMetrics() {
   // 1) Explorer DefView large-icon spacing (actual desktop pitch).
   const HWND lv = FindDesktopListView();
   if (lv) {
-    const LRESULT raw = SendMessageW(lv, kLvmGetItemSpacing, 0, 0);
-    const int cw = static_cast<int>(raw & 0xFFFF);
-    const int ch = static_cast<int>((raw >> 16) & 0xFFFF);
-    if (cw >= 32 && ch >= 32) {
-      native_w = cw;
-      native_h = ch;
+    DWORD_PTR raw = 0;
+    if (SendMessageTimeoutW(lv, kLvmGetItemSpacing, 0, 0, SMTO_ABORTIFHUNG, 80,
+                            &raw)) {
+      const int cw = static_cast<int>(raw & 0xFFFF);
+      const int ch = static_cast<int>((raw >> 16) & 0xFFFF);
+      if (cw >= 32 && ch >= 32) {
+        native_w = cw;
+        native_h = ch;
+      }
     }
   }
 

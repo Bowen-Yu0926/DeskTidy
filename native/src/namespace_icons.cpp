@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cwctype>
 #include <fstream>
@@ -349,19 +351,24 @@ const std::regex kLegacyIconRe(
 
 bool LoadIconStateLegacy(const std::string& content,
                          std::vector<NsIconState>* out) {
-  std::sregex_iterator it(content.begin(), content.end(), kLegacyIconRe);
-  const std::sregex_iterator end;
-  for (; it != end; ++it) {
-    const std::smatch& m = *it;
-    NsIconState s;
-    s.clsid = WidenUtf8(m[1].str());
-    s.nsp_existed = m[2].str() == "1";
-    s.nsp_value = static_cast<DWORD>(strtoul(m[3].str().c_str(), nullptr, 10));
-    s.classic_existed = m[4].str() == "1";
-    s.classic_value = static_cast<DWORD>(strtoul(m[5].str().c_str(), nullptr, 10));
-    if (!s.clsid.empty()) {
-      out->push_back(std::move(s));
+  try {
+    std::sregex_iterator it(content.begin(), content.end(), kLegacyIconRe);
+    const std::sregex_iterator end;
+    for (; it != end; ++it) {
+      const std::smatch& m = *it;
+      NsIconState s;
+      s.clsid = WidenUtf8(m[1].str());
+      s.nsp_existed = m[2].str() == "1";
+      s.nsp_value = static_cast<DWORD>(strtoul(m[3].str().c_str(), nullptr, 10));
+      s.classic_existed = m[4].str() == "1";
+      s.classic_value = static_cast<DWORD>(strtoul(m[5].str().c_str(), nullptr, 10));
+      if (!s.clsid.empty()) {
+        out->push_back(std::move(s));
+      }
     }
+  } catch (const std::regex_error& e) {
+    LogLineA("[namespace] legacy regex parse error: %s", e.what());
+    out->clear();
   }
   if (out->empty()) {
     LogLineA(
@@ -411,21 +418,26 @@ void PersistOriginalIconStateIfNeeded() {
 // --- Explorer-rebuild guard (lazy, detached, <=2s FindWindow poll) ----------
 
 std::atomic<bool> g_guard_stop{false};
-std::atomic<bool> g_guard_started{false};
 std::mutex g_guard_mutex;
+std::condition_variable g_guard_cv;
+std::thread g_guard_thread;
+std::mutex g_ns_state_mutex;
 
 void GuardLoop() {
+  std::unique_lock<std::mutex> lk(g_guard_mutex);
   while (!g_guard_stop.load()) {
-    Sleep(2000);
+    g_guard_cv.wait_for(lk, std::chrono::seconds(2),
+                        [] { return g_guard_stop.load(); });
     if (g_guard_stop.load()) {
       break;
     }
+    lk.unlock();
     if (PollExplorerDesktopRebuild()) {
       LogLineA("[namespace] Explorer desktop rebuilt; re-applying hidden state");
       ReapplyNamespaceIconHiddenState();
     }
+    lk.lock();
   }
-  g_guard_started.store(false);
 }
 
 std::wstring ShortcutPathFor(const std::wstring& dir, const wchar_t* name) {
@@ -592,6 +604,7 @@ int EnsureHostedSystemNamespaceIcons(PinMap* pins) {
 }
 
 void RestoreDesktopIconsIfHidden() {
+  std::lock_guard<std::mutex> state_lock(g_ns_state_mutex);
   std::vector<NsIconState> states;
   if (!LoadIconStateJson(&states) || states.empty()) {
     return;  // no state file → no-op
@@ -656,6 +669,7 @@ void ReturnNamespaceIconToDesktop(const std::wstring& clsid) {
 }
 
 void ReapplyNamespaceIconHiddenState() {
+  std::lock_guard<std::mutex> state_lock(g_ns_state_mutex);
   if (!StateFileExists()) {
     return;  // not currently hosting → nothing to re-hide
   }
@@ -674,19 +688,23 @@ void ReconcileNamespaceIconsOnStartup(bool should_hide) {
 }
 
 void StartNamespaceIconRebuildGuard() {
-  if (g_guard_started.load()) {
-    return;
-  }
   std::lock_guard<std::mutex> lock(g_guard_mutex);
-  if (g_guard_started.load()) {
+  if (g_guard_thread.joinable()) {
     return;
   }
   g_guard_stop.store(false);
-  g_guard_started.store(true);
-  std::thread t(GuardLoop);
-  t.detach();
+  g_guard_thread = std::thread(GuardLoop);
 }
 
 void StopNamespaceIconRebuildGuard() {
-  g_guard_stop.store(true);
+  std::thread to_join;
+  {
+    std::lock_guard<std::mutex> lock(g_guard_mutex);
+    g_guard_stop.store(true);
+    g_guard_cv.notify_all();
+    to_join = std::move(g_guard_thread);
+  }
+  if (to_join.joinable()) {
+    to_join.join();
+  }
 }

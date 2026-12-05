@@ -147,11 +147,11 @@ constexpr DWORD kTrayOpenDebounceMs = 450;
 // off the hot path without missing changes.
 constexpr ULONGLONG kDisplayFingerprintIntervalMs = 10000;
 constexpr wchar_t kMsgClass[] = L"DeskTidyNativeMsg";
-bool g_organize_busy = false;
+std::atomic<bool> g_organize_busy{false};
 // Coalesce organize requests while a worker runs (watch + manual + reassign).
-bool g_organize_pending = false;
-bool g_organize_pending_quiet = true;
-bool g_organize_pending_reassign = false;
+std::atomic<bool> g_organize_pending{false};
+std::atomic<bool> g_organize_pending_quiet{true};
+std::atomic<bool> g_organize_pending_reassign{false};
 // Count monitors encoded in a DisplayFingerprint() string ("|"-joined panels).
 int CountMonitorsInFingerprint(const std::string& fp) {
   if (fp.empty()) {
@@ -3495,15 +3495,19 @@ void App::OnDisplayChangeTimerFired() {
   if (session_locked_) {
     return;
   }
+  InvalidateDisplayGeomCache();
   const std::string fp = DisplayFingerprint();
-  if (FingerprintIsTransient(fp) || fp == display_fp_) {
+  const bool stage2 = (display_change_stage_ == 2);
+  if (FingerprintIsTransient(fp) || (!stage2 && fp == display_fp_)) {
     display_change_stage_ = 0;
     return;
   }
   const int old_count = CountMonitorsInFingerprint(display_fp_);
   const int new_count = static_cast<int>(EnumMonitors().size());
-  PersistLayouts();
-  display_fp_ = fp;
+  if (!stage2) {
+    PersistLayouts();
+    display_fp_ = fp;
+  }
   ConvergeDisplayChange();
   LogLine(L"[display] converge display change finished (mon %d->%d, stage %d)",
           old_count, new_count, display_change_stage_);
@@ -9383,7 +9387,10 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         int w = rc.right - rc.left;
         int h = rc.bottom - rc.top;
         ScaleRectForDpi(&x, &y, &w, &h, old_dpi, new_dpi);
-        SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT rr{x, y, x + w, y + h};
+        ClampRectToWorkArea(&rr);
+        SetWindowPos(hwnd, nullptr, rr.left, rr.top, rr.right - rr.left,
+                     rr.bottom - rr.top, SWP_NOZORDER | SWP_NOACTIVATE);
       };
       maybe_rescale(self->pet_.Hwnd());
       maybe_rescale(self->public_host_.Hwnd());
@@ -9407,6 +9414,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     }
     case WM_SETTINGCHANGE: {
+      if (wparam == SPI_SETWORKAREA) {
+        InvalidateDisplayGeomCache();
+      }
       // P2-17: Explorer icon size / spacing changes → refresh fence grids.
       if (wparam == SPI_SETICONMETRICS || wparam == SPI_SETICONS ||
           wparam == SPI_SETNONCLIENTMETRICS ||
@@ -9447,6 +9457,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           self->restore_timer_ = 0;
         }
         self->band_restore_left_ = 0;
+        KillTimer(hwnd, kTimerBandSettle);
         if (self->display_change_timer_) {
           KillTimer(hwnd, kTimerDisplayChange);
           self->display_change_timer_ = 0;
@@ -9460,6 +9471,11 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           self->pet_timer_ =
               SetTimer(hwnd, kTimerPet, self->pet_tick_ms_, nullptr);
         }
+        if (!self->restore_timer_) {
+          self->restore_timer_ =
+              SetTimer(hwnd, kTimerRestore, self->restore_tick_ms_, nullptr);
+        }
+        InvalidateDisplayGeomCache();
         self->ScheduleDesktopBandRestore();
         // Give the desktop shell 600ms to recover after unlock, then check topology
         if (!self->display_change_timer_) {
@@ -9472,6 +9488,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       break;
     }
     case WM_DISPLAYCHANGE: {
+      InvalidateDisplayGeomCache();
       if (self->session_locked_) {
         LogLine(L"[display] WM_DISPLAYCHANGE ignored during session lock");
         return 0;

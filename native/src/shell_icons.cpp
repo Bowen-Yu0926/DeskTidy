@@ -110,6 +110,11 @@ void WriteHideIconsRegistry(bool hidden) {
 // — one allocation pair reused for every row instead of one per row).
 bool RemoteReadTextInto(HANDLE proc, HWND lv, int index, LPVOID remote_text,
                         LPVOID remote_item, std::wstring* out) {
+  // 清空远程首字符，防止超时/空返回时读到上一项残留名称
+  const wchar_t nul = L'\0';
+  if (!WriteProcessMemory(proc, remote_text, &nul, sizeof(nul), nullptr)) {
+    return false;
+  }
   LVITEMW_REMOTE item{};
   item.mask = LVIF_TEXT;
   item.iItem = index;
@@ -118,9 +123,13 @@ bool RemoteReadTextInto(HANDLE proc, HWND lv, int index, LPVOID remote_text,
   if (!WriteProcessMemory(proc, remote_item, &item, sizeof(item), nullptr)) {
     return false;
   }
-  SendMessageTimeoutW(lv, kLvmGetItemTextW, index,
-                      reinterpret_cast<LPARAM>(remote_item), SMTO_ABORTIFHUNG,
-                      80, nullptr);
+  DWORD_PTR res = 0;
+  if (!SendMessageTimeoutW(lv, kLvmGetItemTextW, index,
+                           reinterpret_cast<LPARAM>(remote_item),
+                           SMTO_ABORTIFHUNG, 80, &res) ||
+      res == 0) {
+    return false;
+  }
   wchar_t local[512] = {};
   if (!ReadProcessMemory(proc, remote_text, local,
                          sizeof(local) - sizeof(wchar_t), nullptr)) {
@@ -132,9 +141,13 @@ bool RemoteReadTextInto(HANDLE proc, HWND lv, int index, LPVOID remote_text,
 
 bool RemoteGetPosInto(HANDLE proc, HWND lv, int index, LPVOID remote, int* x,
                       int* y) {
-  SendMessageTimeoutW(lv, kLvmGetItemPosition, index,
-                      reinterpret_cast<LPARAM>(remote), SMTO_ABORTIFHUNG, 80,
-                      nullptr);
+  DWORD_PTR res = 0;
+  if (!SendMessageTimeoutW(lv, kLvmGetItemPosition, index,
+                           reinterpret_cast<LPARAM>(remote), SMTO_ABORTIFHUNG,
+                           80, &res) ||
+      res == 0) {
+    return false;
+  }
   POINT_REMOTE pt{};
   if (!ReadProcessMemory(proc, remote, &pt, sizeof(pt), nullptr)) {
     return false;
@@ -163,8 +176,13 @@ std::vector<ShellIconPos> CaptureShellIconPositions() {
   if (!proc) {
     return out;
   }
-  const int count =
-      static_cast<int>(SendMessageW(lv, kLvmGetItemCount, 0, 0));
+  DWORD_PTR raw_count = 0;
+  if (!SendMessageTimeoutW(lv, kLvmGetItemCount, 0, 0, SMTO_ABORTIFHUNG, 80,
+                           &raw_count)) {
+    CloseHandle(proc);
+    return out;
+  }
+  const int count = static_cast<int>(raw_count);
   // One remote text buffer for the whole capture. Allocating and freeing a
   // 1 KiB block per icon in Explorer's address space costs a full
   // VirtualAllocEx/VirtualFreeEx round trip per desktop item.
@@ -224,8 +242,13 @@ int RestoreShellIconPositions(const std::vector<ShellIconPos>& icons) {
   if (!proc) {
     return 0;
   }
-  const int count =
-      static_cast<int>(SendMessageW(lv, kLvmGetItemCount, 0, 0));
+  DWORD_PTR raw_count = 0;
+  if (!SendMessageTimeoutW(lv, kLvmGetItemCount, 0, 0, SMTO_ABORTIFHUNG, 80,
+                           &raw_count)) {
+    CloseHandle(proc);
+    return 0;
+  }
+  const int count = static_cast<int>(raw_count);
   const SIZE_T text_bytes = 512 * sizeof(wchar_t);
   LPVOID remote_text = VirtualAllocEx(proc, nullptr, text_bytes, MEM_COMMIT,
                                       PAGE_READWRITE);

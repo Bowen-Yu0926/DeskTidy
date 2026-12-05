@@ -88,8 +88,12 @@ bool FindString(const std::string& body, const char* key, std::string* out) {
   if (p == std::string::npos) {
     return false;
   }
-  p = body.find('"', p + 1);
-  if (p == std::string::npos) {
+  ++p;
+  while (p < body.size() && (body[p] == ' ' || body[p] == '\t' ||
+                             body[p] == '\r' || body[p] == '\n')) {
+    ++p;
+  }
+  if (p >= body.size() || body[p] != '"') {
     return false;
   }
   ++p;
@@ -547,6 +551,7 @@ bool ParseAndWrite(const std::string& json) {
     fl.y = y;
     fl.w = w > 0 ? w : 280;
     fl.h = h > 0 ? h : 200;
+    FindBool(obj, "collapsed", &fl.collapsed);
     // Prefer per-page layout map (Python runtime geometry).
     ApplyLayoutsByPage(json, raw_id, page, &fl);
     ApplyLayoutsByPage(json, id, page, &fl);
@@ -652,7 +657,6 @@ bool ParseAndWrite(const std::string& json) {
     if (FindString(obj, "portal_path", &portal) && !portal.empty()) {
       fl.portal_path = WidenUtf8(portal);
     }
-    FindBool(obj, "collapsed", &fl.collapsed);
     FindBool(obj, "position_locked", &fl.position_locked);
     FindBool(obj, "visible", &fl.visible);
 

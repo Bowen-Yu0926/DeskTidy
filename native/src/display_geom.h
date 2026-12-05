@@ -31,6 +31,8 @@ void SnapRectToWorkArea(RECT* rc, int threshold = 0);
 std::string DisplayFingerprint();
 // True for plug/unplug intermediates and tiny/square fake panels (~800x800).
 bool FingerprintIsTransient(const std::string& fp);
+// 显示器拓扑、DPI 或工作区变化时立即清空显示器列表与物理尺寸缓存
+void InvalidateDisplayGeomCache();
 
 // ---------------------------------------------------------------------------
 // G6 — runtime DPI change recalc.
