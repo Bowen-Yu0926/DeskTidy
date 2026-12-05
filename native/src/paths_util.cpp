@@ -16,9 +16,23 @@
 namespace {
 
 std::wstring ComputeExeDir() {
-  wchar_t mod[MAX_PATH] = {};
-  const DWORD n = GetModuleFileNameW(nullptr, mod, MAX_PATH);
-  std::wstring p(mod, n > 0 ? n : 0);
+  std::wstring p(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(nullptr, p.data(),
+                                       static_cast<DWORD>(p.size()));
+    if (n == 0) {
+      return {};
+    }
+    if (n < p.size()) {
+      p.resize(n);
+      break;
+    }
+    if (p.size() >= 32768) {
+      p.resize(n);
+      break;
+    }
+    p.resize(p.size() * 2);
+  }
   const size_t slash = p.find_last_of(L"\\/");
   if (slash != std::wstring::npos) {
     p.resize(slash);
@@ -163,38 +177,28 @@ std::wstring JoinPath(const std::wstring& a, const std::wstring& b) {
 }
 
 std::string NarrowUtf8(const std::wstring& ws) {
-  if (ws.empty()) {
+  if (ws.empty() || ws.size() > static_cast<size_t>(INT_MAX)) {
     return {};
   }
-  // Without WC_ERR_INVALID_CHARS, lone surrogates and other unencodable code
-  // units become U+FFFD instead of failing the conversion. With strict mode
-  // the call returns 0 and out comes back EMPTY — saving a note that happened
-  // to contain one stray surrogate would truncate the file to nothing.
-  const int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0,
+  const int src_len = static_cast<int>(ws.size());
+  const int n = WideCharToMultiByte(CP_UTF8, 0, ws.data(), src_len, nullptr, 0,
                                     nullptr, nullptr);
   if (n <= 0) {
-    return std::string();  // caller keeps the previous file contents
+    return std::string();
   }
-  std::string out(static_cast<size_t>(n) - 1, '\0');
-  if (n > 1) {
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, out.data(), n, nullptr,
-                        nullptr);
-  }
+  std::string out(static_cast<size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, ws.data(), src_len, out.data(), n, nullptr,
+                      nullptr);
   return out;
 }
 
 std::wstring WidenUtf8(const std::string& s) {
-  if (s.empty()) {
+  if (s.empty() || s.size() > static_cast<size_t>(INT_MAX)) {
     return {};
   }
-  // MB_ERR_INVALID_CHARS is deliberately NOT set: without it Windows replaces
-  // malformed sequences with U+FFFD. With strict validation the call returns 0
-  // and the whole string would vanish — a single corrupt byte in a JSON field
-  // (truncated write, mangled sync payload) silently erased the entire value.
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+  const int src_len = static_cast<int>(s.size());
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), src_len, nullptr, 0);
   if (n <= 0) {
-    // Never return an empty result for a non-empty input on conversion failure:
-    // keep the bytes readable as Latin-1 so the user still sees something.
     std::wstring fallback;
     fallback.reserve(s.size());
     for (unsigned char c : s) {
@@ -202,10 +206,8 @@ std::wstring WidenUtf8(const std::string& s) {
     }
     return fallback;
   }
-  std::wstring out(static_cast<size_t>(n) - 1, L'\0');
-  if (n > 1) {
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
-  }
+  std::wstring out(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), src_len, out.data(), n);
   return out;
 }
 
@@ -269,7 +271,8 @@ bool DecodeTextFileBytes(const std::string& raw, std::wstring* out,
       return true;
     }
   }
-  if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFF &&
+  if (raw.size() >= 2 && ((raw.size() - 2) % 2 == 0) &&
+      static_cast<unsigned char>(raw[0]) == 0xFF &&
       static_cast<unsigned char>(raw[1]) == 0xFE) {
     const size_t n = (raw.size() - 2) / 2;
     out->resize(n);
@@ -280,7 +283,8 @@ bool DecodeTextFileBytes(const std::string& raw, std::wstring* out,
     }
     return true;
   }
-  if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFE &&
+  if (raw.size() >= 2 && ((raw.size() - 2) % 2 == 0) &&
+      static_cast<unsigned char>(raw[0]) == 0xFE &&
       static_cast<unsigned char>(raw[1]) == 0xFF) {
     const size_t n = (raw.size() - 2) / 2;
     out->resize(n);

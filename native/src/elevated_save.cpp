@@ -84,22 +84,68 @@ std::string UnescapeJsonUtf8(const std::string& s) {
   return out;
 }
 
+size_t FindTopLevelKeyColon(const std::string& json, const char* key) {
+  const std::string target = key ? key : "";
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const char c = json[i];
+    if (c == '{' || c == '[') {
+      ++depth;
+      continue;
+    }
+    if (c == '}' || c == ']') {
+      if (depth > 0) --depth;
+      continue;
+    }
+    if (c == '"') {
+      const size_t start = i + 1;
+      ++i;
+      while (i < json.size()) {
+        if (json[i] == '\\' && i + 1 < json.size()) {
+          i += 2;
+          continue;
+        }
+        if (json[i] == '"') {
+          break;
+        }
+        ++i;
+      }
+      if (i >= json.size()) {
+        return std::string::npos;
+      }
+      if (depth == 1 && (i - start) == target.size() &&
+          json.compare(start, target.size(), target) == 0) {
+        size_t p = i + 1;
+        while (p < json.size() &&
+               (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' ||
+                json[p] == '\n')) {
+          ++p;
+        }
+        if (p < json.size() && json[p] == ':') {
+          return p;
+        }
+      }
+    }
+  }
+  return std::string::npos;
+}
+
 bool ExtractJsonStringField(const std::string& json, const char* key,
                             std::string* value) {
   if (!value) {
     return false;
   }
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t pos = json.find(needle);
+  size_t pos = FindTopLevelKeyColon(json, key);
   if (pos == std::string::npos) {
     return false;
   }
-  pos = json.find(':', pos + needle.size());
-  if (pos == std::string::npos) {
-    return false;
+  ++pos;
+  while (pos < json.size() &&
+         (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' ||
+          json[pos] == '\n')) {
+    ++pos;
   }
-  pos = json.find('"', pos + 1);
-  if (pos == std::string::npos) {
+  if (pos >= json.size() || json[pos] != '"') {
     return false;
   }
   ++pos;
@@ -111,7 +157,7 @@ bool ExtractJsonStringField(const std::string& json, const char* key,
       continue;
     }
     if (json[pos] == '"') {
-      *value = UnescapeJsonUtf8(raw);
+      *value = ::UnescapeJsonUtf8(raw);
       return true;
     }
     raw.push_back(json[pos++]);
@@ -124,12 +170,7 @@ bool ExtractJsonNumberField(const std::string& json, const char* key,
   if (!value) {
     return false;
   }
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t pos = json.find(needle);
-  if (pos == std::string::npos) {
-    return false;
-  }
-  pos = json.find(':', pos + needle.size());
+  size_t pos = FindTopLevelKeyColon(json, key);
   if (pos == std::string::npos) {
     return false;
   }
@@ -233,8 +274,8 @@ bool DirectWriteFileBytes(const std::wstring& path, const void* data, size_t siz
                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
                          nullptr);
   if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND) {
-    h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                    CREATE_ALWAYS,
+    h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+                    nullptr, CREATE_ALWAYS,
                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
                     nullptr);
   }

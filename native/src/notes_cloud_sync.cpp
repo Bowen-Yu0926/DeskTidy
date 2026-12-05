@@ -132,26 +132,65 @@ bool JsonBoolAfter(const std::string& json, size_t from, size_t limit,
 
 std::wstring JsonStringAfter(const std::string& json, size_t from, size_t limit,
                              const char* key) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = json.find(needle, from);
-  if (p == std::string::npos || p + needle.size() > limit) {
+  const size_t end = (std::min)(limit, json.size());
+  const std::string target = key ? key : "";
+  size_t colon = std::string::npos;
+  int depth = 0;
+  for (size_t i = from; i < end; ++i) {
+    const char c = json[i];
+    if (c == '{' || c == '[') {
+      ++depth;
+      continue;
+    }
+    if (c == '}' || c == ']') {
+      if (depth > 0) --depth;
+      continue;
+    }
+    if (c == '"') {
+      const size_t s = i + 1;
+      ++i;
+      while (i < end) {
+        if (json[i] == '\\' && i + 1 < end) {
+          i += 2;
+          continue;
+        }
+        if (json[i] == '"') {
+          break;
+        }
+        ++i;
+      }
+      if (i >= end) {
+        return {};
+      }
+      if (depth <= 1 && (i - s) == target.size() &&
+          json.compare(s, target.size(), target) == 0) {
+        size_t q = i + 1;
+        while (q < end && (json[q] == ' ' || json[q] == '\t' ||
+                           json[q] == '\r' || json[q] == '\n')) {
+          ++q;
+        }
+        if (q < end && json[q] == ':') {
+          colon = q;
+          break;
+        }
+      }
+    }
+  }
+  if (colon == std::string::npos) {
     return {};
   }
-  p = json.find(':', p + needle.size());
-  if (p == std::string::npos || p >= limit) {
-    return {};
-  }
-  ++p;
-  while (p < limit && p < json.size() && (json[p] == ' ' || json[p] == '\t')) {
+  size_t p = colon + 1;
+  while (p < end && (json[p] == ' ' || json[p] == '\t' ||
+                     json[p] == '\r' || json[p] == '\n')) {
     ++p;
   }
-  if (p >= limit || p >= json.size() || json[p] != '"') {
+  if (p >= end || json[p] != '"') {
     return {};
   }
   ++p;
   std::string v;
-  while (p < limit && p < json.size() && json[p] != '"') {
-    if (json[p] == '\\' && p + 1 < json.size()) {
+  while (p < end && json[p] != '"') {
+    if (json[p] == '\\' && p + 1 < end) {
       ++p;
       const char e = json[p++];
       if (e == 'n') {
@@ -164,9 +203,9 @@ std::wstring JsonStringAfter(const std::string& json, size_t from, size_t limit,
         v.push_back('\b');
       } else if (e == 'f') {
         v.push_back('\f');
-      } else if (e == 'u' && p + 4 <= json.size()) {
+      } else if (e == 'u' && p + 4 <= end) {
         auto parse_hex4 = [&](size_t pos, unsigned* out) {
-          if (pos + 4 > json.size()) return false;
+          if (pos + 4 > end) return false;
           unsigned c = 0;
           for (int k = 0; k < 4; ++k) {
             const char hc = json[pos + k];
@@ -182,7 +221,7 @@ std::wstring JsonStringAfter(const std::string& json, size_t from, size_t limit,
         unsigned code = 0;
         if (parse_hex4(p, &code)) {
           p += 4;
-          if (code >= 0xD800 && code <= 0xDBFF && p + 6 <= json.size() &&
+          if (code >= 0xD800 && code <= 0xDBFF && p + 6 <= end &&
               json[p] == '\\' && json[p + 1] == 'u') {
             unsigned low = 0;
             if (parse_hex4(p + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
@@ -231,7 +270,7 @@ long long NoteCloudUnixAfterHours(int hours) {
 NoteCloudSyncStore LoadNoteCloudSync() {
   NoteCloudSyncStore store;
   std::string json;
-  if (!ReadFileUtf8(StorePath(), &json) || json.empty()) {
+  if (!ReadUtf8FileWithBak(StorePath(), &json) || json.empty()) {
     return store;
   }
   auto find_unquoted = [&](char target, size_t start, size_t limit) -> size_t {
@@ -414,14 +453,29 @@ bool NoteCloudRetargetLink(NoteCloudSyncStore* store,
   if (old_norm == new_norm) {
     return false;
   }
-  bool moved = false;
+  bool has_old = false;
+  for (const auto& L : store->links) {
+    if (_wcsicmp(L.path.c_str(), old_norm.c_str()) == 0) {
+      has_old = true;
+      break;
+    }
+  }
+  if (!has_old) {
+    return false;
+  }
+  // 先移除原先绑定在 new_norm 上的旧条目，维护「本地路径 <-> note_id」唯一性。
+  store->links.erase(
+      std::remove_if(store->links.begin(), store->links.end(),
+                     [&](const NoteCloudLink& L) {
+                       return _wcsicmp(L.path.c_str(), new_norm.c_str()) == 0;
+                     }),
+      store->links.end());
   for (auto& L : store->links) {
     if (_wcsicmp(L.path.c_str(), old_norm.c_str()) == 0) {
       L.path = new_norm;
-      moved = true;
     }
   }
-  return moved;
+  return true;
 }
 
 void NoteCloudScheduleDelete(NoteCloudSyncStore* store, int note_id,
@@ -468,7 +522,9 @@ std::wstring PushPendingPath() {
 
 void PersistPushPendingLocked() {
   if (g_push_queue.empty() && g_push_inflight.empty()) {
-    DeleteFileW(PushPendingPath().c_str());
+    const std::wstring p = PushPendingPath();
+    DeleteFileW(p.c_str());
+    DeleteFileW((p + L".bak").c_str());
     return;
   }
   std::map<int, std::pair<std::wstring, std::wstring>> snapshot = g_push_inflight;
@@ -488,7 +544,7 @@ void PersistPushPendingLocked() {
         << Esc(Narrow(kv.second.second)) << "\"}";
   }
   out << "}";
-  AtomicWriteUtf8File(PushPendingPath(), out.str());
+  AtomicWriteUtf8File(PushPendingPath(), out.str(), false);
 }
 
 void LoadPushPending() {

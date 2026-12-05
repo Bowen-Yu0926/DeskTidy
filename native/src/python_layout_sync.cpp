@@ -294,8 +294,17 @@ size_t FindArrayStart(const std::string& json, const char* key) {
   if (p == std::string::npos) {
     return std::string::npos;
   }
-  p = json.find('[', p + needle.size());
-  return p;
+  size_t c = json.find(':', p + needle.size());
+  if (c == std::string::npos) {
+    return std::string::npos;
+  }
+  ++c;
+  while (c < json.size() &&
+         (json[c] == ' ' || json[c] == '\t' || json[c] == '\r' ||
+          json[c] == '\n')) {
+    ++c;
+  }
+  return (c < json.size() && json[c] == '[') ? c : std::string::npos;
 }
 
 void NormalizeFenceId(std::string* id, std::wstring* title, int* page) {
@@ -388,12 +397,25 @@ bool ApplyLayoutsByPage(const std::string& json, const std::string& fence_id,
     return false;
   }
   // fence_layouts_by_page is an object keyed by page string, not an array.
-  const std::string needle = "\"fence_layouts_by_page\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos) {
-    return false;
-  }
-  p = json.find('{', p + needle.size());
+  auto find_obj_value = [](const std::string& src,
+                           const std::string& key_lit) -> size_t {
+    size_t pos = src.find(key_lit);
+    if (pos == std::string::npos) {
+      return std::string::npos;
+    }
+    size_t c = src.find(':', pos + key_lit.size());
+    if (c == std::string::npos) {
+      return std::string::npos;
+    }
+    ++c;
+    while (c < src.size() &&
+           (src[c] == ' ' || src[c] == '\t' || src[c] == '\r' ||
+            src[c] == '\n')) {
+      ++c;
+    }
+    return (c < src.size() && src[c] == '{') ? c : std::string::npos;
+  };
+  const size_t p = find_obj_value(json, "\"fence_layouts_by_page\"");
   if (p == std::string::npos) {
     return false;
   }
@@ -402,24 +424,13 @@ bool ApplyLayoutsByPage(const std::string& json, const std::string& fence_id,
   if (root_obj.empty()) {
     return false;
   }
-  const std::string page_key = "\"" + std::to_string(page) + "\"";
-  size_t pk = root_obj.find(page_key);
-  if (pk == std::string::npos) {
-    return false;
-  }
-  pk = root_obj.find('{', pk + page_key.size());
+  const size_t pk = find_obj_value(root_obj, "\"" + std::to_string(page) + "\"");
   if (pk == std::string::npos) {
     return false;
   }
   size_t page_end = pk;
   const std::string page_obj = ExtractObject(root_obj, pk, &page_end);
-  const std::string fid_key = "\"" + fence_id + "\"";
-  size_t fk = page_obj.find(fid_key);
-  if (fk == std::string::npos) {
-    // Try legacy id inside layouts map.
-    return false;
-  }
-  fk = page_obj.find('{', fk + fid_key.size());
+  const size_t fk = find_obj_value(page_obj, "\"" + fence_id + "\"");
   if (fk == std::string::npos) {
     return false;
   }
@@ -552,6 +563,36 @@ bool ParseAndWrite(const std::string& json) {
     fl.w = w > 0 ? w : 280;
     fl.h = h > 0 ? h : 200;
     FindBool(obj, "collapsed", &fl.collapsed);
+    // 先解析多页 pages 数组，确保仅含 pages 字段的分区能查到正确的页坐标。
+    {
+      const size_t arr = FindArrayStart(obj, "pages");
+      if (arr != std::string::npos) {
+        const size_t rb = obj.find(']', arr);
+        if (rb != std::string::npos) {
+          size_t idx = arr + 1;
+          while (idx < rb) {
+            while (idx < rb &&
+                   (obj[idx] == ' ' || obj[idx] == ',' || obj[idx] == '\t' ||
+                    obj[idx] == '\n' || obj[idx] == '\r')) {
+              ++idx;
+            }
+            if (idx >= rb || obj[idx] < '0' || obj[idx] > '9') {
+              break;
+            }
+            int v = 0;
+            while (idx < rb && obj[idx] >= '0' && obj[idx] <= '9') {
+              v = v * 10 + (obj[idx] - '0');
+              ++idx;
+            }
+            fl.pages.push_back(v);
+          }
+        }
+      }
+      if (!fl.pages.empty()) {
+        page = fl.pages[0];
+        fl.page = page;
+      }
+    }
     // Prefer per-page layout map (Python runtime geometry).
     ApplyLayoutsByPage(json, raw_id, page, &fl);
     ApplyLayoutsByPage(json, id, page, &fl);
@@ -616,38 +657,8 @@ bool ParseAndWrite(const std::string& json) {
         }
       }
     }
-    // P2-11: Python fence["pages"] multi-page membership.
-    {
-      const size_t arr = FindArrayStart(obj, "pages");
-      if (arr != std::string::npos) {
-        size_t lb = arr;
-        // FindArrayStart returns index of '['.
-        size_t rb = obj.find(']', lb);
-        if (rb != std::string::npos) {
-          size_t p = lb + 1;
-          while (p < rb) {
-            while (p < rb &&
-                   (obj[p] == ' ' || obj[p] == ',' || obj[p] == '\t' ||
-                    obj[p] == '\n' || obj[p] == '\r')) {
-              ++p;
-            }
-            if (p >= rb || obj[p] < '0' || obj[p] > '9') {
-              break;
-            }
-            int v = 0;
-            while (p < rb && obj[p] >= '0' && obj[p] <= '9') {
-              v = v * 10 + (obj[p] - '0');
-              ++p;
-            }
-            fl.pages.push_back(v);
-          }
-        }
-      }
-      if (fl.pages.empty()) {
-        fl.pages.push_back(fl.page);
-      } else {
-        fl.page = fl.pages[0];
-      }
+    if (fl.pages.empty()) {
+      fl.pages.push_back(fl.page);
     }
     std::string portal;
     // Folder Portal mirrors a real directory (Python fence_rules.is_portal_fence:
@@ -987,18 +998,36 @@ void MigratePythonPrefs(const std::string& json) {
     if (pixehood_acts.empty()) {
       pixehood_acts = {"pet", "wait", "sleep", "fall"};
     }
-    std::ofstream out(JoinPath(NativeDataDir(), L"pet.json"), std::ios::binary);
-    if (out) {
-      out << "{\n  \"character\":\"" << character << "\",\n  \"pose\":\"idle\","
-          << "\n  \"auto_wander\": " << (auto_wander ? "true" : "false")
-          << ",\n  \"show_page_bubbles\": " << (show_bubbles ? "true" : "false")
-          << ",\n  \"size_scale\": " << scale
-          << ",\n  \"pos_x\": 0,\n  \"pos_y\": 0"
-          << ",\n  \"actions_hoodie\":\"" << join_acts(hoodie_acts)
-          << "\",\n  \"actions_voyage\":\"" << join_acts(voyage_acts)
-          << "\",\n  \"actions_pixehood\":\"" << join_acts(pixehood_acts)
-          << "\"\n}\n";
-    }
+    auto esc_json = [](const std::string& s) {
+      std::string out;
+      out.reserve(s.size() + 8);
+      for (unsigned char c : s) {
+        if (c == '\\' || c == '"') {
+          out.push_back('\\');
+          out.push_back(static_cast<char>(c));
+        } else if (c == '\n') {
+          out += "\\n";
+        } else if (c == '\r') {
+          out += "\\r";
+        } else if (c == '\t') {
+          out += "\\t";
+        } else if (c >= 0x20) {
+          out.push_back(static_cast<char>(c));
+        }
+      }
+      return out;
+    };
+    std::ostringstream out;
+    out << "{\n  \"character\":\"" << esc_json(character) << "\",\n  \"pose\":\"idle\","
+        << "\n  \"auto_wander\": " << (auto_wander ? "true" : "false")
+        << ",\n  \"show_page_bubbles\": " << (show_bubbles ? "true" : "false")
+        << ",\n  \"size_scale\": " << scale
+        << ",\n  \"pos_x\": 0,\n  \"pos_y\": 0"
+        << ",\n  \"actions_hoodie\":\"" << esc_json(join_acts(hoodie_acts))
+        << "\",\n  \"actions_voyage\":\"" << esc_json(join_acts(voyage_acts))
+        << "\",\n  \"actions_pixehood\":\"" << esc_json(join_acts(pixehood_acts))
+        << "\"\n}\n";
+    AtomicWriteUtf8File(JoinPath(NativeDataDir(), L"pet.json"), out.str(), false);
   }
 }
 
@@ -1006,6 +1035,11 @@ void MigratePythonPrefs(const std::string& json) {
 
 bool MigratePythonLayoutOnce() {
   if (FileExists(MarkerPath())) {
+    return false;
+  }
+  // 原生布局已存在（如便携模式/备份恢复/标记丢失），严禁用旧 Python 配置覆写。
+  if (FileExists(LayoutFilePath())) {
+    WriteMarker();
     return false;
   }
   const std::wstring src = PythonSettingsPath();

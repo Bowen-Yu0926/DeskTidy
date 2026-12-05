@@ -276,30 +276,8 @@ bool FindIntField(const std::string& obj, const char* key, int* out) {
 }
 
 bool JsonOkTrue(const std::string& json) {
-  const size_t p = json.find("\"ok\"");
-  if (p == std::string::npos) {
-    return false;
-  }
-  size_t c = json.find(':', p + 4);
-  if (c == std::string::npos) {
-    return false;
-  }
-  ++c;
-  while (c < json.size() &&
-         (json[c] == ' ' || json[c] == '\t' || json[c] == '\r' ||
-          json[c] == '\n')) {
-    ++c;
-  }
-  // Only inspect the literal immediately after "ok":. The old code searched
-  // the whole remainder for "true"/"false", so {"ok":false,"msg":"...true..."}
-  // was treated as success (and vice versa).
-  if (json.compare(c, 4, "true") == 0) {
-    return true;
-  }
-  if (json.compare(c, 5, "false") == 0) {
-    return false;
-  }
-  return false;
+  bool ok = false;
+  return FindBoolField(json, "ok", &ok) && ok;
 }
 
 std::vector<BYTE> HexToBytes(const std::string& hex) {
@@ -777,7 +755,10 @@ class VaultClient {
     for (;;) {
       DWORD avail = 0;
       if (!WinHttpQueryDataAvailable(req, &avail)) {
-        break;
+        out->body.clear();
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+        return false;
       }
       if (avail == 0) {
         break;
@@ -793,7 +774,10 @@ class VaultClient {
       std::string chunk(avail, '\0');
       DWORD read = 0;
       if (!WinHttpReadData(req, chunk.data(), avail, &read)) {
-        break;
+        out->body.clear();
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+        return false;
       }
       chunk.resize(read);
       out->body.append(chunk);
@@ -1047,9 +1031,19 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   }
   std::string login_echo;
   FindStringField(resp.body, "login", &login_echo);
-  s.login = login_echo.empty() ? login : WidenUtf8(login_echo);
+  const std::wstring prev_login = s.login;
+  const std::wstring next_login = login_echo.empty() ? login : WidenUtf8(login_echo);
+  if (_wcsicmp(prev_login.c_str(), next_login.c_str()) != 0) {
+    VaultHttpClearMasterKey();
+  }
+  s.login = next_login;
   s.token = WidenUtf8(token);
   s.api_base = NormalizeBase(s.api_base);
+  // 清空旧账号遗留的 KDF 参数，防止切换账号后继承上一账号的密钥配置。
+  s.kdf_salt.clear();
+  s.kdf_iterations = 0;
+  s.key_check.clear();
+  s.kdf_algo.clear();
   // Adopt server KDF params — never overwrite with local fixed values.
   std::string salt, check, algo;
   if (FindStringField(resp.body, "kdf_salt", &salt) && !salt.empty()) {
@@ -1115,6 +1109,7 @@ bool VaultHttpLogout() {
     HttpResponse resp;
     client.Request(L"POST", L"auth/logout", &empty, true, &resp);
   }
+  VaultHttpClearMasterKey();
   ClearSessionFile();
   return true;
 }
@@ -1291,9 +1286,12 @@ bool VaultHttpPushAll(const std::vector<VaultHttpCredential>& entries) {
     }
   }
 
-  // 删除远端中本地已删除的条目（cloud mirror parity）。
+  // 删除远端中本地已删除的条目（仅在全部上传成功时执行，且跳过 E2E 加密行避免误删）。
   auto delete_missing = [&](const std::vector<VaultHttpCredential>& list) {
     for (const auto& r : list) {
+      if (r.enc_ver == 1) {
+        continue;
+      }
       bool found = false;
       for (const auto& e : entries) {
         if (_wcsicmp(e.title.c_str(), r.title.c_str()) == 0 &&
@@ -1314,15 +1312,16 @@ bool VaultHttpPushAll(const std::vector<VaultHttpCredential>& entries) {
     }
   };
 
-  if (have_remote) {
-    delete_missing(remote);
-  } else {
-    std::vector<VaultHttpCredential> after;
-    HttpResponse list_resp2;
-    if (RequestRetry(&client, L"GET", L"credentials", nullptr, true,
-                     &list_resp2) &&
-        JsonOkTrue(list_resp2.body)) {
-      delete_missing(ParseCredentialItems(list_resp2.body));
+  if (any_ok) {
+    if (have_remote) {
+      delete_missing(remote);
+    } else {
+      HttpResponse list_resp2;
+      if (RequestRetry(&client, L"GET", L"credentials", nullptr, true,
+                       &list_resp2) &&
+          JsonOkTrue(list_resp2.body)) {
+        delete_missing(ParseCredentialItems(list_resp2.body));
+      }
     }
   }
   return any_ok;
@@ -1338,19 +1337,26 @@ bool VaultHttpPushAllZk(const std::vector<VaultHttpCredential>& entries,
   client.SetToken(s.token);
   bool any_ok = true;
   std::vector<VaultHttpCredential> remote;
-  bool have_remote = false;
+  std::vector<bool> undecryptable;
   {
     HttpResponse list_resp;
-    if (RequestRetry(&client, L"GET", L"credentials", nullptr, true,
-                     &list_resp) &&
-        JsonOkTrue(list_resp.body)) {
-      remote = ParseCredentialItems(list_resp.body);
-      for (auto& r : remote) {
-        if (r.enc_ver == 1) {
-          r.username = VaultDecryptField(r.username, key);
+    if (!RequestRetry(&client, L"GET", L"credentials", nullptr, true,
+                      &list_resp) ||
+        !JsonOkTrue(list_resp.body)) {
+      // 首次拉取远端列表失败时中止推送，避免盲目 POST 制造全量重复条目。
+      return false;
+    }
+    remote = ParseCredentialItems(list_resp.body);
+    undecryptable.assign(remote.size(), false);
+    for (size_t idx = 0; idx < remote.size(); ++idx) {
+      auto& r = remote[idx];
+      if (r.enc_ver == 1 && !r.username.empty()) {
+        const std::wstring raw_user = r.username;
+        r.username = VaultDecryptField(raw_user, key);
+        if (r.username.empty() || r.username == raw_user) {
+          undecryptable[idx] = true;
         }
       }
-      have_remote = true;
     }
   }
   for (const auto& e : entries) {
@@ -1382,9 +1388,13 @@ bool VaultHttpPushAllZk(const std::vector<VaultHttpCredential>& entries,
       any_ok = false;
     }
   }
-  // Delete remote rows absent from local (reuse pre-fetched decrypted list).
-  if (have_remote) {
-    for (const auto& r : remote) {
+  // Delete remote rows absent from local (only when all uploads succeeded).
+  if (any_ok) {
+    for (size_t idx = 0; idx < remote.size(); ++idx) {
+      if (idx < undecryptable.size() && undecryptable[idx]) {
+        continue;
+      }
+      const auto& r = remote[idx];
       bool found = false;
       for (const auto& e : entries) {
         if (_wcsicmp(e.title.c_str(), r.title.c_str()) == 0 &&
@@ -1412,8 +1422,8 @@ bool VaultHttpPullMergeZk(std::vector<VaultHttpCredential>* entries,
   if (!entries || key.size() != kVaultKeyLen) {
     return false;
   }
-  auto remote = VaultHttpListCredentials();
-  if (remote.empty() && LoadSession().token.empty()) {
+  std::vector<VaultHttpCredential> remote;
+  if (!VaultHttpListCredentialsEx(&remote)) {
     return false;
   }
   for (auto& r : remote) {

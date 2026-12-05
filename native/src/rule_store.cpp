@@ -128,17 +128,39 @@ bool ReadQuoted(const std::string& s, size_t* pos, std::string* out) {
               else { ok = false; break; }
             }
             if (ok) {
+              *pos += 5;
+              if (cp >= 0xD800 && cp <= 0xDBFF && *pos + 6 <= s.size() &&
+                  s[*pos] == '\\' && s[*pos + 1] == 'u') {
+                unsigned low = 0;
+                bool low_ok = true;
+                for (int k = 0; k < 4; ++k) {
+                  const char h = s[*pos + 2 + k];
+                  low <<= 4;
+                  if (h >= '0' && h <= '9') low |= static_cast<unsigned>(h - '0');
+                  else if (h >= 'a' && h <= 'f') low |= static_cast<unsigned>(h - 'a' + 10);
+                  else if (h >= 'A' && h <= 'F') low |= static_cast<unsigned>(h - 'A' + 10);
+                  else { low_ok = false; break; }
+                }
+                if (low_ok && low >= 0xDC00 && low <= 0xDFFF) {
+                  cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+                  *pos += 6;
+                }
+              }
               if (cp < 0x80) {
                 out->push_back(static_cast<char>(cp));
               } else if (cp < 0x800) {
                 out->push_back(static_cast<char>(0xC0 | (cp >> 6)));
                 out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-              } else {
+              } else if (cp < 0x10000) {
                 out->push_back(static_cast<char>(0xE0 | (cp >> 12)));
                 out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
                 out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+              } else if (cp <= 0x10FFFF) {
+                out->push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
               }
-              *pos += 5;
               break;
             }
           }
@@ -604,53 +626,81 @@ int MigrateDocumentRulesLocked(RuleMap* rules) {
 }  // namespace
 
 RuleMap LoadRules() {
-  // ReadUtf8FileWithBak falls back to the .bak that SaveRules maintains; a
-  // bare ifstream turned a truncated / UTF-16 / hand-edited rules.json into
-  // silent defaults, which Shutdown then wrote back over the user's rules.
-  std::string json;
-  if (!ReadUtf8FileWithBak(RuleFilePath(), &json) || json.empty()) {
-    return DefaultRules();
-  }
-  RuleMap rules;
-  size_t pos = json.find("\"rules\"");
-  if (pos == std::string::npos) {
-    return DefaultRules();
-  }
-  pos = json.find('{', pos);
-  if (pos == std::string::npos) {
-    return DefaultRules();
-  }
-  ++pos;
-  while (pos < json.size()) {
+  auto parse_rules_json = [](const std::string& json) -> RuleMap {
+    RuleMap rules;
+    size_t pos = json.find("\"rules\"");
+    if (pos == std::string::npos) {
+      return rules;
+    }
+    pos = json.find(':', pos + 7);
+    if (pos == std::string::npos) {
+      return rules;
+    }
+    ++pos;
     while (pos < json.size() &&
            (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
-            json[pos] == '\t' || json[pos] == ',')) {
+            json[pos] == '\t')) {
       ++pos;
     }
-    if (pos >= json.size() || json[pos] == '}') {
-      break;
+    if (pos >= json.size() || json[pos] != '{') {
+      return rules;
     }
-    std::string key;
-    if (!ReadQuoted(json, &pos, &key)) {
-      break;
+    ++pos;
+    while (pos < json.size()) {
+      while (pos < json.size() &&
+             (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
+              json[pos] == '\t' || json[pos] == ',')) {
+        ++pos;
+      }
+      if (pos >= json.size() || json[pos] == '}') {
+        break;
+      }
+      std::string key;
+      if (!ReadQuoted(json, &pos, &key)) {
+        break;
+      }
+      pos = json.find(':', pos);
+      if (pos == std::string::npos) {
+        break;
+      }
+      ++pos;
+      while (pos < json.size() &&
+             (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
+              json[pos] == '\t')) {
+        ++pos;
+      }
+      if (pos >= json.size()) {
+        break;
+      }
+      if (json[pos] != '"') {
+        // 遇到 null 或非字符串值时跳过当前字段，避免错位吞并下一条规则键名。
+        while (pos < json.size() && json[pos] != ',' && json[pos] != '}') {
+          ++pos;
+        }
+        continue;
+      }
+      std::string val;
+      if (!ReadQuoted(json, &pos, &val)) {
+        break;
+      }
+      if (!key.empty() && !val.empty()) {
+        InsertNormalizedRule(&rules, Widen(key), val);
+      }
     }
-    pos = json.find(':', pos);
-    if (pos == std::string::npos) {
-      break;
-    }
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) {
-      break;
-    }
-    std::string val;
-    if (!ReadQuoted(json, &pos, &val)) {
-      break;
-    }
-    // ReadQuoted already decodes escapes (incl. \uXXXX). A second
-    // UnescapeJsonUtf8 pass corrupted keys/values containing literal
-    // backslash-u or newline sequences written by SaveRules.
-    if (!key.empty() && !val.empty()) {
-      InsertNormalizedRule(&rules, Widen(key), val);
+    return rules;
+  };
+  std::string json;
+  RuleMap rules;
+  if (ReadUtf8FileWithBak(RuleFilePath(), &json) && !json.empty()) {
+    rules = parse_rules_json(json);
+  }
+  if (rules.empty()) {
+    // 主文件非空但内容损坏时，显式尝试读取 .bak 备份。
+    std::ifstream bak(RuleFilePath() + L".bak", std::ios::binary);
+    if (bak) {
+      std::ostringstream ss;
+      ss << bak.rdbuf();
+      rules = parse_rules_json(ss.str());
     }
   }
   if (rules.empty()) {

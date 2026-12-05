@@ -189,14 +189,25 @@ bool HttpGetJson(std::string* body, std::wstring* err) {
                       WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz,
                       WINHTTP_NO_HEADER_INDEX);
   std::string out;
+  bool read_ok = true;
+  constexpr size_t kMaxJsonBytes = 4u * 1024u * 1024u;
   for (;;) {
     DWORD avail = 0;
-    if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) {
+    if (!WinHttpQueryDataAvailable(req, &avail)) {
+      read_ok = false;
+      break;
+    }
+    if (avail == 0) {
+      break;
+    }
+    if (out.size() + avail > kMaxJsonBytes) {
+      read_ok = false;
       break;
     }
     std::string chunk(avail, '\0');
     DWORD read = 0;
     if (!WinHttpReadData(req, chunk.data(), avail, &read)) {
+      read_ok = false;
       break;
     }
     chunk.resize(read);
@@ -205,6 +216,10 @@ bool HttpGetJson(std::string* body, std::wstring* err) {
   WinHttpCloseHandle(req);
   WinHttpCloseHandle(conn);
   WinHttpCloseHandle(session);
+  if (!read_ok) {
+    *err = L"下载更新信息中断";
+    return false;
+  }
   if (status < 200 || status >= 300) {
     *err = L"HTTP " + std::to_wstring(status);
     return false;
@@ -312,14 +327,25 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
       continue;
     }
     std::string out;
+    bool read_ok = true;
+    constexpr size_t kMaxTextBytes = 4u * 1024u * 1024u;
     for (;;) {
       DWORD avail = 0;
-      if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) {
+      if (!WinHttpQueryDataAvailable(req, &avail)) {
+        read_ok = false;
+        break;
+      }
+      if (avail == 0) {
+        break;
+      }
+      if (out.size() + avail > kMaxTextBytes) {
+        read_ok = false;
         break;
       }
       std::string chunk(avail, '\0');
       DWORD read = 0;
       if (!WinHttpReadData(req, chunk.data(), avail, &read)) {
+        read_ok = false;
         break;
       }
       chunk.resize(read);
@@ -328,6 +354,10 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(conn);
     WinHttpCloseHandle(session);
+    if (!read_ok) {
+      *err = L"下载校验信息中断";
+      return false;
+    }
     if (status < 200 || status >= 300) {
       *err = L"HTTP " + std::to_wstring(status);
       return false;
@@ -714,42 +744,20 @@ bool LoadUpdateCache(std::wstring* latest, std::wstring* html, bool* fresh) {
       const unsigned long long ticks =
           std::strtoull(json.c_str() + c + 1, nullptr, 10);
       const unsigned long long ttl = 6ULL * 3600ULL * 10000000ULL;
-      *fresh = NowFileTime() < ticks + ttl;
+      const unsigned long long now = NowFileTime();
+      *fresh = (now >= ticks) && ((now - ticks) < ttl);
     }
   }
   return true;
 }
 
-std::string EscapeJsonUtf8(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 8);
-  for (unsigned char c : s) {
-    if (c == '"') {
-      out += "\\\"";
-    } else if (c == '\\') {
-      out += "\\\\";
-    } else if (c == '\n') {
-      out += "\\n";
-    } else if (c == '\r') {
-      out += "\\r";
-    } else if (c == '\t') {
-      out += "\\t";
-    } else if (c >= 0x20) {
-      out.push_back(static_cast<char>(c));
-    }
-  }
-  return out;
-}
-
 void SaveUpdateCache(const std::wstring& latest, const std::wstring& html) {
-  std::ofstream out(JoinPath(NativeDataDir(), L"update_check_cache.json"),
-                    std::ios::binary);
-  if (!out) {
-    return;
-  }
+  std::ostringstream out;
   out << "{\n  \"ticks\": " << NowFileTime() << ",\n  \"tag\": \""
-      << EscapeJsonUtf8(NarrowUtf8(latest)) << "\",\n  \"html\": \""
-      << EscapeJsonUtf8(NarrowUtf8(html)) << "\"\n}\n";
+      << ::EscapeJsonUtf8(NarrowUtf8(latest)) << "\",\n  \"html\": \""
+      << ::EscapeJsonUtf8(NarrowUtf8(html)) << "\"\n}\n";
+  AtomicWriteUtf8File(JoinPath(NativeDataDir(), L"update_check_cache.json"),
+                      out.str(), false);
 }
 
 }  // namespace

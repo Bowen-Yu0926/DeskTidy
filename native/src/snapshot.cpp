@@ -328,7 +328,7 @@ bool LoadPinsFromPath(const std::wstring& path, PinMap* pins) {
   if (!pins) {
     return false;
   }
-  std::ifstream in(path);
+  std::ifstream in(path, std::ios::binary);
   if (!in) {
     return false;
   }
@@ -357,28 +357,14 @@ bool LoadPinsFromPath(const std::wstring& path, PinMap* pins) {
       break;
     }
     ++pos;
-    std::string item_path;
+    std::string raw_key;
     while (pos < json.size() && json[pos] != '"') {
       if (json[pos] == '\\' && pos + 1 < json.size()) {
-        ++pos;
-        switch (json[pos]) {
-          case 'n':
-            item_path.push_back('\n');
-            break;
-          case 'r':
-            item_path.push_back('\r');
-            break;
-          case 't':
-            item_path.push_back('\t');
-            break;
-          default:
-            item_path.push_back(json[pos]);
-            break;
-        }
-        ++pos;
+        raw_key.push_back(json[pos++]);
+        raw_key.push_back(json[pos++]);
         continue;
       }
-      item_path.push_back(json[pos++]);
+      raw_key.push_back(json[pos++]);
     }
     if (pos >= json.size()) {
       break;
@@ -388,18 +374,33 @@ bool LoadPinsFromPath(const std::wstring& path, PinMap* pins) {
     if (pos == std::string::npos) {
       break;
     }
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) {
+    ++pos;
+    while (pos < json.size() &&
+           (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
+            json[pos] == '\t')) {
+      ++pos;
+    }
+    if (pos >= json.size()) {
       break;
     }
-    ++pos;
-    std::string fence;
-    while (pos < json.size() && json[pos] != '"') {
-      if (json[pos] == '\\' && pos + 1 < json.size()) {
+    if (json[pos] != '"') {
+      while (pos < json.size() && json[pos] != ',' && json[pos] != '}') {
         ++pos;
       }
-      fence.push_back(json[pos++]);
+      continue;
     }
+    ++pos;
+    std::string raw_val;
+    while (pos < json.size() && json[pos] != '"') {
+      if (json[pos] == '\\' && pos + 1 < json.size()) {
+        raw_val.push_back(json[pos++]);
+        raw_val.push_back(json[pos++]);
+        continue;
+      }
+      raw_val.push_back(json[pos++]);
+    }
+    const std::string item_path = UnescapeJsonUtf8(raw_key);
+    const std::string fence = UnescapeJsonUtf8(raw_val);
     if (!item_path.empty() && !fence.empty()) {
       (*pins)[NormalizePinKey(Widen(item_path))] = fence;
     }
@@ -768,8 +769,8 @@ SnapshotCardData BuildSnapshotCard(const SnapshotInfo& info,
     if (card.icons.size() < kMaxFreeThumbs && !path.empty()) {
       ic.thumb = PathToPngDataUrl(path);
     }
-    // Skip blank placeholders — only keep free icons we can thumb.
-    if (ic.thumb.empty()) {
+    // 仅在渲染缩略图模式下跳过空白占位，否则保留浮标几何与计数。
+    if (opts.render_thumbs && ic.thumb.empty()) {
       continue;
     }
     card.icons.push_back(std::move(ic));
@@ -957,7 +958,14 @@ bool LoadSnapshot(const std::wstring& path, AppState* out) {
   // Restore float seats when the sidecar exists (older snapshots may lack it).
   const std::wstring floats_src = FloatsSidecarPath(path);
   if (GetFileAttributesW(floats_src.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    CopyFileW(floats_src.c_str(), FloatPlacementsPath().c_str(), FALSE);
+    const std::wstring dst = FloatPlacementsPath();
+    const std::wstring ftmp = AtomicTempPathFor(dst);
+    if (CopyFileW(floats_src.c_str(), ftmp.c_str(), FALSE)) {
+      if (!MoveFileExW(ftmp.c_str(), dst.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(ftmp.c_str());
+      }
+    }
   }
   return true;
 }

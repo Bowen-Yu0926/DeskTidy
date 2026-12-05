@@ -12,18 +12,60 @@ namespace {
 
 std::wstring PrefsPath() { return JoinPath(NativeDataDir(), L"app_prefs.json"); }
 
-bool ParseBoolField(const std::string& json, const char* key, bool fallback) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos) {
-    return fallback;
+size_t FindPrefsKeyColon(const std::string& json, const char* key) {
+  const std::string target = key ? key : "";
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const char c = json[i];
+    if (c == '{' || c == '[') {
+      ++depth;
+      continue;
+    }
+    if (c == '}' || c == ']') {
+      if (depth > 0) --depth;
+      continue;
+    }
+    if (c == '"') {
+      const size_t s = i + 1;
+      ++i;
+      while (i < json.size()) {
+        if (json[i] == '\\' && i + 1 < json.size()) {
+          i += 2;
+          continue;
+        }
+        if (json[i] == '"') {
+          break;
+        }
+        ++i;
+      }
+      if (i >= json.size()) {
+        return std::string::npos;
+      }
+      if (depth == 1 && (i - s) == target.size() &&
+          json.compare(s, target.size(), target) == 0) {
+        size_t q = i + 1;
+        while (q < json.size() &&
+               (json[q] == ' ' || json[q] == '\t' || json[q] == '\r' ||
+                json[q] == '\n')) {
+          ++q;
+        }
+        if (q < json.size() && json[q] == ':') {
+          return q;
+        }
+      }
+    }
   }
-  p = json.find(':', p);
+  return std::string::npos;
+}
+
+bool ParseBoolField(const std::string& json, const char* key, bool fallback) {
+  size_t p = FindPrefsKeyColon(json, key);
   if (p == std::string::npos) {
     return fallback;
   }
   ++p;
-  while (p < json.size() && (json[p] == ' ' || json[p] == '\t')) {
+  while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
+                             json[p] == '\r' || json[p] == '\n')) {
     ++p;
   }
   if (json.compare(p, 4, "true") == 0) {
@@ -42,7 +84,8 @@ bool ParseBoolField(const std::string& json, const char* key, bool fallback) {
 // file ("record_fps": -, "record_fps": 99999999999) must not terminate the app.
 bool ConsumeIntToken(const std::string& json, size_t p, long long limit,
                      long long* out) {
-  while (p < json.size() && (json[p] == ' ' || json[p] == '\t')) {
+  while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
+                             json[p] == '\r' || json[p] == '\n')) {
     ++p;
   }
   bool negative = false;
@@ -71,12 +114,7 @@ bool ConsumeIntToken(const std::string& json, size_t p, long long limit,
 // Locate the value of "key" and parse it as an integer no larger than limit.
 bool FindIntField(const std::string& json, const char* key, long long limit,
                   long long* out) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos) {
-    return false;
-  }
-  p = json.find(':', p + needle.size());
+  const size_t p = FindPrefsKeyColon(json, key);
   if (p == std::string::npos) {
     return false;
   }

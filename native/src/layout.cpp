@@ -172,30 +172,28 @@ bool FindString(const std::string& body, const char* key, std::string* out) {
   if (p == std::string::npos) {
     return false;
   }
-  p = body.find('"', p + 1);
-  if (p == std::string::npos) {
+  ++p;
+  while (p < body.size() && (body[p] == ' ' || body[p] == '\t' ||
+                             body[p] == '\r' || body[p] == '\n')) {
+    ++p;
+  }
+  if (p >= body.size() || body[p] != '"') {
     return false;
   }
   ++p;
-  std::string val;
+  std::string raw;
   while (p < body.size() && body[p] != '"') {
     if (body[p] == '\\' && p + 1 < body.size()) {
-      ++p;
-      if (body[p] == 'n') {
-        val.push_back('\n');
-      } else if (body[p] == 'r') {
-        val.push_back('\r');
-      } else if (body[p] == 't') {
-        val.push_back('\t');
-      } else {
-        val.push_back(body[p]);
-      }
-    } else {
-      val.push_back(body[p]);
+      raw.push_back(body[p++]);
+      raw.push_back(body[p++]);
+      continue;
     }
-    ++p;
+    raw.push_back(body[p++]);
   }
-  *out = val;
+  if (p >= body.size() || body[p] != '"') {
+    return false;
+  }
+  *out = UnescapeJsonUtf8(raw);
   return true;
 }
 
@@ -227,30 +225,20 @@ bool ParseJsonStringAt(const std::string& body, size_t* q, std::string* out) {
     return false;
   }
   ++(*q);
-  std::string val;
+  std::string raw;
   while (*q < body.size() && body[*q] != '"') {
     if (body[*q] == '\\' && *q + 1 < body.size()) {
-      ++(*q);
-      if (body[*q] == 'n') {
-        val.push_back('\n');
-      } else if (body[*q] == 'r') {
-        val.push_back('\r');
-      } else if (body[*q] == 't') {
-        val.push_back('\t');
-      } else {
-        // \\ \" \/ and any other escaped char → take the next literally.
-        val.push_back(body[*q]);
-      }
-    } else {
-      val.push_back(body[*q]);
+      raw.push_back(body[(*q)++]);
+      raw.push_back(body[(*q)++]);
+      continue;
     }
-    ++(*q);
+    raw.push_back(body[(*q)++]);
   }
   if (*q >= body.size() || body[*q] != '"') {
     return false;
   }
   ++(*q);  // closing quote
-  *out = std::move(val);
+  *out = UnescapeJsonUtf8(raw);
   return true;
 }
 
@@ -287,13 +275,16 @@ bool NextFlatJsonObject(const std::string& json, size_t* pos,
 // Extract a JSON array of strings, e.g. "organize_kinds":["icon","file"].
 bool FindStringArray(const std::string& body, const char* key,
                      std::vector<std::string>* out) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = body.find(needle);
+  size_t p = FindJsonKeyColon(body, key, 1);
   if (p == std::string::npos) {
     return false;
   }
-  p = body.find('[', p + needle.size());
-  if (p == std::string::npos) {
+  ++p;
+  while (p < body.size() && (body[p] == ' ' || body[p] == '\t' ||
+                             body[p] == '\r' || body[p] == '\n')) {
+    ++p;
+  }
+  if (p >= body.size() || body[p] != '[') {
     return false;
   }
   // Do not use find(']') — paths with escaped quotes / huge corrupt runs
@@ -620,8 +611,15 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
     {
       const size_t arr = FindJsonKeyColon(obj, "pages", 1);
       if (arr != std::string::npos) {
-        size_t lb = obj.find('[', arr);
-        size_t rb = obj.find(']', lb == std::string::npos ? 0 : lb);
+        size_t lb = arr + 1;
+        while (lb < obj.size() && (obj[lb] == ' ' || obj[lb] == '\t' ||
+                                   obj[lb] == '\r' || obj[lb] == '\n')) {
+          ++lb;
+        }
+        if (lb >= obj.size() || obj[lb] != '[') {
+          lb = std::string::npos;
+        }
+        size_t rb = lb == std::string::npos ? std::string::npos : obj.find(']', lb);
         if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
           size_t p = lb + 1;
           while (p < rb) {
@@ -804,7 +802,7 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
   std::vector<PageGeoRow> page_rows;
   pos = 0;
   while (NextFlatJsonObject(json, &pos, &obj)) {
-    if (obj.find("\"pg\"") == std::string::npos) {
+    if (FindJsonKeyColon(obj, "pg", 1) == std::string::npos) {
       continue;
     }
     PageGeoRow row;
@@ -932,7 +930,14 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
   {
     const auto lock_key = FindJsonKeyColon(json, "page_locked", 1);
     if (lock_key != std::string::npos) {
-      const auto lb = json.find('[', lock_key);
+      size_t lb = lock_key + 1;
+      while (lb < json.size() && (json[lb] == ' ' || json[lb] == '\t' ||
+                                  json[lb] == '\r' || json[lb] == '\n')) {
+        ++lb;
+      }
+      if (lb >= json.size() || json[lb] != '[') {
+        lb = std::string::npos;
+      }
       const auto rb = lb == std::string::npos ? std::string::npos
                                               : json.find(']', lb);
       if (lb != std::string::npos && rb != std::string::npos) {
