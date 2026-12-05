@@ -47,6 +47,10 @@ std::string EscapeJson(const std::string& s) {
       o += "\\r";
     } else if (c == '\t') {
       o += "\\t";
+    } else if (c < 0x20) {
+      char buf[8];
+      snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+      o += buf;
     } else {
       o.push_back(static_cast<char>(c));
     }
@@ -75,20 +79,124 @@ std::wstring UrlEncodePath(const std::wstring& ws) {
   return WidenUtf8(out);
 }
 
+bool ParseHex4(const std::string& s, size_t pos, unsigned* out) {
+  if (pos + 4 > s.size()) {
+    return false;
+  }
+  unsigned code = 0;
+  for (int k = 0; k < 4; ++k) {
+    const char hc = s[pos + k];
+    code <<= 4;
+    if (hc >= '0' && hc <= '9') {
+      code |= static_cast<unsigned>(hc - '0');
+    } else if (hc >= 'a' && hc <= 'f') {
+      code |= static_cast<unsigned>(hc - 'a' + 10);
+    } else if (hc >= 'A' && hc <= 'F') {
+      code |= static_cast<unsigned>(hc - 'A' + 10);
+    } else {
+      return false;
+    }
+  }
+  *out = code;
+  return true;
+}
+
+void AppendUtf8CodePoint(std::string* v, unsigned cp) {
+  if (cp < 0x80) {
+    v->push_back(static_cast<char>(cp));
+  } else if (cp < 0x800) {
+    v->push_back(static_cast<char>(0xC0 | (cp >> 6)));
+    v->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else if (cp < 0x10000) {
+    v->push_back(static_cast<char>(0xE0 | (cp >> 12)));
+    v->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    v->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else if (cp <= 0x10FFFF) {
+    v->push_back(static_cast<char>(0xF0 | (cp >> 18)));
+    v->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+    v->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    v->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  }
+}
+
+// Quote- and nesting-aware JSON field finder so `"id":` or `"title":` inside a
+// note's markdown body never shadows the real object field.
+bool FindJsonFieldValuePos(const std::string& obj, const char* key,
+                           size_t* out_pos) {
+  const size_t key_len = std::strlen(key);
+  const size_t n = obj.size();
+  size_t i = 0;
+  while (i < n && (obj[i] == ' ' || obj[i] == '\t' || obj[i] == '\r' ||
+                   obj[i] == '\n')) {
+    ++i;
+  }
+  const int target_depth = (i < n && obj[i] == '{') ? 1 : 0;
+  int depth = 0;
+  bool in_str = false;
+  for (size_t p = 0; p < n; ++p) {
+    const char c = obj[p];
+    if (in_str) {
+      if (c == '\\' && p + 1 < n) {
+        ++p;
+      } else if (c == '"') {
+        in_str = false;
+      }
+      continue;
+    }
+    if (c == '{' || c == '[') {
+      ++depth;
+      continue;
+    }
+    if (c == '}' || c == ']') {
+      --depth;
+      continue;
+    }
+    if (c == '"') {
+      const size_t start = p + 1;
+      size_t q = start;
+      while (q < n) {
+        if (obj[q] == '\\' && q + 1 < n) {
+          q += 2;
+          continue;
+        }
+        if (obj[q] == '"') {
+          break;
+        }
+        ++q;
+      }
+      if (q >= n) {
+        break;
+      }
+      if (depth == target_depth && (q - start) == key_len &&
+          obj.compare(start, key_len, key) == 0) {
+        size_t colon = q + 1;
+        while (colon < n && (obj[colon] == ' ' || obj[colon] == '\t' ||
+                             obj[colon] == '\r' || obj[colon] == '\n')) {
+          ++colon;
+        }
+        if (colon < n && obj[colon] == ':') {
+          size_t val = colon + 1;
+          while (val < n && (obj[val] == ' ' || obj[val] == '\t' ||
+                             obj[val] == '\r' || obj[val] == '\n')) {
+            ++val;
+          }
+          if (val < n) {
+            *out_pos = val;
+            return true;
+          }
+        }
+      }
+      p = q;
+      continue;
+    }
+  }
+  return false;
+}
+
 bool FindStringField(const std::string& obj, const char* key, std::string* out) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = obj.find(needle);
-  if (p == std::string::npos) {
+  size_t p = 0;
+  if (!FindJsonFieldValuePos(obj, key, &p)) {
     return false;
-  }
-  p = obj.find(':', p + needle.size());
-  if (p == std::string::npos) {
-    return false;
-  }
-  ++p;
-  while (p < obj.size() &&
-         (obj[p] == ' ' || obj[p] == '\t' || obj[p] == '\r' || obj[p] == '\n')) {
-    ++p;
   }
   if (p >= obj.size() || obj[p] != '"') {
     return false;
@@ -109,35 +217,19 @@ bool FindStringField(const std::string& obj, const char* key, std::string* out) 
         v.push_back('\b');
       } else if (e == 'f') {
         v.push_back('\f');
-      } else if (e == 'u' && p + 4 <= obj.size()) {
+      } else if (e == 'u') {
         unsigned code = 0;
-        bool ok = true;
-        for (int k = 0; k < 4; ++k) {
-          const char hc = obj[p + k];
-          code <<= 4;
-          if (hc >= '0' && hc <= '9') {
-            code |= static_cast<unsigned>(hc - '0');
-          } else if (hc >= 'a' && hc <= 'f') {
-            code |= static_cast<unsigned>(hc - 'a' + 10);
-          } else if (hc >= 'A' && hc <= 'F') {
-            code |= static_cast<unsigned>(hc - 'A' + 10);
-          } else {
-            ok = false;
-            break;
-          }
-        }
-        if (ok) {
+        if (ParseHex4(obj, p, &code)) {
           p += 4;
-          if (code < 0x80) {
-            v.push_back(static_cast<char>(code));
-          } else if (code < 0x800) {
-            v.push_back(static_cast<char>(0xC0 | (code >> 6)));
-            v.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-          } else {
-            v.push_back(static_cast<char>(0xE0 | (code >> 12)));
-            v.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-            v.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+          if (code >= 0xD800 && code <= 0xDBFF && p + 6 <= obj.size() &&
+              obj[p] == '\\' && obj[p + 1] == 'u') {
+            unsigned low = 0;
+            if (ParseHex4(obj, p + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+              p += 6;
+              code = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+            }
           }
+          AppendUtf8CodePoint(&v, code);
         } else {
           v.push_back('u');
         }
@@ -153,21 +245,8 @@ bool FindStringField(const std::string& obj, const char* key, std::string* out) 
 }
 
 bool FindBoolField(const std::string& obj, const char* key, bool* out) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = obj.find(needle);
-  if (p == std::string::npos) {
-    return false;
-  }
-  p = obj.find(':', p + needle.size());
-  if (p == std::string::npos) {
-    return false;
-  }
-  ++p;
-  while (p < obj.size() &&
-         (obj[p] == ' ' || obj[p] == '\t' || obj[p] == '\r' || obj[p] == '\n')) {
-    ++p;
-  }
-  if (p >= obj.size()) {
+  size_t p = 0;
+  if (!FindJsonFieldValuePos(obj, key, &p)) {
     return false;
   }
   const std::string val = obj.substr(p, 5);
@@ -183,21 +262,8 @@ bool FindBoolField(const std::string& obj, const char* key, bool* out) {
 }
 
 bool FindIntField(const std::string& obj, const char* key, int* out) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = obj.find(needle);
-  if (p == std::string::npos) {
-    return false;
-  }
-  p = obj.find(':', p + needle.size());
-  if (p == std::string::npos) {
-    return false;
-  }
-  ++p;
-  while (p < obj.size() &&
-         (obj[p] == ' ' || obj[p] == '\t' || obj[p] == '\r' || obj[p] == '\n')) {
-    ++p;
-  }
-  if (p >= obj.size()) {
+  size_t p = 0;
+  if (!FindJsonFieldValuePos(obj, key, &p)) {
     return false;
   }
   char* end = nullptr;

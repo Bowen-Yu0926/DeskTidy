@@ -165,31 +165,43 @@ std::wstring JsonStringAfter(const std::string& json, size_t from, size_t limit,
       } else if (e == 'f') {
         v.push_back('\f');
       } else if (e == 'u' && p + 4 <= json.size()) {
-        unsigned code = 0;
-        bool ok = true;
-        for (int k = 0; k < 4; ++k) {
-          const char hc = json[p + k];
-          code <<= 4;
-          if (hc >= '0' && hc <= '9') {
-            code |= static_cast<unsigned>(hc - '0');
-          } else if (hc >= 'a' && hc <= 'f') {
-            code |= static_cast<unsigned>(hc - 'a' + 10);
-          } else if (hc >= 'A' && hc <= 'F') {
-            code |= static_cast<unsigned>(hc - 'A' + 10);
-          } else {
-            ok = false;
-            break;
+        auto parse_hex4 = [&](size_t pos, unsigned* out) {
+          if (pos + 4 > json.size()) return false;
+          unsigned c = 0;
+          for (int k = 0; k < 4; ++k) {
+            const char hc = json[pos + k];
+            c <<= 4;
+            if (hc >= '0' && hc <= '9') c |= static_cast<unsigned>(hc - '0');
+            else if (hc >= 'a' && hc <= 'f') c |= static_cast<unsigned>(hc - 'a' + 10);
+            else if (hc >= 'A' && hc <= 'F') c |= static_cast<unsigned>(hc - 'A' + 10);
+            else return false;
           }
-        }
-        if (ok) {
+          *out = c;
+          return true;
+        };
+        unsigned code = 0;
+        if (parse_hex4(p, &code)) {
           p += 4;
+          if (code >= 0xD800 && code <= 0xDBFF && p + 6 <= json.size() &&
+              json[p] == '\\' && json[p + 1] == 'u') {
+            unsigned low = 0;
+            if (parse_hex4(p + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+              p += 6;
+              code = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+            }
+          }
           if (code < 0x80) {
             v.push_back(static_cast<char>(code));
           } else if (code < 0x800) {
             v.push_back(static_cast<char>(0xC0 | (code >> 6)));
             v.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-          } else {
+          } else if (code < 0x10000) {
             v.push_back(static_cast<char>(0xE0 | (code >> 12)));
+            v.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+            v.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+          } else if (code <= 0x10FFFF) {
+            v.push_back(static_cast<char>(0xF0 | (code >> 18)));
+            v.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
             v.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
             v.push_back(static_cast<char>(0x80 | (code & 0x3F)));
           }
@@ -670,4 +682,31 @@ void NoteCloudPushWaitForRetry(unsigned ms) {
   g_push_cv.wait_for(lock, std::chrono::milliseconds(ms),
                      [] { return g_push_wake; });
   g_push_wake = false;
+}
+
+bool NoteCloudPushHasPending(int note_id) {
+  if (note_id <= 0) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_push_mutex);
+  return g_push_queue.count(note_id) > 0 || g_push_inflight.count(note_id) > 0;
+}
+
+void NoteCloudPushDrop(int note_id) {
+  if (note_id <= 0) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_push_mutex);
+  const bool erased_q = g_push_queue.erase(note_id) > 0;
+  const bool erased_i = g_push_inflight.erase(note_id) > 0;
+  if (erased_q || erased_i) {
+    PersistPushPendingLocked();
+  }
+}
+
+void NoteCloudPushClearAll() {
+  std::lock_guard<std::mutex> lock(g_push_mutex);
+  g_push_queue.clear();
+  g_push_inflight.clear();
+  PersistPushPendingLocked();
 }

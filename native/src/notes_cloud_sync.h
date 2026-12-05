@@ -69,3 +69,9 @@ bool NoteCloudPushRecoverPending();
 void NoteCloudNotifyPushWorker();
 // Sleep up to `ms`, waking early on a notify. Caller must hold no lock.
 void NoteCloudPushWaitForRetry(unsigned ms);
+// True when note_id has an un-uploaded body queued or in flight.
+bool NoteCloudPushHasPending(int note_id);
+// Drop a deleted note from pending/inflight queues and persist.
+void NoteCloudPushDrop(int note_id);
+// Clear all queued/inflight pushes (e.g. on logout / account switch).
+void NoteCloudPushClearAll();

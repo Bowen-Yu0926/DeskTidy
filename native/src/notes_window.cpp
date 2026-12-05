@@ -5582,6 +5582,9 @@ void NotesWindow::Load() {
       std::thread([hwnd = hwnd_, id]() {
         auto* n = new VaultHttpNote;
         const bool ok = VaultHttpGetNote(id, n);
+        if (n->id <= 0) {
+          n->id = id;
+        }
         if (!PostMessageW(hwnd, WM_APP + 89, ok ? 1 : 0,
                           reinterpret_cast<LPARAM>(n))) {
           delete n;
@@ -6005,9 +6008,10 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
         return;
       }
     }
-    // Synced attribute: local write done; cloud push is async (queue only).
-    if (push_cloud && PathIsCloudSynced(path_) && !IsOnlineNotePath(path_) &&
-        VaultHttpLoggedIn()) {
+    // Synced attribute: local write done; cloud push is async (queue even when
+    // offline/logged-out so pending edits upload after login instead of being
+    // silently overwritten by an older cloud copy on next sync).
+    if (push_cloud && PathIsCloudSynced(path_) && !IsOnlineNotePath(path_)) {
       if (const auto* L = FindNoteCloudLink(cloud_sync_, path_)) {
         std::wstring title = NativeTitleText();
         if (title.empty()) {
@@ -10034,17 +10038,15 @@ void NotesWindow::EnsureCloudPushWorker() {
   std::thread([]() {
     unsigned backoff_ms = kCloudPushRetryMs;
     for (;;) {
-      // Blocks until something is queued.
-      NoteCloudPushWaitForRetry(1000u * 60u * 60u);
       auto batch = NoteCloudPushTakeAll();
       if (batch.empty()) {
+        // Sleep only when nothing is queued; backoff waits below loop straight
+        // back to TakeAll() instead of falling into a second 1-hour sleep.
+        NoteCloudPushWaitForRetry(1000u * 60u * 60u);
         continue;
       }
-      // Not logged in: keep the batch queued instead of dropping it. The old
-      // code cleared the queue here and relied on "the next save re-queues" —
-      // if the user stopped editing, those edits never left the machine.
+      // Not logged in: keep the batch queued instead of dropping it.
       if (!VaultHttpLoggedIn()) {
-        // Keep the batch queued — dropping it silently lost edits.
         NoteCloudPushRequeue(batch);
         NoteCloudPushWaitForRetry(backoff_ms);
         backoff_ms = (std::min)(backoff_ms * 2, kCloudPushRetryMaxMs);
@@ -10052,21 +10054,29 @@ void NotesWindow::EnsureCloudPushWorker() {
       }
       std::map<int, std::pair<std::wstring, std::wstring>> failed_batch;
       std::map<int, std::pair<std::wstring, std::wstring>> ok_batch;
-      // Bodies the server permanently rejects (HTTP 413: over the size cap)
-      // must be dropped, not retried — a 1MB+ note body will never succeed and
-      // retrying it forever wastes D1 quota and queue state.
+      // Drop permanently rejected pushes: 413 (body exceeds cap) and 404 (note
+      // deleted on server) will never succeed on retry.
       std::vector<int> permanent_fail;
+      bool auth_expired = false;
       for (const auto& kv : batch) {
         VaultHttpNote updated;
         int status = 0;
         if (VaultHttpUpdateNote(kv.first, kv.second.first,
                                 kv.second.second, &updated, &status)) {
           ok_batch.emplace(kv.first, kv.second);
-        } else if (status == 413) {
+        } else if (status == 413 || status == 404) {
           permanent_fail.push_back(kv.first);
         } else {
+          if (status == 401) {
+            auth_expired = true;
+          }
           failed_batch.emplace(kv.first, kv.second);
         }
+      }
+      if (auth_expired) {
+        // Clear expired session token so UI stops showing a fake logged-in state
+        // and stops hammering the API until the user signs in again.
+        VaultHttpLogout();
       }
       if (!ok_batch.empty()) {
         // Drop the committed bodies from the on-disk pending mirror so a later
@@ -10306,8 +10316,9 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
   // same way as the `key` lookups below (lowercase + backslash), otherwise a
   // link stored with forward slashes / different case silently misses.
   std::set<std::wstring> synced_keys;
+  const bool logged_in_now = VaultHttpLoggedIn();
   for (const auto& L : cloud_sync_.links) {
-    if (!L.sync || L.note_id <= 0 || L.path.empty()) {
+    if (!logged_in_now || !L.sync || L.note_id <= 0 || L.path.empty()) {
       continue;
     }
     if (!path_exists(L.path)) {
@@ -10772,15 +10783,22 @@ void NotesWindow::ConvertPathToCloud(const std::wstring& path) {
   }
   VaultHttpNote remote;
   if (note_id > 0) {
-    if (!VaultHttpUpdateNote(note_id, title, body, &remote)) {
-      if (status_) {
-        SetWindowTextW(status_, L"");
+    int st = 0;
+    if (!VaultHttpUpdateNote(note_id, title, body, &remote, &st)) {
+      if (st == 404 && VaultHttpCreateNote(title, body, &remote) &&
+          remote.id > 0) {
+        // Cloud copy was purged after an earlier "转本地" 24h sweep; recreate.
+        note_id = remote.id;
+      } else {
+        if (status_) {
+          SetWindowTextW(status_, L"");
+        }
+        MistAlert(hwnd_, L"转云",
+                  L"上传失败。可能是登录已过期或网络不可达，"
+                  L"请点击侧边栏底部的账号条重新登录后重试。",
+                  MistMsgTone::Danger);
+        return;
       }
-      MistAlert(hwnd_, L"转云",
-                L"上传失败。可能是登录已过期或网络不可达，"
-                L"请点击侧边栏底部的账号条重新登录后重试。",
-                MistMsgTone::Danger);
-      return;
     }
   } else {
     if (!VaultHttpCreateNote(title, body, &remote) || remote.id <= 0) {
@@ -10878,22 +10896,24 @@ void NotesWindow::ConvertPathToLocal(const std::wstring& path, int note_id) {
     // Retarget every place that may hold the online:// key. Missing pin/lock
     // here left entries pointing at a path that no longer exists, so the
     // converted note silently lost its pinned/locked state.
+    const std::wstring old_key =
+        IsOnlineNotePath(path) ? path : OnlineNotePathFromId(id);
     for (auto& tp : tab_paths_) {
-      if (_wcsicmp(tp.c_str(), path.c_str()) == 0) {
+      if (_wcsicmp(tp.c_str(), old_key.c_str()) == 0) {
         tp = local_path;
       }
     }
     for (auto& pp : pinned_paths_) {
-      if (_wcsicmp(pp.c_str(), path.c_str()) == 0) {
+      if (_wcsicmp(pp.c_str(), old_key.c_str()) == 0) {
         pp = local_path;
       }
     }
     for (auto& lp : locked_paths_) {
-      if (_wcsicmp(lp.c_str(), path.c_str()) == 0) {
+      if (_wcsicmp(lp.c_str(), old_key.c_str()) == 0) {
         lp = local_path;
       }
     }
-    if (_wcsicmp(path_.c_str(), path.c_str()) == 0) {
+    if (_wcsicmp(path_.c_str(), old_key.c_str()) == 0) {
       path_ = local_path;
     }
     NoteCloudUpsertLink(&cloud_sync_, local_path, id, false);
@@ -10987,13 +11007,16 @@ void NotesWindow::RenameOnlineNote(int note_id,
       return;
     }
     std::wstring send_body = body;
-    bool have_body = !send_body.empty();
-    if (!have_body) {
+    bool have_body = false;
+    if (!NoteCloudPushHasPending(note_id)) {
       VaultHttpNote cur;
       if (VaultHttpGetNote(note_id, &cur)) {
         send_body = cur.body;
         have_body = true;
       }
+    }
+    if (!have_body && !send_body.empty()) {
+      have_body = true;
     }
     // Without the real body, an update would overwrite the cloud note's
     // content with an empty/short placeholder (the "content cross-write" class
@@ -11004,12 +11027,12 @@ void NotesWindow::RenameOnlineNote(int note_id,
       }
       return;
     }
-    // On success the local row was already updated optimistically before this
-    // worker started, so no callback is needed. Posting WM_APP+86 here (the
-    // SyncCloudResult message) with a null payload made the handler clear
-    // sync_cloud_busy_ for an unrelated in-flight sync.
     VaultHttpNote updated;
-    (void)VaultHttpUpdateNote(note_id, new_title, send_body, &updated);
+    if (!VaultHttpUpdateNote(note_id, new_title, send_body, &updated)) {
+      if (hwnd && IsWindow(hwnd)) {
+        PostMessageW(hwnd, kMsgCloudPushFailed, 0, 0);
+      }
+    }
   }).detach();
 }
 
@@ -11107,6 +11130,7 @@ void NotesWindow::DeleteOnlineNote(int note_id,
       UpdatePreview();
     }
   }
+  NoteCloudPushDrop(note_id);
   RebuildTabControl();
   PersistTabs();
   PushLibraryRailState(false);
@@ -11188,7 +11212,8 @@ void NotesWindow::SyncRefreshFromCloud() {
   // Snapshot the links: cloud_sync_ may mutate while the fetch is in flight.
   std::vector<NoteCloudLink> links;
   for (const auto& L : cloud_sync_.links) {
-    if (L.sync && L.note_id > 0 && !L.path.empty()) {
+    if (L.sync && L.note_id > 0 && !L.path.empty() &&
+        GetFileAttributesW(L.path.c_str()) != INVALID_FILE_ATTRIBUTES) {
       links.push_back(L);
     }
   }
@@ -14116,6 +14141,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           if (MistConfirm(hwnd_, L"在线笔记", account_msg.c_str(),
                           MistMsgTone::Warn)) {
             VaultHttpLogout();
+            NoteCloudPushClearAll();
             // Drop everything tied to the previous session. Without this the
             // rail kept listing the signed-out account's online notes and the
             // body cache still short-circuited later fetches.
@@ -14466,22 +14492,33 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       library_online_cache_.clear();
       library_online_cache_.reserve(res->list.size());
+      std::set<int> remote_ids;
       for (const auto& n : res->list) {
+        remote_ids.insert(n.id);
         LibraryOnlineItem it;
         it.id = n.id;
         it.title = n.title.empty() ? L"未命名" : n.title;
         it.updated_at = n.updated_at;
         library_online_cache_.push_back(std::move(it));
       }
+      // Demote local synced links whose cloud note no longer exists on server.
+      for (auto& L : cloud_sync_.links) {
+        if (L.sync && L.note_id > 0 && !remote_ids.count(L.note_id) &&
+            !NoteCloudPushHasPending(L.note_id)) {
+          L.sync = false;
+        }
+      }
       library_online_stale_ = false;
       int updated = 0;
       for (auto& b : res->bodies) {
+        // Never clobber local edits that are still queued/in-flight for upload.
+        if (NoteCloudPushHasPending(b.note_id)) {
+          NoteCloudNotifyPushWorker();
+          continue;
+        }
         if (IsOnlineNotePath(b.path)) {
           // Online notes have no disk file to fingerprint, but the active tab's
           // unsaved edits must still never be clobbered by the cloud copy.
-          // Mirror the local-synced guard below: if this is the current tab
-          // and it is dirty, keep the user's buffer and skip the reload (and
-          // skip caching the cloud body over the in-flight edits).
           const bool active_dirty =
               _wcsicmp(path_.c_str(), b.path.c_str()) == 0 && dirty_;
           if (active_dirty) {
@@ -14511,7 +14548,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         //   2) active tab's dirty flag (covers unsaved edits not yet on disk).
         const bool active_dirty =
             _wcsicmp(path_.c_str(), b.path.c_str()) == 0 && dirty_;
-        bool local_changed = false;
+        bool local_changed = (b.local_mtime == 0);
         if (!b.path.empty() && b.local_mtime != 0) {
           WIN32_FILE_ATTRIBUTE_DATA now{};
           if (!GetFileAttributesExW(b.path.c_str(), GetFileExInfoStandard,
@@ -14599,6 +14636,13 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
                                return del_set.count(d.note_id) > 0;
                              }),
               cloud_sync_.pending_deletes.end());
+          cloud_sync_.links.erase(
+              std::remove_if(cloud_sync_.links.begin(),
+                             cloud_sync_.links.end(),
+                             [&del_set](const NoteCloudLink& L) {
+                               return !L.sync && del_set.count(L.note_id) > 0;
+                             }),
+              cloud_sync_.links.end());
           SaveNoteCloudSync(cloud_sync_);
         }
         delete deleted_ids;
