@@ -1373,8 +1373,12 @@ void NotesWebView::SetScrollRatio(double ratio) {
   if (!web || !ready_) {
     return;
   }
+  if (ratio < 0.0) ratio = 0.0;
+  if (ratio > 1.0) ratio = 1.0;
+  const int micro = static_cast<int>(ratio * 1000000.0 + 0.5);
   wchar_t buf[64];
-  swprintf_s(buf, L"{\"type\":\"scrollTo\",\"ratio\":%f}", ratio);
+  swprintf_s(buf, L"{\"type\":\"scrollTo\",\"ratio\":%d.%06d}",
+             micro / 1000000, micro % 1000000);
   web->PostWebMessageAsJson(buf);
 }
 

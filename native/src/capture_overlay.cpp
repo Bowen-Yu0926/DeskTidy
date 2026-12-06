@@ -1737,9 +1737,12 @@ void CaptureOverlay::DrawOneAnnotation(HDC hdc, const Annotation& a,
     // sampled (slow GetPixel) and painted exactly once per repaint.
     std::unordered_set<ULONGLONG> painted;
     painted.reserve(a.points.size());
+    auto snap_grid = [block](int v) -> int {
+      return (v >= 0 ? (v / block) : ((v - block + 1) / block)) * block;
+    };
     for (const auto& pt : a.points) {
-      const int gx = (pt.x / block) * block;
-      const int gy = (pt.y / block) * block;
+      const int gx = snap_grid(pt.x);
+      const int gy = snap_grid(pt.y);
       const ULONGLONG key = (static_cast<ULONGLONG>(static_cast<DWORD>(gx))
                              << 32) |
                             static_cast<DWORD>(gy);
@@ -1849,9 +1852,12 @@ HBITMAP CaptureOverlay::CompositeAnnotatedCrop(const RECT& sel) const {
         HGDIOBJ olds = sample ? SelectObject(sample, bkg_bmp_) : nullptr;
         std::unordered_set<ULONGLONG> painted;
         painted.reserve(a.points.size());
+        auto snap_grid = [block](int v) -> int {
+          return (v >= 0 ? (v / block) : ((v - block + 1) / block)) * block;
+        };
         for (const auto& pt : a.points) {
-          const int gx = (pt.x / block) * block;
-          const int gy = (pt.y / block) * block;
+          const int gx = snap_grid(pt.x);
+          const int gy = snap_grid(pt.y);
           const ULONGLONG key = (static_cast<ULONGLONG>(static_cast<DWORD>(gx))
                                  << 32) |
                                 static_cast<DWORD>(gy);
@@ -1897,7 +1903,6 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
     LogLineA("[shot] crop failed");
     return false;
   }
-  CopyBitmapToClipboardDib(bmp);
 
   // Always persist a unique file so recent-shot / multi-pin history works
   // (Copy-only used to leave path empty → F2 could only re-pin clipboard once).
@@ -1979,6 +1984,7 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
       return false;
     }
   }
+  CopyBitmapToClipboardDib(bmp);
   DeleteObject(bmp);
   if (on_done_) {
     on_done_(path);
@@ -2305,8 +2311,11 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_LBUTTONDBLCLK: {
-      if (mode_ == Mode::Annotating && sel_ok_) {
-        if (FinishSelection(FinishAction::Copy)) {
+      if (mode_ == Mode::Annotating && sel_ok_ && !text_edit_ && !drawing_ &&
+          !resizing_ && !in_save_dialog_ && tool_ == Tool::None) {
+        const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        const RECT sel = CurrentSelectionRect();
+        if (PtInRect(&sel, pt) && FinishSelection(FinishAction::Copy)) {
           Cancel();
         }
       }
@@ -2487,12 +2496,13 @@ void CaptureOverlay::PaintContent(HDC hdc) {
   if (have_hole) {
     HPEN outer = CreatePen(PS_SOLID, 1, RGB(0, 120, 60));
     HGDIOBJ old_pen = SelectObject(hdc, outer);
-    SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     Rectangle(hdc, hole.left, hole.top, hole.right, hole.bottom);
     HPEN pen = CreatePen(PS_SOLID, 2, RGB(7, 193, 96));
     SelectObject(hdc, pen);
     Rectangle(hdc, hole.left + 1, hole.top + 1, hole.right - 1,
               hole.bottom - 1);
+    SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(pen);
     DeleteObject(outer);

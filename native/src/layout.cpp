@@ -1508,7 +1508,11 @@ int HealFenceLayouts(std::vector<FenceLayout>* fences) {
     for (size_t j = i + 1; j < fences->size(); ++j) {
       auto& a = (*fences)[i];
       auto& b = (*fences)[j];
-      if (a.page != b.page) {
+      if (a.page != b.page || !a.visible || !b.visible) {
+        continue;
+      }
+      // Tabbed fences intentionally share identical geometry on the same page.
+      if (!a.tab_group.empty() && a.tab_group == b.tab_group) {
         continue;
       }
       const int ax2 = a.x + a.w;

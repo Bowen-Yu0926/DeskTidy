@@ -25,6 +25,7 @@ class StringFormat;
 // Loose desktop float host (Fences / Explorer public icons).
 class PublicHost {
  public:
+  ~PublicHost() { Destroy(); }
   bool Create(HINSTANCE instance);
   void Destroy();
   void Show();

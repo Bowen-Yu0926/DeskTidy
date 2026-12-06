@@ -283,10 +283,13 @@ void DockWindow::AttachToDesktopLayer() {
   if (!hwnd_) {
     return;
   }
-  if (!AttachOverlayToDesktop(hwnd_, true)) {
-    ForceAttachOverlayToDesktop(hwnd_, true);
+  const bool show = want_visible_ && HasItems();
+  if (!AttachOverlayToDesktop(hwnd_, show)) {
+    ForceAttachOverlayToDesktop(hwnd_, show);
   }
-  RaiseOverlayInDesktopBand(hwnd_);
+  if (show) {
+    RaiseOverlayInDesktopBand(hwnd_);
+  }
 }
 
 void DockWindow::SetItems(std::vector<DesktopItem> items) {
@@ -611,7 +614,9 @@ void DockWindow::FinishInlineRename(bool commit) {
   GetWindowTextW(edit, buf, 260);
   const int index = rename_index_;
   rename_index_ = -1;
-  RemovePropW(edit, L"oldproc");
+  if (auto old = reinterpret_cast<WNDPROC>(RemovePropW(edit, L"oldproc"))) {
+    SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(old));
+  }
   DestroyWindow(edit);
   if (!commit || index < 0 || index >= static_cast<int>(slots_.size())) {
     return;
@@ -716,6 +721,11 @@ LRESULT CALLBACK DockWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
     self = reinterpret_cast<DockWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   }
   if (!self) {
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
   return self->HandleMessage(msg, wparam, lparam);
@@ -834,7 +844,6 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       slots_.clear();
       ReleaseLayerBuffer();
       tip_ = nullptr;
-      hwnd_ = nullptr;
       return 0;
     default:
       break;

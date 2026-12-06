@@ -15,6 +15,7 @@ class SearchWindow {
     std::atomic<bool> alive{true};
   };
 
+  ~SearchWindow() { Destroy(); }
   bool Create(HINSTANCE instance);
   void Destroy();
   void Show();

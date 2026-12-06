@@ -135,8 +135,8 @@ Gdiplus::Bitmap* BuildPremultipliedIcon(HICON icon, int dest) {
         p[1] = static_cast<BYTE>((std::min)(255, (p[1] * 255) / a));
         p[2] = static_cast<BYTE>((std::min)(255, (p[2] * 255) / a));
       }
-      p[3] = a;
     }
+    p[3] = a;
   }
   Gdiplus::Bitmap* out = new Gdiplus::Bitmap(dest, dest, PixelFormat32bppPARGB);
   {
@@ -3212,6 +3212,9 @@ void PublicHost::FinishInlineRename(bool commit) {
   auto close_edit = [&]() {
     rename_edit_ = nullptr;
     rename_index_ = -1;
+    if (auto old = reinterpret_cast<WNDPROC>(RemovePropW(edit, L"oldproc"))) {
+      SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(old));
+    }
     DestroyWindow(edit);
   };
   if (!commit || index < 0 || index >= static_cast<int>(slots_.size())) {
@@ -3483,6 +3486,11 @@ LRESULT CALLBACK PublicHost::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
     self = reinterpret_cast<PublicHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   }
   if (!self) {
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
   return self->HandleMessage(msg, wparam, lparam);
@@ -3922,7 +3930,6 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (hwnd_) {
         RevokePathDropTarget(hwnd_);
       }
-      hwnd_ = nullptr;
       return 0;
     default:
       break;

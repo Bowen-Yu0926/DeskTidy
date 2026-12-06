@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -292,6 +293,11 @@ LRESULT CALLBACK ClockWidget::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
   return self->HandleMessage(msg, wparam, lparam);
 }
 
@@ -394,7 +400,6 @@ LRESULT ClockWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_DESTROY:
       KillTimer(hwnd_, kTimerClockTick);
       ReleaseLayerBuffer();
-      hwnd_ = nullptr;
       return 0;
     default:
       break;

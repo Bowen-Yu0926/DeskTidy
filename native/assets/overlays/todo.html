@@ -111,8 +111,17 @@
       ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
   function hexToRgba(hex, a) {
-    const h = String(hex || '').replace('#', '');
-    if (h.length < 6) return hex;
+    const s = String(hex || '').trim();
+    const rgba = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgba) return `rgba(${rgba[1]},${rgba[2]},${rgba[3]},${a})`;
+    const h = s.replace('#', '');
+    if (/^[0-9a-f]{3}$/i.test(h)) {
+      const r = parseInt(h[0] + h[0], 16);
+      const g = parseInt(h[1] + h[1], 16);
+      const b = parseInt(h[2] + h[2], 16);
+      return `rgba(${r},${g},${b},${a})`;
+    }
+    if (!/^[0-9a-f]{6}$/i.test(h)) return s;
     const r = parseInt(h.slice(0, 2), 16);
     const g = parseInt(h.slice(2, 4), 16);
     const b = parseInt(h.slice(4, 6), 16);

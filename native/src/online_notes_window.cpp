@@ -871,19 +871,28 @@ void OnlineNotesWindow::DispatchAction(const std::wstring& json) {
     }
   } else if (id == L"drag_begin") {
     dragging_ = true;
-    drag_last_.x = JsonIntField(json, L"x");
-    drag_last_.y = JsonIntField(json, L"y");
+    POINT pt{};
+    if (GetCursorPos(&pt)) {
+      drag_last_ = pt;
+    } else {
+      drag_last_.x = JsonIntField(json, L"x");
+      drag_last_.y = JsonIntField(json, L"y");
+    }
   } else if (id == L"drag_move" && dragging_ && hwnd_) {
-    const int x = JsonIntField(json, L"x");
-    const int y = JsonIntField(json, L"y");
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+      pt.x = JsonIntField(json, L"x");
+      pt.y = JsonIntField(json, L"y");
+    }
     RECT rc{};
     GetWindowRect(hwnd_, &rc);
-    const int dx = x - drag_last_.x;
-    const int dy = y - drag_last_.y;
-    SetWindowPos(hwnd_, nullptr, rc.left + dx, rc.top + dy, 0, 0,
-                 SWP_NOSIZE | SWP_NOZORDER);
-    drag_last_.x = x;
-    drag_last_.y = y;
+    const int dx = pt.x - drag_last_.x;
+    const int dy = pt.y - drag_last_.y;
+    if (dx != 0 || dy != 0) {
+      SetWindowPos(hwnd_, nullptr, rc.left + dx, rc.top + dy, 0, 0,
+                   SWP_NOSIZE | SWP_NOZORDER);
+      drag_last_ = pt;
+    }
   } else if (id == L"drag_end") {
     dragging_ = false;
   }

@@ -863,23 +863,59 @@ VaultHttpCredential ParseCredentialObj(const std::string& obj) {
 
 std::vector<VaultHttpCredential> ParseCredentialItems(const std::string& json) {
   std::vector<VaultHttpCredential> out;
-  size_t items = json.find("\"items\"");
-  if (items == std::string::npos) {
-    items = 0;
+  size_t pos = 0;
+  size_t limit = json.size();
+  const size_t items = json.find("\"items\"");
+  if (items != std::string::npos) {
+    const size_t lb = json.find('[', items + 7);
+    if (lb == std::string::npos) {
+      return out;
+    }
+    pos = lb + 1;
+    // Bound scanning to the matching closing ']' of the "items" array.
+    bool in_str = false;
+    int arr_depth = 0;
+    for (size_t i = lb; i < json.size(); ++i) {
+      const char ch = json[i];
+      if (in_str) {
+        if (ch == '\\' && i + 1 < json.size()) {
+          ++i;
+        } else if (ch == '"') {
+          in_str = false;
+        }
+        continue;
+      }
+      if (ch == '"') {
+        in_str = true;
+      } else if (ch == '[') {
+        ++arr_depth;
+      } else if (ch == ']') {
+        --arr_depth;
+        if (arr_depth == 0) {
+          limit = i;
+          break;
+        }
+      }
+    }
+  } else {
+    const size_t lb = json.find('[');
+    if (lb == std::string::npos) {
+      return out;
+    }
+    pos = lb + 1;
   }
-  size_t pos = items;
-  while (true) {
+  while (pos < limit) {
     const size_t start = json.find('{', pos);
-    if (start == std::string::npos) {
+    if (start == std::string::npos || start >= limit) {
       break;
     }
     size_t end = std::string::npos;
     bool in_str = false;
     int depth = 0;
-    for (size_t i = start; i < json.size(); ++i) {
+    for (size_t i = start; i < limit; ++i) {
       const char ch = json[i];
       if (in_str) {
-        if (ch == '\\' && i + 1 < json.size()) {
+        if (ch == '\\' && i + 1 < limit) {
           ++i;
         } else if (ch == '"') {
           in_str = false;
@@ -904,7 +940,8 @@ std::vector<VaultHttpCredential> ParseCredentialItems(const std::string& json) {
     const std::string obj = json.substr(start, end - start + 1);
     pos = end + 1;
     if (obj.find("\"title\"") == std::string::npos &&
-        obj.find("\"username\"") == std::string::npos) {
+        obj.find("\"username\"") == std::string::npos &&
+        obj.find("\"username_enc\"") == std::string::npos) {
       continue;
     }
     out.push_back(ParseCredentialObj(obj));
@@ -1250,7 +1287,7 @@ bool VaultHttpDeleteCredential(int id) {
   if (!client.Request(L"DELETE", path, nullptr, true, &resp)) {
     return false;
   }
-  return JsonOkTrue(resp.body) || resp.status == 200 || resp.status == 204;
+  return JsonOkTrue(resp.body) || resp.status == 204;
 }
 
 bool VaultHttpPushAll(const std::vector<VaultHttpCredential>& entries) {
@@ -1339,8 +1376,7 @@ bool VaultHttpPushAll(const std::vector<VaultHttpCredential>& entries) {
         const std::wstring path = L"credentials/" + std::to_wstring(r.id);
         HttpResponse resp;
         if (!client.Request(L"DELETE", path, nullptr, true, &resp) ||
-            !(JsonOkTrue(resp.body) || resp.status == 200 ||
-              resp.status == 204)) {
+            !(JsonOkTrue(resp.body) || resp.status == 204)) {
           any_ok = false;
         }
       }
@@ -1386,9 +1422,9 @@ bool VaultHttpPushAllZk(const std::vector<VaultHttpCredential>& entries,
     for (size_t idx = 0; idx < remote.size(); ++idx) {
       auto& r = remote[idx];
       if (r.enc_ver == 1 && !r.username.empty()) {
-        const std::wstring raw_user = r.username;
-        r.username = VaultDecryptField(raw_user, key);
-        if (r.username.empty() || r.username == raw_user) {
+        bool dec_ok = false;
+        r.username = VaultDecryptField(r.username, key, &dec_ok);
+        if (!dec_ok) {
           undecryptable[idx] = true;
         }
       }
@@ -1421,6 +1457,14 @@ bool VaultHttpPushAllZk(const std::vector<VaultHttpCredential>& entries,
                                &resp) ||
                !JsonOkTrue(resp.body)) {
       any_ok = false;
+    } else {
+      int created_id = 0;
+      if (FindIntField(resp.body, "id", &created_id) && created_id > 0) {
+        VaultHttpCredential added = e;
+        added.id = created_id;
+        remote.push_back(std::move(added));
+        undecryptable.push_back(false);
+      }
     }
   }
   // Delete remote rows absent from local (only when all uploads succeeded).
@@ -1442,8 +1486,7 @@ bool VaultHttpPushAllZk(const std::vector<VaultHttpCredential>& entries,
         const std::wstring path = L"credentials/" + std::to_wstring(r.id);
         HttpResponse resp;
         if (!client.Request(L"DELETE", path, nullptr, true, &resp) ||
-            !(JsonOkTrue(resp.body) || resp.status == 200 ||
-              resp.status == 204)) {
+            !(JsonOkTrue(resp.body) || resp.status == 204)) {
           any_ok = false;
         }
       }
@@ -1462,14 +1505,18 @@ bool VaultHttpPullMergeZk(std::vector<VaultHttpCredential>* entries,
     return false;
   }
   for (auto& r : remote) {
+    bool row_ok = true;
     if (r.enc_ver == 1) {
-      r.username = VaultDecryptField(r.username, key);
-      r.password = VaultDecryptField(r.password, key);
-      r.url = VaultDecryptField(r.url, key);
-      r.note = VaultDecryptField(r.note, key);
+      bool ok_u = true, ok_p = true, ok_url = true, ok_n = true;
+      r.username = VaultDecryptField(r.username, key, &ok_u);
+      r.password = VaultDecryptField(r.password, key, &ok_p);
+      r.url = VaultDecryptField(r.url, key, &ok_url);
+      r.note = VaultDecryptField(r.note, key, &ok_n);
+      row_ok = ok_u && ok_p && ok_url && ok_n;
     }
-  }
-  for (const auto& r : remote) {
+    if (!row_ok) {
+      continue;  // Never overwrite valid local credentials with failed decrypts.
+    }
     bool found = false;
     for (auto& local : *entries) {
       if (_wcsicmp(MatchKey(local).c_str(), MatchKey(r).c_str()) == 0) {
@@ -1568,7 +1615,7 @@ bool VaultHttpEnsureMaster(const std::wstring& salt_b64, int iterations,
   if (!client.Request(L"PUT", L"auth/master", &payload, true, &resp)) {
     return false;
   }
-  return JsonOkTrue(resp.body) || resp.status == 200;
+  return JsonOkTrue(resp.body);
 }
 
 bool VaultHttpPullMerge(std::vector<VaultHttpCredential>* entries) {
@@ -1581,21 +1628,21 @@ bool VaultHttpPullMerge(std::vector<VaultHttpCredential>* entries) {
   }
   const std::vector<BYTE> key = MasterKeyCopy();
   const bool have_key = key.size() == kVaultKeyLen;
-  if (have_key) {
-    for (auto& r : remote) {
-      if (r.enc_ver == 1) {
-        r.username = VaultDecryptField(r.username, key);
-        r.password = VaultDecryptField(r.password, key);
-        r.url = VaultDecryptField(r.url, key);
-        r.note = VaultDecryptField(r.note, key);
-      }
-    }
-  }
   // Index local by title+username. P1-26: never merge enc_ver=1 ciphertext as
-  // plaintext when the master key is absent (would double-encrypt on next push).
-  for (const auto& r : remote) {
-    if (r.enc_ver == 1 && !have_key) {
-      continue;
+  // plaintext when the master key is absent or decryption fails.
+  for (auto& r : remote) {
+    if (r.enc_ver == 1) {
+      if (!have_key) {
+        continue;
+      }
+      bool ok_u = true, ok_p = true, ok_url = true, ok_n = true;
+      r.username = VaultDecryptField(r.username, key, &ok_u);
+      r.password = VaultDecryptField(r.password, key, &ok_p);
+      r.url = VaultDecryptField(r.url, key, &ok_url);
+      r.note = VaultDecryptField(r.note, key, &ok_n);
+      if (!(ok_u && ok_p && ok_url && ok_n)) {
+        continue;
+      }
     }
     bool found = false;
     for (auto& local : *entries) {

@@ -833,6 +833,11 @@ LRESULT CALLBACK PageBar::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
   return self->HandleMessage(msg, wparam, lparam);
 }
 
@@ -1003,7 +1008,6 @@ LRESULT PageBar::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       KillTimer(hwnd_, kTimerCollapseDelay);
       tip_ = nullptr;
       ReleaseLayerBuffer();
-      hwnd_ = nullptr;
       return 0;
     default:
       break;

@@ -86,17 +86,23 @@ std::string DecodeHtmlEntities(const std::string& in) {
           continue;
         }
         if (ent.size() >= 4 && ent[1] == '#') {
-          long code = 0;
-          if (ent[2] == 'x' || ent[2] == 'X') {
-            code = strtol(ent.c_str() + 3, nullptr, 16);
-          } else {
-            code = strtol(ent.c_str() + 2, nullptr, 10);
-          }
-          if (code > 0 && code < 128) {
+          const bool is_hex = (ent[2] == 'x' || ent[2] == 'X');
+          const char* num_start = ent.c_str() + (is_hex ? 3 : 2);
+          const unsigned char first_ch = static_cast<unsigned char>(*num_start);
+          const bool valid_start =
+              is_hex ? (std::isxdigit(first_ch) != 0)
+                     : (std::isdigit(first_ch) != 0);
+          char* end_ptr = nullptr;
+          long code = valid_start ? strtol(num_start, &end_ptr, is_hex ? 16 : 10) : 0;
+          const bool valid_num =
+              valid_start && end_ptr && end_ptr > num_start &&
+              *end_ptr == ';' && *(end_ptr + 1) == '\0' &&
+              code > 0 && code <= 0x10FFFF;
+          if (valid_num && code < 128) {
             out.push_back(static_cast<char>(code));
             i = semi + 1;
             continue;
-          } else if (code >= 128 && code <= 0x10FFFF) {
+          } else if (valid_num && code >= 128) {
             std::wstring ws;
             if (code <= 0xFFFF) {
               if (code < 0xD800 || code > 0xDFFF) {
@@ -296,7 +302,7 @@ std::wstring ParseMarkdownImageSrc(std::wstring raw) {
   while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'"')) {
     raw.pop_back();
   }
-  return WidenUtf8(DecodeHtmlEntities(NarrowUtf8(raw)));
+  return raw;
 }
 
 bool ReadImageSizeGdiplus(const std::wstring& disk_path, int* w, int* h) {

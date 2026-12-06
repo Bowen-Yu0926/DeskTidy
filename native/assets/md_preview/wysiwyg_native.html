@@ -2976,6 +2976,15 @@
             document.execCommand(cmd);
           }
         } catch (err) {}
+      } else if (msg.type === "scrollTo") {
+        if (typeof window.__desknoteSetScrollRatio === "function") {
+          window.__desknoteSetScrollRatio(Number(msg.ratio) || 0);
+        }
+      } else if (msg.type === "getScroll") {
+        var r = (typeof window.__desknoteGetScrollRatio === "function")
+          ? window.__desknoteGetScrollRatio()
+          : 0;
+        post({ type: "scroll", ratio: r });
       }
     });
   }

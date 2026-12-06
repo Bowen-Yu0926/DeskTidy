@@ -345,7 +345,11 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
         ULONGLONG done = 0;
         for (;;) {
           DWORD avail = 0;
-          if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) {
+          if (!WinHttpQueryDataAvailable(req, &avail)) {
+            ok = false;
+            break;
+          }
+          if (avail == 0) {
             // A connection that dies mid-transfer reports EOF too. If the
             // server told us the expected size, require an exact match or we
             // would extract a truncated ZIP over a working ffmpeg install.
@@ -435,7 +439,10 @@ bool ExtractZip(const std::wstring& zip, const std::wstring& dest_dir,
       }
       return o;
     };
-    cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
+    const std::wstring ps =
+        JoinPath(sys, L"WindowsPowerShell\\v1.0\\powershell.exe");
+    cmd = L"\"" + ps +
+          L"\" -NoProfile -ExecutionPolicy Bypass -Command "
           L"\"Expand-Archive -LiteralPath '" +
           esc_sq(zip) + L"' -DestinationPath '" + esc_sq(dest_dir) + L"' -Force\"";
   }

@@ -497,10 +497,10 @@ std::vector<std::wstring> SearchWindow::EnumFixedDriveLetters() {
 }
 
 bool SearchWindow::Create(HINSTANCE instance) {
-  if (!shared_state_) {
-    shared_state_ = std::make_shared<SearchSharedState>();
+  if (shared_state_) {
+    shared_state_->alive.store(false);
   }
-  shared_state_->alive.store(true);
+  shared_state_ = std::make_shared<SearchSharedState>();
   static bool registered = false;
   if (!registered) {
     WNDCLASSEXW wc{};

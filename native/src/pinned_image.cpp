@@ -431,6 +431,11 @@ LRESULT CALLBACK PinnedImage::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
   return self->HandleMessage(msg, wparam, lparam);
 }
 
@@ -555,7 +560,6 @@ LRESULT PinnedImage::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         DeleteObject(bmp_);
         bmp_ = nullptr;
       }
-      hwnd_ = nullptr;
       if (owner_ && IsWindow(owner_)) {
         PostMessageW(owner_, kMsgPrunePins, 0, 0);
       }

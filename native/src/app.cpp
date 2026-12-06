@@ -1312,6 +1312,7 @@ bool App::Init(HINSTANCE instance) {
       SyncNativeShellVerbs(prefs_.desktop_right_click_menu);
     } else if (id == L"close_to_tray") {
       prefs_.close_to_tray = value;
+      prefs_.close_behavior_prompted = true;
     } else if (id == L"show_fences" || id == L"double_click_hide") {
       // Feature removed: fences always visible; desktop dbl-click hide gone.
       prefs_.show_fences = true;
@@ -1510,17 +1511,10 @@ bool App::Init(HINSTANCE instance) {
     PushExtensionSettings();
   });
 
-  SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
-  FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
-                                       prefs_.glass_opacity_pct,
-                                       prefs_.glass_specular_pct);
-
   todos_.Create(instance);
   search_.Create(instance);
   dock_.Create(instance);
   clock_widget_.Create(instance);
-  clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
-  clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   clock_widget_.SetOnMoved([this](int x, int y) {
     prefs_.clock_widget_x = x;
     prefs_.clock_widget_y = y;
@@ -1537,13 +1531,8 @@ bool App::Init(HINSTANCE instance) {
     SaveAppPrefs(prefs_);
     PushExtensionSettings();
   });
-  if (prefs_.clock_widget_enabled) {
-    clock_widget_.SetVisible(true);
-  }
 
   dynamic_island_.Create(instance);
-  dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
-  dynamic_island_.SetPages(page_names_, current_page_);
   dynamic_island_.SetOnSelectPage([this](int page) { SetPage(page); });
   dynamic_island_.SetOnTool([this](const std::wstring& tool_id) {
     if (tool_id == L"search") {
@@ -1577,9 +1566,6 @@ bool App::Init(HINSTANCE instance) {
     SyncPageChrome();
     PushExtensionSettings();
   });
-  if (prefs_.dynamic_island_enabled) {
-    dynamic_island_.SetVisible(true);
-  }
   pet_.Create(instance);
   pet_.SetOnTrash([this](const std::vector<std::wstring>& paths) -> bool {
     std::vector<std::pair<std::wstring, std::wstring>> ns_entries;
@@ -1837,10 +1823,17 @@ bool App::Init(HINSTANCE instance) {
   prefs_.double_click_hide = false;
   fences_hidden_ = false;
   SaveAppPrefs(prefs_);
+  SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
+  FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
+                                       prefs_.glass_opacity_pct,
+                                       prefs_.glass_specular_pct);
   todos_.ApplyUiTheme(prefs_.ui_theme);
   const bool light_ui = (prefs_.ui_theme == "mica");
   clock_widget_.SetLightTheme(light_ui);
+  clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
+  clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   dynamic_island_.SetLightTheme(light_ui);
+  dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
   page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
   public_host_.SetIconZoom(prefs_.public_icon_zoom);
   ApplyDockPrefs();
@@ -3606,10 +3599,11 @@ void App::ReloadFencesFromState(const AppState& state, bool heal_geometry,
   RefreshSettingsList();
   SyncFenceTabGroups();
   ApplyPageVisibility();
-  dock_.SetVisible(dock_visible_);
-  clock_widget_.SetVisible(prefs_.clock_widget_enabled);
-  dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
-  pet_.SetVisible(pet_visible_);
+  dock_.SetVisible(!icons_visible_intent_ && dock_visible_);
+  clock_widget_.SetVisible(!icons_visible_intent_ && prefs_.clock_widget_enabled);
+  dynamic_island_.SetVisible(!icons_visible_intent_ &&
+                             prefs_.dynamic_island_enabled);
+  pet_.SetVisible(!icons_visible_intent_ && pet_visible_);
   NudgePetClearOfFences(pet_, fences_, current_page_);
 }
 
@@ -4010,8 +4004,11 @@ void App::PushExtensionSettings() {
   ext.search_documents = prefs_.search_documents;
   ext.search_downloads = prefs_.search_downloads;
   ext.search_all_drives = prefs_.search_all_drives;
+  ext.search_include_open_folders = prefs_.search_include_open_folders;
+  ext.search_include_hidden = prefs_.search_include_hidden;
   ext.search_max_results = prefs_.search_max_results;
   ext.search_max_depth = prefs_.search_max_depth;
+  ext.search_threads = prefs_.search_threads;
   ext.pet_auto_wander = pet_.AutoWander();
   ext.pet_show_bubbles = pet_.ShowPageBubbles();
   ext.pet_size_scale = pet_.SizeScale();
@@ -4827,6 +4824,8 @@ void App::ApplyLoadedGeneralPrefs() {
                                        prefs_.glass_specular_pct);
   clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
   clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
+  dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
+  page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
   clock_widget_.SetVisible(!icons_visible_intent_ && prefs_.clock_widget_enabled);
   dynamic_island_.SetVisible(!icons_visible_intent_ &&
                              prefs_.dynamic_island_enabled);
@@ -8214,8 +8213,8 @@ bool App::DesktopChromeMayRestack() const {
 }
 
 bool App::DesktopChromeHealthy() const {
-  // Peek / user-hide: "healthy" means leave alone (do not resurrect here).
-  if (peek_active_ || fences_hidden_) {
+  // Peek / user-hide / stock-desktop: "healthy" means leave alone (do not resurrect here).
+  if (peek_active_ || fences_hidden_ || icons_visible_intent_) {
     return true;
   }
   // The desktop is not showing (app in front, Task View / Alt+Tab switcher):
@@ -8768,7 +8767,10 @@ void App::SetPublicVisible(bool on) {
 
 void App::SetPetVisible(bool on) {
   pet_visible_ = on;
-  pet_.SetVisible(pet_visible_);
+  pet_.SetVisible(!icons_visible_intent_ && pet_visible_);
+  if (pet_visible_ && !session_locked_ && !pet_timer_ && message_hwnd_) {
+    pet_timer_ = SetTimer(message_hwnd_, kTimerPet, pet_tick_ms_, nullptr);
+  }
   SyncPageChrome();
   PersistLayouts();
   LogLine(L"[pet] visible=%d", on ? 1 : 0);
@@ -9899,7 +9901,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (wparam == WTS_SESSION_UNLOCK) {
         self->session_locked_ = false;
         LogLine(L"[session] unlocked - resuming");
-        if (self->pet_visible_ && !self->pet_timer_) {
+        if (!self->pet_timer_) {
           self->pet_timer_ =
               SetTimer(hwnd, kTimerPet, self->pet_tick_ms_, nullptr);
         }

@@ -34,7 +34,8 @@ inline const wchar_t* VaultPreferredKdfAlgo() { return L"argon2id"; }
 std::wstring VaultEncryptField(const std::wstring& plain,
                                const std::vector<BYTE>& key);
 std::wstring VaultDecryptField(const std::wstring& token,
-                               const std::vector<BYTE>& key);
+                               const std::vector<BYTE>& key,
+                               bool* ok = nullptr);
 // key_check ciphertext for "desktidy-vault" plaintext.
 std::wstring VaultMakeKeyCheck(const std::vector<BYTE>& key);
 bool VaultVerifyKeyCheck(const std::wstring& key_check,

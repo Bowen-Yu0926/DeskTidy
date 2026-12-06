@@ -274,12 +274,14 @@ std::wstring VaultEncryptField(const std::wstring& plain,
 }
 
 std::wstring VaultDecryptField(const std::wstring& token,
-                               const std::vector<BYTE>& key) {
+                               const std::vector<BYTE>& key, bool* ok) {
+  if (ok) *ok = false;
   if (key.size() != kVaultKeyLen) {
     return {};
   }
   const std::string t = Narrow(token);
   if (t.rfind(kPrefix, 0) != 0) {
+    if (ok) *ok = true;
     return token;  // plaintext / enc_ver 0
   }
   const auto packed = B64Decode(t.substr(strlen(kPrefix)));
@@ -297,6 +299,7 @@ std::wstring VaultDecryptField(const std::wstring& token,
                 kVaultTagLen, &plain)) {
     return {};
   }
+  if (ok) *ok = true;
   return Widen(std::string(reinterpret_cast<char*>(plain.data()), plain.size()));
 }
 

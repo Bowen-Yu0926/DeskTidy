@@ -48,7 +48,6 @@ add_executable(desktidy_native WIN32
   src/page_bar.cpp
   src/desktop_watch.cpp
   src/prompt_text.cpp
-  src/mist_msg.cpp
   src/autostart.cpp
   src/instance_lock.cpp
   src/paths_util.cpp
@@ -118,7 +117,6 @@ add_executable(deskNote WIN32
   src/markdown_preview.cpp
   src/desknote_help.cpp
   src/mist_webview.cpp
-  src/mist_msg.cpp
   src/ole_drag.cpp
   src/paths_util.cpp
   src/prompt_text.cpp

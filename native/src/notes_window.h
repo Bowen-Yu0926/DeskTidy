@@ -10,6 +10,7 @@
 #include <Windows.h>
 #include <CommCtrl.h>
 
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -356,7 +357,7 @@ class NotesWindow {
   void DismissLibraryMenu();
   void HandleLibraryRailAction(const std::wstring& json);
   // JSON queued from library WebView; run off WebMessageReceived (Mist freezes).
-  std::wstring pending_library_action_json_;
+  std::deque<std::wstring> pending_library_actions_;
   void OpenOnlineNoteInEditor(int note_id);
   void NewOnlineNoteInEditor();
   void EnsureLibraryCloudLogin();

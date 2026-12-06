@@ -1689,8 +1689,10 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
     if (pos_x_ + ww > static_cast<float>(ledge_right_)) {
       pos_x_ = static_cast<float>(ledge_right_ - ww);
     }
-    if (pos_y_ <= static_cast<float>(ledge_top_ - hh)) {
-      pos_y_ = static_cast<float>(ledge_top_ - hh);
+    const float min_y = static_cast<float>(work.top);
+    const float target_y = (std::max)(min_y, static_cast<float>(ledge_top_ - hh));
+    if (pos_y_ <= target_y) {
+      pos_y_ = target_y;
       climbing_ = false;
       on_ledge_ = true;
       walking_ = true;
@@ -1722,7 +1724,8 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
       StartThrow(0.f, 0.f);
       return;
     }
-    pos_y_ = static_cast<float>(ledge_top_ - hh);
+    pos_y_ = (std::max)(static_cast<float>(work.top),
+                        static_cast<float>(ledge_top_ - hh));
     present_dirty_ = true;
     chrome_dirty_ = true;
     return;
@@ -1740,6 +1743,12 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
       pos_x_ = static_cast<float>(work.right - ww);
       vel_x_ = -vel_x_ * 0.35f;
     }
+    if (pos_y_ < static_cast<float>(work.top)) {
+      pos_y_ = static_cast<float>(work.top);
+      if (vel_y_ < 0.f) {
+        vel_y_ = -vel_y_ * 0.25f;
+      }
+    }
     if (pos_y_ >= static_cast<float>(base_y_)) {
       pos_y_ = static_cast<float>(base_y_);
       if (std::abs(vel_y_) < 220.f && std::abs(vel_x_) < 120.f) {
@@ -1748,6 +1757,7 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
         vel_y_ = 0.f;
         vel_x_ = 0.f;
         RebaseFloor();
+        PersistPrefs();
         if (HasPose(L"idle")) {
           SetPose(L"idle");
         }
@@ -3577,6 +3587,11 @@ LRESULT CALLBACK PetWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (!self) {
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
   return self->HandleMessage(msg, wparam, lparam);
 }
 
@@ -3778,7 +3793,6 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         drop_target_->Release();
         drop_target_ = nullptr;
       }
-      hwnd_ = nullptr;
       return 0;
     default:
       break;

@@ -215,24 +215,93 @@ std::wstring JsonEscLib(const std::wstring& s) {
   return o;
 }
 
+// Locate the value start position for a top-level JSON object key, skipping
+// string literal contents and nested structures so values containing `"key":`
+// cannot shadow actual object fields.
+size_t LibJsonFindValue(const std::wstring& json, const wchar_t* key) {
+  const std::wstring want(key);
+  size_t p = 0;
+  const size_t n = json.size();
+  auto skip_ws = [&]() {
+    while (p < n && (json[p] == L' ' || json[p] == L'\t' || json[p] == L'\r' ||
+                     json[p] == L'\n')) {
+      ++p;
+    }
+  };
+  auto skip_string = [&]() {
+    if (p >= n || json[p] != L'"') return;
+    ++p;
+    while (p < n && json[p] != L'"') {
+      if (json[p] == L'\\' && p + 1 < n) {
+        p += 2;
+      } else {
+        ++p;
+      }
+    }
+    if (p < n && json[p] == L'"') ++p;
+  };
+  auto skip_value = [&]() {
+    skip_ws();
+    if (p >= n) return;
+    if (json[p] == L'"') {
+      skip_string();
+      return;
+    }
+    if (json[p] == L'{' || json[p] == L'[') {
+      int depth = 0;
+      while (p < n) {
+        if (json[p] == L'"') {
+          skip_string();
+          continue;
+        }
+        if (json[p] == L'{' || json[p] == L'[') {
+          ++depth;
+        } else if (json[p] == L'}' || json[p] == L']') {
+          --depth;
+          ++p;
+          if (depth <= 0) return;
+          continue;
+        }
+        ++p;
+      }
+      return;
+    }
+    while (p < n && json[p] != L',' && json[p] != L'}' && json[p] != L']') {
+      ++p;
+    }
+  };
+
+  skip_ws();
+  if (p >= n || json[p] != L'{') return std::wstring::npos;
+  ++p;
+  while (p < n) {
+    skip_ws();
+    if (p >= n || json[p] == L'}') break;
+    if (json[p] == L',') {
+      ++p;
+      continue;
+    }
+    if (json[p] != L'"') break;
+    const size_t key_start = p + 1;
+    skip_string();
+    const size_t key_end = (p > 0 && json[p - 1] == L'"') ? (p - 1) : p;
+    skip_ws();
+    if (p >= n || json[p] != L':') break;
+    ++p;
+    skip_ws();
+    if (key_end >= key_start &&
+        json.compare(key_start, key_end - key_start, want) == 0) {
+      return p;
+    }
+    skip_value();
+  }
+  return std::wstring::npos;
+}
+
 // Minimal JSON string field extract (library rail actions).
 std::wstring LibJsonString(const std::wstring& json, const wchar_t* key) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
-    return {};
-  }
-  p = json.find(L':', p + needle.size());
-  if (p == std::wstring::npos) {
-    return {};
-  }
-  ++p;
-  while (p < json.size() &&
-         (json[p] == L' ' || json[p] == L'\t' || json[p] == L'\r' ||
-          json[p] == L'\n')) {
-    ++p;
-  }
-  if (p >= json.size() || json[p] != L'"') {
+  size_t p = LibJsonFindValue(json, key);
+  if (p == std::wstring::npos || p >= json.size() || json[p] != L'"') {
     return {};
   }
   ++p;
@@ -285,20 +354,9 @@ std::wstring LibJsonString(const std::wstring& json, const wchar_t* key) {
 }
 
 int LibJsonInt(const std::wstring& json, const wchar_t* key) {
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
+  const size_t p = LibJsonFindValue(json, key);
+  if (p == std::wstring::npos || p >= json.size()) {
     return 0;
-  }
-  p = json.find(L':', p + needle.size());
-  if (p == std::wstring::npos) {
-    return 0;
-  }
-  ++p;
-  while (p < json.size() &&
-         (json[p] == L' ' || json[p] == L'\t' || json[p] == L'\r' ||
-          json[p] == L'\n')) {
-    ++p;
   }
   return _wtoi(json.c_str() + p);
 }
@@ -309,22 +367,8 @@ int LibJsonInt(const std::wstring& json, const wchar_t* key) {
 std::vector<std::wstring> LibJsonStringArray(const std::wstring& json,
                                              const wchar_t* key) {
   std::vector<std::wstring> out;
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t p = json.find(needle);
-  if (p == std::wstring::npos) {
-    return out;
-  }
-  p = json.find(L':', p + needle.size());
-  if (p == std::wstring::npos) {
-    return out;
-  }
-  ++p;
-  while (p < json.size() &&
-         (json[p] == L' ' || json[p] == L'\t' || json[p] == L'\r' ||
-          json[p] == L'\n')) {
-    ++p;
-  }
-  if (p >= json.size() || json[p] != L'[') {
+  size_t p = LibJsonFindValue(json, key);
+  if (p == std::wstring::npos || p >= json.size() || json[p] != L'[') {
     return out;
   }
   ++p;
@@ -10534,7 +10578,7 @@ void NotesWindow::EnsureLibraryRail() {
   library_web_.on_library_action = [this](const std::wstring& json) {
     // Nested MistConfirm / PromptText inside WebMessageReceived freezes the
     // host (same pattern as settings / notes_library / snapshot_ui).
-    pending_library_action_json_ = json;
+    pending_library_actions_.push_back(json);
     if (hwnd_) {
       PostMessageW(hwnd_, WM_APP + 84, 0, 0);
     }
@@ -14892,10 +14936,15 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     case WM_APP + 84: {
-      std::wstring json = std::move(pending_library_action_json_);
-      pending_library_action_json_.clear();
-      if (!json.empty()) {
-        HandleLibraryRailAction(json);
+      if (!pending_library_actions_.empty()) {
+        std::wstring json = std::move(pending_library_actions_.front());
+        pending_library_actions_.pop_front();
+        if (!json.empty()) {
+          HandleLibraryRailAction(json);
+        }
+        if (!pending_library_actions_.empty() && hwnd_) {
+          PostMessageW(hwnd_, WM_APP + 84, 0, 0);
+        }
       }
       return 0;
     }

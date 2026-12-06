@@ -1343,18 +1343,18 @@ void FenceWindow::CloseFilterEdit() {
     return;
   }
   HWND edit = filter_edit_;
+  WNDPROC old_proc = filter_proc_;
   filter_edit_ = nullptr;
   filter_proc_ = nullptr;
+  if (old_proc) {
+    SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(old_proc));
+  }
+  RemovePropW(edit, L"desktidy_fence_filter");
   DestroyWindow(edit);
 }
 
 void FenceWindow::EndFilter() {
-  if (filter_edit_) {
-    HWND edit = filter_edit_;
-    filter_edit_ = nullptr;
-    filter_proc_ = nullptr;
-    DestroyWindow(edit);
-  }
+  CloseFilterEdit();
   if (!filter_text_.empty()) {
     filter_text_.clear();
     ApplyVisibleItems(all_items_);
@@ -5732,6 +5732,9 @@ void FenceWindow::FinishInlineRename(bool commit) {
   auto close_edit = [&]() {
     rename_edit_ = nullptr;
     rename_index_ = -1;
+    if (auto old = reinterpret_cast<WNDPROC>(RemovePropW(edit, L"oldproc"))) {
+      SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(old));
+    }
     DestroyWindow(edit);
   };
   if (index == -2) {
@@ -6378,6 +6381,11 @@ LRESULT CALLBACK FenceWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
         reinterpret_cast<FenceWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   }
   if (!self) {
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
   return self->HandleMessage(msg, wparam, lparam);
@@ -7372,7 +7380,6 @@ if (wparam == kTimerDragScroll) {
       }
       ReleaseFonts();
       ReleaseLayerBuffer();
-      hwnd_ = nullptr;
       return 0;
     default:
       break;

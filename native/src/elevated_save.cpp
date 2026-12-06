@@ -55,22 +55,38 @@ std::string UnescapeJsonUtf8(const std::string& s) {
         break;
       case 'u':
         if (i + 4 < s.size()) {
-          unsigned code = 0;
-          for (int k = 0; k < 4; ++k) {
-            const char h = s[++i];
-            code <<= 4;
-            if (h >= '0' && h <= '9') {
-              code |= static_cast<unsigned>(h - '0');
-            } else if (h >= 'a' && h <= 'f') {
-              code |= static_cast<unsigned>(h - 'a' + 10);
-            } else if (h >= 'A' && h <= 'F') {
-              code |= static_cast<unsigned>(h - 'A' + 10);
+          auto parse_hex4 = [&](size_t pos) -> unsigned {
+            unsigned c = 0;
+            for (int k = 0; k < 4; ++k) {
+              const char h = s[pos + k];
+              c <<= 4;
+              if (h >= '0' && h <= '9') {
+                c |= static_cast<unsigned>(h - '0');
+              } else if (h >= 'a' && h <= 'f') {
+                c |= static_cast<unsigned>(h - 'a' + 10);
+              } else if (h >= 'A' && h <= 'F') {
+                c |= static_cast<unsigned>(h - 'A' + 10);
+              }
             }
-          }
+            return c;
+          };
+          const unsigned code = parse_hex4(i + 1);
+          i += 4;
           if (code < 0x80) {
             out.push_back(static_cast<char>(code));
+          } else if (code >= 0xD800 && code <= 0xDBFF && i + 6 < s.size() &&
+                     s[i + 1] == '\\' && s[i + 2] == 'u') {
+            const unsigned low = parse_hex4(i + 3);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+              i += 6;
+              std::wstring w;
+              w.push_back(static_cast<wchar_t>(code));
+              w.push_back(static_cast<wchar_t>(low));
+              out += NarrowUtf8(w);
+            } else {
+              out += NarrowUtf8(std::wstring(1, static_cast<wchar_t>(code)));
+            }
           } else {
-            // BMP codepoint → UTF-8 (sufficient for our pending payloads).
             const std::wstring w(1, static_cast<wchar_t>(code));
             out += NarrowUtf8(w);
           }

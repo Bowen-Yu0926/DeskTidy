@@ -430,7 +430,7 @@ bool SettingsWindow::CreateWebView() {
               web_creating_ = false;
               return S_OK;
             }
-            env->CreateCoreWebView2Controller(
+            const HRESULT hr2 = env->CreateCoreWebView2Controller(
                 host_,
                 Callback<
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -513,6 +513,9 @@ bool SettingsWindow::CreateWebView() {
                       return S_OK;
                     })
                     .Get());
+            if (FAILED(hr2)) {
+              web_creating_ = false;
+            }
             return S_OK;
           })
           .Get());
@@ -1773,8 +1776,23 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_GETMINMAXINFO: {
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
       const UINT dpi = GetDpiForWindow(hwnd_);
-      mmi->ptMinTrackSize.x = MulDiv(820, dpi, 96);
-      mmi->ptMinTrackSize.y = MulDiv(560, dpi, 96);
+      int min_w = MulDiv(820, dpi, 96);
+      int min_h = MulDiv(560, dpi, 96);
+      RECT work{};
+      HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (mon && GetMonitorInfoW(mon, &mi)) {
+        work = mi.rcWork;
+      } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+      }
+      const int max_min_w = static_cast<int>((work.right - work.left) * 0.9f);
+      const int max_min_h = static_cast<int>((work.bottom - work.top) * 0.9f);
+      if (max_min_w > 0 && min_w > max_min_w) min_w = max_min_w;
+      if (max_min_h > 0 && min_h > max_min_h) min_h = max_min_h;
+      mmi->ptMinTrackSize.x = min_w;
+      mmi->ptMinTrackSize.y = min_h;
       return 0;
     }
     case WM_SIZE:
