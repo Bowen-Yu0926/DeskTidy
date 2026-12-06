@@ -48,6 +48,11 @@ std::wstring UrlDecodePath(const std::wstring& in) {
     // file:/// 路径中 '+' 是合法字面字符，不能按表单规则转为空格。
     if (in[i] <= 0x7F) {
       utf8.push_back(static_cast<char>(in[i]));
+    } else if (in[i] >= 0xD800 && in[i] <= 0xDBFF && i + 1 < in.size() &&
+               in[i + 1] >= 0xDC00 && in[i + 1] <= 0xDFFF) {
+      // 保留 UTF-16 代理对（如 Emoji 路径名），避免拆分成孤立代理项变 U+FFFD。
+      utf8 += NarrowUtf8(in.substr(i, 2));
+      ++i;
     } else {
       utf8 += NarrowUtf8(std::wstring(1, in[i]));
     }
@@ -55,18 +60,25 @@ std::wstring UrlDecodePath(const std::wstring& in) {
   return WidenUtf8(utf8);
 }
 
-// file:///C:/a/b.md → C:\a\b.md (strips ?query / #frag).
+// file:///C:/a/b.md → C:\a\b.md; file://server/share/a.png → \\server\share\a.png
 std::wstring PathFromFileUri(const std::wstring& uri) {
   if (uri.size() < 7 || _wcsnicmp(uri.c_str(), L"file:", 5) != 0) {
     return {};
   }
   size_t start = 5;
+  size_t slashes = 0;
   while (start < uri.size() && uri[start] == L'/') {
     ++start;
+    ++slashes;
   }
+  bool is_unc = false;
   // file://localhost/C:/... or file:///C:/...
   if (start < uri.size() && _wcsnicmp(uri.c_str() + start, L"localhost/", 10) == 0) {
     start += 10;
+  } else if (slashes == 2 && start < uri.size() &&
+             !(start + 1 < uri.size() && uri[start + 1] == L':')) {
+    // file://server/share/... (UNC 网络共享路径)
+    is_unc = true;
   }
   std::wstring path = uri.substr(start);
   const size_t cut = path.find_first_of(L"?#");
@@ -78,6 +90,9 @@ std::wstring PathFromFileUri(const std::wstring& uri) {
     if (ch == L'/') {
       ch = L'\\';
     }
+  }
+  if (is_unc && !path.empty() && path.rfind(L"\\\\", 0) != 0) {
+    path = L"\\\\" + path;
   }
   return path;
 }
@@ -1054,10 +1069,17 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     }
     auto* web = static_cast<ICoreWebView2*>(webview_);
     if (web && !id.empty()) {
+      const std::wstring base =
+          asset_base_dir_.empty() ? std::wstring() : L"https://note.assets/";
       const std::wstring reply = L"{\"type\":\"uploadedImage\",\"id\":\"" +
                                  JsonEscape(id) + L"\",\"url\":\"" +
-                                 JsonEscape(rel_url) + L"\"}";
+                                 JsonEscape(rel_url) + L"\",\"baseUrl\":\"" +
+                                 JsonEscape(base) + L"\"}";
       web->PostWebMessageAsJson(reply.c_str());
+    }
+  } else if (type == L"pickImage") {
+    if (on_pick_image) {
+      on_pick_image();
     }
   } else if (type == L"contextMenu") {
     if (on_context_menu) {
@@ -1204,15 +1226,29 @@ void NotesWebView::EvalScript(const std::wstring& js) {
 }
 
 void NotesWebView::InsertImage(const std::wstring& url,
-                               const std::wstring& alt) {
+                               const std::wstring& alt,
+                               const std::wstring& base_url) {
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || kind_ != Kind::kWysiwyg || url.empty()) {
     return;
   }
+  const std::wstring eff_base =
+      !base_url.empty()
+          ? base_url
+          : (asset_base_dir_.empty() ? std::wstring() : L"https://note.assets/");
   const std::wstring json = L"{\"type\":\"insertImage\",\"url\":\"" +
                             JsonEscape(url) + L"\",\"alt\":\"" +
-                            JsonEscape(alt) + L"\"}";
+                            JsonEscape(alt) + L"\",\"baseUrl\":\"" +
+                            JsonEscape(eff_base) + L"\"}";
   web->PostWebMessageAsJson(json.c_str());
+}
+
+void NotesWebView::ReloadBrokenImages() {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
+    return;
+  }
+  web->PostWebMessageAsJson(L"{\"type\":\"reloadBrokenImages\"}");
 }
 
 void NotesWebView::AckClean() {
@@ -1305,11 +1341,7 @@ void NotesWebView::ClearAssetBaseDir() {
   auto* web = static_cast<ICoreWebView2*>(webview_);
   ComPtr<ICoreWebView2_3> web3;
   if (web && SUCCEEDED(web->QueryInterface(IID_PPV_ARGS(&web3))) && web3) {
-    // Empty path unmaps the host; WebView2 rejects it with E_INVALIDARG on some
-    // runtimes, which is still fine — mapped_asset_base_dir_ below is what makes
-    // the next SetAssetBaseDir re-map instead of short-circuiting.
-    web3->SetVirtualHostNameToFolderMapping(
-        L"note.assets", L"", COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY);
+    web3->ClearVirtualHostNameToFolderMapping(L"note.assets");
   }
   mapped_asset_base_dir_.clear();
   asset_base_dir_.clear();
@@ -1596,7 +1628,10 @@ std::wstring NotesWebView::PullMarkdown(
               return S_OK;
             }
             if (SUCCEEDED(hr) && result_json) {
-              pending_md_ = JsonUnquote(result_json);
+              const std::wstring raw(result_json);
+              if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
+                pending_md_ = JsonUnquote(raw);
+              }
             }
             got_md_ = true;
             return S_OK;

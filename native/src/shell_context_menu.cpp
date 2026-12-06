@@ -48,11 +48,14 @@ LRESULT CALLBACK MenuHostProc(HWND hwnd, UINT msg, WPARAM wparam,
                               LPARAM lparam) {
   LRESULT lr = 0;
   bool handled = false;
-  if (g_pcm3) {
+  const bool is_cm2_msg =
+      (msg == WM_INITMENUPOPUP || msg == WM_DRAWITEM || msg == WM_MEASUREITEM);
+  const bool is_cm3_msg = (is_cm2_msg || msg == WM_MENUCHAR);
+  if (g_pcm3 && is_cm3_msg) {
     if (SUCCEEDED(g_pcm3->HandleMenuMsg2(msg, wparam, lparam, &lr))) {
       handled = true;
     }
-  } else if (g_pcm2) {
+  } else if (g_pcm2 && is_cm2_msg) {
     if (SUCCEEDED(g_pcm2->HandleMenuMsg(msg, wparam, lparam))) {
       handled = true;
     }
@@ -405,7 +408,7 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
         }
       }
       if (_wcsicmp(clean.c_str(), L"DeskTidy") == 0 ||
-          clean.find(L"DeskTidy") != std::wstring::npos) {
+          _wcsicmp(clean.c_str(), L"DeskTidy 选项") == 0) {
         DeleteMenu(menu, static_cast<UINT>(i), MF_BYPOSITION);
       }
     }
@@ -518,13 +521,20 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
       if (on_before_invoke) {
         on_before_invoke();
       }
-      CMINVOKECOMMANDINFO info{};
+      CMINVOKECOMMANDINFOEX info{};
       info.cbSize = sizeof(info);
-      info.fMask = 0;
+      info.fMask = CMIC_MASK_PTINVOKE;
+      if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {
+        info.fMask |= CMIC_MASK_SHIFT_DOWN;
+      }
+      if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
+        info.fMask |= CMIC_MASK_CONTROL_DOWN;
+      }
       info.hwnd = owner;
       info.lpVerb = MAKEINTRESOURCEA(offset);
       info.nShow = SW_SHOWNORMAL;
-      pcm->InvokeCommand(&info);
+      info.ptInvoke = screen;
+      pcm->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&info));
       LogLine(L"[menu] shell verb=%s invoked", verb.c_str());
       // After InvokeCommand: paste/newfolder/undo land files first; refreshing
       // beforehand left fences empty until a manual 刷新 (Fences parity).

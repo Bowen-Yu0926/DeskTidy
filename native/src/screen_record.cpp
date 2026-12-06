@@ -295,13 +295,9 @@ bool ReadRecordState(DWORD* pid, std::wstring* output, std::wstring* exe,
     return true;
   };
   ULONGLONG pid_u = 0;
-  if (!find_num("pid", &pid_u) || pid_u == 0) {
-    return false;
-  }
+  find_num("pid", &pid_u);
   *pid = static_cast<DWORD>(pid_u);
-  if (!find_str("output", output) || output->empty()) {
-    return false;
-  }
+  find_str("output", output);
   find_str("exe", exe);
   ULONGLONG cms = 0;
   find_num("create_time_ms", &cms);
@@ -348,6 +344,11 @@ bool ReadRecordState(DWORD* pid, std::wstring* output, std::wstring* exe,
         }
       }
     }
+  }
+  // 暂停期间崩溃时 pid=0 且 output=""，但 segments 中仍保存着已完成分段，允许恢复合并。
+  const bool has_segs = segments && !segments->empty();
+  if (*pid == 0 && output->empty() && !has_segs) {
+    return false;
   }
   return true;
 }
@@ -507,7 +508,11 @@ DWORD ElapsedRecMs() {
 void PaintBadge(HWND hwnd, HDC hdc) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
-  const int time_w = 72;
+  RECT wr{};
+  GetWindowRect(hwnd, &wr);
+  const int dpi = static_cast<int>(
+      DpiAtPoint({(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2}));
+  const int time_w = MulDiv(76, dpi, 96);
   const int btn_w = (rc.right - time_w) / 2;
   RECT time_rc{0, 0, time_w, rc.bottom};
   RECT left{time_w, 0, time_w + btn_w - 1, rc.bottom};
@@ -522,6 +527,11 @@ void PaintBadge(HWND hwnd, HDC hdc) {
   DeleteObject(time_br);
   DeleteObject(pause_br);
   DeleteObject(stop_br);
+  HFONT font = CreateFontW(-MulDiv(12, dpi, 96), 0, 0, 0, FW_SEMIBOLD, FALSE,
+                           FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                           DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+  HGDIOBJ old_font = SelectObject(hdc, font);
   SetBkMode(hdc, TRANSPARENT);
   SetTextColor(hdc, RGB(255, 255, 255));
   const DWORD ms = ElapsedRecMs();
@@ -535,14 +545,25 @@ void PaintBadge(HWND hwnd, HDC hdc) {
   DrawTextW(hdc, pause.c_str(), -1, &left,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   DrawTextW(hdc, stop.c_str(), -1, &right, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  SelectObject(hdc, old_font);
+  DeleteObject(font);
 }
 
 ULONGLONG TotalRecordedBytes();
+void FinalizeAndMergeAsync();
 
 LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   switch (msg) {
     case WM_TIMER:
       if (wparam == kBadgeTimer) {
+        // 直接在 Badge 定时器检测 ffmpeg 退出，解除对桌宠定时器的耦合（隐藏桌宠并
+        // 经历锁屏/解锁后定时录屏或异常退出也能正常收尾合并）。
+        if (!g_paused && g_proc &&
+            WaitForSingleObject(g_proc, 0) != WAIT_TIMEOUT) {
+          LogLineA("[record] ffmpeg process exited — finalizing from badge timer");
+          FinalizeAndMergeAsync();
+          return 0;
+        }
         // P2-38: stop when the cumulative size across all segments + the live
         // output exceeds record_max_mb (pause/resume cannot reset the budget).
         if (g_cmd.max_mb > 0 && !g_paused) {
@@ -572,8 +593,14 @@ LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       RECT rc{};
       GetClientRect(hwnd, &rc);
+      RECT wr_hit{};
+      GetWindowRect(hwnd, &wr_hit);
+      const int dpi_hit = static_cast<int>(
+          DpiAtPoint({(wr_hit.left + wr_hit.right) / 2,
+                      (wr_hit.top + wr_hit.bottom) / 2}));
+      const int time_w = MulDiv(76, dpi_hit, 96);
       // Drag from the REC clock strip; buttons keep click semantics.
-      if (pt.x < 72) {
+      if (pt.x < time_w) {
         SetCapture(hwnd);
         g_badge_dragging = true;
         GetCursorPos(&g_badge_drag_origin);
@@ -607,7 +634,12 @@ LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       RECT rc{};
       GetClientRect(hwnd, &rc);
-      const int time_w = 72;
+      RECT wr_up{};
+      GetWindowRect(hwnd, &wr_up);
+      const int dpi_up = static_cast<int>(
+          DpiAtPoint({(wr_up.left + wr_up.right) / 2,
+                      (wr_up.top + wr_up.bottom) / 2}));
+      const int time_w = MulDiv(76, dpi_up, 96);
       if (pt.x < time_w) {
         return 0;
       }
@@ -649,8 +681,6 @@ void ShowBadges(HINSTANCE instance) {
     g_class_reg = true;
   }
   DestroyBadges();
-  const int ww = 220;
-  const int hh = 28;
   // P2-36: red capture frame + one movable REC badge on the target (or primary).
   RECT badge_work = PrimaryWorkArea();
   if (g_capture_rc_set) {
@@ -663,10 +693,17 @@ void ShowBadges(HINSTANCE instance) {
       ShowBorders(instance, m.monitor, false);
     }
   }
+  const int badge_dpi = static_cast<int>(
+      DpiAtPoint({(badge_work.left + badge_work.right) / 2,
+                  (badge_work.top + badge_work.bottom) / 2}));
+  const int ww = MulDiv(224, badge_dpi, 96);
+  const int hh = MulDiv(30, badge_dpi, 96);
+  const int margin_x = MulDiv(16, badge_dpi, 96);
+  const int margin_y = MulDiv(12, badge_dpi, 96);
   HWND b = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, kBadgeClass, L"REC",
-      WS_POPUP, badge_work.right - ww - 16, badge_work.top + 12, ww, hh,
-      nullptr, nullptr, instance, nullptr);
+      WS_POPUP, badge_work.right - ww - margin_x, badge_work.top + margin_y, ww,
+      hh, nullptr, nullptr, instance, nullptr);
   if (b) {
     ExcludeOverlayFromCapture(b);
     SetTimer(b, kBadgeTimer, 500, nullptr);
@@ -763,8 +800,8 @@ bool PickRecordMonitor(HWND owner, const std::vector<MonitorInfo>& mons,
 }
 
 bool SpawnSegment(int index, bool timed) {
-  g_out_path = SegmentPath(index);
-  const std::wstring cmd = BuildCmd(g_out_path, timed);
+  const std::wstring seg_path = SegmentPath(index);
+  const std::wstring cmd = BuildCmd(seg_path, timed);
   LogLine(L"[record] spawn segment %d: %s", index, cmd.c_str());
 
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -802,6 +839,7 @@ bool SpawnSegment(int index, bool timed) {
   }
   CloseHandle(rd);
   CloseHandle(pi.hThread);
+  g_out_path = seg_path;
   g_stdin_wr = wr;
   g_proc = pi.hProcess;
   g_proc_pid = pi.dwProcessId;
@@ -898,7 +936,18 @@ bool RunConcatForCmd(const RecCmd& cmd_cfg, const std::wstring& list_path,
 }
 
 std::wstring MergeSegmentsForCmd(const RecCmd& cmd_cfg,
-                                 const std::vector<std::wstring>& segments) {
+                                 const std::vector<std::wstring>& raw_segments) {
+  // 跳过不存在或 0 字节的无效分段，防止恢复失败残留的路径导致 ffmpeg concat 整体报错。
+  std::vector<std::wstring> segments;
+  segments.reserve(raw_segments.size());
+  for (const auto& s : raw_segments) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(s.c_str(), GetFileExInfoStandard, &fad) &&
+        ((static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) |
+         fad.nFileSizeLow) > 0) {
+      segments.push_back(s);
+    }
+  }
   if (segments.empty()) {
     return {};
   }

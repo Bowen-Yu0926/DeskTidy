@@ -139,16 +139,11 @@ long long ParseInt64Field(const std::string& json, const char* key,
 }
 
 std::string ParseStringField(const std::string& json, const char* key) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos) {
-    return {};
-  }
-  const size_t colon = json.find(':', p + needle.size());
+  const size_t colon = FindPrefsKeyColon(json, key);
   if (colon == std::string::npos) {
     return {};
   }
-  p = colon + 1;
+  size_t p = colon + 1;
   while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
                              json[p] == '\r' || json[p] == '\n')) {
     ++p;
@@ -182,16 +177,11 @@ std::string EscapeJson(const std::string& s) { return EscapeJsonUtf8(s); }
 std::vector<std::wstring> ParseStringArrayField(const std::string& json,
                                                 const char* key) {
   std::vector<std::wstring> out;
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t p = json.find(needle);
-  if (p == std::string::npos) {
-    return out;
-  }
-  const size_t colon = json.find(':', p + needle.size());
+  const size_t colon = FindPrefsKeyColon(json, key);
   if (colon == std::string::npos) {
     return out;
   }
-  p = colon + 1;
+  size_t p = colon + 1;
   while (p < json.size() && (json[p] == ' ' || json[p] == '\t' ||
                              json[p] == '\r' || json[p] == '\n')) {
     ++p;
@@ -462,6 +452,25 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   if (prefs.notes_search_max_file_bytes > 16 * 1024 * 1024) {
     prefs.notes_search_max_file_bytes = 16 * 1024 * 1024;
   }
+  prefs.balanced_game_mode = ParseBoolField(json, "balanced_game_mode", true);
+  prefs.glass_radius_override =
+      ParseIntField(json, "glass_radius_override", 0);
+  if (prefs.glass_radius_override < 0) prefs.glass_radius_override = 0;
+  if (prefs.glass_radius_override > 28) prefs.glass_radius_override = 28;
+  prefs.glass_opacity_pct = ParseIntField(json, "glass_opacity_pct", 0);
+  if (prefs.glass_opacity_pct < 0) prefs.glass_opacity_pct = 0;
+  if (prefs.glass_opacity_pct > 100) prefs.glass_opacity_pct = 100;
+  prefs.glass_specular_pct = ParseIntField(json, "glass_specular_pct", 100);
+  if (prefs.glass_specular_pct < 0) prefs.glass_specular_pct = 0;
+  if (prefs.glass_specular_pct > 150) prefs.glass_specular_pct = 150;
+  prefs.clock_widget_enabled =
+      ParseBoolField(json, "clock_widget_enabled", false);
+  prefs.clock_widget_x = ParseIntField(json, "clock_widget_x", -1);
+  prefs.clock_widget_y = ParseIntField(json, "clock_widget_y", -1);
+  prefs.countdown_title = WidenUtf8(ParseStringField(json, "countdown_title"));
+  prefs.countdown_date = WidenUtf8(ParseStringField(json, "countdown_date"));
+  prefs.dynamic_island_enabled =
+      ParseBoolField(json, "dynamic_island_enabled", true);
   if (!public_migrated) {
     // Persist heal so a later opt-out is respected across restarts.
     SaveAppPrefsToPath(prefs, path);
@@ -584,7 +593,22 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << (prefs.first_run_organize_done ? "true" : "false")
       << ",\n  \"last_seen_version\": \""
       << EscapeJson(NarrowUtf8(prefs.last_seen_version))
-      << "\"\n}\n";
+      << "\",\n  \"balanced_game_mode\": "
+      << (prefs.balanced_game_mode ? "true" : "false")
+      << ",\n  \"glass_radius_override\": " << prefs.glass_radius_override
+      << ",\n  \"glass_opacity_pct\": " << prefs.glass_opacity_pct
+      << ",\n  \"glass_specular_pct\": " << prefs.glass_specular_pct
+      << ",\n  \"clock_widget_enabled\": "
+      << (prefs.clock_widget_enabled ? "true" : "false")
+      << ",\n  \"clock_widget_x\": " << prefs.clock_widget_x
+      << ",\n  \"clock_widget_y\": " << prefs.clock_widget_y
+      << ",\n  \"countdown_title\": \""
+      << EscapeJson(NarrowUtf8(prefs.countdown_title))
+      << "\",\n  \"countdown_date\": \""
+      << EscapeJson(NarrowUtf8(prefs.countdown_date))
+      << "\",\n  \"dynamic_island_enabled\": "
+      << (prefs.dynamic_island_enabled ? "true" : "false")
+      << "\n}\n";
   const std::string json = out.str();
 
   // Atomic write: unique temp + write-through flush, then atomic replace with

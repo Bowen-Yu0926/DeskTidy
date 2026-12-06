@@ -38,9 +38,9 @@ constexpr int kRadius0 = 16;
 bool g_registered = false;
 
 void AddRoundRect(Gdiplus::GraphicsPath* path, int w, int h, int radius) {
-  const int rr = radius * 2;
   const int rw = (std::max)(1, w - 1);
   const int rh = (std::max)(1, h - 1);
+  const int rr = (std::max)(1, (std::min)(radius * 2, (std::min)(rw, rh)));
   path->AddArc(0, 0, rr, rr, 180, 90);
   path->AddArc(rw - rr, 0, rr, rr, 270, 90);
   path->AddArc(rw - rr, rh - rr, rr, rr, 0, 90);
@@ -256,6 +256,12 @@ void DockWindow::ApplyVisibility() {
     return;
   }
   if (!want_visible_ || slots_.empty()) {
+    KillTimer(hwnd_, 9201);
+    hover_index_ = -1;
+    press_index_ = -1;
+    for (auto& s : slots_) {
+      s.anim_t = 0.f;
+    }
     FinishInlineRename(false);
     UpdateHoverTip(-1);
     ShowWindow(hwnd_, SW_HIDE);
@@ -738,6 +744,12 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       Present();
       return 0;
     }
+    case WM_TIMER:
+      if (wparam == 9201) {
+        TickHoverAnim();
+        return 0;
+      }
+      break;
     case WM_MOUSEMOVE: {
       TRACKMOUSEEVENT tme{};
       tme.cbSize = sizeof(tme);
@@ -747,7 +759,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       const int hit = HitTest(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
       if (hit != hover_index_) {
         hover_index_ = hit;
-        Present();
+        KickHoverAnim();
         UpdateHoverTip(hit);
       } else if (hit >= 0 && tip_) {
         POINT pt{};
@@ -760,7 +772,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_MOUSELEAVE:
       if (hover_index_ >= 0) {
         hover_index_ = -1;
-        Present();
+        KickHoverAnim();
         UpdateHoverTip(-1);
       }
       return 0;
@@ -797,7 +809,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       press_index_ = -1;
       if (hover_index_ >= 0) {
         hover_index_ = -1;
-        Present();
+        KickHoverAnim();
         UpdateHoverTip(-1);
       }
       return 0;
@@ -811,6 +823,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_DESTROY:
+      KillTimer(hwnd_, 9201);
       FinishInlineRename(false);
       for (auto& s : slots_) {
         if (s.icon) {
@@ -838,49 +851,98 @@ void DockWindow::Paint(HDC hdc) {
   const int btn = (std::max)(24, metrics_.btn);
   const int icon = (std::max)(16, metrics_.icon);
   const int glow = (std::max)(2, metrics_.glow);
+  const int pill_rad = (std::min)(
+      (std::max)(radius, (std::min)(w - 1, h - 1) / 2),
+      (std::min)(w - 1, h - 1) / 2);
   {
     Gdiplus::Graphics g(hdc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     Gdiplus::GraphicsPath path;
-    AddRoundRect(&path, w, h, radius);
-    const BYTE top_a = static_cast<BYTE>((std::min)(255, static_cast<int>(fill_alpha_) + 8));
-    const BYTE bot_a = fill_alpha_;
+    AddRoundRect(&path, w, h, pill_rad);
+    // 液态玻璃 Dock 胶囊：通透底色 + 顶部柔和漫射光泽 + 4 段双镜面高光描边
+    const BYTE base_a = static_cast<BYTE>((std::max)(
+        72, (std::min)(210, static_cast<int>(fill_alpha_) * 78 / 100)));
+    const BYTE top_a = static_cast<BYTE>((std::min)(225, static_cast<int>(base_a) + 14));
     Gdiplus::LinearGradientBrush fill(
         Gdiplus::Point(0, 0), Gdiplus::Point(0, h),
-        Gdiplus::Color(top_a, 28, 35, 48),
-        Gdiplus::Color(bot_a, 17, 22, 31));
+        Gdiplus::Color(top_a, 28, 34, 46),
+        Gdiplus::Color(base_a, 16, 20, 29));
     g.FillPath(&fill, &path);
 
-    // Subtle top specular highlight line
-    Gdiplus::Pen spec_pen(Gdiplus::Color(55, 255, 255, 255), 1.0f);
-    if (w > radius * 2 + 4) {
-      g.DrawLine(&spec_pen, radius, 1, w - radius, 1);
-    }
-    Gdiplus::Pen edge(Gdiplus::Color(115, 88, 166, 255), 1.0f);
+    // 顶部微光泽漫射（裁切在胶囊内）
+    const Gdiplus::GraphicsState clip_state = g.Save();
+    g.SetClip(&path, Gdiplus::CombineModeIntersect);
+    const int sheen_h = (std::max)(8, h / 2);
+    Gdiplus::LinearGradientBrush sheen(
+        Gdiplus::Point(0, 0), Gdiplus::Point(0, sheen_h),
+        Gdiplus::Color(34, 255, 255, 255),
+        Gdiplus::Color(0, 255, 255, 255));
+    g.FillRectangle(&sheen, 0, 0, w, sheen_h);
+    g.Restore(clip_state);
+
+    // 4 段对角线双镜面高光描边（左上主高光 + 右下二次反光）
+    Gdiplus::LinearGradientBrush rim_b(
+        Gdiplus::PointF(0.f, 0.f),
+        Gdiplus::PointF(static_cast<float>(w), static_cast<float>(h)),
+        Gdiplus::Color(150, 255, 255, 255),
+        Gdiplus::Color(86, 255, 255, 255));
+    Gdiplus::Color rim_colors[4] = {
+        Gdiplus::Color(155, 255, 255, 255),
+        Gdiplus::Color(50, 255, 255, 255),
+        Gdiplus::Color(30, 255, 255, 255),
+        Gdiplus::Color(88, 255, 255, 255),
+    };
+    Gdiplus::REAL rim_pos[4] = {0.0f, 0.35f, 0.72f, 1.0f};
+    rim_b.SetInterpolationColors(rim_colors, rim_pos, 4);
+    Gdiplus::Pen edge(&rim_b, 1.15f);
     g.DrawPath(&edge, &path);
 
+    // 1px 内折射边
+    if (w > 4 && h > 4) {
+      Gdiplus::GraphicsPath inner;
+      const int ir = (std::max)(2, pill_rad - 1);
+      const int id = ir * 2;
+      const float iw = static_cast<float>(w - 2);
+      const float ih = static_cast<float>(h - 2);
+      inner.AddArc(1.f, 1.f, static_cast<float>(id), static_cast<float>(id), 180.f, 90.f);
+      inner.AddArc(1.f + iw - id, 1.f, static_cast<float>(id), static_cast<float>(id), 270.f, 90.f);
+      inner.AddArc(1.f + iw - id, 1.f + ih - id, static_cast<float>(id), static_cast<float>(id), 0.f, 90.f);
+      inner.AddArc(1.f, 1.f + ih - id, static_cast<float>(id), static_cast<float>(id), 90.f, 90.f);
+      inner.CloseFigure();
+      Gdiplus::LinearGradientBrush inner_b(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, static_cast<float>(h)),
+          Gdiplus::Color(40, 255, 255, 255),
+          Gdiplus::Color(10, 255, 255, 255));
+      Gdiplus::Pen inner_pen(&inner_b, 1.0f);
+      g.DrawPath(&inner_pen, &inner);
+    }
+
     for (size_t i = 0; i < slots_.size(); ++i) {
-      if (static_cast<int>(i) == hover_index_) {
+      const float t = slots_[i].anim_t;
+      if (t > 0.02f) {
         const auto& s = slots_[i];
         const int icon_pad = (std::max)(0, (btn - icon) / 2);
         const int hx = s.bounds.left - icon_pad;
         const int hy = s.bounds.top - icon_pad;
         (void)glow;
-        const int hr = (std::max)(6, radius / 2);
-        const int hrr = hr * 2;
+        const int hr = (std::max)(10, btn / 3);
+        const int hrr = (std::min)(hr * 2, btn);
         Gdiplus::GraphicsPath hpath;
         hpath.AddArc(hx, hy, hrr, hrr, 180, 90);
         hpath.AddArc(hx + btn - hrr, hy, hrr, hrr, 270, 90);
         hpath.AddArc(hx + btn - hrr, hy + btn - hrr, hrr, hrr, 0, 90);
         hpath.AddArc(hx, hy + btn - hrr, hrr, hrr, 90, 90);
         hpath.CloseFigure();
+        const BYTE a_top = static_cast<BYTE>(68.f * t + 0.5f);
+        const BYTE a_bot = static_cast<BYTE>(28.f * t + 0.5f);
+        const BYTE a_rim = static_cast<BYTE>(125.f * t + 0.5f);
         Gdiplus::LinearGradientBrush glow_br(
             Gdiplus::Point(hx, hy), Gdiplus::Point(hx, hy + btn),
-            Gdiplus::Color(95, 110, 175, 255),
-            Gdiplus::Color(55, 70, 130, 235));
+            Gdiplus::Color(a_top, 255, 255, 255),
+            Gdiplus::Color(a_bot, 255, 255, 255));
         g.FillPath(&glow_br, &hpath);
-        Gdiplus::Pen hrim(Gdiplus::Color(110, 140, 195, 255), 1.0f);
+        Gdiplus::Pen hrim(Gdiplus::Color(a_rim, 255, 255, 255), 1.0f);
         g.DrawPath(&hrim, &hpath);
       }
     }
@@ -894,24 +956,36 @@ void DockWindow::Paint(HDC hdc) {
       if (a == 0) {
         px[i] = 0;
       } else if (a < 255) {
-        const uint32_t r = (((c >> 16) & 0xFFu) * a + 127u) / 255u;
-        const uint32_t g_ch = (((c >> 8) & 0xFFu) * a + 127u) / 255u;
-        const uint32_t b = ((c & 0xFFu) * a + 127u) / 255u;
-        px[i] = (a << 24) | (r << 16) | (g_ch << 8) | b;
+        uint32_t r = (c >> 16) & 0xFFu;
+        uint32_t g_ch = (c >> 8) & 0xFFu;
+        uint32_t b = c & 0xFFu;
+        // 仅在通道大于 alpha（直通像素）时做预乘，避免对 GDI+ 已预乘像素二次压暗发黑。
+        if (r > a || g_ch > a || b > a) {
+          r = (r * a + 127u) / 255u;
+          g_ch = (g_ch * a + 127u) / 255u;
+          b = (b * a + 127u) / 255u;
+          px[i] = (a << 24) | (r << 16) | (g_ch << 8) | b;
+        }
       }
     }
   }
   for (size_t i = 0; i < slots_.size(); ++i) {
     const auto& s = slots_[i];
     if (s.icon) {
-      DrawIconEx(hdc, s.bounds.left, s.bounds.top, s.icon, icon, icon, 0,
-                 nullptr, DI_NORMAL);
+      // 悬停弹性微动效：图标平滑放大最多 16% 并轻柔上浮 2-3px
+      const float t = s.anim_t;
+      const int draw_sz =
+          icon + static_cast<int>(static_cast<float>(icon) * 0.16f * t + 0.5f);
+      const int lift = static_cast<int>(3.f * t + 0.5f);
+      const int dx = s.bounds.left - (draw_sz - icon) / 2;
+      const int dy = (std::max)(1, static_cast<int>(s.bounds.top) - (draw_sz - icon) / 2 - lift);
+      DrawIconEx(hdc, dx, dy, s.icon, draw_sz, draw_sz, 0, nullptr, DI_NORMAL);
       if (layer_bits_ && layer_buf_w_ == w && layer_buf_h_ == h) {
         auto* px = static_cast<uint32_t*>(layer_bits_);
-        const int x0 = (std::max)(0, static_cast<int>(s.bounds.left));
-        const int y0 = (std::max)(0, static_cast<int>(s.bounds.top));
-        const int x1 = (std::min)(w, static_cast<int>(s.bounds.left) + icon);
-        const int y1 = (std::min)(h, static_cast<int>(s.bounds.top) + icon);
+        const int x0 = (std::max)(0, dx);
+        const int y0 = (std::max)(0, dy);
+        const int x1 = (std::min)(w, dx + draw_sz);
+        const int y1 = (std::min)(h, dy + draw_sz);
         for (int py = y0; py < y1; ++py) {
           uint32_t* row = px + static_cast<size_t>(py) * static_cast<size_t>(w);
           for (int px_x = x0; px_x < x1; ++px_x) {
@@ -923,6 +997,44 @@ void DockWindow::Paint(HDC hdc) {
         }
       }
     }
+  }
+}
+
+void DockWindow::KickHoverAnim() {
+  if (!hwnd_) {
+    return;
+  }
+  if (IsBalancedGameModeSuspended()) {
+    for (size_t i = 0; i < slots_.size(); ++i) {
+      slots_[i].anim_t = (static_cast<int>(i) == hover_index_) ? 1.f : 0.f;
+    }
+    KillTimer(hwnd_, 9201);
+    Present();
+    return;
+  }
+  SetTimer(hwnd_, 9201, 16, nullptr);
+  TickHoverAnim();
+}
+
+void DockWindow::TickHoverAnim() {
+  if (!hwnd_ || !IsWindowVisible(hwnd_)) {
+    if (hwnd_) KillTimer(hwnd_, 9201);
+    return;
+  }
+  bool any_moving = false;
+  for (size_t i = 0; i < slots_.size(); ++i) {
+    const float target = (static_cast<int>(i) == hover_index_) ? 1.f : 0.f;
+    const float diff = target - slots_[i].anim_t;
+    if (diff > 0.015f || diff < -0.015f) {
+      slots_[i].anim_t += diff * 0.30f;
+      any_moving = true;
+    } else {
+      slots_[i].anim_t = target;
+    }
+  }
+  Present();
+  if (!any_moving) {
+    KillTimer(hwnd_, 9201);
   }
 }
 

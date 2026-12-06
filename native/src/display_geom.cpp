@@ -31,17 +31,15 @@ BOOL CALLBACK EnumProc(HMONITOR mon, HDC, LPRECT, LPARAM lparam) {
 using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
 
 UINT MonitorDpi(HMONITOR mon) {
-  static GetDpiForMonitorFn fn = nullptr;
-  static bool tried = false;
-  if (!tried) {
-    tried = true;
+  static const GetDpiForMonitorFn fn = []() -> GetDpiForMonitorFn {
     HMODULE shcore = LoadLibraryW(L"shcore.dll");
-    if (shcore) {
-      fn = reinterpret_cast<GetDpiForMonitorFn>(
-          GetProcAddress(shcore, "GetDpiForMonitor"));
-      // Keep shcore loaded for process lifetime.
+    if (!shcore) {
+      return nullptr;
     }
-  }
+    // Keep shcore loaded for process lifetime.
+    return reinterpret_cast<GetDpiForMonitorFn>(
+        GetProcAddress(shcore, "GetDpiForMonitor"));
+  }();
   if (fn && mon) {
     UINT dpi_x = 96;
     UINT dpi_y = 96;

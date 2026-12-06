@@ -40,6 +40,11 @@ LRESULT CALLBACK CaptureEscHookProc(int code, WPARAM wparam, LPARAM lparam) {
       (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN) && g_active_capture) {
     const auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
     if (kb && kb->vkCode == VK_ESCAPE) {
+      // 文字标注编辑框激活时放行 Esc，让中文输入法（IME）优先取消候选词，
+      // 非组合态再由 TextEditProc 自身关闭编辑框。
+      if (g_active_capture->HasInlineText()) {
+        return CallNextHookEx(g_capture_esc_hook, code, wparam, lparam);
+      }
       HWND target = g_active_capture->Hwnd();
       if (target && IsWindow(target)) {
         PostMessageW(target, WM_KEYDOWN, VK_ESCAPE, 0);
@@ -933,6 +938,10 @@ bool CaptureOverlay::ClientRectOfWindow(HWND target, RECT* out_client) const {
 }
 
 bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
+  if (in_save_dialog_) {
+    return false;
+  }
+  const bool had_active = (hwnd_ != nullptr);
   Cancel();
   Gdi();
   instance_ = instance;
@@ -947,7 +956,15 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
   resize_edge_ = ResizeEdge::None;
   hover_ok_ = false;
   hover_hwnd_ = nullptr;
+  in_save_dialog_ = false;
   DestroyInlineText();
+  // 启动截图前先结束本进程可能残留的弹出菜单并释放鼠标捕获，避免菜单吞事件或锁焦。
+  EndMenu();
+  ReleaseCapture();
+  // 若刚刚销毁了旧遮罩窗口，等待 DWM 刷新合成帧再抓屏，避免二次变暗套娃。
+  if (had_active) {
+    DwmFlush();
+  }
   FreezeVirtualDesktop();
   if (!g_reg) {
     WNDCLASSEXW wc{};
@@ -971,15 +988,35 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
     return false;
   }
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+  // 强制置顶到 Z-Order 最顶层，压过一切现有弹出菜单/弹窗/贴图/浮层。
+  SetWindowPos(hwnd_, HWND_TOPMOST, vs.left, vs.top, vs.right - vs.left,
+               vs.bottom - vs.top, SWP_SHOWWINDOW);
   ShowWindow(hwnd_, SW_SHOW);
+  // 绕过跨进程前台锁：当其他应用弹窗或菜单持有前台时，AttachThreadInput 确保
+  // 截图遮罩可靠获得前台焦点与鼠标捕获。
+  const HWND fg = GetForegroundWindow();
+  const DWORD cur_tid = GetCurrentThreadId();
+  const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+  const bool attached =
+      (fg_tid != 0 && fg_tid != cur_tid)
+          ? (AttachThreadInput(cur_tid, fg_tid, TRUE) != FALSE)
+          : false;
+  BringWindowToTop(hwnd_);
   SetForegroundWindow(hwnd_);
+  SetActiveWindow(hwnd_);
   SetFocus(hwnd_);
+  if (attached) {
+    AttachThreadInput(cur_tid, fg_tid, FALSE);
+  }
   SetCapture(hwnd_);
   InstallCaptureEscHook(this);
   return true;
 }
 
 void CaptureOverlay::Cancel() {
+  if (in_save_dialog_) {
+    return;
+  }
   UninstallCaptureEscHook(this);
   DestroyInlineText();
   LeaveAnnotateMode();
@@ -1059,14 +1096,21 @@ void CaptureOverlay::ShowToolbarTip(int id) {
   const int th = sz.cy + pad_y * 2;
   int x = origin.x - tw / 2;
   int y = origin.y + TbSx(6);
-  const RECT vs = VirtualScreenRect();
-  if (x < vs.left) {
-    x = vs.left;
+  RECT mon_rc = VirtualScreenRect();
+  if (HMONITOR hmon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST)) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(hmon, &mi)) {
+      mon_rc = mi.rcMonitor;
+    }
   }
-  if (x + tw > vs.right) {
-    x = vs.right - tw;
+  if (x < mon_rc.left) {
+    x = mon_rc.left;
   }
-  if (y + th > vs.bottom) {
+  if (x + tw > mon_rc.right) {
+    x = mon_rc.right - tw;
+  }
+  if (y + th > mon_rc.bottom) {
     POINT above{btn.left + (btn.right - btn.left) / 2, btn.top};
     ClientToScreen(toolbar_, &above);
     y = above.y - th - TbSx(6);
@@ -1140,18 +1184,28 @@ void CaptureOverlay::PlaceToolbar() {
   const int th = ToolbarHeight();
   int x = origin.x + sel_.left + (sel_.right - sel_.left - tw) / 2;
   int y = origin.y + sel_.bottom + TbSx(10);
-  const RECT vs = VirtualScreenRect();
-  if (x + tw > vs.right) {
-    x = vs.right - tw;
+  // 按选区所在物理显示器矩形裁剪，避免异构多屏下工具栏掉入较矮屏幕下方的死区。
+  POINT mid{origin.x + (sel_.left + sel_.right) / 2,
+            origin.y + (sel_.top + sel_.bottom) / 2};
+  RECT mon_rc = VirtualScreenRect();
+  if (HMONITOR hmon = MonitorFromPoint(mid, MONITOR_DEFAULTTONEAREST)) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(hmon, &mi)) {
+      mon_rc = mi.rcMonitor;
+    }
   }
-  if (x < vs.left) {
-    x = vs.left;
+  if (x + tw > mon_rc.right) {
+    x = mon_rc.right - tw;
   }
-  if (y + th > vs.bottom) {
+  if (x < mon_rc.left) {
+    x = mon_rc.left;
+  }
+  if (y + th > mon_rc.bottom) {
     y = origin.y + sel_.top - th - TbSx(10);
   }
-  if (y < vs.top) {
-    y = vs.top;
+  if (y < mon_rc.top) {
+    y = mon_rc.top;
   }
   SetWindowPos(toolbar_, HWND_TOPMOST, x, y, tw, th,
                SWP_SHOWWINDOW | SWP_NOACTIVATE);
@@ -1270,7 +1324,24 @@ void CaptureOverlay::CommitDraft() {
   if (!has_draft_) {
     return;
   }
-  annotations_.push_back(std::move(draft_));
+  bool valid = true;
+  if (draft_.kind == Annotation::kRect ||
+      draft_.kind == Annotation::kEllipse ||
+      draft_.kind == Annotation::kArrow) {
+    const int dx = abs(draft_.end.x - draft_.start.x);
+    const int dy = abs(draft_.end.y - draft_.start.y);
+    if (dx < 3 && dy < 3) {
+      valid = false;
+    }
+  } else if (draft_.kind == Annotation::kBrush ||
+             draft_.kind == Annotation::kMosaic) {
+    if (draft_.points.size() < 2) {
+      valid = false;
+    }
+  }
+  if (valid) {
+    annotations_.push_back(std::move(draft_));
+  }
   has_draft_ = false;
   drawing_ = false;
   RequestRepaint();
@@ -1726,83 +1797,86 @@ HBITMAP CaptureOverlay::CompositeAnnotatedCrop(const RECT& sel) const {
   HDC screen = GetDC(nullptr);
   HDC mem = CreateCompatibleDC(screen);
   HGDIOBJ old = SelectObject(mem, base);
-  Gdiplus::Graphics g(mem);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g.ScaleTransform(static_cast<Gdiplus::REAL>(cw) / sw,
-                   static_cast<Gdiplus::REAL>(ch) / sh);
-  g.TranslateTransform(static_cast<Gdiplus::REAL>(-sel.left),
-                       static_cast<Gdiplus::REAL>(-sel.top));
+  {
+    // 独立作用域确保 Gdiplus::Graphics 在 SelectObject/DeleteDC 之前析构并 flush。
+    Gdiplus::Graphics g(mem);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.ScaleTransform(static_cast<Gdiplus::REAL>(cw) / sw,
+                     static_cast<Gdiplus::REAL>(ch) / sh);
+    g.TranslateTransform(static_cast<Gdiplus::REAL>(-sel.left),
+                         static_cast<Gdiplus::REAL>(-sel.top));
 
-  for (const auto& a : annotations_) {
-    Gdiplus::Pen pen(GpColor(a.color), static_cast<Gdiplus::REAL>(a.width));
-    pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound,
-                   Gdiplus::DashCapRound);
-    if (a.kind == Annotation::kRect) {
-      const int l = (std::min)(a.start.x, a.end.x);
-      const int t = (std::min)(a.start.y, a.end.y);
-      g.DrawRectangle(&pen, l, t, abs(a.end.x - a.start.x),
+    for (const auto& a : annotations_) {
+      Gdiplus::Pen pen(GpColor(a.color), static_cast<Gdiplus::REAL>(a.width));
+      pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound,
+                     Gdiplus::DashCapRound);
+      if (a.kind == Annotation::kRect) {
+        const int l = (std::min)(a.start.x, a.end.x);
+        const int t = (std::min)(a.start.y, a.end.y);
+        g.DrawRectangle(&pen, l, t, abs(a.end.x - a.start.x),
+                        abs(a.end.y - a.start.y));
+      } else if (a.kind == Annotation::kEllipse) {
+        const int l = (std::min)(a.start.x, a.end.x);
+        const int t = (std::min)(a.start.y, a.end.y);
+        g.DrawEllipse(&pen, l, t, abs(a.end.x - a.start.x),
                       abs(a.end.y - a.start.y));
-    } else if (a.kind == Annotation::kEllipse) {
-      const int l = (std::min)(a.start.x, a.end.x);
-      const int t = (std::min)(a.start.y, a.end.y);
-      g.DrawEllipse(&pen, l, t, abs(a.end.x - a.start.x),
-                    abs(a.end.y - a.start.y));
-    } else if (a.kind == Annotation::kArrow) {
-      g.DrawLine(&pen, static_cast<INT>(a.start.x), static_cast<INT>(a.start.y),
-                 static_cast<INT>(a.end.x), static_cast<INT>(a.end.y));
-      const double angle =
-          atan2(static_cast<double>(a.end.y - a.start.y),
-                static_cast<double>(a.end.x - a.start.x));
-      const double alen = 10.0 + a.width * 2.0;
-      Gdiplus::SolidBrush br(GpColor(a.color));
-      Gdiplus::Point pts[3] = {
-          {a.end.x, a.end.y},
-          {static_cast<INT>(a.end.x - alen * cos(angle - 3.14159265 / 6)),
-           static_cast<INT>(a.end.y - alen * sin(angle - 3.14159265 / 6))},
-          {static_cast<INT>(a.end.x - alen * cos(angle + 3.14159265 / 6)),
-           static_cast<INT>(a.end.y - alen * sin(angle + 3.14159265 / 6))}};
-      g.FillPolygon(&br, pts, 3);
-    } else if (a.kind == Annotation::kBrush) {
-      for (size_t i = 1; i < a.points.size(); ++i) {
-        g.DrawLine(&pen, static_cast<INT>(a.points[i - 1].x),
-                   static_cast<INT>(a.points[i - 1].y),
-                   static_cast<INT>(a.points[i].x),
-                   static_cast<INT>(a.points[i].y));
-      }
-    } else if (a.kind == Annotation::kMosaic) {
-      const int block = (std::max)(6, a.width * 3);
-      // Reuse the existing screen DC; sample the frozen frame from one DC.
-      HDC sample = bkg_bmp_ ? CreateCompatibleDC(screen) : nullptr;
-      HGDIOBJ olds = sample ? SelectObject(sample, bkg_bmp_) : nullptr;
-      std::unordered_set<ULONGLONG> painted;
-      painted.reserve(a.points.size());
-      for (const auto& pt : a.points) {
-        const int gx = (pt.x / block) * block;
-        const int gy = (pt.y / block) * block;
-        const ULONGLONG key = (static_cast<ULONGLONG>(static_cast<DWORD>(gx))
-                               << 32) |
-                              static_cast<DWORD>(gy);
-        if (!painted.insert(key).second) {
-          continue;
+      } else if (a.kind == Annotation::kArrow) {
+        g.DrawLine(&pen, static_cast<INT>(a.start.x), static_cast<INT>(a.start.y),
+                   static_cast<INT>(a.end.x), static_cast<INT>(a.end.y));
+        const double angle =
+            atan2(static_cast<double>(a.end.y - a.start.y),
+                  static_cast<double>(a.end.x - a.start.x));
+        const double alen = 10.0 + a.width * 2.0;
+        Gdiplus::SolidBrush br(GpColor(a.color));
+        Gdiplus::Point pts[3] = {
+            {a.end.x, a.end.y},
+            {static_cast<INT>(a.end.x - alen * cos(angle - 3.14159265 / 6)),
+             static_cast<INT>(a.end.y - alen * sin(angle - 3.14159265 / 6))},
+            {static_cast<INT>(a.end.x - alen * cos(angle + 3.14159265 / 6)),
+             static_cast<INT>(a.end.y - alen * sin(angle + 3.14159265 / 6))}};
+        g.FillPolygon(&br, pts, 3);
+      } else if (a.kind == Annotation::kBrush) {
+        for (size_t i = 1; i < a.points.size(); ++i) {
+          g.DrawLine(&pen, static_cast<INT>(a.points[i - 1].x),
+                     static_cast<INT>(a.points[i - 1].y),
+                     static_cast<INT>(a.points[i].x),
+                     static_cast<INT>(a.points[i].y));
         }
-        const COLORREF c = SampleFrozen(sample, gx + block / 2, gy + block / 2);
-        Gdiplus::SolidBrush br(GpColor(c));
-        g.FillRectangle(&br, gx, gy, block, block);
+      } else if (a.kind == Annotation::kMosaic) {
+        const int block = (std::max)(6, a.width * 3);
+        // Reuse the existing screen DC; sample the frozen frame from one DC.
+        HDC sample = bkg_bmp_ ? CreateCompatibleDC(screen) : nullptr;
+        HGDIOBJ olds = sample ? SelectObject(sample, bkg_bmp_) : nullptr;
+        std::unordered_set<ULONGLONG> painted;
+        painted.reserve(a.points.size());
+        for (const auto& pt : a.points) {
+          const int gx = (pt.x / block) * block;
+          const int gy = (pt.y / block) * block;
+          const ULONGLONG key = (static_cast<ULONGLONG>(static_cast<DWORD>(gx))
+                                 << 32) |
+                                static_cast<DWORD>(gy);
+          if (!painted.insert(key).second) {
+            continue;
+          }
+          const COLORREF c = SampleFrozen(sample, gx + block / 2, gy + block / 2);
+          Gdiplus::SolidBrush br(GpColor(c));
+          g.FillRectangle(&br, gx, gy, block, block);
+        }
+        if (sample) {
+          SelectObject(sample, olds);
+          DeleteDC(sample);
+        }
+      } else if (a.kind == Annotation::kText) {
+        const int px = 12 + a.width;
+        Gdiplus::FontFamily fam(L"Microsoft YaHei UI");
+        Gdiplus::Font font(&fam, static_cast<Gdiplus::REAL>(px),
+                           Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush br(GpColor(a.color));
+        g.DrawString(a.text.c_str(), -1, &font,
+                     Gdiplus::PointF(static_cast<Gdiplus::REAL>(a.start.x),
+                                     static_cast<Gdiplus::REAL>(a.start.y)),
+                     &br);
       }
-      if (sample) {
-        SelectObject(sample, olds);
-        DeleteDC(sample);
-      }
-    } else if (a.kind == Annotation::kText) {
-      const int px = 12 + a.width;
-      Gdiplus::FontFamily fam(L"Microsoft YaHei UI");
-      Gdiplus::Font font(&fam, static_cast<Gdiplus::REAL>(px),
-                         Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-      Gdiplus::SolidBrush br(GpColor(a.color));
-      g.DrawString(a.text.c_str(), -1, &font,
-                   Gdiplus::PointF(static_cast<Gdiplus::REAL>(a.start.x),
-                                   static_cast<Gdiplus::REAL>(a.start.y)),
-                   &br);
     }
   }
 
@@ -1848,21 +1922,29 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
 
   std::wstring path;
   if (action == FinishAction::Save) {
-    // 模态另存为期间临时卸载 Esc 钩子并降级全屏遮罩，避免遮挡对话框或吞 Esc
+    if (in_save_dialog_) {
+      DeleteObject(bmp);
+      return false;
+    }
+    in_save_dialog_ = true;
+    // 模态另存为期间临时卸载 Esc 钩子、禁用工具栏并降级全屏遮罩，防止重入销毁或遮挡对话框。
     UninstallCaptureEscHook(this);
     if (hwnd_) {
       SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     if (toolbar_) {
+      EnableWindow(toolbar_, FALSE);
       SetWindowPos(toolbar_, HWND_NOTOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     auto restore_topmost = [&]() {
+      in_save_dialog_ = false;
       if (hwnd_ && IsWindow(hwnd_)) {
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if (toolbar_ && IsWindow(toolbar_)) {
+          EnableWindow(toolbar_, TRUE);
           SetWindowPos(toolbar_, HWND_TOPMOST, 0, 0, 0, 0,
                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
@@ -1882,13 +1964,16 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
       restore_topmost();
       return false;
     }
-    restore_topmost();
+    // 保存成功即将退出截图遮罩，不再无谓恢复 TOPMOST 与全局 Esc 钩子。
+    in_save_dialog_ = false;
   } else {
     // Copy / toolbar complete: always land a file for the recent-shot stack
     // (F2 re-pins from history; capturing itself no longer pins anything).
     path = default_shot_path();
     if (!SaveBitmapToFile(bmp, path)) {
       DeleteObject(bmp);
+      // 先关闭全屏 TOPMOST 遮罩与 Esc 钩子再弹错误提示，避免遮罩盖死弹窗形成假死。
+      Cancel();
       MistAlert(nullptr, L"区域截图", L"截图保存失败，请检查路径或磁盘空间。",
                 MistMsgTone::Danger);
       return false;
@@ -2092,6 +2177,8 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   switch (msg) {
     case WM_ERASEBKGND:
       return 1;
+    case WM_MOUSEACTIVATE:
+      return MA_ACTIVATE;
     case WM_SETCURSOR:
       if (LOWORD(lparam) == HTCLIENT && mode_ == Mode::Annotating) {
         POINT pt{};
@@ -2109,6 +2196,13 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_LBUTTONDOWN: {
+      // 若期间有系统弹窗抢走前台，点击遮罩时立刻夺回前景与焦点，防止首次点击失效。
+      if (GetForegroundWindow() != hwnd_) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(hwnd_);
+        SetFocus(hwnd_);
+      }
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       if (text_edit_) {
         RECT er{};
@@ -2348,28 +2442,30 @@ void CaptureOverlay::PaintContent(HDC hdc) {
       StretchBlt(hdc, 0, 0, cw, ch, mem, 0, 0, bkg_w_, bkg_h_, SRCCOPY);
     }
     SelectObject(mem, old);
-    if (have_hole && bkg_bmp_) {
-      // Punch bright hole from pristine freeze (1:1 when sizes match).
-      SelectObject(mem, bkg_bmp_);
-      const int hl = (std::max)(0, static_cast<int>(hole.left));
-      const int ht = (std::max)(0, static_cast<int>(hole.top));
-      const int hole_r = (std::min)(cw, static_cast<int>(hole.right));
-      const int hb = (std::min)(ch, static_cast<int>(hole.bottom));
-      const int hw = hole_r - hl;
-      const int hh = hb - ht;
-      if (hw > 0 && hh > 0) {
-        if (cw == bkg_w_ && ch == bkg_h_) {
-          BitBlt(hdc, hl, ht, hw, hh, mem, hl, ht, SRCCOPY);
-        } else {
-          const int sx = hl * bkg_w_ / cw;
-          const int sy = ht * bkg_h_ / ch;
-          const int sw = hw * bkg_w_ / cw;
-          const int sh = hh * bkg_h_ / ch;
-          StretchBlt(hdc, hl, ht, hw, hh, mem, sx, sy, sw, sh, SRCCOPY);
+    if (dim_bmp_) {
+      if (have_hole && bkg_bmp_) {
+        // Punch bright hole from pristine freeze (1:1 when sizes match).
+        SelectObject(mem, bkg_bmp_);
+        const int hl = (std::max)(0, static_cast<int>(hole.left));
+        const int ht = (std::max)(0, static_cast<int>(hole.top));
+        const int hole_r = (std::min)(cw, static_cast<int>(hole.right));
+        const int hb = (std::min)(ch, static_cast<int>(hole.bottom));
+        const int hw = hole_r - hl;
+        const int hh = hb - ht;
+        if (hw > 0 && hh > 0) {
+          if (cw == bkg_w_ && ch == bkg_h_) {
+            BitBlt(hdc, hl, ht, hw, hh, mem, hl, ht, SRCCOPY);
+          } else {
+            const int sx = hl * bkg_w_ / cw;
+            const int sy = ht * bkg_h_ / ch;
+            const int sw = hw * bkg_w_ / cw;
+            const int sh = hh * bkg_h_ / ch;
+            StretchBlt(hdc, hl, ht, hw, hh, mem, sx, sy, sw, sh, SRCCOPY);
+          }
         }
+        SelectObject(mem, old);
       }
-      SelectObject(mem, old);
-    } else if (!dim_bmp_ && bkg_bmp_) {
+    } else if (bkg_bmp_) {
       // Fallback: live dim if prebuild failed.
       HRGN dim = CreateRectRgn(0, 0, cw, ch);
       if (have_hole) {

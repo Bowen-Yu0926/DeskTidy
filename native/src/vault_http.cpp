@@ -468,6 +468,9 @@ struct Session {
 };
 
 std::mutex g_session_mutex;
+std::atomic<uint64_t> g_session_gen{1};
+std::mutex g_session_clear_cb_mu;
+std::function<void()> g_session_clear_cb;
 
 Session LoadSession() {
   std::lock_guard<std::mutex> lock(g_session_mutex);
@@ -526,22 +529,31 @@ bool SaveSession(const Session& s) {
   }
   out << "\n}\n";
   const std::wstring path = SessionPath();
-  // 禁用 .bak 避免凭据以父目录默认 ACL 滞留磁盘
+  // 禁用 .bak 并在替换落地前先对临时文件收紧仅当前用户可读 DACL，消除窗口期。
   DeleteFileW((path + L".bak").c_str());
-  const bool ok = AtomicWriteUtf8File(path, out.str(), false);
+  const bool ok = AtomicWriteUtf8File(path, out.str(), false, true);
   if (ok) {
-    // Owner-only DACL: the file carries a bearer token plus the KDF salt and
-    // key_check, which is enough to attack the master password offline.
-    RestrictFileToCurrentUser(path);
+    g_session_gen.fetch_add(1, std::memory_order_acq_rel);
   }
   return ok;
 }
 
 void ClearSessionFile() {
-  std::lock_guard<std::mutex> lock(g_session_mutex);
-  const std::wstring path = SessionPath();
-  DeleteFileW(path.c_str());
-  DeleteFileW((path + L".bak").c_str());
+  {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    const std::wstring path = SessionPath();
+    DeleteFileW(path.c_str());
+    DeleteFileW((path + L".bak").c_str());
+    g_session_gen.fetch_add(1, std::memory_order_acq_rel);
+  }
+  std::function<void()> cb;
+  {
+    std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
+    cb = g_session_clear_cb;
+  }
+  if (cb) {
+    cb();
+  }
 }
 
 struct HttpResponse {
@@ -654,8 +666,9 @@ class VaultClient {
     return true;
   }
 
-  // Like Request(), but without the JSON / byethost challenge retry heuristic —
-  // binary asset responses are not JSON and must be returned byte-for-byte.
+  // Like Request(), but without the JSON parse heuristic — binary asset
+  // responses must be returned byte-for-byte, while still solving byethost
+  // HTML challenge pages when the cookie expires.
   bool RequestRaw(const wchar_t* method, const std::wstring& rel_path,
                   const std::string* body_utf8, bool auth, HttpResponse* out) {
     if (!EnsureSession() || !out) {
@@ -670,7 +683,18 @@ class VaultClient {
         url += rel_path;
       }
     }
-    return RawRequest(method, url, body_utf8, auth, out, true);
+    if (!RawRequest(method, url, body_utf8, auth, out, true)) {
+      return false;
+    }
+    if (out->body.size() < 8192 &&
+        out->body.find("toNumbers(") != std::string::npos) {
+      const std::string solved = SolveByethostTestCookie(out->body);
+      if (!solved.empty()) {
+        CacheByethostCookie(solved);
+        return RawRequest(method, url, body_utf8, auth, out, true);
+      }
+    }
+    return true;
   }
 
  private:
@@ -1102,6 +1126,10 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
 
 bool VaultHttpLogout() {
   Session s = LoadSession();
+  // 先清本地凭据再发网络吊销：避免后台 401 登出在网络慢时返回后，把期间用户
+  // 刚重新登录的新账号 Session 误删（TOCTOU 竞态）。
+  VaultHttpClearMasterKey();
+  ClearSessionFile();
   if (!s.token.empty()) {
     VaultClient client(s.api_base);
     client.SetToken(s.token);
@@ -1109,9 +1137,16 @@ bool VaultHttpLogout() {
     HttpResponse resp;
     client.Request(L"POST", L"auth/logout", &empty, true, &resp);
   }
-  VaultHttpClearMasterKey();
-  ClearSessionFile();
   return true;
+}
+
+uint64_t VaultHttpSessionGeneration() {
+  return g_session_gen.load(std::memory_order_acquire);
+}
+
+void VaultHttpSetOnSessionCleared(std::function<void()> cb) {
+  std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
+  g_session_clear_cb = std::move(cb);
 }
 
 bool RequestRetry(VaultClient* client, const wchar_t* method,
@@ -1838,14 +1873,30 @@ bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
   const std::wstring path =
       L"notes/" + std::to_wstring(note_id) + L"/assets/" + UrlEncodePath(name);
   // The asset endpoint answers with image bytes, not JSON; only trust a 200
-  // so a stray HTML error page is never written to disk as "an image".
+  // and reject HTML challenge/error pages so broken HTML is never persisted.
   if (!client.RequestRaw(L"GET", path, nullptr, true, &resp) ||
-      resp.status != 200) {
+      resp.status != 200 || resp.body.empty()) {
     return false;
   }
-  out_bytes->resize(resp.body.size());
-  if (!resp.body.empty()) {
-    memcpy(out_bytes->data(), resp.body.data(), resp.body.size());
+  {
+    size_t p = 0;
+    while (p < resp.body.size() &&
+           (resp.body[p] == ' ' || resp.body[p] == '\t' ||
+            resp.body[p] == '\r' || resp.body[p] == '\n')) {
+      ++p;
+    }
+    if (p + 5 < resp.body.size()) {
+      std::string head = resp.body.substr(p, 16);
+      for (auto& ch : head) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+      }
+      if (head.rfind("<!doctype", 0) == 0 || head.rfind("<html", 0) == 0 ||
+          head.rfind("<script", 0) == 0) {
+        return false;
+      }
+    }
   }
+  out_bytes->resize(resp.body.size());
+  memcpy(out_bytes->data(), resp.body.data(), resp.body.size());
   return true;
 }

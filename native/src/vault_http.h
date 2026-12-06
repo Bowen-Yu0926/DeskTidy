@@ -2,6 +2,8 @@
 
 #include <Windows.h>
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,6 +51,10 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
                        const std::wstring& display_name,
                        std::wstring* error_msg);
 bool VaultHttpLogout();
+// 单调递增的会话代际号：每次登录/登出/清理 Session 时递增，后台线程回写缓存前用于防串号。
+uint64_t VaultHttpSessionGeneration();
+// 注册会话清理回调（在 ClearSessionFile 清本地凭据的同一同步点执行，如清理云笔记磁盘缓存）。
+void VaultHttpSetOnSessionCleared(std::function<void()> cb);
 std::vector<VaultHttpCredential> VaultHttpListCredentials();
 bool VaultHttpUpsertCredential(const std::wstring& title,
                                const std::wstring& user,

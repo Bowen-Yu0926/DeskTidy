@@ -35,13 +35,16 @@ std::wstring StartupDir() {
   return out;
 }
 
-void SetRunValue(const std::wstring& command) {
+bool SetRunValue(const std::wstring& command) {
+  if (command.empty()) {
+    return false;
+  }
   HKEY key = nullptr;
   if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKeyPath, 0, nullptr, 0,
                       KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS ||
       !key) {
     LogLine(L"[autostart] cannot open Run key");
-    return;
+    return false;
   }
   const std::wstring data = command;
   const LONG rc = RegSetValueExW(
@@ -50,16 +53,22 @@ void SetRunValue(const std::wstring& command) {
       static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t)));
   RegCloseKey(key);
   LogLine(L"[autostart] Run value write rc=%d", static_cast<int>(rc));
+  return rc == ERROR_SUCCESS;
 }
 
-void RemoveRunValue() {
+bool RemoveRunValue() {
   HKEY key = nullptr;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKeyPath, 0, KEY_SET_VALUE, &key) !=
-      ERROR_SUCCESS) {
-    return;
+  const LONG open_rc =
+      RegOpenKeyExW(HKEY_CURRENT_USER, kRunKeyPath, 0, KEY_SET_VALUE, &key);
+  if (open_rc == ERROR_FILE_NOT_FOUND) {
+    return true;
   }
-  RegDeleteValueW(key, kRunValueName);
+  if (open_rc != ERROR_SUCCESS) {
+    return false;
+  }
+  const LONG del_rc = RegDeleteValueW(key, kRunValueName);
   RegCloseKey(key);
+  return del_rc == ERROR_SUCCESS || del_rc == ERROR_FILE_NOT_FOUND;
 }
 
 // StartupApproved\Run\<name>: write an "enabled" entry so Task Manager's startup
@@ -151,9 +160,20 @@ bool IsStartupApprovedDisabled() {
 }  // namespace
 
 std::wstring NativeExePath() {
-  wchar_t path[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, path, MAX_PATH);
-  return path;
+  DWORD cap = MAX_PATH;
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    std::wstring buf(cap, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), cap);
+    if (n == 0) {
+      return L"";
+    }
+    if (n < cap - 1) {
+      buf.resize(n);
+      return buf;
+    }
+    cap *= 2;
+  }
+  return L"";
 }
 
 bool IsNativeAutostartEnabled() {
@@ -174,16 +194,21 @@ bool IsNativeAutostartEnabled() {
 
 bool SetNativeAutostart(bool enable) {
   if (!enable) {
-    RemoveRunValue();
+    const bool removed = RemoveRunValue();
     RemoveApproved();
     RemoveLegacyApproved();
     RemoveLegacyShortcuts();
-    return true;
+    return removed && !RunValuePresent();
   }
 
   const std::wstring exe = NativeExePath();
+  if (exe.empty()) {
+    return false;
+  }
   const std::wstring command = L"\"" + exe + L"\"";
-  SetRunValue(command);
+  if (!SetRunValue(command)) {
+    return false;
+  }
   WriteApprovedEnabled();
   RemoveLegacyShortcuts();
   RemoveLegacyApproved();
@@ -231,11 +256,14 @@ void MigratePythonAutostartOnce() {
   if (!python_lnk && !native_lnk) {
     return;
   }
+  const std::wstring exe = NativeExePath();
+  if (exe.empty() || !SetRunValue(L"\"" + exe + L"\"")) {
+    LogLine(L"[autostart] migration aborted: SetRunValue failed, keeping legacy shortcuts");
+    return;
+  }
+  WriteApprovedEnabled();
   RemoveLegacyShortcuts();
   RemoveLegacyApproved();
-  const std::wstring exe = NativeExePath();
-  SetRunValue(L"\"" + exe + L"\"");
-  WriteApprovedEnabled();
   LogLine(L"[autostart] migrated legacy shortcut → %s (py_lnk=%d native_lnk=%d)",
           exe.c_str(), python_lnk ? 1 : 0, native_lnk ? 1 : 0);
 }

@@ -121,6 +121,97 @@ std::string DecodeHtmlEntities(const std::string& in) {
   return out;
 }
 
+std::wstring PercentDecodeUriToWide(const std::wstring& in) {
+  if (in.find(L'%') == std::wstring::npos) {
+    return in;
+  }
+  const std::string utf8 = NarrowUtf8(in);
+  std::string decoded;
+  decoded.reserve(utf8.size());
+  auto hex_val = [](char ch) -> int {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+  };
+  for (size_t i = 0; i < utf8.size(); ++i) {
+    if (utf8[i] == '%' && i + 2 < utf8.size()) {
+      const int hi = hex_val(utf8[i + 1]);
+      const int lo = hex_val(utf8[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        decoded.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    decoded.push_back(utf8[i]);
+  }
+  return WidenUtf8(decoded);
+}
+
+// 统一解析 Markdown 图片语法 `![alt](target)`，支持 `<...>` 包裹及路径内平衡括号，
+// 返回结束 `)` 的下一个位置；失败返回 npos。
+size_t ParseMarkdownImageAt(const std::wstring& text, size_t start,
+                            std::wstring* out_raw_target) {
+  if (start + 4 > text.size() || text[start] != L'!' || text[start + 1] != L'[') {
+    return std::wstring::npos;
+  }
+  size_t p = start + 2;
+  while (p < text.size() && text[p] != L']') {
+    if (text[p] == L'\\' && p + 1 < text.size()) {
+      p += 2;
+    } else if (text[p] == L'\n') {
+      return std::wstring::npos;
+    } else {
+      ++p;
+    }
+  }
+  if (p >= text.size() || p + 1 >= text.size() || text[p + 1] != L'(') {
+    return std::wstring::npos;
+  }
+  const size_t body_start = p + 2;
+  p = body_start;
+  while (p < text.size() && (text[p] == L' ' || text[p] == L'\t')) {
+    ++p;
+  }
+  bool in_angle = false;
+  if (p < text.size() && text[p] == L'<') {
+    in_angle = true;
+    ++p;
+  }
+  int paren_depth = 0;
+  while (p < text.size()) {
+    const wchar_t c = text[p];
+    if (c == L'\n') {
+      return std::wstring::npos;
+    }
+    if (c == L'\\' && p + 1 < text.size()) {
+      p += 2;
+      continue;
+    }
+    if (in_angle) {
+      if (c == L'>') {
+        in_angle = false;
+      }
+      ++p;
+      continue;
+    }
+    if (c == L'(') {
+      ++paren_depth;
+    } else if (c == L')') {
+      if (paren_depth == 0) {
+        if (out_raw_target) {
+          *out_raw_target = text.substr(body_start, p - body_start);
+        }
+        return p + 1;
+      }
+      --paren_depth;
+    }
+    ++p;
+  }
+  return std::wstring::npos;
+}
+
 std::wstring ProbeImagePath(const std::wstring& src, const std::wstring& base_dir) {
   if (src.empty() || src.rfind(L"http://", 0) == 0 || src.rfind(L"https://", 0) == 0 ||
       src.rfind(L"data:", 0) == 0 || src[0] == L'#') {
@@ -129,33 +220,44 @@ std::wstring ProbeImagePath(const std::wstring& src, const std::wstring& base_di
   std::wstring s = src;
   if (s.rfind(L"file:///", 0) == 0) {
     s = s.substr(8);
-    for (auto& c : s) if (c == L'/') c = L'\\';
   }
-  std::wstring norm = s;
-  for (auto& c : norm) if (c == L'/') c = L'\\';
+  auto probe_one = [&](const std::wstring& cand) -> std::wstring {
+    std::wstring norm = cand;
+    for (auto& c : norm) if (c == L'/') c = L'\\';
 
-  auto is_real_file = [](const std::wstring& path) {
-    const DWORD attr = GetFileAttributesW(path.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+    auto is_real_file = [](const std::wstring& path) {
+      const DWORD attr = GetFileAttributesW(path.c_str());
+      return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+    };
+    if (norm.size() >= 2 && norm[1] == L':') {
+      if (is_real_file(norm)) {
+        return norm;
+      }
+    }
+    if (!base_dir.empty()) {
+      std::wstring p1 = JoinPath(base_dir, norm);
+      if (is_real_file(p1)) {
+        return p1;
+      }
+      size_t sl = norm.find_last_of(L"\\/");
+      std::wstring leaf = (sl == std::wstring::npos) ? norm : norm.substr(sl + 1);
+      std::wstring p2 = JoinPath(JoinPath(base_dir, L"assets"), leaf);
+      if (is_real_file(p2)) {
+        return p2;
+      }
+    }
+    return L"";
   };
-  if (norm.size() >= 2 && norm[1] == L':') {
-    if (is_real_file(norm)) {
-      return norm;
-    }
-  }
-  if (!base_dir.empty()) {
-    std::wstring p1 = JoinPath(base_dir, norm);
-    if (is_real_file(p1)) {
-      return p1;
-    }
-    size_t sl = norm.find_last_of(L"\\/");
-    std::wstring leaf = (sl == std::wstring::npos) ? norm : norm.substr(sl + 1);
-    std::wstring p2 = JoinPath(JoinPath(base_dir, L"assets"), leaf);
-    if (is_real_file(p2)) {
-      return p2;
-    }
-  }
 
+  // 先试原始路径，再试 RFC 3986 百分号解码后的路径（处理 %20 和中文 UTF-8 编码）。
+  std::wstring hit = probe_one(s);
+  if (!hit.empty()) {
+    return hit;
+  }
+  const std::wstring decoded = PercentDecodeUriToWide(s);
+  if (decoded != s) {
+    return probe_one(decoded);
+  }
   return L"";
 }
 
@@ -425,24 +527,38 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     return images.size() - 1;
   };
 
-  // Pre-scan text for images
+  // Pre-scan text for images（跳过 fenced code block，与正文渲染共用解析器）
   {
-    size_t pos = 0;
-    while ((pos = md_text.find(L"![", pos)) != std::wstring::npos) {
-      size_t alt_end = md_text.find(L"]", pos + 2);
-      if (alt_end != std::wstring::npos && alt_end + 1 < md_text.size() && md_text[alt_end + 1] == L'(') {
-        size_t src_end = md_text.find(L")", alt_end + 2);
-        if (src_end != std::wstring::npos) {
-          const std::wstring raw_src = ParseMarkdownImageSrc(
-              md_text.substr(alt_end + 2, src_end - (alt_end + 2)));
+    std::istringstream pre_stream(NarrowUtf8(md_text));
+    std::string pre_line;
+    bool pre_in_code = false;
+    while (std::getline(pre_stream, pre_line)) {
+      while (!pre_line.empty() &&
+             (pre_line.back() == '\r' || pre_line.back() == '\n')) {
+        pre_line.pop_back();
+      }
+      if (pre_line.rfind("```", 0) == 0) {
+        pre_in_code = !pre_in_code;
+        continue;
+      }
+      if (pre_in_code) {
+        continue;
+      }
+      const std::wstring wline = WidenUtf8(DecodeHtmlEntities(pre_line));
+      size_t pos = 0;
+      while ((pos = wline.find(L"![", pos)) != std::wstring::npos) {
+        std::wstring raw_target;
+        const size_t next = ParseMarkdownImageAt(wline, pos, &raw_target);
+        if (next != std::wstring::npos) {
+          const std::wstring raw_src = ParseMarkdownImageSrc(raw_target);
           if (!raw_src.empty()) {
             find_image(raw_src);
           }
-          pos = src_end + 1;
+          pos = next;
           continue;
         }
+        pos += 2;
       }
-      pos += 2;
     }
   }
 
@@ -466,6 +582,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     ct << "</Types>\n";
     if (!ct.good()) {
       RemoveDirectoryRecursive(tmp_root);
+      if (err) *err = L"写入 DOCX 临时文件 [Content_Types].xml 失败。";
       return false;
     }
   }
@@ -479,6 +596,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     rels << "</Relationships>\n";
     if (!rels.good()) {
       RemoveDirectoryRecursive(tmp_root);
+      if (err) *err = L"写入 DOCX 临时文件 _rels/.rels 失败。";
       return false;
     }
   }
@@ -496,6 +614,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     wrels << "</Relationships>\n";
     if (!wrels.good()) {
       RemoveDirectoryRecursive(tmp_root);
+      if (err) *err = L"写入 DOCX 临时文件 document.xml.rels 失败。";
       return false;
     }
   }
@@ -617,47 +736,88 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
         continue;
       }
 
-      // Check single image on this line: ![alt](url)
-      bool handled_img = false;
-      if (line.rfind("![", 0) == 0) {
-        size_t alt_end = line.find("]");
-        if (alt_end != std::string::npos && alt_end + 1 < line.size() && line[alt_end + 1] == '(') {
-          size_t src_end = line.find(")", alt_end + 2);
-          if (src_end != std::string::npos) {
-            const std::wstring raw_w = ParseMarkdownImageSrc(
-                WidenUtf8(line.substr(alt_end + 2, src_end - (alt_end + 2))));
-            for (const auto& im : images) {
-              if (im.original_src == raw_w) {
-                // Calculate EMU size (1 px = 9525 EMU; max width A4 printable = 5486400)
-                long long emu_w = static_cast<long long>(im.width_px) * 9525LL;
-                long long emu_h = static_cast<long long>(im.height_px) * 9525LL;
-                constexpr long long kMaxEmuWidth = 5486400LL;
-                if (emu_w > kMaxEmuWidth && emu_w > 0) {
-                  emu_h = emu_h * kMaxEmuWidth / emu_w;
-                  emu_w = kMaxEmuWidth;
-                }
-                if (emu_w <= 0) emu_w = 4000000;
-                if (emu_h <= 0) emu_h = 2500000;
-
-                doc << "    <w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:before=\"120\" w:after=\"120\"/></w:pPr><w:r>";
-                doc << "<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">";
-                doc << "<wp:extent cx=\"" << emu_w << "\" cy=\"" << emu_h << "\"/>";
-                doc << "<wp:docPr id=\"" << doc_pr_id++ << "\" name=\"Picture " << doc_pr_id << "\"/>";
-                doc << "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">";
-                doc << "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr>";
-                doc << "<pic:blipFill><a:blip r:embed=\"" << im.rel_id << "\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>";
-                doc << "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"" << emu_w << "\" cy=\"" << emu_h << "\"/></a:xfrm>";
-                doc << "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>";
-                doc << "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>\n";
-                handled_img = true;
-                break;
-              }
+      // 支持行内图片与单行多图：按顺序输出文字与图片，不丢失同行后续文字或其他图片
+      if (line.find("![") != std::string::npos) {
+        const std::wstring wline = WidenUtf8(line);
+        bool emitted_any_img = false;
+        size_t scan = 0;
+        std::string para_xml;
+        auto emit_img_run = [&](const ImgItem& im) -> std::string {
+          long long emu_w = static_cast<long long>(im.width_px) * 9525LL;
+          long long emu_h = static_cast<long long>(im.height_px) * 9525LL;
+          constexpr long long kMaxEmuWidth = 5486400LL;
+          if (emu_w > kMaxEmuWidth && emu_w > 0) {
+            emu_h = emu_h * kMaxEmuWidth / emu_w;
+            emu_w = kMaxEmuWidth;
+          }
+          if (emu_w <= 0) emu_w = 4000000;
+          if (emu_h <= 0) emu_h = 2500000;
+          const int cur_id = doc_pr_id++;
+          std::ostringstream os;
+          os << "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">"
+             << "<wp:extent cx=\"" << emu_w << "\" cy=\"" << emu_h << "\"/>"
+             << "<wp:docPr id=\"" << cur_id << "\" name=\"Picture " << cur_id << "\"/>"
+             << "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">"
+             << "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Picture\"/><pic:cNvPicPr/></pic:nvPicPr>"
+             << "<pic:blipFill><a:blip r:embed=\"" << im.rel_id << "\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"
+             << "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"" << emu_w << "\" cy=\"" << emu_h << "\"/></a:xfrm>"
+             << "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>"
+             << "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>";
+          return os.str();
+        };
+        bool has_text_alongside = false;
+        while (scan < wline.size()) {
+          const size_t hit = wline.find(L"![", scan);
+          if (hit == std::wstring::npos) {
+            const std::string tail = NarrowUtf8(wline.substr(scan));
+            if (!tail.empty()) {
+              has_text_alongside = true;
+              para_xml += RenderRunsToXml(ParseInlineMarkdown(tail));
+            }
+            break;
+          }
+          std::wstring raw_target;
+          const size_t next = ParseMarkdownImageAt(wline, hit, &raw_target);
+          if (next == std::wstring::npos) {
+            const std::string seg = NarrowUtf8(wline.substr(scan, hit + 2 - scan));
+            has_text_alongside = true;
+            para_xml += RenderRunsToXml(ParseInlineMarkdown(seg));
+            scan = hit + 2;
+            continue;
+          }
+          if (hit > scan) {
+            const std::string before = NarrowUtf8(wline.substr(scan, hit - scan));
+            if (!before.empty()) {
+              has_text_alongside = true;
+              para_xml += RenderRunsToXml(ParseInlineMarkdown(before));
             }
           }
+          const std::wstring raw_w = ParseMarkdownImageSrc(raw_target);
+          bool matched = false;
+          for (const auto& im : images) {
+            if (im.original_src == raw_w) {
+              para_xml += emit_img_run(im);
+              emitted_any_img = true;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            const std::string literal = NarrowUtf8(wline.substr(hit, next - hit));
+            has_text_alongside = true;
+            para_xml += RenderRunsToXml(ParseInlineMarkdown(literal));
+          }
+          scan = next;
         }
-      }
-      if (handled_img) {
-        continue;
+        if (emitted_any_img) {
+          if (has_text_alongside) {
+            doc << "    <w:p><w:pPr><w:spacing w:before=\"120\" w:after=\"120\" w:line=\"280\" w:lineRule=\"auto\"/></w:pPr>";
+          } else {
+            doc << "    <w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:before=\"120\" w:after=\"120\"/></w:pPr>";
+          }
+          doc << para_xml << "</w:p>\n";
+          continue;
+        }
       }
 
       // Lists
@@ -709,6 +869,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     doc << "</w:document>\n";
     if (!doc.good()) {
       RemoveDirectoryRecursive(tmp_root);
+      if (err) *err = L"写入 DOCX 临时文件 word/document.xml 失败。";
       return false;
     }
   }
@@ -782,10 +943,18 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     };
     const std::wstring ps_src = ps_escape_sq(tmp_root);
     const std::wstring ps_dst = ps_escape_sq(temp_zip);
+    // 使用 ZipArchive 显式写入 POSIX 正斜杠 '/' 条目名（OOXML/WPS 规范要求），
+    // 并先将 $src 解析为完整长路径，避免 %TEMP% 8.3 短路径导致 Substring 截断损坏条目名。
     const std::wstring ps_script =
-        L"[Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null; "
-        L"[IO.Compression.ZipFile]::CreateFromDirectory('" + ps_src + L"', '" + ps_dst +
-        L"', [IO.Compression.CompressionLevel]::Optimal, $false)";
+        L"Add-Type -AssemblyName System.IO.Compression; "
+        L"Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+        L"$root=(Get-Item -LiteralPath '" + ps_src + L"').FullName.TrimEnd('\\'); "
+        L"$dst='" + ps_dst + L"'; "
+        L"$z=[IO.Compression.ZipFile]::Open($dst,[IO.Compression.ZipArchiveMode]::Create); "
+        L"try { Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object { "
+        L"$rel=$_.FullName.Substring($root.Length+1).Replace('\\','/'); "
+        L"[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,$_.FullName,$rel,[IO.Compression.CompressionLevel]::Optimal) | Out-Null "
+        L"} } finally { $z.Dispose() }";
     auto b64_utf16le = [](const std::wstring& s) {
       static constexpr wchar_t kTbl[] =
           L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -805,7 +974,10 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
       }
       return out;
     };
-    std::wstring cmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " +
+    const std::wstring ps_exe =
+        std::wstring(sys_dir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring cmd = L"\"" + ps_exe +
+                       L"\" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " +
                        b64_utf16le(ps_script);
 
     STARTUPINFOW si{};

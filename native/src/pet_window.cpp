@@ -1697,6 +1697,7 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
       vel_x_ = 44.f * static_cast<float>(walk_dir_);
     }
     present_dirty_ = true;
+    chrome_dirty_ = true;
     return;
   }
 
@@ -1723,6 +1724,7 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
     }
     pos_y_ = static_cast<float>(ledge_top_ - hh);
     present_dirty_ = true;
+    chrome_dirty_ = true;
     return;
   }
 
@@ -1757,6 +1759,7 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
       }
     }
     present_dirty_ = true;
+    chrome_dirty_ = true;
     return;
   }
 
@@ -1772,6 +1775,7 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
     }
     pos_y_ = static_cast<float>(base_y_);
     present_dirty_ = true;
+    chrome_dirty_ = true;
     return;
   }
 }
@@ -2809,7 +2813,7 @@ void PetWindow::PlaceMenu() {
   if (!menu_ || !hwnd_) {
     return;
   }
-  if (!IsWindowVisible(hwnd_)) {
+  if (!IsWindowVisible(hwnd_) || dragging_) {
     ShowWindow(menu_, SW_HIDE);
     return;
   }
@@ -3437,6 +3441,9 @@ int PetWindow::WantedTickMs() const {
   if (dragging_) {
     return 16;
   }
+  if (IsBalancedGameModeSuspended()) {
+    return 1000;
+  }
   // wait = 站立 — same cadence as idle (was 33ms and felt stuttery/blank).
   const bool quiet_pose = pose_ == L"idle" || pose_ == L"sleep" ||
                           pose_ == L"perch" || pose_ == L"wait";
@@ -3467,7 +3474,9 @@ void PetWindow::Tick() {
 
   const bool had_hearts = !hearts_.empty();
   for (size_t i = 0; i < hearts_.size();) {
-    if (now - hearts_[i].born > 1100) {
+    // 使用有符号差值：born 带有未来错峰偏移（0~120ms），避免无符号下溢首帧即删。
+    const int age_ms = static_cast<int>(now - hearts_[i].born);
+    if (age_ms > 1100) {
       hearts_.erase(hearts_.begin() + i);
     } else {
       ++i;
@@ -3476,6 +3485,9 @@ void PetWindow::Tick() {
   const bool hearts_active = !hearts_.empty();
 
   if (!IsWindowVisible(hwnd_)) {
+    return;
+  }
+  if (!dragging_ && IsBalancedGameModeSuspended()) {
     return;
   }
 
@@ -3722,6 +3734,7 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         } else if (HasPose(L"idle")) {
           SetPose(L"idle");
         }
+        pose_before_drag_.clear();
         EndDragFloat();
         PlacePages();
         PlaceMenu();
@@ -3875,7 +3888,11 @@ void PetWindow::Paint(HDC hdc) {
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
     g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
     for (const auto& h : hearts_) {
-      const float age = static_cast<float>(now - h.born) / 1000.0f;
+      const int age_ms = static_cast<int>(now - h.born);
+      if (age_ms < 0) {
+        continue;
+      }
+      const float age = static_cast<float>(age_ms) / 1000.0f;
       const int alpha =
           (std::max)(0, static_cast<int>(220 * (1.0f - age / 1.1f)));
       if (alpha < 16) {

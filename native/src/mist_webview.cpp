@@ -24,6 +24,8 @@ namespace {
 
 constexpr wchar_t kClass[] = L"DeskTidyNativeMistDialog";
 constexpr wchar_t kHostClass[] = L"DeskTidyNativeMistDialogHost";
+constexpr UINT_PTR kTimerInitWatchdog = 9101;
+constexpr UINT kInitWatchdogMs = 4000;
 
 std::unordered_map<MistWebDialog*, std::shared_ptr<bool>>& MistAliveMap() {
   static std::unordered_map<MistWebDialog*, std::shared_ptr<bool>> m;
@@ -131,6 +133,7 @@ void CreateWeb(MistWebDialog* dlg) {
                               rc.right, rc.bottom, dlg->hwnd, nullptr,
                               GetModuleHandleW(nullptr), nullptr);
   if (!dlg->host) {
+    MistWebDialogClose(dlg);
     return;
   }
 
@@ -143,30 +146,42 @@ void CreateWeb(MistWebDialog* dlg) {
   const auto alive = EnsureMistAlive(dlg);
   const HWND host_hwnd = dlg->host;
 
-  CreateCoreWebView2EnvironmentWithOptions(
+  const HRESULT hr_env = CreateCoreWebView2EnvironmentWithOptions(
       nullptr, user_data.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [dlg, alive, host_hwnd](HRESULT result,
                                   ICoreWebView2Environment* env) -> HRESULT {
-            if (FAILED(result) || !env || !alive || !*alive || !dlg ||
-                !dlg->hwnd || !IsWindow(dlg->hwnd) || !dlg->host ||
-                dlg->host != host_hwnd || !IsWindow(host_hwnd)) {
+            if (!alive || !*alive || !dlg || !dlg->hwnd ||
+                !IsWindow(dlg->hwnd)) {
               return S_OK;
             }
-            env->CreateCoreWebView2Controller(
+            if (FAILED(result) || !env || !dlg->host ||
+                dlg->host != host_hwnd || !IsWindow(host_hwnd)) {
+              MistWebDialogClose(dlg);
+              return S_OK;
+            }
+            const HRESULT hr_ctl = env->CreateCoreWebView2Controller(
                 dlg->host,
                 Callback<
                     ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                     [dlg, alive, host_hwnd](
                         HRESULT result2,
                         ICoreWebView2Controller* controller) -> HRESULT {
-                      if (FAILED(result2) || !controller) {
+                      if (!alive || !*alive || !dlg || !dlg->hwnd ||
+                          !IsWindow(dlg->hwnd)) {
+                        if (controller) {
+                          controller->Close();
+                        }
                         return S_OK;
                       }
-                      if (!alive || !*alive || !dlg || !dlg->hwnd ||
-                          !IsWindow(dlg->hwnd) || !dlg->host ||
-                          dlg->host != host_hwnd || !IsWindow(host_hwnd)) {
+                      if (FAILED(result2) || !controller) {
+                        MistWebDialogClose(dlg);
+                        return S_OK;
+                      }
+                      if (!dlg->host || dlg->host != host_hwnd ||
+                          !IsWindow(host_hwnd)) {
                         controller->Close();
+                        MistWebDialogClose(dlg);
                         return S_OK;
                       }
                       dlg->controller = controller;
@@ -177,6 +192,7 @@ void CreateWeb(MistWebDialog* dlg) {
                         controller->Close();
                         controller->Release();
                         dlg->controller = nullptr;
+                        MistWebDialogClose(dlg);
                         return S_OK;
                       }
                       dlg->webview = web;
@@ -237,10 +253,13 @@ void CreateWeb(MistWebDialog* dlg) {
                                 }
                                 if (ok) {
                                   dlg->web_ready = true;
+                                  KillTimer(dlg->hwnd, kTimerInitWatchdog);
                                   MistWebDialogPushState(dlg);
                                   MistFocusDialog(dlg);
                                   // Second pass after HTML applyState focus/select.
                                   PostMessageW(dlg->hwnd, WM_APP + 2, 0, 0);
+                                } else {
+                                  MistWebDialogClose(dlg);
                                 }
                                 return S_OK;
                               })
@@ -250,9 +269,15 @@ void CreateWeb(MistWebDialog* dlg) {
                       return S_OK;
                     })
                     .Get());
+            if (FAILED(hr_ctl)) {
+              MistWebDialogClose(dlg);
+            }
             return S_OK;
           })
           .Get());
+  if (FAILED(hr_env)) {
+    MistWebDialogClose(dlg);
+  }
 }
 
 void DestroyWeb(MistWebDialog* dlg) {
@@ -291,9 +316,20 @@ LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       dlg->hwnd = hwnd;
       // Defer WebView2 create off WM_CREATE — starting it inside another
       // WebView2 message handler often never completes (blank dialog body).
+      // 启动超时看门狗：若 WebView2 初始化挂死或缺失运行时，自动关闭并回退原生对话框。
+      SetTimer(hwnd, kTimerInitWatchdog, kInitWatchdogMs, nullptr);
       PostMessageW(hwnd, WM_APP + 1, 0, 0);
       return 0;
     }
+    case WM_TIMER:
+      if (wparam == kTimerInitWatchdog) {
+        KillTimer(hwnd, kTimerInitWatchdog);
+        if (dlg && !dlg->web_ready) {
+          MistWebDialogClose(dlg);
+        }
+        return 0;
+      }
+      break;
     case WM_APP + 1:
       if (dlg) {
         CreateWeb(dlg);
@@ -326,6 +362,7 @@ LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      KillTimer(hwnd, kTimerInitWatchdog);
       DestroyWeb(dlg);
       if (dlg) {
         dlg->done = true;

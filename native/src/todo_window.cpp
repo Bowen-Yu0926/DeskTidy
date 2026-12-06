@@ -753,7 +753,9 @@ void TodoWindow::PushState() {
     if (i) {
       json += L',';
     }
-    json += L"{\"done\":";
+    json += L"{\"id\":\"";
+    json += MistJsonEscape(WidenUtf8(items_[i].id));
+    json += L"\",\"done\":";
     json += items_[i].done ? L"true" : L"false";
     json += L",\"text\":\"";
     json += MistJsonEscape(items_[i].text);
@@ -785,47 +787,54 @@ void TodoWindow::OnWebMessage(const std::wstring& json) {
                  items_.end());
     Save();
     PushState();
-  } else if (id == L"del") {
-    const int index = MistJsonIntField(json, L"index", -1);
-    if (index >= 0 && index < static_cast<int>(items_.size())) {
-      items_.erase(items_.begin() + index);
-      Save();
-      PushState();
+  } else if (id == L"del" || id == L"toggle" || id == L"edit") {
+    const std::string target_id = NarrowUtf8(MistJsonStringField(json, L"item_id"));
+    int index = -1;
+    if (!target_id.empty()) {
+      for (size_t i = 0; i < items_.size(); ++i) {
+        if (items_[i].id == target_id) {
+          index = static_cast<int>(i);
+          break;
+        }
+      }
+    } else {
+      index = MistJsonIntField(json, L"index", -1);
     }
-  } else if (id == L"toggle") {
-    const int index = MistJsonIntField(json, L"index", -1);
     if (index >= 0 && index < static_cast<int>(items_.size())) {
-      items_[static_cast<size_t>(index)].done =
-          json.find(L"\"done\":true") != std::wstring::npos;
-      std::stable_partition(items_.begin(), items_.end(),
-                            [](const Item& it) { return !it.done; });
-      Save();
-      PushState();
-    }
-  } else if (id == L"edit") {
-    const int index = MistJsonIntField(json, L"index", -1);
-    if (index >= 0 && index < static_cast<int>(items_.size())) {
-      items_[static_cast<size_t>(index)].text =
-          MistJsonStringField(json, L"text");
-      dirty_ = true;
-      if (hwnd_) {
-        SetTimer(hwnd_, kTimerSaveDebounce, kSaveDebounceMs, nullptr);
+      if (id == L"del") {
+        items_.erase(items_.begin() + index);
+        Save();
+        PushState();
+      } else if (id == L"toggle") {
+        items_[static_cast<size_t>(index)].done =
+            json.find(L"\"done\":true") != std::wstring::npos;
+        std::stable_partition(items_.begin(), items_.end(),
+                              [](const Item& it) { return !it.done; });
+        Save();
+        PushState();
+      } else if (id == L"edit") {
+        items_[static_cast<size_t>(index)].text =
+            MistJsonStringField(json, L"text");
+        dirty_ = true;
+        if (hwnd_) {
+          SetTimer(hwnd_, kTimerSaveDebounce, kSaveDebounceMs, nullptr);
+        }
       }
     }
   } else if (id == L"drag_start") {
     dragging_ = true;
-    drag_origin_ = {MistJsonIntField(json, L"x", 0),
-                    MistJsonIntField(json, L"y", 0)};
+    // 使用 Win32 物理光标坐标，避免 WebView2 CSS 逻辑坐标在高 DPI 下拖拽失步。
+    GetCursorPos(&drag_origin_);
     RECT wr{};
     GetWindowRect(hwnd_, &wr);
     win_origin_ = {wr.left, wr.top};
   } else if (id == L"drag_move" && dragging_) {
-    const int x = MistJsonIntField(json, L"x", 0);
-    const int y = MistJsonIntField(json, L"y", 0);
+    POINT pt{};
+    GetCursorPos(&pt);
     RECT cur{};
     GetWindowRect(hwnd_, &cur);
-    const int nx = win_origin_.x + (x - drag_origin_.x);
-    const int ny = win_origin_.y + (y - drag_origin_.y);
+    const int nx = win_origin_.x + (pt.x - drag_origin_.x);
+    const int ny = win_origin_.y + (pt.y - drag_origin_.y);
     RECT rc{nx, ny, nx + (cur.right - cur.left), ny + (cur.bottom - cur.top)};
     ClampRectToWorkArea(&rc);
     SetWindowPos(hwnd_, nullptr, rc.left, rc.top, 0, 0,
@@ -948,6 +957,19 @@ void TodoWindow::Load() {
     return;
   }
   ParseTodosJson(json, &items_);
+  // 合法的空待办文件形如 {"version": 1, "items": []}，不得误判为损坏；
+  // 仅当未检测到完整 "items":[...] 结构且文件包含半截 JSON 时才回退 .bak。
+  const bool valid_empty_json =
+      json.find("\"items\"") != std::string::npos &&
+      json.find('[') != std::string::npos &&
+      json.find(']') != std::string::npos &&
+      json.find('}') != std::string::npos;
+  if (items_.empty() && !valid_empty_json && json.find('{') != std::string::npos) {
+    std::string bak;
+    if (ReadTextFile(TodosPath() + L".bak", &bak) && !bak.empty()) {
+      ParseTodosJson(bak, &items_);
+    }
+  }
   loaded_ = true;
 }
 

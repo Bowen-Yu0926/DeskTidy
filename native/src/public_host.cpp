@@ -1203,11 +1203,24 @@ void PublicHost::Layout() {
     max_b = (std::max)(max_b, sc.bottom);
   }
   const int pad = (std::max)(48, cell_w / 2);
-  // Clamp to the work area of the monitor the floats actually sit on, not the
-  // primary one: floats parked on a secondary display were dragged back to the
-  // primary (or clipped) by the primary-only clamp.
-  POINT band_pt{(min_l + max_r) / 2, (min_t + max_b) / 2};
-  const RECT work = WorkAreaAtPoint(band_pt);
+  // 取所有游离图标实际所在显示器的工作区并集：单屏时精确受限于该屏工作区（绝不侵入任务栏）；
+  // 跨多屏时保留全部涉及显示器的工作区，防止另一块屏幕上的游离图标被单屏 clamp 裁掉。
+  RECT work{};
+  bool have_work = false;
+  for (size_t i = 0; i < slots_.size(); ++i) {
+    const RECT& sc = assigned[i];
+    const RECT mw = WorkAreaAtPoint({(sc.left + sc.right) / 2,
+                                     (sc.top + sc.bottom) / 2});
+    if (!have_work) {
+      work = mw;
+      have_work = true;
+    } else {
+      UnionRect(&work, &work, &mw);
+    }
+  }
+  if (!have_work) {
+    work = WorkAreaAtPoint({(min_l + max_r) / 2, (min_t + max_b) / 2});
+  }
   // Invariant: float host bounds must NEVER bleed into the taskbar or outside work area
   const LONG max_hl = (std::max)(work.left, work.right - static_cast<LONG>(cell_w));
   const LONG max_ht = (std::max)(work.top, work.bottom - static_cast<LONG>(cell_h));
@@ -3137,8 +3150,7 @@ void PublicHost::BeginInlineRename() {
   }
   SelectOnly(index);
   if (rename_edit_) {
-    DestroyWindow(rename_edit_);
-    rename_edit_ = nullptr;
+    FinishInlineRename(false);
   }
   rename_index_ = index;
   RECT label{};
@@ -3150,11 +3162,18 @@ void PublicHost::BeginInlineRename() {
   const int edit_w =
       (std::max)(72, static_cast<int>(label.right - label.left));
   const int edit_h = (std::max)(22, 20);
+  const RECT work = WorkAreaAtPoint(origin);
+  int rx = (std::max)(static_cast<int>(work.left),
+                      (std::min)(static_cast<int>(origin.x),
+                                 static_cast<int>(work.right) - edit_w));
+  int ry = (std::max)(static_cast<int>(work.top),
+                      (std::min)(static_cast<int>(origin.y),
+                                 static_cast<int>(work.bottom) - edit_h));
   // Popup (not WS_CHILD): UpdateLayeredWindow hosts hide child EDIT controls.
   rename_edit_ = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"EDIT",
+      WS_EX_TOOLWINDOW, L"EDIT",
       slots_[static_cast<size_t>(index)].item.name.c_str(),
-      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, origin.x, origin.y,
+      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, rx, ry,
       edit_w, edit_h, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!rename_edit_) {
     return;
@@ -3212,7 +3231,14 @@ void PublicHost::FinishInlineRename(bool commit) {
     SetFocus(edit);
     return;
   }
-  if (GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+  if (old_path == plan.dest) {
+    close_edit();
+    rename_finishing_ = false;
+    return;
+  }
+  // 允许在大小写不敏感文件系统上执行“仅修改大小写”重命名。
+  if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
+      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
     ShowToast(L"该名称已存在");
     rename_finishing_ = false;
     SetFocus(edit);
@@ -3252,6 +3278,9 @@ void PublicHost::OpenSelection() {
 }
 
 void PublicHost::BeginOleDrag() {
+  rbutton_press_ = false;
+  rbutton_dragged_ = false;
+  rbutton_icon_ = -1;
   std::vector<std::wstring> paths = SelectedPaths();
   if (paths.empty() && drag_from_ >= 0 &&
       drag_from_ < static_cast<int>(slots_.size())) {

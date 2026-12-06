@@ -258,6 +258,9 @@ std::wstring FindOnlineNotesHtml() {
 
 struct PassCtx {
   HWND owner = nullptr;
+  HWND edit = nullptr;
+  HFONT font = nullptr;
+  UINT dpi = 96;
   std::wstring label;
   std::wstring value;
   bool ok = false;
@@ -273,9 +276,13 @@ void OnlinePwFinish(HWND hwnd, PassCtx* ctx, bool ok) {
     wchar_t buf[512]{};
     GetWindowTextW(GetDlgItem(hwnd, 1), buf, 512);
     ctx->value = buf;
+    SecureZeroMemory(buf, sizeof(buf));
     ctx->ok = true;
   } else {
     ctx->ok = false;
+    if (!ctx->value.empty()) {
+      SecureZeroMemory(ctx->value.data(), ctx->value.size() * sizeof(wchar_t));
+    }
     ctx->value.clear();
   }
   DestroyWindow(hwnd);
@@ -290,22 +297,36 @@ LRESULT CALLBACK OnlinePwProc(HWND hwnd, UINT msg, WPARAM wparam,
       auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
       ctx = static_cast<PassCtx*>(cs->lpCreateParams);
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
-      CreateWindowExW(0, L"STATIC", ctx->label.c_str(),
-                      WS_CHILD | WS_VISIBLE, 16, 16, 360, 20, hwnd, nullptr,
-                      GetModuleHandleW(nullptr), nullptr);
-      CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD |
-                          ES_AUTOHSCROLL,
-                      16, 42, 370, 26, hwnd, reinterpret_cast<HMENU>(1),
-                      GetModuleHandleW(nullptr), nullptr);
-      CreateWindowExW(0, L"BUTTON", L"确定",
-                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 220,
-                      84, 80, 28, hwnd, reinterpret_cast<HMENU>(IDOK),
-                      GetModuleHandleW(nullptr), nullptr);
-      CreateWindowExW(0, L"BUTTON", L"取消",
-                      WS_CHILD | WS_VISIBLE | WS_TABSTOP, 308, 84, 80, 28, hwnd,
-                      reinterpret_cast<HMENU>(IDCANCEL),
-                      GetModuleHandleW(nullptr), nullptr);
+      auto S = [dpi = ctx->dpi](int v) {
+        return MulDiv(v, static_cast<int>(dpi), 96);
+      };
+      ctx->font = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                              DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+      HWND lbl = CreateWindowExW(0, L"STATIC", ctx->label.c_str(),
+                                 WS_CHILD | WS_VISIBLE, S(16), S(16), S(360), S(20),
+                                 hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+      ctx->edit = CreateWindowExW(
+          WS_EX_CLIENTEDGE, L"EDIT", L"",
+          WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+          S(16), S(42), S(370), S(26), hwnd, reinterpret_cast<HMENU>(1),
+          GetModuleHandleW(nullptr), nullptr);
+      HWND ok_btn = CreateWindowExW(
+          0, L"BUTTON", L"确定",
+          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, S(220), S(84),
+          S(80), S(28), hwnd, reinterpret_cast<HMENU>(IDOK),
+          GetModuleHandleW(nullptr), nullptr);
+      HWND cancel_btn = CreateWindowExW(
+          0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP, S(308),
+          S(84), S(80), S(28), hwnd, reinterpret_cast<HMENU>(IDCANCEL),
+          GetModuleHandleW(nullptr), nullptr);
+      if (ctx->font) {
+        SendMessageW(lbl, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->font), TRUE);
+        SendMessageW(ctx->edit, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->font), TRUE);
+        SendMessageW(ok_btn, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->font), TRUE);
+        SendMessageW(cancel_btn, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->font), TRUE);
+      }
       return 0;
     }
     case WM_COMMAND:
@@ -323,8 +344,12 @@ LRESULT CALLBACK OnlinePwProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     case WM_DESTROY:
       if (ctx) {
+        if (ctx->font) {
+          DeleteObject(ctx->font);
+          ctx->font = nullptr;
+        }
         ctx->done = true;
-        if (ctx->owner) {
+        if (ctx->owner && IsWindow(ctx->owner)) {
           EnableWindow(ctx->owner, TRUE);
         }
       }
@@ -353,16 +378,35 @@ std::wstring PromptPassword(HWND owner, const wchar_t* title,
   PassCtx ctx;
   ctx.owner = owner && IsWindow(owner) ? owner : nullptr;
   ctx.label = label ? label : L"";
+  UINT dpi = ctx.owner ? GetDpiForWindow(ctx.owner) : GetDpiForSystem();
+  if (dpi == 0) dpi = 96;
+  ctx.dpi = dpi;
   RECT anchor{};
+  RECT work{};
   if (ctx.owner) {
     GetWindowRect(ctx.owner, &anchor);
+    HMONITOR mon = MonitorFromWindow(ctx.owner, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+      work = mi.rcWork;
+    } else {
+      SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
   } else {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor, 0);
+    work = anchor;
   }
-  const int width = 420;
-  const int height = 158;
-  const int x = anchor.left + ((anchor.right - anchor.left) - width) / 2;
-  const int y = anchor.top + ((anchor.bottom - anchor.top) - height) / 3;
+  const int width = MulDiv(420, static_cast<int>(dpi), 96);
+  const int height = MulDiv(158, static_cast<int>(dpi), 96);
+  int x = anchor.left + ((anchor.right - anchor.left) - width) / 2;
+  int y = anchor.top + ((anchor.bottom - anchor.top) - height) / 3;
+  if (work.right > work.left && work.bottom > work.top) {
+    x = (std::max)(static_cast<int>(work.left),
+                   (std::min)(x, static_cast<int>(work.right) - width));
+    y = (std::max)(static_cast<int>(work.top),
+                   (std::min)(y, static_cast<int>(work.bottom) - height));
+  }
   // Owned popup (not child of WebView host) — avoids nested Mist/WebView2.
   HWND hwnd = CreateWindowExW(
       WS_EX_DLGMODALFRAME, kPwClass, title && title[0] ? title : L"输入",
@@ -376,6 +420,9 @@ std::wstring PromptPassword(HWND owner, const wchar_t* title,
   }
   ShowWindow(hwnd, SW_SHOW);
   SetForegroundWindow(hwnd);
+  if (ctx.edit) {
+    SetFocus(ctx.edit);
+  }
   MSG msg{};
   while (!ctx.done) {
     const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
@@ -386,6 +433,11 @@ std::wstring PromptPassword(HWND owner, const wchar_t* title,
     }
     if (gm < 0) {
       break;
+    }
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
+        msg.hwnd && (msg.hwnd == hwnd || IsChild(hwnd, msg.hwnd))) {
+      OnlinePwFinish(hwnd, &ctx, false);
+      continue;
     }
     if (!IsDialogMessageW(hwnd, &msg)) {
       TranslateMessage(&msg);
@@ -786,9 +838,18 @@ void OnlineNotesWindow::DispatchAction(const std::wstring& json) {
   } else if (id == L"add") {
     CreateNote();
   } else if (id == L"save") {
-    current_title_ = JsonStringField(json, L"title");
-    current_body_ = JsonStringField(json, L"body");
+    const std::wstring draft_title = JsonStringField(json, L"title");
+    const std::wstring draft_body = JsonStringField(json, L"body");
+    const std::wstring prev_title = current_title_;
+    const std::wstring prev_body = current_body_;
+    current_title_ = draft_title;
+    current_body_ = draft_body;
     SaveCurrent();
+    // 若保存失败（状态为“保存失败”），恢复已保存基准值，前端不会误清脏标记。
+    if (status_ == L"保存失败") {
+      current_title_ = prev_title;
+      current_body_ = prev_body;
+    }
   } else if (id == L"to_local") {
     ConvertToLocal(JsonStringField(json, L"title"),
                    JsonStringField(json, L"body"));
@@ -833,33 +894,60 @@ void OnlineNotesWindow::EnsureLogin() {
     RefreshList();
     return;
   }
+  if (modal_busy_) {
+    return;
+  }
+  const auto alive = alive_;
+  modal_busy_ = true;
   // Win32 prompts only — Mist/WebView2 prompts nested with this panel's
   // WebView2 bring-up have been observed to tear down DeskNote (闪退).
   const std::wstring login =
       PromptTextWin32(hwnd_, L"在线笔记", L"云账号登录名：", L"");
+  if (!alive || !*alive) {
+    return;
+  }
   if (login.empty()) {
+    modal_busy_ = false;
     status_ = L"已取消登录";
     PushState();
     return;
   }
-  const std::wstring pass =
+  std::wstring pass =
       PromptPassword(hwnd_, L"在线笔记", L"登录密码：");
+  if (!alive || !*alive) {
+    if (!pass.empty()) {
+      SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
+    }
+    return;
+  }
   if (pass.empty()) {
+    modal_busy_ = false;
     status_ = L"已取消登录";
     PushState();
     return;
   }
   VaultLoginError lerr = VaultLoginError::None;
-  if (!VaultHttpLoginEx(login, pass, &lerr)) {
+  const bool login_ok = VaultHttpLoginEx(login, pass, &lerr);
+  SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
+  pass.clear();
+  if (!login_ok) {
     // Split network failure from bad credentials — see VaultHttpLoginEx.
     const wchar_t* why =
         lerr == VaultLoginError::Network
             ? L"无法连接服务器，请检查网络后重试。"
             : L"用户名或密码错误。";
     MistAlert(hwnd_, L"在线笔记", why, MistMsgTone::Danger);
+    if (!alive || !*alive) {
+      return;
+    }
+    modal_busy_ = false;
     status_ = lerr == VaultLoginError::Network ? L"网络不可用" : L"登录失败";
     PushState();
     return;
+  }
+  modal_busy_ = false;
+  if (!pending_action_jsons_.empty() && hwnd_) {
+    PostMessageW(hwnd_, WM_APP + 80, 0, 0);
   }
   status_ = L"登录成功";
   NoteCloudNotifyPushWorker();  // flush batches parked while logged out
@@ -901,9 +989,10 @@ void OnlineNotesWindow::OpenNote(int id) {
   if (id <= 0) {
     return;
   }
+  const auto alive = alive_;
   if (!VaultHttpLoggedIn()) {
     EnsureLogin();
-    if (!VaultHttpLoggedIn()) {
+    if (!alive || !*alive || !VaultHttpLoggedIn()) {
       return;
     }
   }
@@ -921,16 +1010,25 @@ void OnlineNotesWindow::OpenNote(int id) {
 }
 
 void OnlineNotesWindow::CreateNote() {
+  const auto alive = alive_;
   if (!VaultHttpLoggedIn()) {
     EnsureLogin();
-    if (!VaultHttpLoggedIn()) {
+    if (!alive || !*alive || !VaultHttpLoggedIn()) {
       return;
     }
   }
   VaultHttpNote created;
   if (!VaultHttpCreateNote(L"未命名", L"", &created) || created.id <= 0) {
-    MistAlert(hwnd_, L"在线笔记", L"新建失败（服务端可能尚未升级 notes 接口）。",
-              MistMsgTone::Danger);
+    if (!modal_busy_) {
+      modal_busy_ = true;
+      MistAlert(hwnd_, L"在线笔记", L"新建失败（服务端可能尚未升级 notes 接口）。",
+                MistMsgTone::Danger);
+      if (!alive || !*alive) return;
+      modal_busy_ = false;
+      if (!pending_action_jsons_.empty() && hwnd_) {
+        PostMessageW(hwnd_, WM_APP + 80, 0, 0);
+      }
+    }
     status_ = L"新建失败";
     PushState();
     return;
@@ -949,9 +1047,10 @@ void OnlineNotesWindow::SaveCurrent() {
     PushState();
     return;
   }
+  const auto alive = alive_;
   if (!VaultHttpLoggedIn()) {
     EnsureLogin();
-    if (!VaultHttpLoggedIn()) {
+    if (!alive || !*alive || !VaultHttpLoggedIn()) {
       return;
     }
   }
@@ -961,7 +1060,15 @@ void OnlineNotesWindow::SaveCurrent() {
   VaultHttpNote updated;
   if (!VaultHttpUpdateNote(current_id_, current_title_, current_body_,
                            &updated)) {
-    MistAlert(hwnd_, L"在线笔记", L"保存失败。", MistMsgTone::Danger);
+    if (!modal_busy_) {
+      modal_busy_ = true;
+      MistAlert(hwnd_, L"在线笔记", L"保存失败。", MistMsgTone::Danger);
+      if (!alive || !*alive) return;
+      modal_busy_ = false;
+      if (!pending_action_jsons_.empty() && hwnd_) {
+        PostMessageW(hwnd_, WM_APP + 80, 0, 0);
+      }
+    }
     status_ = L"保存失败";
     PushState();
     return;
@@ -1027,7 +1134,16 @@ void OnlineNotesWindow::ConvertToLocal(const std::wstring& title,
     }
     std::ofstream out(path, std::ios::binary);
     if (!out) {
-      MistAlert(hwnd_, L"在线笔记", L"无法写入本地文件。", MistMsgTone::Danger);
+      const auto alive = alive_;
+      if (!modal_busy_) {
+        modal_busy_ = true;
+        MistAlert(hwnd_, L"在线笔记", L"无法写入本地文件。", MistMsgTone::Danger);
+        if (!alive || !*alive) return;
+        modal_busy_ = false;
+        if (!pending_action_jsons_.empty() && hwnd_) {
+          PostMessageW(hwnd_, WM_APP + 80, 0, 0);
+        }
+      }
       status_ = L"转本地失败";
       PushState();
       return;
@@ -1050,15 +1166,34 @@ void OnlineNotesWindow::DeleteCurrent() {
     PushState();
     return;
   }
-  if (!MistConfirm(hwnd_, L"在线笔记", L"确定删除当前在线笔记？",
-                   MistMsgTone::Warn)) {
+  if (modal_busy_) {
+    return;
+  }
+  const auto alive = alive_;
+  modal_busy_ = true;
+  const bool confirmed =
+      MistConfirm(hwnd_, L"在线笔记", L"确定删除当前在线笔记？",
+                  MistMsgTone::Warn);
+  if (!alive || !*alive) {
+    return;
+  }
+  if (!confirmed) {
+    modal_busy_ = false;
     return;
   }
   if (!VaultHttpDeleteNote(current_id_)) {
     MistAlert(hwnd_, L"在线笔记", L"删除失败。", MistMsgTone::Danger);
+    if (!alive || !*alive) {
+      return;
+    }
+    modal_busy_ = false;
     status_ = L"删除失败";
     PushState();
     return;
+  }
+  modal_busy_ = false;
+  if (!pending_action_jsons_.empty() && hwnd_) {
+    PostMessageW(hwnd_, WM_APP + 80, 0, 0);
   }
   current_id_ = 0;
   current_title_.clear();
@@ -1103,22 +1238,29 @@ LRESULT OnlineNotesWindow::HandleMessage(UINT msg, WPARAM wparam,
     case WM_CLOSE:
       Hide();
       return 0;
-    case WM_APP + 80:
-      while (!pending_action_jsons_.empty()) {
+    case WM_APP + 80: {
+      if (modal_busy_) {
+        return 0;
+      }
+      const auto alive = alive_;
+      while (alive && *alive && !modal_busy_ && !pending_action_jsons_.empty()) {
         const std::wstring j = pending_action_jsons_.front();
         pending_action_jsons_.erase(pending_action_jsons_.begin());
         DispatchAction(j);
       }
       return 0;
-    case WM_APP + 81:
+    }
+    case WM_APP + 81: {
       // Deferred from ShowAndCreateNew / open-login: safe after Show returns.
+      const auto alive = alive_;
       if (!VaultHttpLoggedIn()) {
         EnsureLogin();
       }
-      if (wparam && VaultHttpLoggedIn()) {
+      if (alive && *alive && wparam && VaultHttpLoggedIn()) {
         CreateNote();
       }
       return 0;
+    }
     case WM_DESTROY:
       DestroyWebView();
       hwnd_ = nullptr;

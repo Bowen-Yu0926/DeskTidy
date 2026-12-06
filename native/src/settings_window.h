@@ -113,6 +113,12 @@ class SettingsWindow {
   bool double_click_hide = false;
     bool enable_public_desktop = true;
     bool show_page_indicator = true;
+    bool balanced_game_mode = true;
+    int glass_radius_override = 0;
+    int glass_opacity_pct = 0;
+    int glass_specular_pct = 100;
+    bool clock_widget_enabled = false;
+    bool dynamic_island_enabled = true;
     std::string page_chrome_style = "float";  // float | tabs
     std::string page_bar_style = "navy";
     std::string lang = "zh";

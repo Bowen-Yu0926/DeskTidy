@@ -1113,7 +1113,7 @@ void PageBar::Paint(HDC) {
       const float card_w = static_cast<float>(full_w - card_m - 1);
       const float card_h = static_cast<float>((std::max)(2, h - 2));
       const float card_rad =
-          (std::min)(14.f * font_scale_, (std::min)(card_w, card_h) * 0.22f);
+          (std::min)(16.5f * font_scale_, (std::min)(card_w, card_h) * 0.28f);
 
       if (!IsLiquidGlass()) {
         Gdiplus::GraphicsPath shade;
@@ -1161,48 +1161,75 @@ void PageBar::Paint(HDC) {
         g.FillRectangle(&sheen, card_x, card_y, card_w, sheen_h);
         g.Restore(clip_state);
 
-        // High-refraction luminous white glass rim (specular highlight contours the card cleanly)
+        // 4 段对角线双镜面高光描边（左上主高光 + 右下二次反光）
         Gdiplus::LinearGradientBrush rim_b(
             Gdiplus::PointF(card_x, card_y),
             Gdiplus::PointF(card_x + card_w, card_y + card_h),
-            Gdiplus::Color(195, 255, 255, 255),
-            Gdiplus::Color(65, 255, 255, 255));
+            Gdiplus::Color(220, 255, 255, 255),
+            Gdiplus::Color(115, 255, 255, 255));
+        Gdiplus::Color rim_colors[4] = {
+            Gdiplus::Color(225, 255, 255, 255),
+            Gdiplus::Color(68, 255, 255, 255),
+            Gdiplus::Color(42, 255, 255, 255),
+            Gdiplus::Color(125, 255, 255, 255),
+        };
+        Gdiplus::REAL rim_pos[4] = {0.0f, 0.36f, 0.72f, 1.0f};
+        rim_b.SetInterpolationColors(rim_colors, rim_pos, 4);
         Gdiplus::Pen rim(&rim_b, 1.25f);
         g.DrawPath(&rim, &card);
 
-        // 1px inner refraction rim
+        // 1px 内折射高光边
         Gdiplus::GraphicsPath inner_card;
         add_round_rect(&inner_card, card_x + 1.f, card_y + 1.f, card_w - 2.f, card_h - 2.f,
                        (std::max)(1.f, card_rad - 1.f));
         Gdiplus::LinearGradientBrush inner_b(
             Gdiplus::PointF(card_x, card_y),
             Gdiplus::PointF(card_x, card_y + card_h),
-            Gdiplus::Color(35, 255, 255, 255),
-            Gdiplus::Color(4, 255, 255, 255));
+            Gdiplus::Color(48, 255, 255, 255),
+            Gdiplus::Color(14, 255, 255, 255));
         Gdiplus::Pen inner_rim(&inner_b, 1.0f);
         g.DrawPath(&inner_rim, &inner_card);
       } else {
-        // Modern translucent frosted glass dock card
+        // 液态磨砂玻璃浮卡：轻盈通透底色 + 顶部光泽 + 4 段双镜面高光描边
         Gdiplus::Color card_top = is_light
-            ? Gdiplus::Color(228, 250, 252, 255)
-            : Gdiplus::Color(208, clamp_b(br + 10), clamp_b(bg + 10), clamp_b(bb + 14));
+            ? Gdiplus::Color(218, 252, 253, 255)
+            : Gdiplus::Color(186, clamp_b(br + 12), clamp_b(bg + 12), clamp_b(bb + 16));
         Gdiplus::Color card_bot = is_light
-            ? Gdiplus::Color(238, 238, 243, 250)
-            : Gdiplus::Color(222, clamp_b(br - 2), clamp_b(bg - 2), clamp_b(bb));
+            ? Gdiplus::Color(232, 240, 244, 250)
+            : Gdiplus::Color(204, clamp_b(br - 2), clamp_b(bg - 2), clamp_b(bb));
         Gdiplus::LinearGradientBrush fill(
             Gdiplus::PointF(card_x, card_y),
             Gdiplus::PointF(card_x, card_y + card_h),
             card_top, card_bot);
         g.FillPath(&fill, &card);
-        // Subtle directional glass rim instead of loud accent border
+
+        const float sheen_h = (std::min)(card_h * 0.32f, 84.f * font_scale_);
+        const Gdiplus::GraphicsState clip_state = g.Save();
+        g.SetClip(&card, Gdiplus::CombineModeIntersect);
+        Gdiplus::LinearGradientBrush sheen(
+            Gdiplus::PointF(card_x, card_y),
+            Gdiplus::PointF(card_x + card_w * 0.3f, card_y + sheen_h),
+            Gdiplus::Color(is_light ? 42 : 24, 255, 255, 255),
+            Gdiplus::Color(0, 255, 255, 255));
+        g.FillRectangle(&sheen, card_x, card_y, card_w, sheen_h);
+        g.Restore(clip_state);
+
         Gdiplus::LinearGradientBrush rim_b(
             Gdiplus::PointF(card_x, card_y),
             Gdiplus::PointF(card_x + card_w, card_y + card_h),
-            is_light ? Gdiplus::Color(65, 15, 23, 42)
-                     : Gdiplus::Color(72, 255, 255, 255),
-            is_light ? Gdiplus::Color(30, 15, 23, 42)
-                     : Gdiplus::Color(24, 255, 255, 255));
-        Gdiplus::Pen rim(&rim_b, 1.f);
+            is_light ? Gdiplus::Color(92, 255, 255, 255)
+                     : Gdiplus::Color(112, 255, 255, 255),
+            is_light ? Gdiplus::Color(48, 15, 23, 42)
+                     : Gdiplus::Color(58, 255, 255, 255));
+        Gdiplus::Color rim_colors[4] = {
+            is_light ? Gdiplus::Color(120, 255, 255, 255) : Gdiplus::Color(122, 255, 255, 255),
+            is_light ? Gdiplus::Color(42, 15, 23, 42)     : Gdiplus::Color(36, 255, 255, 255),
+            is_light ? Gdiplus::Color(28, 15, 23, 42)     : Gdiplus::Color(22, 255, 255, 255),
+            is_light ? Gdiplus::Color(62, 15, 23, 42)     : Gdiplus::Color(66, 255, 255, 255),
+        };
+        Gdiplus::REAL rim_pos[4] = {0.0f, 0.38f, 0.74f, 1.0f};
+        rim_b.SetInterpolationColors(rim_colors, rim_pos, 4);
+        Gdiplus::Pen rim(&rim_b, 1.05f);
         g.DrawPath(&rim, &card);
       }
       if (expand_t_ < 0.50f) {
@@ -1376,7 +1403,7 @@ void PageBar::Paint(HDC) {
           g.FillPath(&db, &dp);
         }
 
-        const float rad = (std::min)(9.5f * font_scale_, bh * 0.44f);
+        const float rad = (std::min)(11.f * font_scale_, bh * 0.48f);
         Gdiplus::Color fill_c;
         if (IsLiquidGlass()) {
           if (on) {
@@ -1484,8 +1511,10 @@ void PageBar::Paint(HDC) {
           const float lx = cx + bw - std::round(12.f * font_scale_);
           const float ly = cy + std::round((bh - 8.5f * font_scale_) * 0.5f);
           const Gdiplus::Color lock_c =
-              is_light ? Gdiplus::Color(180, 71, 85, 105)
-                       : Gdiplus::Color(190, 148, 163, 184);
+              IsLiquidGlass()
+                  ? Gdiplus::Color(225, 255, 255, 255)
+                  : (is_light ? Gdiplus::Color(180, 71, 85, 105)
+                              : Gdiplus::Color(190, 148, 163, 184));
           Gdiplus::Pen shackle(lock_c, (std::max)(1.f, font_scale_));
           g.DrawArc(&shackle,
                     Gdiplus::RectF(lx + font_scale_, ly, lw - 2.f * font_scale_,
@@ -1506,7 +1535,7 @@ void PageBar::Paint(HDC) {
         const float tab_cy = static_cast<float>(SlotTop(i) + (slot_h_ - chip_h_) / 2);
         const float tab_bw = static_cast<float>(chip_w_) + pop;
         const float tab_bh = static_cast<float>(chip_h_);
-        const float rad = (std::min)(10.f * font_scale_, tab_bh * 0.46f);
+        const float rad = (std::min)(12.f * font_scale_, tab_bh * 0.48f);
 
         auto make_tab_path = [](Gdiplus::GraphicsPath* p, float x, float y,
                                 float rw, float rh, float r, bool close_right) {

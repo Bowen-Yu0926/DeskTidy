@@ -187,12 +187,26 @@
         + '<div class="row-meta">' + esc(it.updated_at || '') + '</div></div>';
     }).join('');
     box.querySelectorAll('.row').forEach((el) => {
-      el.onclick = () => post({ type: 'action', id: 'open', note_id: Number(el.dataset.id) });
+      el.onclick = () => {
+        const nid = Number(el.dataset.id);
+        if (nid !== Number(state.current_id) && !confirmDiscard()) return;
+        post({ type: 'action', id: 'open', note_id: nid });
+      };
     });
   }
   let lastRenderedId = -1;
   let lastRenderedTitle = '';
   let lastRenderedBody = '';
+  function isDirty() {
+    if (!state.current_id) return false;
+    const curTitle = document.getElementById('note-title').value || '';
+    const curBody = editor ? editor.getMarkdown() : lastRenderedBody;
+    return curTitle !== lastRenderedTitle || curBody !== lastRenderedBody;
+  }
+  function confirmDiscard() {
+    if (!isDirty()) return true;
+    return window.confirm('当前笔记有未保存的修改，确定放弃修改并继续？');
+  }
   function renderChrome() {
     document.getElementById('user').textContent = state.logged_in
       ? (state.session || '已登录') : '未登录';
@@ -233,11 +247,21 @@
     state.body = m.body || '';
     renderChrome();
   };
-  document.getElementById('hide').onclick = () => post({ type: 'action', id: 'hide' });
-  document.getElementById('btn-refresh').onclick = () => post({ type: 'action', id: 'refresh' });
-  document.getElementById('btn-add').onclick = () => post({ type: 'action', id: 'add' });
+  document.getElementById('hide').onclick = () => {
+    if (!confirmDiscard()) return;
+    post({ type: 'action', id: 'hide' });
+  };
+  document.getElementById('btn-refresh').onclick = () => {
+    if (!confirmDiscard()) return;
+    post({ type: 'action', id: 'refresh' });
+  };
+  document.getElementById('btn-add').onclick = () => {
+    if (!confirmDiscard()) return;
+    post({ type: 'action', id: 'add' });
+  };
   document.getElementById('btn-save').onclick = () => {
     ensureEditor();
+    // 不做乐观清脏；仅在后端保存成功并回推最新 state 后才更新基准值
     post({
       type: 'action', id: 'save',
       title: document.getElementById('note-title').value || '',
@@ -253,7 +277,10 @@
     });
   };
   document.getElementById('btn-del').onclick = () => post({ type: 'action', id: 'delete' });
-  document.getElementById('btn-auth').onclick = () => post({ type: 'action', id: 'auth' });
+  document.getElementById('btn-auth').onclick = () => {
+    if (state.logged_in && !confirmDiscard()) return;
+    post({ type: 'action', id: 'auth' });
+  };
   document.getElementById('search').oninput = renderList;
   let isDragging = false;
   const endDrag = () => {

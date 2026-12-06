@@ -7,15 +7,15 @@
 <style>
   /* Mirrors Python DesktopTodoWidget (todo_widget.py) */
   :root {
-    --card: rgba(255,255,255,0.88);
-    --title: rgba(224,231,255,0.82);
-    --hover: rgba(224,231,255,0.55);
-    --border: rgba(201,210,222,0.55);
-    --text: #1A2332;
-    --muted: #64748B;
-    --accent: #1D4ED8;
-    --danger: #B91C1C;
-    --danger-bg: rgba(254,226,226,0.85);
+    --card: rgba(255,255,255,0.84);
+    --title: rgba(245,245,247,0.78);
+    --hover: rgba(10,132,255,0.10);
+    --border: rgba(255,255,255,0.58);
+    --text: #1D1D1F;
+    --muted: #6E6E73;
+    --accent: #0A84FF;
+    --danger: #FF3B30;
+    --danger-bg: rgba(255,59,48,0.12);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -27,7 +27,8 @@
     height: 100%; display: flex; flex-direction: column;
     background: var(--card);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 16px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.65);
     overflow: hidden;
   }
   #title {
@@ -45,9 +46,9 @@
     color: var(--muted); font-size: 11px; background: transparent;
   }
   #hide {
-    width: 24px; height: 24px; border: 0; border-radius: 6px;
+    width: 24px; height: 24px; border: 0; border-radius: 50%;
     background: transparent; color: var(--muted); font-size: 16px;
-    font-weight: 700; cursor: pointer;
+    font-weight: 700; cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
   }
   #hide:hover { background: var(--hover); color: var(--text); }
   #list {
@@ -69,9 +70,9 @@
     color: var(--muted); text-decoration: line-through;
   }
   .row .del {
-    width: 22px; height: 22px; border: 0; border-radius: 6px;
+    width: 22px; height: 22px; border: 0; border-radius: 50%;
     background: transparent; color: var(--muted); cursor: pointer;
-    font-size: 14px; font-weight: 700;
+    font-size: 14px; font-weight: 700; transition: background 0.14s ease, color 0.14s ease;
   }
   .row .del:hover { background: var(--danger-bg); color: var(--danger); }
   #empty {
@@ -143,27 +144,46 @@
       list.innerHTML = '<div id="empty">暂无待办</div>';
       return;
     }
+    let activeFlushers = [];
+    function flushPendingEdits() {
+      const fns = activeFlushers.slice();
+      activeFlushers = [];
+      fns.forEach(fn => { try { fn(); } catch (_) {} });
+    }
+    function cancelPendingEdits() {
+      activeFlushers.forEach(fn => { if (fn._cancel) fn._cancel(); });
+      activeFlushers = [];
+    }
     list.innerHTML = ordered.map((it) => {
       const i = items.indexOf(it);
-      return `<div class="row${it.done ? ' done' : ''}" data-i="${i}">
+      return `<div class="row${it.done ? ' done' : ''}" data-i="${i}" data-id="${esc(it.id || '')}">
         <input type="checkbox" ${it.done ? 'checked' : ''} data-act="toggle" />
         <input type="text" value="${esc(it.text)}" data-act="edit" placeholder="输入待办…" />
         <button class="del" data-act="del" title="删除">×</button>
       </div>`;
     }).join('');
+    if (window.__todoCancelEdits) window.__todoCancelEdits();
+    window.__todoCancelEdits = cancelPendingEdits;
+    window.__todoFlushEdits = flushPendingEdits;
     list.querySelectorAll('.row').forEach(row => {
       const i = +row.dataset.i;
+      const itemId = row.dataset.id || '';
       row.querySelector('[data-act=toggle]').onchange = e => {
-        post({ type: 'action', id: 'toggle', index: i, done: !!e.target.checked });
+        flushPendingEdits();
+        post({ type: 'action', id: 'toggle', item_id: itemId, index: i, done: !!e.target.checked });
       };
       const edit = row.querySelector('[data-act=edit]');
       let editTimer = null;
       const flushEdit = () => {
         if (editTimer) { clearTimeout(editTimer); editTimer = null; }
-        post({ type: 'action', id: 'edit', index: i, text: edit.value });
+        post({ type: 'action', id: 'edit', item_id: itemId, index: i, text: edit.value });
+      };
+      flushEdit._cancel = () => {
+        if (editTimer) { clearTimeout(editTimer); editTimer = null; }
       };
       edit.oninput = () => {
         if (editTimer) clearTimeout(editTimer);
+        if (activeFlushers.indexOf(flushEdit) < 0) activeFlushers.push(flushEdit);
         editTimer = setTimeout(flushEdit, 250);
       };
       edit.onchange = flushEdit;
@@ -171,18 +191,24 @@
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') { edit.blur(); }
       };
-      row.querySelector('[data-act=del]').onclick = () =>
-        post({ type: 'action', id: 'del', index: i });
+      row.querySelector('[data-act=del]').onclick = () => {
+        cancelPendingEdits();
+        post({ type: 'action', id: 'del', item_id: itemId, index: i });
+      };
     });
   }
   window.applyState = function(m) {
     if (!m || m.type !== 'state') return;
+    if (window.__todoCancelEdits) window.__todoCancelEdits();
     if (m.title) document.getElementById('heading').textContent = m.title;
     if (m.theme) applyTheme(m.theme);
     items = Array.isArray(m.items) ? m.items.slice() : [];
     render();
   };
-  document.getElementById('add').onclick = () => post({ type: 'action', id: 'add' });
+  document.getElementById('add').onclick = () => {
+    if (window.__todoFlushEdits) window.__todoFlushEdits();
+    post({ type: 'action', id: 'add' });
+  };
   document.getElementById('hide').onclick = () => post({ type: 'action', id: 'hide' });
   const endDrag = () => {
     if (!dragging) return;

@@ -34,6 +34,7 @@ struct UpdateInstallResult {
   bool has_checksum = false;  // release published a sha256 digest.
   bool verify_ok = false;     // digest (or size) verification passed.
   std::wstring path;          // installer path — kept so failures can be shown.
+  std::string expected_sha256;  // 已验签/校验的期望 SHA256（小写 hex），启动前二次复验防 TOCTOU。
   std::wstring error;
 };
 
@@ -53,7 +54,14 @@ bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err);
 // block the UI thread), then post kMsgUpdateInstallLaunched back to `owner`
 // with a heap-allocated UpdateInstallResult* (ok/error/path). Captures only
 // path + HWND, never `this`.
-void StartInstallerLaunchAsync(HWND owner, const std::wstring& path);
+void StartInstallerLaunchAsync(HWND owner, const std::wstring& path,
+                               const std::string& expected_sha256 = std::string());
+
+// 校验发布页 URL 是否属于本仓库官方 HTTPS 页面，不合法时调用方应回退到默认发布页。
+bool IsAllowedReleasePageUrl(const std::wstring& url);
+
+// 进程退出时通知后台更新任务中止，避免退出期间继续写缓存或回发消息。
+void CancelPendingUpdateTasks();
 
 // Legacy manual-check entry (tools_misc OpenUpdatePage): async + forced refresh.
 void CheckForUpdates(HWND owner);

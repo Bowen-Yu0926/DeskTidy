@@ -205,28 +205,42 @@ void PrintStatus() {
   const std::wstring ver = NativeDisplayVersion();
   const std::wstring line = L"DeskTidy " + ver + L" " +
                             (running ? L"running" : L"stopped") + L"\r\n";
-  if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
-    AllocConsole();
-  }
+  // 优先复用已重定向的标准输出（管道/文件），避免无控制台父进程时 AllocConsole
+  // 弹出黑窗并覆盖重定向句柄导致输出丢失。
   HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-  if (!out || out == INVALID_HANDLE_VALUE) {
-    return;
+  DWORD ft = (out && out != INVALID_HANDLE_VALUE) ? GetFileType(out)
+                                                  : FILE_TYPE_UNKNOWN;
+  bool attached = false;
+  if (ft != FILE_TYPE_DISK && ft != FILE_TYPE_PIPE && ft != FILE_TYPE_CHAR) {
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+      attached = true;
+      out = GetStdHandle(STD_OUTPUT_HANDLE);
+      ft = (out && out != INVALID_HANDLE_VALUE) ? GetFileType(out)
+                                                : FILE_TYPE_UNKNOWN;
+    }
   }
-  DWORD written = 0;
-  if (GetFileType(out) == FILE_TYPE_CHAR) {
-    WriteConsoleW(out, line.c_str(), static_cast<DWORD>(line.size()), &written,
+  if (out && out != INVALID_HANDLE_VALUE && ft != FILE_TYPE_UNKNOWN) {
+    DWORD written = 0;
+    if (ft == FILE_TYPE_CHAR) {
+      WriteConsoleW(out, line.c_str(), static_cast<DWORD>(line.size()),
+                    &written, nullptr);
+    } else {
+      const int n = WideCharToMultiByte(CP_UTF8, 0, line.c_str(),
+                                        static_cast<int>(line.size()), nullptr,
+                                        0, nullptr, nullptr);
+      if (n > 0) {
+        std::string utf8(static_cast<size_t>(n), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, line.c_str(),
+                            static_cast<int>(line.size()), utf8.data(), n,
+                            nullptr, nullptr);
+        WriteFile(out, utf8.data(), static_cast<DWORD>(utf8.size()), &written,
                   nullptr);
-  } else {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, line.c_str(),
-                                      static_cast<int>(line.size()), nullptr, 0,
-                                      nullptr, nullptr);
-    std::string utf8(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()),
-                        utf8.data(), n, nullptr, nullptr);
-    WriteFile(out, utf8.data(), static_cast<DWORD>(utf8.size()), &written,
-              nullptr);
+      }
+    }
   }
-  FreeConsole();
+  if (attached) {
+    FreeConsole();
+  }
 }
 
 }  // namespace
@@ -337,6 +351,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
       }
       LogShutdown();
       return 0;
+    }
+    if (effective_action == L"--quit-silent" ||
+        effective_action == L"--quit") {
+      const bool still_running = IsNativeInstanceRunning();
+      LogLine(L"[boot] quit forward failed (still_running=%d)",
+              still_running ? 1 : 0);
+      LogShutdown();
+      return still_running ? 1 : 0;
     }
     if (effective_action.empty() || effective_action == L"--focus") {
       MessageBoxW(nullptr, L"DeskTidy Native 已在运行。", L"DeskTidy Native",

@@ -470,6 +470,9 @@ bool WallpaperMenu(HWND owner) {
     SHGetPathFromIDListW(pidl, path);
     CoTaskMemFree(pidl);
     folder = path;
+    if (folder.empty()) {
+      return false;
+    }
     WriteCfg(folder, ReadCfgField("previous"));
   }
   auto images = ListImagesInFolder(folder);
@@ -526,6 +529,10 @@ bool CaptureRegionToPng(HWND owner) {
   }
   HGDIOBJ old = SelectObject(mem, bmp);
   BitBlt(mem, 0, 0, w, h, screen, left, top, SRCCOPY);
+  // 必须先将 HBITMAP 从内存 DC 解绑，再构造 Gdiplus::Bitmap 并确保先析构再 DeleteObject。
+  SelectObject(mem, old);
+  DeleteDC(mem);
+  ReleaseDC(nullptr, screen);
 
   PWSTR pics = nullptr;
   std::wstring dir = NativeDataDir();
@@ -542,16 +549,15 @@ bool CaptureRegionToPng(HWND owner) {
              st.wDay, st.wHour, st.wMinute, st.wSecond);
   const std::wstring path = JoinPath(dir, name);
 
-  Gdiplus::Bitmap bitmap(bmp, nullptr);
-  CLSID clsid{};
   bool ok = false;
-  if (GetEncoderClsid(L"image/png", &clsid) >= 0) {
-    ok = bitmap.Save(path.c_str(), &clsid, nullptr) == Gdiplus::Ok;
+  {
+    Gdiplus::Bitmap bitmap(bmp, nullptr);
+    CLSID clsid{};
+    if (GetEncoderClsid(L"image/png", &clsid) >= 0) {
+      ok = bitmap.Save(path.c_str(), &clsid, nullptr) == Gdiplus::Ok;
+    }
   }
-  SelectObject(mem, old);
   DeleteObject(bmp);
-  DeleteDC(mem);
-  ReleaseDC(nullptr, screen);
   if (ok) {
     ShowToast(std::wstring(L"全屏截图已保存：") + path);
   }
@@ -677,7 +683,13 @@ void OpenCalculator() {
   HWND found = nullptr;
   EnumWindows(
       [](HWND hwnd, LPARAM lp) -> BOOL {
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        if (!IsWindowVisible(hwnd)) {
+          return TRUE;
+        }
+        wchar_t cls[128] = {};
+        GetClassNameW(hwnd, cls, 128);
+        if (wcscmp(cls, L"ApplicationFrameWindow") != 0 &&
+            wcscmp(cls, L"CalcFrame") != 0) {
           return TRUE;
         }
         wchar_t title[256] = {};
@@ -685,7 +697,8 @@ void OpenCalculator() {
         if (!title[0]) {
           return TRUE;
         }
-        if (wcsstr(title, L"计算器") || wcsstr(title, L"Calculator")) {
+        if (_wcsicmp(title, L"计算器") == 0 ||
+            _wcsicmp(title, L"Calculator") == 0) {
           *reinterpret_cast<HWND*>(lp) = hwnd;
           return FALSE;
         }

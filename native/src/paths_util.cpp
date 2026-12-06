@@ -111,21 +111,39 @@ bool DetectDevRuntime() {
   return false;
 }
 
+bool IsDirWritable(const std::wstring& dir) {
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring probe =
+      JoinPath(dir, L".desktidy_write_probe_" +
+                        std::to_wstring(GetCurrentProcessId()) + L".tmp");
+  HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+                         nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  CloseHandle(h);
+  return true;
+}
+
 std::wstring ComputeNativeDataDir() {
   std::wstring dir;
   if (IsPortableMode()) {
-    dir = ExeDir() + L"\\data";
-  } else {
-    wchar_t* appdata = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr,
-                                    &appdata)) ||
-        !appdata) {
-      dir = L".";
-    } else {
-      dir = appdata;
-      CoTaskMemFree(appdata);
-      dir += L"\\DeskTidyNative";
+    const std::wstring portable_dir = ExeDir() + L"\\data";
+    // 若便携目录位于只读位置（如 Program Files），安全回退到 %LOCALAPPDATA%\DeskTidyNative。
+    if (IsDirWritable(portable_dir)) {
+      return portable_dir;
     }
+  }
+  wchar_t* appdata = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr,
+                                  &appdata)) ||
+      !appdata) {
+    dir = L".";
+  } else {
+    dir = appdata;
+    CoTaskMemFree(appdata);
+    dir += L"\\DeskTidyNative";
   }
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir;
@@ -371,7 +389,7 @@ std::wstring AtomicTempPathFor(const std::wstring& path) {
 }
 
 bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
-                         bool keep_bak) {
+                         bool keep_bak, bool restrict_owner) {
   if (path.empty()) {
     return false;
   }
@@ -391,6 +409,9 @@ bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
   if (!ok || written != utf8.size()) {
     DeleteFileW(tmp.c_str());
     return false;
+  }
+  if (restrict_owner) {
+    RestrictFileToCurrentUser(tmp);
   }
   if (keep_bak) {
     WIN32_FILE_ATTRIBUTE_DATA fad{};

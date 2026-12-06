@@ -57,6 +57,10 @@ void LogDesktopShellCompatProfile();
 // "lifts fences" without actually showing the desktop.
 HWND FindFullscreenCoverWindow();
 bool HasVisibleFullscreenCover();
+// 全屏/游戏自动节能策略：开启时若检测到前台存在全屏覆盖应用（游戏/视频等），
+// 返回 true 提示桌面挂件、Dock 与桌宠暂停动画定时器和高频重绘。
+void SetBalancedGameModeEnabled(bool enabled);
+bool IsBalancedGameModeSuspended();
 // Call right after issuing a minimize to a cover window (Win+D over a
 // borderless game): the window stays "visible" for a few frames, so it must
 // not count as a cover while the animation lands.

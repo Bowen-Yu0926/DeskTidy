@@ -23,21 +23,37 @@ std::function<void()> g_on_click;
 bool g_clickable = false;
 int g_ww = 280;
 int g_hh = 38;
+int g_dpi = 96;
 int g_rgn_ww = 0;
 int g_rgn_hh = 0;
 
+int ToastScale(int v) { return MulDiv(v, g_dpi, 96); }
+
+int ResolveToastDpi(HWND anchor) {
+  if (anchor && IsWindow(anchor)) {
+    RECT ar{};
+    if (GetWindowRect(anchor, &ar)) {
+      return static_cast<int>(
+          DpiAtPoint({(ar.left + ar.right) / 2, (ar.top + ar.bottom) / 2}));
+    }
+  }
+  const RECT work = PrimaryWorkArea();
+  return static_cast<int>(
+      DpiAtPoint({(work.left + work.right) / 2, (work.top + work.bottom) / 2}));
+}
+
 int MeasureToastWidth(HDC hdc, const std::wstring& text) {
   RECT m{0, 0, 0, 0};
-  HFONT font = CreateFontW(-13, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+  HFONT font = CreateFontW(-ToastScale(13), 0, 0, 0, FW_MEDIUM, FALSE, FALSE,
+                           FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
   HGDIOBJ old_f = SelectObject(hdc, font);
   DrawTextW(hdc, text.c_str(), -1, &m, DT_CALCRECT | DT_SINGLELINE);
   SelectObject(hdc, old_f);
   DeleteObject(font);
-  const int need = (m.right - m.left) + 36;
-  return (std::max)(280, (std::min)(need, 540));
+  const int need = (m.right - m.left) + ToastScale(36);
+  return (std::max)(ToastScale(280), (std::min)(need, ToastScale(540)));
 }
 
 void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
@@ -78,8 +94,11 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
   }
   SetWindowPos(hwnd, nullptr, x, y, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE);
   if (ww != g_rgn_ww || hh != g_rgn_hh) {
-    HRGN rgn = CreateRoundRectRgn(0, 0, ww + 1, hh + 1, 16, 16);
-    SetWindowRgn(hwnd, rgn, TRUE);
+    const int rad = ToastScale(16);
+    HRGN rgn = CreateRoundRectRgn(0, 0, ww + 1, hh + 1, rad, rad);
+    if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
+      DeleteObject(rgn);
+    }
     g_rgn_ww = ww;
     g_rgn_hh = hh;
   }
@@ -137,7 +156,8 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                            g_clickable ? RGB(59, 130, 246) : RGB(62, 76, 106));
       HGDIOBJ old_br = SelectObject(hdc, br);
       HGDIOBJ old_pen = SelectObject(hdc, pen);
-      RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 16, 16);
+      const int rad = ToastScale(16);
+      RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
       SelectObject(hdc, old_pen);
       SelectObject(hdc, old_br);
       DeleteObject(pen);
@@ -146,21 +166,21 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       // Subtle top inner specular rim
       HPEN glow = CreatePen(PS_SOLID, 1, RGB(78, 96, 132));
       HGDIOBJ old_glow = SelectObject(hdc, glow);
-      MoveToEx(hdc, rc.left + 16, rc.top + 1, nullptr);
-      LineTo(hdc, rc.right - 16, rc.top + 1);
+      MoveToEx(hdc, rc.left + rad, rc.top + 1, nullptr);
+      LineTo(hdc, rc.right - rad, rc.top + 1);
       SelectObject(hdc, old_glow);
       DeleteObject(glow);
 
-      HFONT font = CreateFontW(-13, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                               CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                               DEFAULT_PITCH | FF_DONTCARE,
+      HFONT font = CreateFontW(-ToastScale(13), 0, 0, 0, FW_MEDIUM, FALSE,
+                               FALSE, FALSE, DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                                L"Microsoft YaHei UI");
       HGDIOBJ old_f = SelectObject(hdc, font);
       SetBkMode(hdc, TRANSPARENT);
       SetTextColor(hdc, g_clickable ? RGB(96, 165, 250) : RGB(241, 245, 255));
       RECT text = rc;
-      InflateRect(&text, -12, -4);
+      InflateRect(&text, -ToastScale(12), -ToastScale(4));
       DrawTextW(hdc, g_text.c_str(), -1, &text,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       SelectObject(hdc, old_f);
@@ -240,6 +260,8 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     g_reg = true;
   }
   {
+    g_dpi = ResolveToastDpi(g_follow);
+    g_hh = ToastScale(38);
     HDC screen = GetDC(nullptr);
     g_ww = MeasureToastWidth(screen, g_text);
     ReleaseDC(nullptr, screen);

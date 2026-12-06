@@ -209,7 +209,9 @@ std::vector<ShellIconPos> CaptureShellIconPositions() {
         continue;
       }
       empty = 0;
-      RemoteGetPosInto(proc, lv, i, remote_pos, &icon.x, &icon.y);
+      if (!RemoteGetPosInto(proc, lv, i, remote_pos, &icon.x, &icon.y)) {
+        continue;
+      }
       out.push_back(std::move(icon));
     }
   }
@@ -340,35 +342,7 @@ std::vector<ShellIconPos> LoadShellIconsSidecar(
     const std::sregex_iterator end;
     for (; it != end; ++it) {
       const std::smatch& m = *it;
-      const std::string raw_name = m[1].str();
-      std::string unescaped;
-      unescaped.reserve(raw_name.size());
-      for (size_t j = 0; j < raw_name.size(); ++j) {
-        if (raw_name[j] == '\\' && j + 1 < raw_name.size()) {
-          ++j;
-          switch (raw_name[j]) {
-            case 'n':
-              unescaped.push_back('\n');
-              break;
-            case 'r':
-              unescaped.push_back('\r');
-              break;
-            case 't':
-              unescaped.push_back('\t');
-              break;
-            case '"':
-            case '\\':
-            case '/':
-              unescaped.push_back(raw_name[j]);
-              break;
-            default:
-              unescaped.push_back(raw_name[j]);
-              break;
-          }
-        } else {
-          unescaped.push_back(raw_name[j]);
-        }
-      }
+      const std::string unescaped = UnescapeJsonUtf8(m[1].str());
       ShellIconPos icon;
       icon.name = WidenUtf8(unescaped);
       icon.x = atoi(m[2].str().c_str());

@@ -215,7 +215,10 @@ std::wstring PinFilePath() {
 
 namespace {
 
-PinMap ParsePinsJson(const std::string& json) {
+PinMap ParsePinsJson(const std::string& json, bool* out_ok = nullptr) {
+  if (out_ok) {
+    *out_ok = false;
+  }
   PinMap pins;
   // Very small parser: "path":"fence_id" pairs inside "pins"
   size_t pos = json.find("\"pins\"");
@@ -227,13 +230,18 @@ PinMap ParsePinsJson(const std::string& json) {
     return pins;
   }
   ++pos;
+  bool closed = false;
   while (pos < json.size()) {
     while (pos < json.size() &&
            (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
             json[pos] == '\t' || json[pos] == ',')) {
       ++pos;
     }
-    if (pos >= json.size() || json[pos] == '}') {
+    if (pos >= json.size()) {
+      break;
+    }
+    if (json[pos] == '}') {
+      closed = true;
       break;
     }
     std::string path;
@@ -244,9 +252,46 @@ PinMap ParsePinsJson(const std::string& json) {
     if (pos == std::string::npos) {
       break;
     }
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) {
+    ++pos;
+    while (pos < json.size() &&
+           (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
+            json[pos] == '\t')) {
+      ++pos;
+    }
+    if (pos >= json.size()) {
       break;
+    }
+    if (json[pos] != '"') {
+      // 跳过非字符串值（正确跟踪嵌套 {} / [] 与字符串引号，避免被内层 } 提前截断）。
+      int depth = 0;
+      bool in_str = false;
+      while (pos < json.size()) {
+        const char ch = json[pos];
+        if (in_str) {
+          if (ch == '\\' && pos + 1 < json.size()) {
+            pos += 2;
+            continue;
+          }
+          if (ch == '"') {
+            in_str = false;
+          }
+        } else {
+          if (ch == '"') {
+            in_str = true;
+          } else if (ch == '{' || ch == '[') {
+            ++depth;
+          } else if (ch == '}' || ch == ']') {
+            if (depth == 0) {
+              break;
+            }
+            --depth;
+          } else if (ch == ',' && depth == 0) {
+            break;
+          }
+        }
+        ++pos;
+      }
+      continue;
     }
     std::string fence;
     if (!ReadJsonQuoted(json, &pos, &fence)) {
@@ -256,6 +301,9 @@ PinMap ParsePinsJson(const std::string& json) {
       pins[NormalizePinKey(Widen(path))] = fence;
     }
   }
+  if (out_ok) {
+    *out_ok = closed;
+  }
   return pins;
 }
 
@@ -264,7 +312,20 @@ PinMap LoadPinsFromPath(const std::wstring& path) {
   if (!ReadUtf8FileWithBak(path, &json)) {
     return {};
   }
-  return ParsePinsJson(json);
+  bool ok = false;
+  PinMap pins = ParsePinsJson(json, &ok);
+  // 仅当结构损坏（!ok）时回退 .bak，合法空表 {"pins": {}} 保留为空不复活旧数据。
+  if (!ok && !json.empty()) {
+    std::string bak;
+    if (ReadUtf8FileWithBak(path + L".bak", &bak) && !bak.empty()) {
+      bool bak_ok = false;
+      PinMap bak_pins = ParsePinsJson(bak, &bak_ok);
+      if (bak_ok) {
+        return bak_pins;
+      }
+    }
+  }
+  return pins;
 }
 
 }  // namespace

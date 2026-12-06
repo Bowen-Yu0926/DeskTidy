@@ -868,6 +868,18 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += flag(ext_.enable_public_desktop);
   json += L",\"show_page_indicator\":";
   json += flag(ext_.show_page_indicator);
+  json += L",\"balanced_game_mode\":";
+  json += flag(ext_.balanced_game_mode);
+  json += L",\"glass_radius_override\":";
+  json += std::to_wstring(ext_.glass_radius_override);
+  json += L",\"glass_opacity_pct\":";
+  json += std::to_wstring(ext_.glass_opacity_pct);
+  json += L",\"glass_specular_pct\":";
+  json += std::to_wstring(ext_.glass_specular_pct);
+  json += L",\"clock_widget_enabled\":";
+  json += flag(ext_.clock_widget_enabled);
+  json += L",\"dynamic_island_enabled\":";
+  json += flag(ext_.dynamic_island_enabled);
   json += L",\"page_chrome_style\":\"";
   json += JsonEscape(WidenUtf8(
       ext_.page_chrome_style == "tabs" ? "tabs" : "float"));
@@ -1251,6 +1263,16 @@ void SettingsWindow::OnWebMessage(const std::wstring& json) {
       SaveFilenameRules(ParseFilenameRulesText(value));
       return;
     }
+    if (id == L"glass_radius_override") {
+      ext_.glass_radius_override =
+          (std::max)(0, (std::min)(28, _wtoi(value.c_str())));
+    } else if (id == L"glass_opacity_pct") {
+      ext_.glass_opacity_pct =
+          (std::max)(0, (std::min)(100, _wtoi(value.c_str())));
+    } else if (id == L"glass_specular_pct") {
+      ext_.glass_specular_pct =
+          (std::max)(0, (std::min)(150, _wtoi(value.c_str())));
+    }
     if (on_ext_field_) {
       on_ext_field_(id, value);
     }
@@ -1457,9 +1479,23 @@ void SettingsWindow::Show() {
   } else {
     ShowWindow(hwnd_, SW_SHOW);
   }
-  // 市面标准规范：干净拉起前台，绝不在 TOPMOST 与 NOTOPMOST 间震荡
-  SetForegroundWindow(hwnd_);
+  // 市面标准规范：干净拉起前台，绝不在 TOPMOST 与 NOTOPMOST 间震荡。
+  // 从托盘（Shell_TrayWnd）或桌面（Progman）触发时绕过跨进程前台锁，确保稳稳盖在分区上方。
+  const HWND fg = GetForegroundWindow();
+  const DWORD cur_tid = GetCurrentThreadId();
+  const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+  const bool attached =
+      (fg_tid != 0 && fg_tid != cur_tid)
+          ? (AttachThreadInput(cur_tid, fg_tid, TRUE) != FALSE)
+          : false;
+  SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
   BringWindowToTop(hwnd_);
+  SetForegroundWindow(hwnd_);
+  SetActiveWindow(hwnd_);
+  if (attached) {
+    AttachThreadInput(cur_tid, fg_tid, FALSE);
+  }
   if (!web_available_) {
     CreateWebView();
   }
@@ -1562,6 +1598,12 @@ bool SettingsWindow::ApplyExtToggleLocal(const std::wstring& id, bool value) {
     ext_.enable_public_desktop = value;
   } else if (id == L"show_page_indicator") {
     ext_.show_page_indicator = value;
+  } else if (id == L"balanced_game_mode") {
+    ext_.balanced_game_mode = value;
+  } else if (id == L"clock_widget_enabled") {
+    ext_.clock_widget_enabled = value;
+  } else if (id == L"dynamic_island_enabled") {
+    ext_.dynamic_island_enabled = value;
   } else {
     return false;
   }

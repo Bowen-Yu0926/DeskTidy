@@ -34,20 +34,28 @@ constexpr wchar_t kReleasesPage[] =
     L"https://github.com/Bowen-Yu0926/DeskTidy/releases/latest";
 constexpr const wchar_t* kInstallerPrefix = L"DeskTidy_Setup_";
 
-std::vector<int> ParseVersion(const std::wstring& raw) {
+std::atomic<bool> g_update_shutdown{false};
+
+struct ParsedVersion {
+  std::vector<uint64_t> parts;
+  bool is_prerelease = false;
+};
+
+ParsedVersion ParseVersion(const std::wstring& raw) {
+  ParsedVersion out;
   std::wstring t = raw;
   while (!t.empty() && (t.front() == L'v' || t.front() == L'V')) {
     t.erase(t.begin());
-  }
-  const size_t dash = t.find(L'-');
-  if (dash != std::wstring::npos) {
-    t.resize(dash);
   }
   const size_t plus = t.find(L'+');
   if (plus != std::wstring::npos) {
     t.resize(plus);
   }
-  std::vector<int> parts;
+  const size_t dash = t.find(L'-');
+  if (dash != std::wstring::npos) {
+    out.is_prerelease = true;
+    t.resize(dash);
+  }
   size_t i = 0;
   while (i < t.size()) {
     while (i < t.size() && t[i] == L'.') {
@@ -56,35 +64,44 @@ std::vector<int> ParseVersion(const std::wstring& raw) {
     if (i >= t.size()) {
       break;
     }
-    int n = 0;
+    uint64_t n = 0;
     bool any = false;
     while (i < t.size() && t[i] >= L'0' && t[i] <= L'9') {
-      n = n * 10 + (t[i] - L'0');
+      const uint64_t d = static_cast<uint64_t>(t[i] - L'0');
+      if (n <= (UINT64_MAX - d) / 10) {
+        n = n * 10 + d;
+      } else {
+        n = UINT64_MAX;
+      }
       any = true;
       ++i;
     }
     if (any) {
-      parts.push_back(n);
+      out.parts.push_back(n);
     } else {
       ++i;
     }
   }
-  if (parts.empty()) {
-    parts.push_back(0);
+  if (out.parts.empty()) {
+    out.parts.push_back(0);
   }
-  return parts;
+  return out;
 }
 
 bool IsNewer(const std::wstring& latest, const std::wstring& current) {
   const auto a = ParseVersion(latest);
   const auto b = ParseVersion(current);
-  const size_t n = (std::max)(a.size(), b.size());
+  const size_t n = (std::max)(a.parts.size(), b.parts.size());
   for (size_t i = 0; i < n; ++i) {
-    const int av = i < a.size() ? a[i] : 0;
-    const int bv = i < b.size() ? b[i] : 0;
+    const uint64_t av = i < a.parts.size() ? a.parts[i] : 0;
+    const uint64_t bv = i < b.parts.size() ? b.parts[i] : 0;
     if (av != bv) {
       return av > bv;
     }
+  }
+  // SemVer：同主版本号下，正式版高于预发布版（如 4.0.74 > 4.0.74-rc.1）。
+  if (!a.is_prerelease && b.is_prerelease) {
+    return true;
   }
   return false;
 }
@@ -853,6 +870,10 @@ void StartUpdateCheckAsync(HWND owner, bool force, bool interactive) {
     } else {
       r->status = 1;
     }
+    if (g_update_shutdown.load(std::memory_order_acquire)) {
+      delete r;
+      return;
+    }
     if (!PostMessageW(owner, kMsgUpdateCheckDone, 0, reinterpret_cast<LPARAM>(r))) {
       delete r;
     }
@@ -1010,6 +1031,27 @@ void StartUpdateInstallAsync(HWND owner) {
                         L"安装包与签名清单中的哈希不一致，已拒绝安装";
                     LogLine(L"[update] manifest exe_sha256 != downloaded "
                             L"digest — refuse (signature/file mismatch)");
+                  } else {
+                    // 防降级重放：校验签名清单中的 version 必须严格高于当前版本，
+                    // 且若存在 asset 字段则需与实际下载的文件名一致。
+                    const std::string signed_ver =
+                        JsonStringField(manifest, "version");
+                    const std::string signed_asset =
+                        JsonStringField(manifest, "asset");
+                    if (signed_ver.empty() ||
+                        !IsNewer(Widen(signed_ver), NativeProductVersion())) {
+                      sig_ok = false;
+                      r->error = L"更新签名清单版本号不高于当前版本，已拒绝降级安装";
+                      LogLine(L"[update] signed manifest version '%ls' <= current '%ls' — refuse rollback",
+                              Widen(signed_ver).c_str(),
+                              NativeProductVersion().c_str());
+                    } else if (!signed_asset.empty() &&
+                               _stricmp(signed_asset.c_str(),
+                                        asset_name.c_str()) != 0) {
+                      sig_ok = false;
+                      r->error = L"更新签名清单文件名不匹配，已拒绝安装";
+                      LogLine(L"[update] signed manifest asset mismatch");
+                    }
                   }
                 }
               }
@@ -1024,6 +1066,8 @@ void StartUpdateInstallAsync(HWND owner) {
               if (r->error.empty()) {
                 r->error = L"安装包 sha256 校验未通过，已删除文件";
               }
+            } else {
+              r->expected_sha256 = hex;
             }
           }
           (void)asset_size;
@@ -1034,8 +1078,11 @@ void StartUpdateInstallAsync(HWND owner) {
     if (r->verify_ok && r->error.empty()) {
       r->ok = true;
     }
-    g_installing.store(false);
-    if (!PostMessageW(owner, kMsgUpdateInstallDone, 0, reinterpret_cast<LPARAM>(r))) {
+    // 不在此处手动清 g_installing，由函数退出时的 ResetGuard RAII 唯一释放，
+    // 消除提前释放导致的并发重入清空 updates 目录竞态。
+    if (g_update_shutdown.load(std::memory_order_acquire) ||
+        !PostMessageW(owner, kMsgUpdateInstallDone, 0,
+                      reinterpret_cast<LPARAM>(r))) {
       delete r;
     }
   }).detach();
@@ -1079,18 +1126,65 @@ bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
   return true;
 }
 
-void StartInstallerLaunchAsync(HWND owner, const std::wstring& path) {
-  std::thread([owner, path]() {
+void StartInstallerLaunchAsync(HWND owner, const std::wstring& path,
+                               const std::string& expected_sha256) {
+  std::thread([owner, path, expected_sha256]() {
     auto* r = new UpdateInstallResult;
     r->path = path;
     std::wstring err;
+    // 启动前二次校验 SHA256，封死确认弹窗停留期间的 TOCTOU 替换窗口。
+    if (!expected_sha256.empty()) {
+      std::string cur_hex;
+      if (!ComputeSha256Hex(path, &cur_hex) || cur_hex != expected_sha256) {
+        r->ok = false;
+        r->error = L"安装前复验安装包哈希失败，文件可能已被篡改，已中止安装";
+        DeleteFileW(path.c_str());
+        if (g_update_shutdown.load(std::memory_order_acquire) ||
+            !PostMessageW(owner, kMsgUpdateInstallLaunched, 0,
+                          reinterpret_cast<LPARAM>(r))) {
+          delete r;
+        }
+        return;
+      }
+    }
     r->ok = LaunchInstallerSilent(path, &err);
     r->error = std::move(err);
-    if (!PostMessageW(owner, kMsgUpdateInstallLaunched, 0,
+    if (g_update_shutdown.load(std::memory_order_acquire) ||
+        !PostMessageW(owner, kMsgUpdateInstallLaunched, 0,
                       reinterpret_cast<LPARAM>(r))) {
       delete r;
     }
   }).detach();
+}
+
+bool IsAllowedReleasePageUrl(const std::wstring& url) {
+  if (url.empty()) {
+    return false;
+  }
+  URL_COMPONENTSW uc{};
+  uc.dwStructSize = sizeof(uc);
+  wchar_t host[256]{};
+  wchar_t path[1024]{};
+  uc.lpszHostName = host;
+  uc.dwHostNameLength = 256;
+  uc.lpszUrlPath = path;
+  uc.dwUrlPathLength = 1024;
+  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
+    return false;
+  }
+  if (uc.nScheme != INTERNET_SCHEME_HTTPS) {
+    return false;
+  }
+  const std::wstring h(host, uc.dwHostNameLength);
+  const std::wstring p(path, uc.dwUrlPathLength);
+  if (_wcsicmp(h.c_str(), L"github.com") != 0) {
+    return false;
+  }
+  return _wcsnicmp(p.c_str(), L"/Bowen-Yu0926/DeskTidy/", 23) == 0;
+}
+
+void CancelPendingUpdateTasks() {
+  g_update_shutdown.store(true, std::memory_order_release);
 }
 
 void CheckForUpdates(HWND owner) {

@@ -3,8 +3,10 @@
 #include "app_prefs.h"
 #include "capture_overlay.h"
 #include "fence_region_overlay.h"
+#include "clock_widget.h"
 #include "desktop_watch.h"
 #include "dock_window.h"
+#include "dynamic_island.h"
 #include "fence_window.h"
 #include "hotkey_relay.h"
 #include "hotkey_store.h"
@@ -162,7 +164,7 @@ class App {
   void CaptureHotkey(const std::wstring& key_id);
   void ApplyHotkeyChord(const std::wstring& key_id, const std::wstring& chord);
   void DispatchSettingsCommand(const std::wstring& id);
-  void PinImage(const std::wstring& path);
+  bool PinImage(const std::wstring& path);
   bool PinClipboardImage();
   void CleanStalePinFiles();
   // True when an open pin already shows this file (case-insensitive).
@@ -177,6 +179,7 @@ class App {
   void PushExtensionSettings();
   void PushHotkeyState();
   void ApplyUiLanguage();
+  void CopyDiagnosticsReport(HWND owner);
   void ExportPrefs();
   void ImportPrefs();
   void ApplyLoadedGeneralPrefs();
@@ -330,6 +333,8 @@ class App {
   TodoWindow todos_;
   SearchWindow search_;
   DockWindow dock_;
+  ClockWidget clock_widget_;
+  DynamicIsland dynamic_island_;
   PetWindow pet_;
   PageBar page_bar_;
   PublicHost public_host_;
@@ -361,6 +366,8 @@ class App {
   ULONGLONG pin_prune_last_ms_ = 0;
   RuleMap rules_;
   std::vector<HotkeyDef> hotkeys_;
+  std::vector<HotkeyDef> live_hotkeys_;
+  bool capturing_hotkey_ = false;
   // Fast LL-hook filter: only bound VKs pay GetAsyncKeyState + scan cost.
   bool ll_hotkey_vk_[256] = {};
   HotkeyRelay hotkey_relay_;

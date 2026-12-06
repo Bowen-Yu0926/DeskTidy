@@ -181,6 +181,12 @@ class FenceWindow {
   bool ShowTitle() const { return show_title_; }
   // Hover-away fade: dims the whole panel via ULW SourceConstantAlpha so the
   // layer bitmap is reused instead of repainted every frame.
+  // 全局液态玻璃材质微调（0=跟随预设，specular_pct=0..150）
+  static void SetGlobalGlassOverrides(int radius_px, int opacity_pct,
+                                      int specular_pct);
+  static void GetGlobalGlassOverrides(int* radius_px, int* opacity_pct,
+                                      int* specular_pct);
+
   void SetFadeOnIdle(bool on);
   bool FadeOnIdle() const { return fade_on_idle_; }
   // Fences-style quick filter: narrows the visible tiles to names matching the
@@ -747,5 +753,6 @@ class FenceWindow {
   BYTE panel_chrome_alpha_ = 0;
   bool panel_chrome_light_ = false;
   int panel_chrome_radius_ = -1;
+  int panel_chrome_specular_ = -1;
   std::string panel_chrome_style_;
 };

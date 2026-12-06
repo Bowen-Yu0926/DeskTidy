@@ -626,7 +626,10 @@ int MigrateDocumentRulesLocked(RuleMap* rules) {
 }  // namespace
 
 RuleMap LoadRules() {
-  auto parse_rules_json = [](const std::string& json) -> RuleMap {
+  auto parse_rules_json = [](const std::string& json, bool* out_ok) -> RuleMap {
+    if (out_ok) {
+      *out_ok = false;
+    }
     RuleMap rules;
     size_t pos = json.find("\"rules\"");
     if (pos == std::string::npos) {
@@ -646,13 +649,18 @@ RuleMap LoadRules() {
       return rules;
     }
     ++pos;
+    bool closed = false;
     while (pos < json.size()) {
       while (pos < json.size() &&
              (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
               json[pos] == '\t' || json[pos] == ',')) {
         ++pos;
       }
-      if (pos >= json.size() || json[pos] == '}') {
+      if (pos >= json.size()) {
+        break;
+      }
+      if (json[pos] == '}') {
+        closed = true;
         break;
       }
       std::string key;
@@ -673,8 +681,33 @@ RuleMap LoadRules() {
         break;
       }
       if (json[pos] != '"') {
-        // 遇到 null 或非字符串值时跳过当前字段，避免错位吞并下一条规则键名。
-        while (pos < json.size() && json[pos] != ',' && json[pos] != '}') {
+        // 遇到 null 或嵌套对象/数组时按嵌套深度跳过，避免被内层 } 提前截断。
+        int depth = 0;
+        bool in_str = false;
+        while (pos < json.size()) {
+          const char ch = json[pos];
+          if (in_str) {
+            if (ch == '\\' && pos + 1 < json.size()) {
+              pos += 2;
+              continue;
+            }
+            if (ch == '"') {
+              in_str = false;
+            }
+          } else {
+            if (ch == '"') {
+              in_str = true;
+            } else if (ch == '{' || ch == '[') {
+              ++depth;
+            } else if (ch == '}' || ch == ']') {
+              if (depth == 0) {
+                break;
+              }
+              --depth;
+            } else if (ch == ',' && depth == 0) {
+              break;
+            }
+          }
           ++pos;
         }
         continue;
@@ -687,23 +720,28 @@ RuleMap LoadRules() {
         InsertNormalizedRule(&rules, Widen(key), val);
       }
     }
+    if (out_ok) {
+      *out_ok = closed;
+    }
     return rules;
   };
   std::string json;
   RuleMap rules;
+  bool parsed_ok = false;
   if (ReadUtf8FileWithBak(RuleFilePath(), &json) && !json.empty()) {
-    rules = parse_rules_json(json);
+    rules = parse_rules_json(json, &parsed_ok);
   }
-  if (rules.empty()) {
-    // 主文件非空但内容损坏时，显式尝试读取 .bak 备份。
+  if (!parsed_ok) {
+    // 主文件缺失或结构损坏时，显式尝试读取 .bak 备份。
     std::ifstream bak(RuleFilePath() + L".bak", std::ios::binary);
     if (bak) {
       std::ostringstream ss;
       ss << bak.rdbuf();
-      rules = parse_rules_json(ss.str());
+      rules = parse_rules_json(ss.str(), &parsed_ok);
     }
   }
-  if (rules.empty()) {
+  // 合法空规则表 {"rules": {}} 不应复活为 DefaultRules()。
+  if (!parsed_ok) {
     return DefaultRules();
   }
   // 旧规则把文档扩展名指到 system_common（常用）；对齐两页模型迁到文档分区。

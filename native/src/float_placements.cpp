@@ -6,12 +6,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <locale>
 #include <sstream>
 
 namespace {
 
 double Clamp01(double v) {
-  if (v < 0.0) {
+  if (!std::isfinite(v) || v < 0.0) {
     return 0.0;
   }
   if (v > 1.0) {
@@ -234,6 +235,7 @@ FloatPlacementMap LoadFloatPlacements() {
 
 bool SaveFloatPlacements(const FloatPlacementMap& map) {
   std::ostringstream out;
+  out.imbue(std::locale::classic());
   out << "{\n  \"items\": [\n";
   size_t i = 0;
   for (const auto& kv : map) {

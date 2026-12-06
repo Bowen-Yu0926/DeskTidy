@@ -72,6 +72,7 @@ PinnedImage::~PinnedImage() {
 bool PinnedImage::Create(HINSTANCE instance, const std::wstring& path,
                          HWND owner) {
   Destroy();
+  alive_ = std::make_shared<bool>(true);
   RegisterPinClass(instance);
   path_ = path;
   owner_ = owner;
@@ -140,6 +141,7 @@ bool PinnedImage::CreateFromHBitmap(HINSTANCE instance, HBITMAP hbmp,
                                      const std::wstring& cache_path,
                                      HWND owner) {
   Destroy();
+  alive_ = std::make_shared<bool>(true);
   RegisterPinClass(instance);
   path_ = cache_path;
   owner_ = owner;
@@ -643,10 +645,12 @@ void PinnedImage::Paint(HDC hdc) {
 
   if (scaled_bmp_) {
     HDC src_dc = CreateCompatibleDC(hdc);
-    HGDIOBJ old_src = SelectObject(src_dc, scaled_bmp_);
-    BitBlt(mem_dc_, 0, 0, w, h, src_dc, 0, 0, SRCCOPY);
-    SelectObject(src_dc, old_src);
-    DeleteDC(src_dc);
+    if (src_dc) {
+      HGDIOBJ old_src = SelectObject(src_dc, scaled_bmp_);
+      BitBlt(mem_dc_, 0, 0, w, h, src_dc, 0, 0, SRCCOPY);
+      SelectObject(src_dc, old_src);
+      DeleteDC(src_dc);
+    }
   } else {
     HDC src_dc = CreateCompatibleDC(hdc);
     if (src_dc) {

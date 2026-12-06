@@ -261,15 +261,12 @@ void MaybeShowFirstRun(HWND owner) {
     }
   }
 
-  prefs.first_run_guide_done = true;
-  prefs.last_seen_version = cur_ver;
-  SaveAppPrefs(prefs);
-
-  // Default-on: finish the first-run guide with Start with Windows enabled
-  // (installer task is also checked by default).
-  if (!IsPortableMode() && !IsNativeAutostartEnabled()) {
-    SetNativeAutostart(true);
-  }
+  // 重新读取最新磁盘偏好，避免覆盖引导期间用户改过的其他字段；
+  // 也不再无条件强开开机自启（尊重用户设置）。
+  AppPrefs latest = LoadAppPrefs();
+  latest.first_run_guide_done = true;
+  latest.last_seen_version = cur_ver;
+  SaveAppPrefs(latest);
 
   std::ofstream out(marker);
   out << "1\n";

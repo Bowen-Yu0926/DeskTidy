@@ -253,10 +253,13 @@ void CloseProgress() {
   }
 }
 
+std::atomic<bool> g_quit_requested{false};
+
 void Pump() {
   MSG m;
   while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
     if (m.message == WM_QUIT) {
+      g_quit_requested.store(true, std::memory_order_release);
       PostQuitMessage(static_cast<int>(m.wParam));
       return;
     }
@@ -301,7 +304,7 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
       conn ? WinHttpOpenRequest(conn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
                                 WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
            : nullptr;
-  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
   if (req) {
     WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy,
                      sizeof(policy));
@@ -363,6 +366,12 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
           done += read;
           g_prog_done.store(done);
           Pump();
+          if (g_quit_requested.load(std::memory_order_acquire)) {
+            if (error) {
+              *error = L"下载已取消";
+            }
+            break;
+          }
         }
         fclose(f);
       }
@@ -607,6 +616,17 @@ bool FetchAndInstall(std::wstring* error, std::wstring* installed_exe) {
 }  // namespace
 
 bool EnsureFfmpegForRecording(HWND owner, std::wstring* out_exe) {
+  static bool s_in_progress = false;
+  if (s_in_progress) {
+    return false;
+  }
+  struct ReentryGuard {
+    bool* flag;
+    ~ReentryGuard() { *flag = false; }
+  } reentry_guard{&s_in_progress};
+  s_in_progress = true;
+  g_quit_requested.store(false, std::memory_order_release);
+
   const std::wstring exe = FindFfmpegExe();
   if (!exe.empty()) {
     std::wstring err;

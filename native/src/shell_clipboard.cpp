@@ -144,9 +144,13 @@ bool ClipboardGetFilesWithEffect(std::vector<std::wstring>* paths, bool* cut) {
     const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
     for (UINT i = 0; i < n; ++i) {
       const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+      if (len == 0) {
+        continue;
+      }
       std::wstring path(len, L'\0');
-      DragQueryFileW(drop, i, path.data(), len + 1);
-      if (!path.empty()) {
+      const UINT copied = DragQueryFileW(drop, i, path.data(), len + 1);
+      if (copied > 0) {
+        path.resize(copied);
         paths->push_back(std::move(path));
       }
     }
@@ -161,14 +165,18 @@ bool ClipboardGetFilesWithEffect(std::vector<std::wstring>* paths, bool* cut) {
         FORMATETC fe{static_cast<CLIPFORMAT>(fmt), nullptr, DVASPECT_CONTENT, -1,
                      TYMED_HGLOBAL};
         STGMEDIUM stg{};
-        if (SUCCEEDED(data->GetData(&fe, &stg)) && stg.hGlobal) {
-          auto* pe = static_cast<DWORD*>(GlobalLock(stg.hGlobal));
-          if (pe) {
-            *cut = (*pe & DROPEFFECT_MOVE) != 0;
-            GlobalUnlock(stg.hGlobal);
+        if (SUCCEEDED(data->GetData(&fe, &stg))) {
+          if (stg.hGlobal) {
+            auto* pe = static_cast<DWORD*>(GlobalLock(stg.hGlobal));
+            if (pe) {
+              *cut = (*pe & DROPEFFECT_MOVE) != 0;
+              GlobalUnlock(stg.hGlobal);
+            }
           }
           ReleaseStgMedium(&stg);
-          return;
+          if (stg.hGlobal) {
+            return;
+          }
         }
       }
     }
@@ -186,12 +194,15 @@ bool ClipboardGetFilesWithEffect(std::vector<std::wstring>* paths, bool* cut) {
   if (SUCCEEDED(OleGetClipboard(&data)) && data) {
     FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     STGMEDIUM stg{};
-    if (SUCCEEDED(data->GetData(&fe, &stg)) && stg.hGlobal) {
-      read_hdrop(static_cast<HDROP>(stg.hGlobal));
-      read_effect(data, nullptr);
+    if (SUCCEEDED(data->GetData(&fe, &stg))) {
+      if (stg.hGlobal) {
+        read_hdrop(static_cast<HDROP>(stg.hGlobal));
+        read_effect(data, nullptr);
+        ReleaseStgMedium(&stg);
+        data->Release();
+        return !paths->empty();
+      }
       ReleaseStgMedium(&stg);
-      data->Release();
-      return !paths->empty();
     }
     data->Release();
   }

@@ -224,10 +224,7 @@ std::wstring UnescapeField(const std::string& s) {
 }
 
 bool SaveIconStateJson(const std::vector<NsIconState>& states) {
-  std::ofstream out(StateFilePath(), std::ios::binary);
-  if (!out) {
-    return false;
-  }
+  std::ostringstream out;
   out << kStateMagic << "\n";
   for (const auto& s : states) {
     const std::string clsid = EscapeField(s.clsid);
@@ -236,7 +233,7 @@ bool SaveIconStateJson(const std::vector<NsIconState>& states) {
     out << kSectionClassic << "\t" << clsid << "\t"
         << (s.classic_existed ? 1 : 0) << "\t" << s.classic_value << "\n";
   }
-  return true;
+  return AtomicWriteUtf8File(StateFilePath(), out.str(), false);
 }
 
 bool AllDigits(const std::string& s) {
@@ -343,15 +340,11 @@ bool LoadIconStateV1(const std::string& content, std::vector<NsIconState>* out) 
   return !out->empty();
 }
 
-// Legacy hand-rolled JSON (written by older builds). Match each icon object by
-// its own fields instead of splitting on braces, so CLSIDs with braces parse
-// correctly. Uses a fallback-to-visible on any parse failure.
-const std::regex kLegacyIconRe(
-    R"RE("clsid"\s*:\s*"(\{[0-9A-Fa-f-]+\})"\s*,\s*"name"\s*:\s*"[^"]*"\s*,\s*"nsp_existed"\s*:\s*([01])\s*,\s*"nsp_value"\s*:\s*(\d+)\s*,\s*"classic_existed"\s*:\s*([01])\s*,\s*"classic_value"\s*:\s*(\d+))RE");
-
 bool LoadIconStateLegacy(const std::string& content,
                          std::vector<NsIconState>* out) {
   try {
+    static const std::regex kLegacyIconRe(
+        R"RE("clsid"\s*:\s*"(\{[0-9A-Fa-f-]+\})"\s*,\s*"name"\s*:\s*"[^"]*"\s*,\s*"nsp_existed"\s*:\s*([01])\s*,\s*"nsp_value"\s*:\s*(\d+)\s*,\s*"classic_existed"\s*:\s*([01])\s*,\s*"classic_value"\s*:\s*(\d+))RE");
     std::sregex_iterator it(content.begin(), content.end(), kLegacyIconRe);
     const std::sregex_iterator end;
     for (; it != end; ++it) {
@@ -671,10 +664,19 @@ void ReapplyNamespaceIconHiddenState() {
   if (!StateFileExists()) {
     return;  // not currently hosting → nothing to re-hide
   }
+  const std::wstring dir = PublicSystemDir();
+  bool rehid_any = false;
   for (const auto& ns : kSystemIcons) {
-    SetDesktopNamespaceIconVisible(ns.clsid, false);
+    // 仅当托管 .lnk 仍存在时才重新隐藏，避免覆盖用户已手动归还桌面的系统图标。
+    const std::wstring dest = ShortcutPathFor(dir, ns.name);
+    if (GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      SetDesktopNamespaceIconVisible(ns.clsid, false);
+      rehid_any = true;
+    }
   }
-  RefreshDesktopNamespaceIcons();
+  if (rehid_any) {
+    RefreshDesktopNamespaceIcons();
+  }
 }
 
 void ReconcileNamespaceIconsOnStartup(bool should_hide) {

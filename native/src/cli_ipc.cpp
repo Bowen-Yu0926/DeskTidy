@@ -56,7 +56,9 @@ bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
 bool IsNativeInstanceRunning() {
   HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kNativeInstanceMutexName);
   if (!m) {
-    return false;
+    // 若主进程以管理员权限运行，普通权限进程访问高完整性互斥量会返回
+    // ERROR_ACCESS_DENIED，说明互斥量真实存在（主进程正在运行）。
+    return GetLastError() == ERROR_ACCESS_DENIED;
   }
   CloseHandle(m);
   return true;

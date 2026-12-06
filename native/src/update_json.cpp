@@ -76,17 +76,77 @@ std::string JsonStringField(const std::string& json, const char* key) {
     return {};
   }
   ++p;
+  auto append_utf8_cp = [](std::string& out, unsigned int cp) {
+    if (cp <= 0x7F) {
+      out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+      out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+      out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+      out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  };
+  auto hex_val = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
   std::string v;
   while (p < json.size() && json[p] != '"') {
     if (json[p] == '\\' && p + 1 < json.size()) {
       ++p;
       switch (json[p]) {
-        case 'n': v.push_back('\n'); break;
-        case 'r': v.push_back('\r'); break;
-        case 't': v.push_back('\t'); break;
-        default: v.push_back(json[p]); break;
+        case 'n': v.push_back('\n'); ++p; break;
+        case 'r': v.push_back('\r'); ++p; break;
+        case 't': v.push_back('\t'); ++p; break;
+        case 'b': v.push_back('\b'); ++p; break;
+        case 'f': v.push_back('\f'); ++p; break;
+        case 'u': {
+          if (p + 4 < json.size()) {
+            int h0 = hex_val(json[p + 1]);
+            int h1 = hex_val(json[p + 2]);
+            int h2 = hex_val(json[p + 3]);
+            int h3 = hex_val(json[p + 4]);
+            if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+              unsigned int u1 = static_cast<unsigned int>(
+                  (h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+              p += 5;
+              if (u1 >= 0xD800 && u1 <= 0xDBFF && p + 5 < json.size() &&
+                  json[p] == '\\' && json[p + 1] == 'u') {
+                int l0 = hex_val(json[p + 2]);
+                int l1 = hex_val(json[p + 3]);
+                int l2 = hex_val(json[p + 4]);
+                int l3 = hex_val(json[p + 5]);
+                if (l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0) {
+                  unsigned int u2 = static_cast<unsigned int>(
+                      (l0 << 12) | (l1 << 8) | (l2 << 4) | l3);
+                  if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+                    unsigned int cp =
+                        0x10000 + (((u1 - 0xD800) << 10) | (u2 - 0xDC00));
+                    append_utf8_cp(v, cp);
+                    p += 6;
+                    break;
+                  }
+                }
+              }
+              append_utf8_cp(v, u1);
+              break;
+            }
+          }
+          v.push_back('u');
+          ++p;
+          break;
+        }
+        default: v.push_back(json[p]); ++p; break;
       }
-      ++p;
     } else {
       v.push_back(json[p++]);
     }
@@ -100,7 +160,8 @@ std::string JsonNumberField(const std::string& json, const char* key) {
     return {};
   }
   size_t s = p + 1;
-  while (s < json.size() && (json[s] == ' ' || json[s] == '\t')) {
+  while (s < json.size() && (json[s] == ' ' || json[s] == '\t' ||
+                             json[s] == '\r' || json[s] == '\n')) {
     ++s;
   }
   size_t e = s;

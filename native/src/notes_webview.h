@@ -43,7 +43,10 @@ class NotesWebView {
   void EvalScript(const std::wstring& js);
   // Insert an image node at the caret (WYSIWYG). `url` stays relative in the
   // saved markdown; the page resolves it against the note folder.
-  void InsertImage(const std::wstring& url, const std::wstring& alt);
+  void InsertImage(const std::wstring& url, const std::wstring& alt,
+                   const std::wstring& base_url = std::wstring());
+  // 通知 WYSIWYG 前端用 resolveAssetUrl 原地重载破损图片（不整篇重置编辑器）。
+  void ReloadBrokenImages();
   // WYSIWYG editor (kWysiwyg). `base_dir` is the note's folder: Toast loads
   // from https://app.desknote/, so `assets/x.png` would resolve inside the
   // shell folder and 404 — the page prefixes relative srcs with this dir.
@@ -66,6 +69,7 @@ class NotesWebView {
   // (`assets/x.png`) load from the page's own origin instead of 404ing inside
   // the shell folder. Returns the URL prefix ("" when `dir` is unusable).
   std::wstring SetAssetBaseDir(const std::wstring& dir);
+  const std::wstring& AssetBaseDir() const { return asset_base_dir_; }
   // Drop the https://note.assets/ folder mapping.
   //
   // Why: SetVirtualHostNameToFolderMapping makes WebView2 treat the folder as a
@@ -120,6 +124,8 @@ class NotesWebView {
   std::function<std::wstring(const std::wstring& name, const std::wstring& mime,
                              const std::wstring& data_url)>
       on_upload_image;
+  // WYSIWYG 图片插件点击“选择本地图片”时由宿主弹出原生文件选择框。
+  std::function<void()> on_pick_image;
   // Unified library rail actions (JSON from notes_library.html).
   std::function<void(const std::wstring& json)> on_library_action;
 

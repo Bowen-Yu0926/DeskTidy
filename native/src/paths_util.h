@@ -36,8 +36,9 @@ bool IsDevRuntime();
 std::wstring NativeExeDir();
 
 // Atomic UTF-8 write: unique temp + flush + MoveFileEx replace (optional .bak).
+// 当 restrict_owner 为 true 时，在落盘替换前先对临时文件收紧 DACL 仅允许当前用户访问。
 bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
-                         bool keep_bak = true);
+                         bool keep_bak = true, bool restrict_owner = false);
 
 // Unique scratch path for a manual temp-write-then-replace sequence, e.g. a
 // caller that needs extra checks before promoting the file. Every call returns

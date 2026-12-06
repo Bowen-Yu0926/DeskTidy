@@ -499,10 +499,13 @@ void FenceWindow::SetPage(int page) {
   if (page < 0) {
     page = 0;
   }
+  // 迁移当前几何到目标页并清理旧页残留条目，避免目标页历史 visible=false 导致移入后消失。
+  FencePageGeometry geo = GeometryForPage(page_);
+  geo.visible = true;
   page_ = page;
-  // Settings / page-bar 「移动到页」: replace membership (true move).
-  // Multi-page add/remove stays on TogglePageMembership (fence menu).
   pages_ = {page_};
+  page_geometries_.clear();
+  page_geometries_[page_] = geo;
 }
 
 void FenceWindow::SetPages(std::vector<int> pages) {
@@ -707,6 +710,31 @@ bool FenceWindow::EnsureLayerBuffer(int w, int h) {
   return true;
 }
 
+namespace {
+int g_glass_radius_override = 0;
+int g_glass_opacity_pct = 0;
+int g_glass_specular_pct = 100;
+
+BYTE ScaleSpecularAlpha(int base_alpha, int pct) {
+  const int v = (base_alpha * pct + 50) / 100;
+  return static_cast<BYTE>((std::max)(0, (std::min)(255, v)));
+}
+}  // namespace
+
+void FenceWindow::SetGlobalGlassOverrides(int radius_px, int opacity_pct,
+                                          int specular_pct) {
+  g_glass_radius_override = (std::max)(0, (std::min)(28, radius_px));
+  g_glass_opacity_pct = (std::max)(0, (std::min)(100, opacity_pct));
+  g_glass_specular_pct = (std::max)(0, (std::min)(150, specular_pct));
+}
+
+void FenceWindow::GetGlobalGlassOverrides(int* radius_px, int* opacity_pct,
+                                          int* specular_pct) {
+  if (radius_px) *radius_px = g_glass_radius_override;
+  if (opacity_pct) *opacity_pct = g_glass_opacity_pct;
+  if (specular_pct) *specular_pct = g_glass_specular_pct;
+}
+
 void FenceWindow::PresentLayered() {
   if (!hwnd_) {
     return;
@@ -744,13 +772,26 @@ void FenceWindow::PresentLayered() {
   const size_t nbytes =
       static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
 
-  const int radius = (std::max)(0, S(radius_));
+  const int eff_radius_base =
+      (radius_override_ >= 0)
+          ? radius_override_
+          : (g_glass_radius_override > 0 ? g_glass_radius_override : radius_);
+  const int radius = (std::max)(0, S(eff_radius_base));
+  const BYTE eff_alpha =
+      (opacity_override_ >= 0)
+          ? static_cast<BYTE>(opacity_override_)
+          : (g_glass_opacity_pct > 0
+                 ? static_cast<BYTE>((g_glass_opacity_pct * 255 + 50) / 100)
+                 : panel_alpha_);
+  const int spec_pct = g_glass_specular_pct;
   const bool chrome_hit =
       panel_chrome_w_ == w && panel_chrome_h_ == h &&
       panel_chrome_bg_ == bg_ && panel_chrome_accent_ == accent_ &&
-      panel_chrome_alpha_ == panel_alpha_ &&
+      panel_chrome_alpha_ == eff_alpha &&
       panel_chrome_light_ == light_panel_ &&
-      panel_chrome_radius_ == radius && panel_chrome_style_ == style_id_ &&
+      panel_chrome_radius_ == radius &&
+      panel_chrome_specular_ == spec_pct &&
+      panel_chrome_style_ == style_id_ &&
       panel_chrome_.size() == nbytes;
   if (chrome_hit) {
     std::memcpy(bits, panel_chrome_.data(), nbytes);
@@ -761,7 +802,7 @@ void FenceWindow::PresentLayered() {
     Gdiplus::Graphics g(mem);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
-    const BYTE a = panel_alpha_;
+    const BYTE a = eff_alpha;
     const float fw = (std::max)(2.f, static_cast<float>(w) - 1.5f);
     const float fh = (std::max)(2.f, static_cast<float>(h) - 1.5f);
     const float rad_f =
@@ -789,9 +830,16 @@ void FenceWindow::PresentLayered() {
     }
 
     if (is_liquid) {
-      // Liquid Glass: completely transparent crystal glass (100% shows wallpaper without dark tint)
-      Gdiplus::Color card_top(18, 255, 255, 255);
-      Gdiplus::Color card_bot(6, 255, 255, 255);
+      // Lume Liquid Glass: 晶莹通透液态玻璃 + 顶部柔光镜面 + 4 段对角双端折射高光描边
+      const bool has_alpha_override =
+          (opacity_override_ >= 0 || g_glass_opacity_pct > 0);
+      const BYTE liq_top_a =
+          has_alpha_override ? a : static_cast<BYTE>(30);
+      const BYTE liq_bot_a =
+          has_alpha_override ? static_cast<BYTE>((std::max)(6, static_cast<int>(a) * 45 / 100))
+                             : static_cast<BYTE>(10);
+      Gdiplus::Color card_top(liq_top_a, 255, 255, 255);
+      Gdiplus::Color card_bot(liq_bot_a, 235, 244, 255);
       Gdiplus::LinearGradientBrush fill(
           Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
           card_top, card_bot);
@@ -801,65 +849,88 @@ void FenceWindow::PresentLayered() {
         g.FillRectangle(&fill, 0.5f, 0.5f, fw, fh);
       }
 
-      // Top specular gloss sheen across the upper glass curve
+      // 顶部柔和镜面反光带（Liquid Glass 标志性上方通透高光）
       const float sheen_h =
-          static_cast<float>((std::min)(header_h + S(36), h / 2));
+          static_cast<float>((std::min)(header_h + S(44), h / 2));
       if (rounded) {
         g.SetClip(&path);
       }
       Gdiplus::LinearGradientBrush sheen(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.35f, sheen_h),
-          Gdiplus::Color(44, 255, 255, 255),
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.25f, sheen_h),
+          Gdiplus::Color(ScaleSpecularAlpha(58, spec_pct), 255, 255, 255),
           Gdiplus::Color(0, 255, 255, 255));
       g.FillRectangle(&sheen, 0.f, 0.f, fw + 1.f, sheen_h);
       if (rounded) {
         g.ResetClip();
       }
 
-      // High-refraction pure white glass rim
+      // 4 段对角双端折射高光描边（左上强光 → 中腰通透 → 右下二次回光）
       Gdiplus::LinearGradientBrush rim_b(
           Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-          Gdiplus::Color(195, 255, 255, 255),
-          Gdiplus::Color(65, 255, 255, 255));
-      Gdiplus::Pen edge(&rim_b, 1.15f);
+          Gdiplus::Color(ScaleSpecularAlpha(225, spec_pct), 255, 255, 255),
+          Gdiplus::Color(ScaleSpecularAlpha(150, spec_pct), 255, 255, 255));
+      Gdiplus::Color rim_cols[4] = {
+          Gdiplus::Color(ScaleSpecularAlpha(228, spec_pct), 255, 255, 255),
+          Gdiplus::Color(ScaleSpecularAlpha(56, spec_pct), 255, 255, 255),
+          Gdiplus::Color(ScaleSpecularAlpha(46, spec_pct), 255, 255, 255),
+          Gdiplus::Color(ScaleSpecularAlpha(162, spec_pct), 255, 255, 255)};
+      Gdiplus::REAL rim_pos[4] = {0.0f, 0.36f, 0.70f, 1.0f};
+      rim_b.SetInterpolationColors(rim_cols, rim_pos, 4);
+      Gdiplus::Pen edge(&rim_b, 1.25f);
       if (rounded) {
         g.DrawPath(&edge, &path);
       } else {
         g.DrawRectangle(&edge, 0.5f, 0.5f, fw, fh);
       }
 
-      // 1px inner refraction rim
+      // 1px 内折射微光边（增强玻璃厚边立体感）
       if (rounded && rad_f > 2.f) {
         Gdiplus::GraphicsPath inner_path;
         build_round_path(&inner_path, 1.5f, 1.5f, fw - 2.f, fh - 2.f,
                          (std::max)(1.f, rad_f - 1.f));
         Gdiplus::LinearGradientBrush inner_b(
             Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-            Gdiplus::Color(36, 255, 255, 255),
-            Gdiplus::Color(4, 255, 255, 255));
+            Gdiplus::Color(ScaleSpecularAlpha(58, spec_pct), 255, 255, 255),
+            Gdiplus::Color(ScaleSpecularAlpha(26, spec_pct), 255, 255, 255));
+        Gdiplus::Color in_cols[3] = {
+            Gdiplus::Color(ScaleSpecularAlpha(62, spec_pct), 255, 255, 255),
+            Gdiplus::Color(ScaleSpecularAlpha(10, spec_pct), 255, 255, 255),
+            Gdiplus::Color(ScaleSpecularAlpha(32, spec_pct), 255, 255, 255)};
+        Gdiplus::REAL in_pos[3] = {0.0f, 0.5f, 1.0f};
+        inner_b.SetInterpolationColors(in_cols, in_pos, 3);
         Gdiplus::Pen inner_pen(&inner_b, 1.0f);
         g.DrawPath(&inner_pen, &inner_path);
       }
 
-      // Luminous fine separator line between header and content
+      // 左右渐隐微光发丝分隔线
       if (h > header_h + 2) {
-        Gdiplus::Pen sep(Gdiplus::Color(36, 255, 255, 255), 1.0f);
-        g.DrawLine(&sep, rounded ? rad_f : 0.f, static_cast<float>(header_h),
-                   rounded ? (fw - rad_f) : fw, static_cast<float>(header_h));
+        Gdiplus::Color trans(0, 255, 255, 255);
+        Gdiplus::Color mid_c(54, 255, 255, 255);
+        Gdiplus::LinearGradientBrush sep_b(
+            Gdiplus::PointF(0.f, static_cast<float>(header_h)),
+            Gdiplus::PointF(fw, static_cast<float>(header_h)),
+            trans, trans);
+        Gdiplus::Color sc[3] = {trans, mid_c, trans};
+        Gdiplus::REAL sp[3] = {0.0f, 0.5f, 1.0f};
+        sep_b.SetInterpolationColors(sc, sp, 3);
+        Gdiplus::Pen sep(&sep_b, 1.0f);
+        g.DrawLine(&sep, static_cast<float>(S(12)), static_cast<float>(header_h),
+                   fw - static_cast<float>(S(12)), static_cast<float>(header_h));
       }
     } else {
-      // Modern Fluent / macOS Frosted Glass Panel
+      // Lume 轻磨砂液态玻璃面板（通用预设：更通透 + 4 段双端折射高光描边）
       const BYTE r_val = GetRValue(bg_);
       const BYTE g_val = GetGValue(bg_);
       const BYTE b_val = GetBValue(bg_);
-      const BYTE top_a = static_cast<BYTE>((std::min)(255, static_cast<int>(a) + 12));
-      const BYTE top_r = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(r_val) + (light_panel_ ? 4 : 10))));
-      const BYTE top_g = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(g_val) + (light_panel_ ? 4 : 10))));
-      const BYTE top_b = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(b_val) + (light_panel_ ? 4 : 14))));
+      const BYTE top_a = static_cast<BYTE>((std::min)(255, static_cast<int>(a) + 14));
+      const BYTE bot_a = static_cast<BYTE>((std::max)(18, static_cast<int>(a) - 10));
+      const BYTE top_r = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(r_val) + (light_panel_ ? 5 : 12))));
+      const BYTE top_g = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(g_val) + (light_panel_ ? 5 : 12))));
+      const BYTE top_b = static_cast<BYTE>((std::max)(0, (std::min)(255, static_cast<int>(b_val) + (light_panel_ ? 5 : 16))));
       Gdiplus::LinearGradientBrush fill(
           Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
           Gdiplus::Color(top_a, top_r, top_g, top_b),
-          Gdiplus::Color(a, r_val, g_val, b_val));
+          Gdiplus::Color(bot_a, r_val, g_val, b_val));
 
       if (rounded) {
         g.FillPath(&fill, &path);
@@ -867,28 +938,29 @@ void FenceWindow::PresentLayered() {
         g.FillRectangle(&fill, 0.5f, 0.5f, fw, fh);
       }
 
-      // Soft translucent header elevation wash
+      // 顶部柔和镜面玻璃高光（融入式顶栏，无生硬横条感）
       {
+        const float sheen_h =
+            static_cast<float>((std::min)(header_h + S(26), h / 2));
         Gdiplus::LinearGradientBrush wash(
             Gdiplus::PointF(0.f, 0.f),
-            Gdiplus::PointF(0.f, static_cast<float>(header_h)),
-            Gdiplus::Color(light_panel_ ? 92 : 28, 255, 255, 255),
-            Gdiplus::Color(light_panel_ ? 36 : 8, 255, 255, 255));
+            Gdiplus::PointF(fw * 0.25f, sheen_h),
+            Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 88 : 38, spec_pct), 255, 255, 255),
+            Gdiplus::Color(0, 255, 255, 255));
         if (rounded) {
           g.SetClip(&path);
-          g.FillRectangle(&wash, 0.f, 0.f, fw + 1.f,
-                          static_cast<float>(header_h));
+          g.FillRectangle(&wash, 0.f, 0.f, fw + 1.f, sheen_h);
           g.ResetClip();
         } else {
-          g.FillRectangle(&wash, 0.5f, 0.5f, fw, static_cast<float>(header_h));
+          g.FillRectangle(&wash, 0.5f, 0.5f, fw, sheen_h);
         }
       }
 
-      // Subtle hairline separator between header and body
+      // 左右渐隐微光发丝分隔线
       if (h > header_h + 2) {
         Gdiplus::Color mid_col = light_panel_
-            ? Gdiplus::Color(28, 15, 23, 42)
-            : Gdiplus::Color(34, 255, 255, 255);
+            ? Gdiplus::Color(32, 15, 23, 42)
+            : Gdiplus::Color(44, 255, 255, 255);
         Gdiplus::Color trans_col(0, mid_col.GetR(), mid_col.GetG(),
                                  mid_col.GetB());
         Gdiplus::LinearGradientBrush sep(
@@ -899,33 +971,50 @@ void FenceWindow::PresentLayered() {
         Gdiplus::REAL positions[3] = {0.0f, 0.5f, 1.0f};
         sep.SetInterpolationColors(colors, positions, 3);
         Gdiplus::Pen sep_pen(&sep, 1.0f);
-        g.DrawLine(&sep_pen, static_cast<float>(S(10)),
+        g.DrawLine(&sep_pen, static_cast<float>(S(12)),
                    static_cast<float>(header_h),
-                   fw - static_cast<float>(S(10)),
+                   fw - static_cast<float>(S(12)),
                    static_cast<float>(header_h));
       }
 
-      // Inner 1px glass top-edge light refraction rim
+      // 1px 内折射高光边
       if (rounded && rad_f > 2.f) {
         Gdiplus::GraphicsPath inner_path;
         build_round_path(&inner_path, 1.5f, 1.5f, fw - 2.f, fh - 2.f,
                          (std::max)(1.f, rad_f - 1.f));
         Gdiplus::LinearGradientBrush inner_b(
-            Gdiplus::PointF(0.f, 1.f), Gdiplus::PointF(0.f, fh),
-            Gdiplus::Color(light_panel_ ? 140 : 48, 255, 255, 255),
-            Gdiplus::Color(0, 255, 255, 255));
+            Gdiplus::PointF(0.f, 1.f), Gdiplus::PointF(fw, fh),
+            Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 168 : 66, spec_pct), 255, 255, 255),
+            Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 64 : 24, spec_pct), 255, 255, 255));
+        Gdiplus::Color in_cols[3] = {
+            Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 172 : 68, spec_pct), 255, 255, 255),
+            Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 24 : 10, spec_pct), 255, 255, 255),
+            Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 92 : 36, spec_pct), 255, 255, 255)};
+        Gdiplus::REAL in_pos[3] = {0.0f, 0.52f, 1.0f};
+        inner_b.SetInterpolationColors(in_cols, in_pos, 3);
         Gdiplus::Pen inner_pen(&inner_b, 1.0f);
         g.DrawPath(&inner_pen, &inner_path);
       }
 
-      // Crisp refined outer glass contour (directional subtle sheen)
+      // 4 段对角双端折射玻璃外框（Lume 核心视觉识别）
       Gdiplus::LinearGradientBrush edge_b(
           Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-          light_panel_ ? Gdiplus::Color(55, 15, 23, 42)
-                       : Gdiplus::Color(68, 255, 255, 255),
-          light_panel_ ? Gdiplus::Color(30, 15, 23, 42)
-                       : Gdiplus::Color(26, 255, 255, 255));
-      Gdiplus::Pen edge(&edge_b, 1.0f);
+          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 210 : 168, spec_pct), 255, 255, 255),
+          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 140 : 112, spec_pct), 255, 255, 255));
+      Gdiplus::Color edge_cols[4] = {
+          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 215 : 172, spec_pct), 255, 255, 255),
+          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 68 : 42, spec_pct),
+                         light_panel_ ? 148 : 255,
+                         light_panel_ ? 163 : 255,
+                         light_panel_ ? 184 : 255),
+          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 58 : 36, spec_pct),
+                         light_panel_ ? 148 : 255,
+                         light_panel_ ? 163 : 255,
+                         light_panel_ ? 184 : 255),
+          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 155 : 122, spec_pct), 255, 255, 255)};
+      Gdiplus::REAL edge_pos[4] = {0.0f, 0.36f, 0.70f, 1.0f};
+      edge_b.SetInterpolationColors(edge_cols, edge_pos, 4);
+      Gdiplus::Pen edge(&edge_b, 1.15f);
       if (rounded) {
         g.DrawPath(&edge, &path);
       } else {
@@ -938,9 +1027,10 @@ void FenceWindow::PresentLayered() {
     panel_chrome_h_ = h;
     panel_chrome_bg_ = bg_;
     panel_chrome_accent_ = accent_;
-    panel_chrome_alpha_ = panel_alpha_;
+    panel_chrome_alpha_ = eff_alpha;
     panel_chrome_light_ = light_panel_;
     panel_chrome_radius_ = radius;
+    panel_chrome_specular_ = spec_pct;
     panel_chrome_style_ = style_id_;
   }
   SetGraphicsMode(mem, GM_COMPATIBLE);
@@ -1205,9 +1295,16 @@ void FenceWindow::BeginFilter() {
   ClientToScreen(hwnd_, &origin);
   const int edit_w =
       (std::max)(S(120), static_cast<int>(rc.right - S(12)));
+  const RECT work = WorkAreaAtPoint(origin);
+  int fx = (std::max)(static_cast<int>(work.left),
+                      (std::min)(static_cast<int>(origin.x),
+                                 static_cast<int>(work.right) - edit_w));
+  int fy = (std::max)(static_cast<int>(work.top),
+                      (std::min)(static_cast<int>(origin.y),
+                                 static_cast<int>(work.bottom) - edit_h));
   filter_edit_ = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"EDIT", filter_text_.c_str(),
-      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, origin.x, origin.y,
+      WS_EX_TOOLWINDOW, L"EDIT", filter_text_.c_str(),
+      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, fx, fy,
       edit_w, edit_h, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!filter_edit_) {
     return;
@@ -1701,8 +1798,14 @@ void FenceWindow::SetCollapsed(bool collapsed, bool persist) {
   LayoutCells();
   PresentLayered();
   // Auto-hide hover expand/collapse must not rewrite layout.json every move.
-  if (persist && on_moved_) {
-    on_moved_(this);
+  if (persist) {
+    // 同步更新已存在的分页几何中的 collapsed 状态，避免切页后被旧状态覆盖。
+    for (auto& kv : page_geometries_) {
+      kv.second.collapsed = collapsed_;
+    }
+    if (on_moved_) {
+      on_moved_(this);
+    }
   }
 }
 
@@ -2225,20 +2328,20 @@ bool FenceWindow::Show() {
   const bool above = attached && IsOverlayAboveDefView(hwnd_);
   const bool buried = was_visible && attached && !above;
 
-  if (!attached) {
-    AttachToDesktopLayer();
-  } else if (buried || !above) {
-    RaiseOverlayInDesktopBand(hwnd_);
-  }
-
+  // Win11 24H2 (raised desktop): 隐藏/最小化窗口先映射再落座并 Raise，最后再
+  // PresentLayered，避免在隐藏态跳过 Raise 或 ULW 丢失导致切到文档页空白。
   if (was_iconic) {
     ShowWindow(hwnd_, SW_RESTORE);
   } else if (!was_visible) {
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   }
 
-  // Win11: never UpdateLayeredWindow while hidden or before SoftSeatToOwner
-  // (results in a blank frame after Show). Present once mapped and seated.
+  if (!attached) {
+    AttachToDesktopLayer();
+  } else if (!was_visible || was_iconic || buried || !above) {
+    RaiseOverlayInDesktopBand(hwnd_);
+  }
+
   if (!was_visible || was_iconic || buried || layer_dirty_) {
     LayoutCells();
     PresentLayered();
@@ -2641,7 +2744,10 @@ void FenceWindow::ApplyLayoutGeometry(const FenceLayout& layout) {
   }
   expanded_h_ = (std::max)(layout.h, kFenceExpandedFloor);
   const int win_h = collapsed_ ? S(kCollapsedH0) : layout.h;
-  SetWindowPos(hwnd_, nullptr, layout.x, layout.y, layout.w, win_h,
+  RECT target{layout.x, layout.y, layout.x + layout.w, layout.y + win_h};
+  ClampRectToWorkArea(&target);
+  SetWindowPos(hwnd_, nullptr, target.left, target.top,
+               target.right - target.left, target.bottom - target.top,
                SWP_NOZORDER | SWP_NOACTIVATE);
   LayoutCells();
   layer_dirty_ = true;
@@ -5530,11 +5636,18 @@ void FenceWindow::BeginInlineRename() {
   const int edit_w =
       (std::max)(S(72), static_cast<int>(label.right - label.left));
   const int edit_h = (std::max)(S(22), S(20));
+  const RECT work = WorkAreaAtPoint(origin);
+  int rx = (std::max)(static_cast<int>(work.left),
+                      (std::min)(static_cast<int>(origin.x),
+                                 static_cast<int>(work.right) - edit_w));
+  int ry = (std::max)(static_cast<int>(work.top),
+                      (std::min)(static_cast<int>(origin.y),
+                                 static_cast<int>(work.bottom) - edit_h));
   // Popup (not WS_CHILD): UpdateLayeredWindow hosts hide child EDIT controls.
   rename_edit_ = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"EDIT",
+      WS_EX_TOOLWINDOW, L"EDIT",
       cells_[static_cast<size_t>(index)].item.name.c_str(),
-      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, origin.x, origin.y,
+      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, rx, ry,
       edit_w, edit_h, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!rename_edit_) {
     return;
@@ -5583,9 +5696,16 @@ void FenceWindow::BeginTitleInlineRename() {
       (std::max)(S(96), static_cast<int>(label.right - label.left));
   const int edit_h =
       (std::max)(S(22), static_cast<int>(label.bottom - label.top));
+  const RECT work = WorkAreaAtPoint(origin);
+  int tx = (std::max)(static_cast<int>(work.left),
+                      (std::min)(static_cast<int>(origin.x),
+                                 static_cast<int>(work.right) - edit_w));
+  int ty = (std::max)(static_cast<int>(work.top),
+                      (std::min)(static_cast<int>(origin.y),
+                                 static_cast<int>(work.bottom) - edit_h));
   rename_edit_ = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"EDIT", title_.c_str(),
-      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, origin.x, origin.y,
+      WS_EX_TOOLWINDOW, L"EDIT", title_.c_str(),
+      WS_POPUP | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, tx, ty,
       edit_w, edit_h, hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!rename_edit_) {
     rename_index_ = -1;
@@ -6307,6 +6427,16 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
   }
   switch (msg) {
+    case WM_NCHITTEST: {
+      // 安全兜底：鼠标落在当前显示器工作区之外（如任务栏区域）时必须穿透。
+      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      const RECT work = WorkAreaAtPoint(pt);
+      if (pt.x < work.left || pt.x >= work.right || pt.y < work.top ||
+          pt.y >= work.bottom) {
+        return HTTRANSPARENT;
+      }
+      return DefWindowProcW(hwnd_, msg, wparam, lparam);
+    }
     case WM_MOUSEACTIVATE:
       // Desktop overlay invariant: never activate or change Z-order on click,
       // keeping fences strictly below all app windows, prompts, and dialogs.
@@ -7483,17 +7613,27 @@ void FenceWindow::Paint(HDC hdc) {
                                   (r.bottom - r.top) * 0.45f);
       if (kind == HeaderBtn::Dissolve && (hov || prs)) {
         Gdiplus::SolidBrush danger_bg(
-            Gdiplus::Color(prs ? 205 : 155, 239, 68, 68));
+            Gdiplus::Color(prs ? 220 : 175, 239, 68, 68));
         g.FillEllipse(&danger_bg, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
+        Gdiplus::Pen danger_rim(Gdiplus::Color(160, 255, 255, 255), 1.0f);
+        g.DrawEllipse(&danger_rim, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
       } else if (hov || prs) {
-        // 常态完全无杂底，仅悬停/按下时浮现柔和圆形高亮
-        const BYTE alpha = prs ? (light_panel_ ? 48 : 68)
-                               : (light_panel_ ? 28 : 42);
-        Gdiplus::SolidBrush chip_bg(Gdiplus::Color(
-            alpha, light_panel_ ? 15 : 255,
-            light_panel_ ? 23 : 255,
-            light_panel_ ? 42 : 255));
+        // Lume 微玻璃圆形按钮：悬停/按下浮现通透玻璃光晕 + 1px 折射亮边
+        const BYTE alpha = prs ? (light_panel_ ? 92 : 76)
+                               : (light_panel_ ? 64 : 46);
+        Gdiplus::SolidBrush chip_bg(Gdiplus::Color(alpha, 255, 255, 255));
         g.FillEllipse(&chip_bg, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
+        Gdiplus::Pen chip_rim(
+            Gdiplus::Color(light_panel_ ? 145 : 135, 255, 255, 255), 1.0f);
+        g.DrawEllipse(&chip_rim, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
+      } else {
+        // 常态极轻柔微玻璃圆底，保证按钮边界清晰但不抢视觉
+        Gdiplus::SolidBrush idle_bg(
+            Gdiplus::Color(light_panel_ ? 24 : 16, 255, 255, 255));
+        g.FillEllipse(&idle_bg, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
+        Gdiplus::Pen idle_rim(
+            Gdiplus::Color(light_panel_ ? 58 : 34, 255, 255, 255), 0.9f);
+        g.DrawEllipse(&idle_rim, c.X - br, c.Y - br, br * 2.0f, br * 2.0f);
       }
     };
     draw_btn_backing(portal_up_rc, HeaderBtn::PortalUp);

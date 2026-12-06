@@ -18,6 +18,8 @@ class CaptureOverlay {
   void Cancel();
   HWND Hwnd() const { return hwnd_; }
   bool IsActive() const { return hwnd_ != nullptr; }
+  bool HasInlineText() const { return text_edit_ != nullptr; }
+  bool IsInModalDialog() const { return in_save_dialog_; }
 
  private:
   enum class FinishAction { Copy, Save };
@@ -117,6 +119,7 @@ class CaptureOverlay {
   WNDPROC text_edit_prev_ = nullptr;
   HINSTANCE instance_ = nullptr;
   bool dragging_ = false;
+  bool in_save_dialog_ = false;
   POINT start_{};
   POINT end_{};
   RECT hover_{};

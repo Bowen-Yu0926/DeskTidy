@@ -12,8 +12,6 @@
 #include <Shellapi.h>
 
 #include <objbase.h>
-#include <exdisp.h>
-#include <shldisp.h>
 #ifndef interface
 #define interface struct
 #endif
@@ -104,7 +102,8 @@ bool ExtAllowed(const std::wstring& name,
   return allowed->count(ExtOfName(name)) > 0;
 }
 
-// Parse JSON string-array field: "types":["word","pdf"] / "drives":["C","D"]
+// Parse JSON top-level string-array field: "types":["word","pdf"] / "drives":["C","D"]
+// 跳过字符串字面量，防止搜索关键词本身包含 "drives" / "types" 时误命中。
 std::vector<std::wstring> ParseJsonStringArray(const std::wstring& json,
                                                const wchar_t* key,
                                                bool types_only) {
@@ -112,37 +111,80 @@ std::vector<std::wstring> ParseJsonStringArray(const std::wstring& json,
   if (!key) {
     return out;
   }
-  const std::wstring needle = std::wstring(L"\"") + key + L"\"";
-  size_t pos = json.find(needle);
-  if (pos == std::wstring::npos) {
+  const size_t key_len = wcslen(key);
+  size_t arr_pos = std::wstring::npos;
+  int depth = 0;
+  for (size_t i = 0; i < json.size(); ++i) {
+    const wchar_t c = json[i];
+    if (c == L'{' || c == L'[') {
+      ++depth;
+    } else if (c == L'}' || c == L']') {
+      --depth;
+    } else if (c == L'"') {
+      const size_t s = i + 1;
+      size_t e = s;
+      bool esc = false;
+      while (e < json.size() && json[e] != L'"') {
+        if (json[e] == L'\\' && e + 1 < json.size()) {
+          esc = true;
+          e += 2;
+        } else {
+          ++e;
+        }
+      }
+      if (e >= json.size()) break;
+      size_t after = e + 1;
+      while (after < json.size() &&
+             (json[after] == L' ' || json[after] == L'\t' ||
+              json[after] == L'\r' || json[after] == L'\n')) {
+        ++after;
+      }
+      if (depth == 1 && !esc && after < json.size() && json[after] == L':' &&
+          (e - s) == key_len && json.compare(s, key_len, key) == 0) {
+        size_t vp = after + 1;
+        while (vp < json.size() &&
+               (json[vp] == L' ' || json[vp] == L'\t' ||
+                json[vp] == L'\r' || json[vp] == L'\n')) {
+          ++vp;
+        }
+        if (vp < json.size() && json[vp] == L'[') {
+          arr_pos = vp;
+        }
+        break;
+      }
+      i = e;
+    }
+  }
+  if (arr_pos == std::wstring::npos) {
     return out;
   }
-  pos = json.find(L'[', pos);
-  if (pos == std::wstring::npos) {
-    return out;
-  }
-  const size_t end = json.find(L']', pos);
-  if (end == std::wstring::npos) {
-    return out;
-  }
-  size_t i = pos + 1;
-  while (i < end) {
-    const size_t q1 = json.find(L'"', i);
-    if (q1 == std::wstring::npos || q1 >= end) {
+  size_t i = arr_pos + 1;
+  while (i < json.size()) {
+    while (i < json.size() &&
+           (json[i] == L' ' || json[i] == L'\t' || json[i] == L'\r' ||
+            json[i] == L'\n' || json[i] == L',')) {
+      ++i;
+    }
+    if (i >= json.size() || json[i] == L']') {
       break;
     }
-    size_t q2 = q1 + 1;
+    if (json[i] != L'"') {
+      break;
+    }
+    ++i;
     std::wstring val;
-    while (q2 < end && json[q2] != L'"') {
-      if (json[q2] == L'\\' && q2 + 1 < end) {
-        ++q2;
+    while (i < json.size() && json[i] != L'"') {
+      if (json[i] == L'\\' && i + 1 < json.size()) {
+        ++i;
       }
-      val.push_back(json[q2++]);
+      val.push_back(json[i++]);
     }
     if (!val.empty() && (!types_only || IsKnownTypeId(val))) {
       out.push_back(val);
     }
-    i = q2 + 1;
+    if (i < json.size() && json[i] == L'"') {
+      ++i;
+    }
   }
   return out;
 }
@@ -230,7 +272,9 @@ void SearchRecursive(const std::wstring& dir, const std::wstring& needle,
       continue;
     }
     const std::wstring name = fd.cFileName;
-    const std::wstring full = dir + L"\\" + name;
+    const bool has_sep =
+        !dir.empty() && (dir.back() == L'\\' || dir.back() == L'/');
+    const std::wstring full = has_sep ? (dir + name) : (dir + L"\\" + name);
     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
       if (_wcsicmp(name.c_str(), L"Windows") == 0 ||
           _wcsicmp(name.c_str(), L"$Recycle.Bin") == 0 ||
@@ -264,97 +308,30 @@ bool IsDriveRootPath(const std::wstring& p) {
   return p.size() == 3 && p[1] == L':' && (p[2] == L'\\' || p[2] == L'/');
 }
 
-// CreateProcess command-line quoting: a trailing \ before " escapes the quote
-// ("C:\" "D:\" → one broken arg C:" D:"). Double a final backslash; escape ".
+// 标准 Windows CommandLineToArgvW / Rust std::env::args 引号转义规则：
+// 紧邻双引号或末尾引号前的 N 个连续反斜杠必须翻倍为 2N 个。
 std::wstring QuoteCmdArg(const std::wstring& s) {
   std::wstring out = L"\"";
+  size_t bs = 0;
   for (wchar_t c : s) {
-    if (c == L'"') {
-      out += L"\\\"";
+    if (c == L'\\') {
+      ++bs;
+    } else if (c == L'"') {
+      out.append(bs * 2 + 1, L'\\');
+      out.push_back(L'"');
+      bs = 0;
     } else {
+      if (bs > 0) {
+        out.append(bs, L'\\');
+        bs = 0;
+      }
       out.push_back(c);
     }
   }
-  if (!s.empty() && s.back() == L'\\') {
-    out.push_back(L'\\');
+  if (bs > 0) {
+    out.append(bs * 2, L'\\');
   }
   out.push_back(L'"');
-  return out;
-}
-
-// Filesystem folders currently open in Explorer (Python
-// open_explorer_folder_paths). Mirrors Shell.Application.Windows() enumeration:
-// for each window, Document → Folder → Self → Path. Virtual namespaces yield
-// empty paths (skipped); drive roots are too broad for the "open folder" bonus.
-std::vector<std::wstring> OpenExplorerFolders() {
-  std::vector<std::wstring> out;
-  IShellWindows* sw = nullptr;
-  if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_LOCAL_SERVER,
-                              IID_IShellWindows,
-                              reinterpret_cast<void**>(&sw))) ||
-      !sw) {
-    return out;
-  }
-  long count = 0;
-  if (FAILED(sw->get_Count(&count))) {
-    sw->Release();
-    return out;
-  }
-  for (long i = 0; i < count && out.size() < 12; ++i) {
-    VARIANT v;
-    VariantInit(&v);
-    V_VT(&v) = VT_I4;
-    V_I4(&v) = i;
-    IDispatch* disp = nullptr;
-    if (FAILED(sw->Item(v, &disp)) || !disp) {
-      VariantClear(&v);
-      continue;
-    }
-    IWebBrowser* browser = nullptr;
-    if (SUCCEEDED(disp->QueryInterface(
-            IID_IWebBrowser, reinterpret_cast<void**>(&browser))) &&
-        browser) {
-      IDispatch* doc = nullptr;
-      if (SUCCEEDED(browser->get_Document(&doc)) && doc) {
-        IShellFolderViewDual* view = nullptr;
-        if (SUCCEEDED(doc->QueryInterface(
-                IID_IShellFolderViewDual, reinterpret_cast<void**>(&view))) &&
-            view) {
-          Folder* folder = nullptr;
-          if (SUCCEEDED(view->get_Folder(&folder)) && folder) {
-            Folder2* folder2 = nullptr;
-            if (SUCCEEDED(folder->QueryInterface(
-                    IID_Folder2, reinterpret_cast<void**>(&folder2))) &&
-                folder2) {
-              FolderItem* self = nullptr;
-              if (SUCCEEDED(folder2->get_Self(&self)) && self) {
-                BSTR path = nullptr;
-                if (SUCCEEDED(self->get_Path(&path)) && path &&
-                    SysStringLen(path) > 0) {
-                  const std::wstring p(path);
-                  if (!p.empty() && p[0] != L':' && !IsDriveRootPath(p)) {
-                    out.push_back(p);
-                  }
-                }
-                if (path) {
-                  SysFreeString(path);
-                }
-                self->Release();
-              }
-              folder2->Release();
-            }
-            folder->Release();
-          }
-          view->Release();
-        }
-        doc->Release();
-      }
-      browser->Release();
-    }
-    disp->Release();
-    VariantClear(&v);
-  }
-  sw->Release();
   return out;
 }
 
@@ -457,11 +434,12 @@ std::vector<std::wstring> FdSearchRoots(
     }
     utf8.append(chunk, chunk + n);
   }
+  DWORD exit_code = 0;
+  bool exit_nonzero = false;
   if (!canceled) {
     WaitForSingleObject(pi.hProcess, 2000);
-    DWORD exit_code = 0;
     if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != 0) {
-      if (ran) *ran = false;
+      exit_nonzero = true;
     }
   }
   CloseHandle(pi.hProcess);
@@ -490,6 +468,11 @@ std::vector<std::wstring> FdSearchRoots(
       hits.push_back(std::move(wide));
     }
     pos = eol + 1;
+  }
+  // 扫描 C:\ 等根目录时 fd 遇到无权限系统目录会返回非零退出码但已产出全部有效结果；
+  // 仅当既非零退出又无任何有效输出时才触发 native 回退。
+  if (exit_nonzero && hits.empty() && ran) {
+    *ran = false;
   }
   return hits;
 }
@@ -775,8 +758,10 @@ std::vector<std::wstring> SearchWindow::ResolvedExtensions() const {
 
 void SearchWindow::NotifyAllDrivesPref() {
   const auto all = EnumFixedDriveLetters();
-  bool every = !all.empty() && selected_drives_.size() == all.size();
-  if (every) {
+  // 未勾选任何磁盘等同于默认搜索全部磁盘。
+  bool every = selected_drives_.empty() ||
+               (!all.empty() && selected_drives_.size() == all.size());
+  if (every && !selected_drives_.empty()) {
     for (const auto& a : all) {
       bool found = false;
       for (const auto& s : selected_drives_) {
@@ -964,23 +949,23 @@ void SearchWindow::OnWebMessage(const std::wstring& json) {
     RevealAt(MistJsonIntField(json, L"index", -1));
   } else if (id == L"context") {
     pending_ctx_index_ = MistJsonIntField(json, L"index", -1);
-    pending_ctx_pt_ = {MistJsonIntField(json, L"x", 0),
-                       MistJsonIntField(json, L"y", 0)};
+    // 使用物理屏幕坐标，避免 WebView2 CSS 逻辑坐标在高 DPI 下导致菜单偏移。
+    GetCursorPos(&pending_ctx_pt_);
     if (hwnd_) {
       PostMessageW(hwnd_, WM_APP + 82, 0, 0);
     }
   } else if (id == L"drag_start") {
     dragging_ = true;
-    drag_origin_ = {MistJsonIntField(json, L"x", 0),
-                    MistJsonIntField(json, L"y", 0)};
+    GetCursorPos(&drag_origin_);
     RECT wr{};
     GetWindowRect(hwnd_, &wr);
     win_origin_ = {wr.left, wr.top};
   } else if (id == L"drag_move" && dragging_) {
-    const int x = MistJsonIntField(json, L"x", 0);
-    const int y = MistJsonIntField(json, L"y", 0);
-    SetWindowPos(hwnd_, HWND_TOPMOST, win_origin_.x + (x - drag_origin_.x),
-                 win_origin_.y + (y - drag_origin_.y), 0, 0,
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetWindowPos(hwnd_, HWND_TOPMOST,
+                 win_origin_.x + (pt.x - drag_origin_.x),
+                 win_origin_.y + (pt.y - drag_origin_.y), 0, 0,
                  SWP_NOSIZE | SWP_NOACTIVATE);
   } else if (id == L"drag_end") {
     dragging_ = false;
@@ -1137,59 +1122,28 @@ void SearchWindow::Hide() {
     KillTimer(hwnd_, kTimerDebounce);
     ShowWindow(hwnd_, SW_HIDE);
   }
-  // Cancel an in-flight scan: without a new generation the worker keeps
-  // walking (possibly a whole drive) and posting results to a hidden WebView.
+  // 取消在途搜索并同步复位 UI 状态机，避免再次打开窗口时残留 searching_=true 永久死锁。
   if (shared_state_) {
     ++shared_state_->gen;
   }
+  searching_ = false;
+  progress_pct_ = 0;
 }
 
 std::vector<std::wstring> SearchWindow::BuildRoots() const {
   std::vector<std::wstring> roots;
-  if (!selected_drives_.empty()) {
-    for (const auto& letter : selected_drives_) {
-      if (letter.empty()) {
-        continue;
-      }
-      const std::wstring root = std::wstring(1, letter[0]) + L":\\";
-      const UINT type = GetDriveTypeW(root.c_str());
-      if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE ||
-          type == DRIVE_REMOTE) {
-        roots.push_back(root);
-      }
+  // 语义与「文件类型」保持一致：未勾选任何磁盘时默认搜索全部磁盘，勾选则仅搜索指定磁盘。
+  const std::vector<std::wstring> target_drives =
+      selected_drives_.empty() ? EnumFixedDriveLetters() : selected_drives_;
+  for (const auto& letter : target_drives) {
+    if (letter.empty()) {
+      continue;
     }
-  } else {
-    if (options_.desktop) {
-      const std::wstring p = KnownFolder(FOLDERID_Desktop);
-      if (!p.empty()) {
-        roots.push_back(p);
-      }
-    }
-    if (options_.documents) {
-      const std::wstring p = KnownFolder(FOLDERID_Documents);
-      if (!p.empty()) {
-        roots.push_back(p);
-      }
-    }
-    if (options_.downloads) {
-      const std::wstring p = KnownFolder(FOLDERID_Downloads);
-      if (!p.empty()) {
-        roots.push_back(p);
-      }
-    }
-    if (options_.include_open_folders) {
-      for (const auto& p : OpenExplorerFolders()) {
-        bool dup = false;
-        for (const auto& r : roots) {
-          if (_wcsicmp(r.c_str(), p.c_str()) == 0) {
-            dup = true;
-            break;
-          }
-        }
-        if (!dup) {
-          roots.push_back(p);
-        }
-      }
+    const std::wstring root = std::wstring(1, letter[0]) + L":\\";
+    const UINT type = GetDriveTypeW(root.c_str());
+    if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE ||
+        type == DRIVE_REMOTE) {
+      roots.push_back(root);
     }
   }
   if (roots.empty()) {
@@ -1287,6 +1241,7 @@ void SearchWindow::RunSearch(const std::wstring& needle) {
       // root there doubled the work of every miss — the common case while
       // typing.
       if (!fd_ran && state->alive.load() && state->gen.load() == gen) {
+        batch.clear();
         int budget = remain;
         SearchRecursive(root, needle, &batch, &budget, 0, max_depth,
                         include_hidden, allowed_ptr, state.get(), gen);
@@ -1295,7 +1250,16 @@ void SearchWindow::RunSearch(const std::wstring& needle) {
         if (hits.size() >= static_cast<size_t>(max_results)) {
           break;
         }
-        hits.push_back(std::move(p));
+        bool dup = false;
+        for (const auto& existing : hits) {
+          if (_wcsicmp(existing.c_str(), p.c_str()) == 0) {
+            dup = true;
+            break;
+          }
+        }
+        if (!dup) {
+          hits.push_back(std::move(p));
+        }
       }
     }
 

@@ -215,7 +215,7 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
         return;
       }
       if (!RenameSnapshot(item.path, nv)) {
-        MistAlert(parent, L"重命名快照", Tr("snap_delete_fail").c_str(),
+        MistAlert(parent, L"重命名快照", L"重命名快照失败，请检查名称是否有效或被占用。",
                   MistMsgTone::Warn);
         return;
       }

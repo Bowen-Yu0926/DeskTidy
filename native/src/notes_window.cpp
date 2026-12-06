@@ -1439,6 +1439,11 @@ bool NotesWindow::Create(HINSTANCE instance) {
     }
     return rel;
   };
+  web_.on_pick_image = [this]() {
+    if (hwnd_ && IsWindow(hwnd_)) {
+      PostMessageW(hwnd_, WM_APP + 96, 0, 0);
+    }
+  };
   web_.on_dirty = [this]() {
     // Immediate (no markdown body) — covers the 150ms changed debounce window.
     MarkDirty();
@@ -2413,19 +2418,19 @@ bool NotesWindow::InsertImageFile(const std::wstring& src_path) {
       }
     }
   }
-  const std::wstring assets_dir = JoinPath(NoteBaseDir(), L"assets");
+  const std::wstring base_dir = NoteBaseDir();
+  const std::wstring assets_dir = JoinPath(base_dir, L"assets");
   CreateDirectoryW(assets_dir.c_str(), nullptr);
   const size_t slash = src_path.find_last_of(L"\\/");
-  std::wstring base =
+  const std::wstring orig_base =
       slash == std::wstring::npos ? src_path : src_path.substr(slash + 1);
-  std::wstring dest = JoinPath(assets_dir, base);
-  if (GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    dest = MakeAssetImagePath(assets_dir);
-    const size_t ddot = dest.find_last_of(L'.');
-    if (ddot != std::wstring::npos && !lower.empty()) {
-      dest = dest.substr(0, ddot) + lower;
-    }
-  }
+  const size_t orig_dot = orig_base.find_last_of(L'.');
+  const std::wstring alt =
+      orig_dot == std::wstring::npos ? orig_base : orig_base.substr(0, orig_dot);
+  // 统一使用无空格纯 ASCII 安全文件名（避免 Windows 截图名含空格、中文、括号导致
+  // Markdown 链接断裂或虚拟主机 https://note.assets/ 加载 404）。
+  const std::wstring dest =
+      MakeAssetImagePath(assets_dir, lower.empty() ? L".png" : lower);
   if (!CopyFileW(src_path.c_str(), dest.c_str(), FALSE)) {
     MistAlert(hwnd_, L"插入图片", L"无法导入图片。", MistMsgTone::Warn);
     return false;
@@ -2434,20 +2439,60 @@ bool NotesWindow::InsertImageFile(const std::wstring& src_path) {
   const std::wstring name =
       dslash == std::wstring::npos ? dest : dest.substr(dslash + 1);
   const std::wstring rel = L"assets/" + name;
+  // 若当前笔记已关联云笔记，异步将图片同步至云端（与粘贴上传保持一致）。
+  int asset_note_id = 0;
+  if (IsOnlineNotePath(path_)) {
+    asset_note_id = OnlineNoteIdFromPath(path_);
+  } else if (!path_.empty()) {
+    if (const auto* link = FindNoteCloudLink(cloud_sync_, path_)) {
+      asset_note_id = link->note_id;
+    }
+  }
+  if (asset_note_id > 0 && VaultHttpLoggedIn()) {
+    std::wstring mime = L"image/png";
+    if (lower == L".jpg" || lower == L".jpeg") {
+      mime = L"image/jpeg";
+    } else if (lower == L".gif") {
+      mime = L"image/gif";
+    } else if (lower == L".webp") {
+      mime = L"image/webp";
+    } else if (lower == L".bmp") {
+      mime = L"image/bmp";
+    } else if (lower == L".svg") {
+      mime = L"image/svg+xml";
+    }
+    std::thread([asset_note_id, name, mime, dest]() {
+      std::ifstream in(dest, std::ios::binary);
+      if (!in) return;
+      std::string raw((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+      constexpr size_t kServerAssetCapBytes = 2u * 1024u * 1024u;
+      if (raw.empty() || raw.size() > kServerAssetCapBytes) {
+        return;
+      }
+      const std::string b64 = NarrowUtf8(EncodeBase64(raw));
+      if (!VaultHttpPutNoteAsset(asset_note_id, name, mime, b64)) {
+        LogLineA("[notes] dropped asset upload failed for '%ls' (note %d)",
+                 name.c_str(), asset_note_id);
+      }
+    }).detach();
+  }
   // WYSIWYG stage is the visible editor — RichEdit is only the staging buffer,
   // so the node has to be inserted in Toast (the markdown stays relative).
   if (wysiwyg_ && web_.Ready()) {
-    web_.SetAssetBaseDir(NoteBaseDir());
-    const size_t ndot = name.find_last_of(L'.');
-    web_.InsertImage(rel, ndot == std::wstring::npos ? name
-                                                     : name.substr(0, ndot));
+    const std::wstring base_url = web_.SetAssetBaseDir(base_dir);
+    if (preview_) {
+      preview_web_.SetAssetBaseDir(base_dir);
+    }
+    web_.InsertImage(rel, alt, base_url);
     MarkDirty();
     return true;
   }
-  const std::wstring md = L"![](" + rel + L")\n";
+  const std::wstring md = L"![" + alt + L"](" + rel + L")\n";
   SendMessageW(edit_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(md.c_str()));
   MarkDirty();
   if (preview_) {
+    preview_web_.SetAssetBaseDir(base_dir);
     SchedulePreviewRefresh();
   }
   return true;
@@ -4819,14 +4864,116 @@ std::vector<std::wstring> CachedNoteLibraryDirs() {
   return dirs;
 }
 
+// 云笔记本地磁盘快照缓存（UTF-8）：首次重启/点击云笔记时毫秒级渲染，
+// 同时后台静默校验云端最新版本，消除网络往返导致的白屏等待。
+std::mutex g_online_cache_mu;
+std::map<int, uint64_t> g_online_note_local_ver;
+
+uint64_t GetOnlineNoteLocalVer(int note_id) {
+  std::lock_guard<std::mutex> lk(g_online_cache_mu);
+  auto it = g_online_note_local_ver.find(note_id);
+  return it != g_online_note_local_ver.end() ? it->second : 0;
+}
+
+void BumpOnlineNoteLocalVer(int note_id) {
+  if (note_id <= 0) return;
+  std::lock_guard<std::mutex> lk(g_online_cache_mu);
+  g_online_note_local_ver[note_id] += 1;
+}
+
+std::wstring OnlineDiskCacheDir() {
+  const std::wstring cloud_dir = JoinPath(NotesLibraryDir(true), L"云笔记");
+  CreateDirectoryW(cloud_dir.c_str(), nullptr);
+  const std::wstring cache_dir = JoinPath(cloud_dir, L".cache");
+  CreateDirectoryW(cache_dir.c_str(), nullptr);
+  return cache_dir;
+}
+
+std::wstring OnlineDiskCachePath(int note_id) {
+  return JoinPath(OnlineDiskCacheDir(),
+                  L"note_" + std::to_wstring(note_id) + L".md");
+}
+
+bool ReadOnlineDiskCache(int note_id, std::wstring* out_body) {
+  if (note_id <= 0 || !out_body) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(g_online_cache_mu);
+  const std::wstring path = OnlineDiskCachePath(note_id);
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return false;
+  }
+  std::string raw((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
+  if (raw.empty()) {
+    return false;
+  }
+  *out_body = WidenUtf8(raw);
+  return !out_body->empty();
+}
+
+void WriteOnlineDiskCache(int note_id, const std::wstring& body,
+                          bool only_if_missing = false) {
+  if (note_id <= 0 || body.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lk(g_online_cache_mu);
+  const std::wstring path = OnlineDiskCachePath(note_id);
+  if (only_if_missing &&
+      GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    return;
+  }
+  const std::wstring tmp =
+      path + L".tmp." + std::to_wstring(GetCurrentThreadId());
+  const std::string utf8 = NarrowUtf8(body);
+  std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    return;
+  }
+  out.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
+  out.close();
+  if (out) {
+    MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+  } else {
+    DeleteFileW(tmp.c_str());
+  }
+}
+
+void DeleteOnlineDiskCache(int note_id) {
+  if (note_id <= 0) {
+    return;
+  }
+  std::lock_guard<std::mutex> lk(g_online_cache_mu);
+  DeleteFileW(OnlineDiskCachePath(note_id).c_str());
+}
+
+void ClearAllOnlineDiskCache() {
+  std::lock_guard<std::mutex> lk(g_online_cache_mu);
+  g_online_note_local_ver.clear();
+  const std::wstring dir = OnlineDiskCacheDir();
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW(JoinPath(dir, L"*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) {
+    return;
+  }
+  do {
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      DeleteFileW(JoinPath(dir, fd.cFileName).c_str());
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+}
+
 void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
                                  const std::wstring& body,
                                  const std::wstring& dest_assets) {
   if (body.empty()) {
     return;
   }
-  // Collect referenced asset filenames (assets/<name>, case-insensitive).
+  // Collect referenced asset filenames (assets/<name>, deduplicated, ?/# stripped).
   std::vector<std::wstring> wanted;
+  std::set<std::wstring> seen_leaf;
   size_t pos = 0;
   const std::wstring needle = L"assets/";
   while ((pos = body.find(needle, pos)) != std::string::npos) {
@@ -4834,12 +4981,14 @@ void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
     size_t end = begin;
     while (end < body.size() && body[end] != L'"' && body[end] != L'\'' &&
            body[end] != L')' && body[end] != L' ' && body[end] != L'\n' &&
-           body[end] != L'\r' && body[end] != L'>') {
+           body[end] != L'\r' && body[end] != L'>' && body[end] != L'?' &&
+           body[end] != L'#') {
       ++end;
     }
     std::wstring leaf = body.substr(begin, end - begin);
     if (!leaf.empty() && leaf.find(L'/') == std::wstring::npos &&
-        leaf.find(L'\\') == std::wstring::npos) {
+        leaf.find(L'\\') == std::wstring::npos &&
+        seen_leaf.insert(leaf).second) {
       wanted.push_back(leaf);
     }
     pos = end;
@@ -4886,29 +5035,59 @@ void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
       to_fetch.emplace_back(leaf, dest);
     }
   }
-  // Fetch the cloud binaries sequentially on one worker thread (never block
-  // the UI on WinHTTP retries) and refresh the preview when the last one lands.
+  // 多图并发拉取（最多 3 路并发），显著缩短含多张图片的云笔记首次渲染耗时。
   if (!to_fetch.empty() && hwnd && VaultHttpLoggedIn()) {
     std::thread([hwnd, note_id, to_fetch = std::move(to_fetch)]() {
-      int wrote_any = 0;
-      for (const auto& lf : to_fetch) {
-        std::vector<BYTE> bytes;
-        if (!VaultHttpGetNoteAsset(note_id, lf.first, &bytes) || bytes.empty()) {
-          continue;
+      const size_t total = to_fetch.size();
+      const size_t workers = (std::min)(static_cast<size_t>(3), total);
+      std::atomic<size_t> next_idx{0};
+      std::atomic<int> wrote_any{0};
+      auto run_worker = [&]() {
+        for (;;) {
+          const size_t idx = next_idx.fetch_add(1, std::memory_order_relaxed);
+          if (idx >= total) {
+            break;
+          }
+          const auto& lf = to_fetch[idx];
+          std::vector<BYTE> bytes;
+          if (!VaultHttpGetNoteAsset(note_id, lf.first, &bytes) ||
+              bytes.empty()) {
+            continue;
+          }
+          const std::wstring part =
+              lf.second + L".part." + std::to_wstring(GetCurrentThreadId());
+          std::ofstream out(part, std::ios::binary | std::ios::trunc);
+          const bool wrote = static_cast<bool>(out);
+          if (wrote) {
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+            out.close();
+          }
+          if (wrote && out &&
+              MoveFileExW(part.c_str(), lf.second.c_str(),
+                          MOVEFILE_REPLACE_EXISTING)) {
+            wrote_any.fetch_add(1, std::memory_order_relaxed);
+          } else {
+            DeleteFileW(part.c_str());
+          }
         }
-        std::ofstream out(lf.second, std::ios::binary | std::ios::trunc);
-        const bool wrote = static_cast<bool>(out);
-        if (wrote) {
-          out.write(reinterpret_cast<const char*>(bytes.data()),
-                    static_cast<std::streamsize>(bytes.size()));
-          out.close();
+      };
+      if (workers <= 1) {
+        run_worker();
+      } else {
+        std::vector<std::thread> pool;
+        pool.reserve(workers);
+        for (size_t i = 0; i < workers; ++i) {
+          pool.emplace_back(run_worker);
         }
-        if (wrote) {
-          ++wrote_any;
+        for (auto& t : pool) {
+          if (t.joinable()) {
+            t.join();
+          }
         }
       }
-      if (wrote_any > 0 && IsWindow(hwnd)) {
-        PostMessageW(hwnd, WM_APP + 95, 0, 0);  // repaint image preview
+      if (wrote_any.load(std::memory_order_relaxed) > 0 && IsWindow(hwnd)) {
+        PostMessageW(hwnd, WM_APP + 95, static_cast<WPARAM>(note_id), 0);
       }
     }).detach();
   }
@@ -5328,6 +5507,13 @@ void NotesWindow::ReleaseFolderMappingIfUnused(
       return;  // another tab still renders images from this folder
     }
   }
+  // 仅当当前 WebView 映射的正是已关闭目录时才解除映射，避免把刚切过去的新标签
+  // 的 https://note.assets/ 映射误清掉导致新标签图片全 404。
+  const std::wstring active_mapped = NormalizePathKey(web_.AssetBaseDir());
+  if (!active_mapped.empty() &&
+      _wcsicmp(active_mapped.c_str(), closed_dir.c_str()) != 0) {
+    return;
+  }
   web_.ClearAssetBaseDir();
 }
 
@@ -5565,6 +5751,8 @@ void NotesWindow::Load() {
     const int id = OnlineNoteIdFromPath(path_);
     std::wstring wide = L"# \n\n";
     std::wstring title;
+    bool has_local_body = false;
+    bool fetching_cloud = false;
     auto it = online_body_cache_.find(id);
     if (id > 0 && it != online_body_cache_.end()) {
       // Tab switch: use memory cache — do not re-fetch over the network.
@@ -5572,39 +5760,59 @@ void NotesWindow::Load() {
       wide = it->second.body.empty()
                  ? (L"# " + (title.empty() ? std::wstring(L"") : title) + L"\n\n")
                  : it->second.body;
-    } else if (id > 0 && VaultHttpLoggedIn()) {
-      // Reopening retries the fetch, so drop the stale failure guard. Also
-      // drop any stale "still loading" mark: if the previous worker's
-      // PostMessageW failed (window mid-teardown), the id would otherwise stay
-      // pending forever and this note could never be saved in this session.
-      online_load_failed_ids_.erase(id);
-      pending_online_load_ids_.erase(id);
-      // Cache miss: fetch on a worker. VaultHttpGetNote retries with blocking
-      // sleeps (up to ~45 s with a dead server); running it here froze the whole
-      // window — no paint, no input — on the first open of an online note.
-      // Render the placeholder now and fill the body in when WM_APP+89 lands.
-      pending_online_load_ids_.insert(id);
-      std::thread([hwnd = hwnd_, id]() {
-        auto* n = new VaultHttpNote;
-        const bool ok = VaultHttpGetNote(id, n);
-        if (n->id <= 0) {
-          n->id = id;
+      has_local_body = true;
+    } else if (id > 0) {
+      // 优先命中本地磁盘快照缓存，1ms 内瞬间渲染，同时后台静默刷新最新版。
+      std::wstring disk_body;
+      if (ReadOnlineDiskCache(id, &disk_body)) {
+        wide = std::move(disk_body);
+        has_local_body = true;
+        online_body_cache_[id] = OnlineBodyCache{L"", wide};
+      }
+      if (VaultHttpLoggedIn()) {
+        // 确保无论从何处登出（含独立在线笔记窗与后台 401）都会同步清空 .cache。
+        static std::once_flag s_reg_clear_cb;
+        std::call_once(s_reg_clear_cb, []() {
+          VaultHttpSetOnSessionCleared([]() { ClearAllOnlineDiskCache(); });
+        });
+        online_load_failed_ids_.erase(id);
+        pending_online_load_ids_.erase(id);
+        // 仅在本地无缓存（空白占位）时标记 pending，避免阻塞已有缓存内容的编辑。
+        if (!has_local_body) {
+          pending_online_load_ids_.insert(id);
         }
-        if (!PostMessageW(hwnd, WM_APP + 89, ok ? 1 : 0,
-                          reinterpret_cast<LPARAM>(n))) {
-          delete n;
-        }
-      }).detach();
+        fetching_cloud = true;
+        const uint64_t session_gen = VaultHttpSessionGeneration();
+        const uint64_t req_local_ver = GetOnlineNoteLocalVer(id);
+        std::thread([hwnd = hwnd_, id, session_gen, req_local_ver]() {
+          auto* n = new VaultHttpNote;
+          const bool ok = VaultHttpGetNote(id, n);
+          if (n->id <= 0) {
+            n->id = id;
+          }
+          // 跨账号登出/重新登录或期间本地已保存新版：直接丢弃过期的在途响应。
+          if (VaultHttpSessionGeneration() != session_gen ||
+              GetOnlineNoteLocalVer(id) != req_local_ver) {
+            delete n;
+            return;
+          }
+          if (!PostMessageW(hwnd, WM_APP + 89, ok ? 1 : 0,
+                            reinterpret_cast<LPARAM>(n))) {
+            delete n;
+          }
+        }).detach();
+      }
     }
     if (!title.empty() && wide.rfind(L"# ", 0) != 0) {
       wide = L"# " + title + L"\n\n" + wide;
     }
-    // Make referenced images resolvable in the preview/WYSIWYG surface: the
-    // vault never uploaded image binaries, so gather them from local notes.
-    const int online_id = OnlineNoteIdFromPath(path_);
-    MaterializeOnlineNoteAssets(
-        hwnd_, online_id, wide,
-        JoinPath(JoinPath(NotesLibraryDir(true), L"云笔记"), L"assets"));
+    // 仅在已有正文时解析图片资产，避免空占位符白跑一次目录扫描。
+    if (has_local_body) {
+      const int online_id = OnlineNoteIdFromPath(path_);
+      MaterializeOnlineNoteAssets(
+          hwnd_, online_id, wide,
+          JoinPath(JoinPath(NotesLibraryDir(true), L"云笔记"), L"assets"));
+    }
     text_enc_ = TextFileEncoding::Utf8;
     SetWindowTextW(edit_, wide.c_str());
     ApplyNativeTitleFromMarkdown(wide);
@@ -5612,6 +5820,9 @@ void NotesWindow::Load() {
     dirty_ = false;
     SyncCurrentTabTitleHint();
     UpdateStatusBar();
+    if (fetching_cloud && !has_local_body && status_) {
+      SetWindowTextW(status_, L"正在加载云端笔记…");
+    }
     RefreshGutter();
     return;
   }
@@ -5701,7 +5912,10 @@ bool NotesWindow::OfferElevatedSave(const std::wstring& path,
     return true;
   }
   static std::atomic<unsigned> s_request_id{0};
-  const unsigned request_id = ++s_request_id;
+  // 混入 PID 低位，避免重启后 request_id 从 1 重新计数误读前次残留的结果文件。
+  const unsigned seq = ++s_request_id;
+  const unsigned request_id =
+      ((GetCurrentProcessId() & 0xFFFFu) << 16) | (seq & 0xFFFFu);
   if (IsCurrentProcessElevated()) {
     MistAlert(hwnd_, L"保存",
               (L"当前已处于管理员权限，但仍无法写入文件：\n" + path +
@@ -5711,6 +5925,8 @@ bool NotesWindow::OfferElevatedSave(const std::wstring& path,
     return true;
   }
   in_elevated_save_ = true;
+  // 启动提权助手前清理历史残留结果文件，避免监听线程立即读到旧结果。
+  ClearElevatedResult();
   // UAC 授权框本身就是明确确认，不再额外弹应用内确认框，避免保存时出现两次提示。
   // 用户在 UAC 里点“否”时，RelaunchDeskNoteElevated 会返回 false 并走取消分支。
   if (!WriteElevatedPending(path, text)) {
@@ -6084,7 +6300,9 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
     }
   }
   if (!WriteFileBytes(path_, payload.data(), payload.size())) {
-    if (LastWriteWasAccessDenied() && OfferElevatedSave(path_, plain)) {
+    const std::wstring elevated_text =
+        (streamed && !cookie.data.empty()) ? WidenUtf8(payload) : plain;
+    if (LastWriteWasAccessDenied() && OfferElevatedSave(path_, elevated_text)) {
       return;
     }
     MistAlert(hwnd_, L"笔记", L"保存失败。", MistMsgTone::Warn);
@@ -6976,9 +7194,15 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
   if (title.empty()) {
     title = L"未命名笔记";
   }
-  std::wstring base_dir = DirOfPath(note_path);
-  if (base_dir.empty() || base_dir == L".") {
-    base_dir = NoteBaseDir();
+  std::wstring base_dir;
+  if (IsOnlineNotePath(note_path)) {
+    base_dir = JoinPath(NotesLibraryDir(true), L"云笔记");
+    CreateDirectoryW(base_dir.c_str(), nullptr);
+  } else {
+    base_dir = DirOfPath(note_path);
+    if (base_dir.empty() || base_dir == L".") {
+      base_dir = NoteBaseDir();
+    }
   }
   if (base_dir.empty()) {
     base_dir = NotesLibraryDir(true);
@@ -7570,21 +7794,11 @@ void NotesWindow::SyncFromWysiwyg() {
     return;
   }
   std::wstring md = web_.CachedMarkdown();
-  // Prefer cache (updated by debounced changed / PullMarkdown). Only pump+pull
-  // when the cache is empty so tab switches stay snappy.
+  // Prefer cache (updated by debounced changed / PullMarkdown). Only pull
+  // when the cache is empty so tab switches stay snappy (PullMarkdown handles
+  // WM_QUIT / WM_CLOSE safely without swallowing quit messages).
   if (md.empty() && web_.Ready()) {
-    MSG msg{};
-    for (int i = 0; i < 64; ++i) {
-      if (!PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-        break;
-      }
-      TranslateMessage(&msg);
-      DispatchMessageW(&msg);
-    }
-    md = web_.CachedMarkdown();
-    if (md.empty()) {
-      md = web_.PullMarkdown(250);
-    }
+    md = web_.PullMarkdown(250);
   }
   if (md.empty()) {
     return;
@@ -8242,8 +8456,14 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
     }
   }
 
-  std::wstring base_dir = DirOfPath(note_path);
-  if (base_dir.empty() || base_dir == L".") base_dir = NoteBaseDir();
+  std::wstring base_dir;
+  if (IsOnlineNotePath(note_path)) {
+    base_dir = JoinPath(NotesLibraryDir(true), L"云笔记");
+    CreateDirectoryW(base_dir.c_str(), nullptr);
+  } else {
+    base_dir = DirOfPath(note_path);
+    if (base_dir.empty() || base_dir == L".") base_dir = NoteBaseDir();
+  }
 
   std::wstring err;
   if (!ExportMarkdownToDocx(md_text, title, base_dir, file, &err)) {
@@ -8371,8 +8591,14 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
     }
   }
 
-  std::wstring base_dir = DirOfPath(note_path);
-  if (base_dir.empty() || base_dir == L".") base_dir = NoteBaseDir();
+  std::wstring base_dir;
+  if (IsOnlineNotePath(note_path)) {
+    base_dir = JoinPath(NotesLibraryDir(true), L"云笔记");
+    CreateDirectoryW(base_dir.c_str(), nullptr);
+  } else {
+    base_dir = DirOfPath(note_path);
+    if (base_dir.empty() || base_dir == L".") base_dir = NoteBaseDir();
+  }
 
   preview_web_.SetPreview(md_text, base_dir);
   // Wait for the preview to actually finish painting (mermaid diagrams are
@@ -8420,7 +8646,8 @@ bool NotesWindow::PasteImageToMarkdown() {
   if (!bmp) {
     return false;
   }
-  const std::wstring assets_dir = JoinPath(NoteBaseDir(), L"assets");
+  const std::wstring base_dir = NoteBaseDir();
+  const std::wstring assets_dir = JoinPath(base_dir, L"assets");
   CreateDirectoryW(assets_dir.c_str(), nullptr);
   const std::wstring dest = MakeAssetImagePath(assets_dir);
   if (!SaveBitmapAsPng(bmp, dest)) {
@@ -8432,9 +8659,30 @@ bool NotesWindow::PasteImageToMarkdown() {
   const std::wstring name =
       slash == std::wstring::npos ? dest : dest.substr(slash + 1);
   const std::wstring rel = L"assets/" + name;
+  // 与 InsertImageFile / on_upload_image 对齐：若当前笔记已关联云笔记，异步上传图片。
+  int asset_note_id = 0;
+  if (IsOnlineNotePath(path_)) {
+    asset_note_id = OnlineNoteIdFromPath(path_);
+  } else if (!path_.empty()) {
+    if (const auto* link = FindNoteCloudLink(cloud_sync_, path_)) {
+      asset_note_id = link->note_id;
+    }
+  }
+  if (asset_note_id > 0 && VaultHttpLoggedIn()) {
+    std::thread([asset_note_id, name, dest]() {
+      std::ifstream in(dest, std::ios::binary);
+      if (!in) return;
+      std::string raw((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+      constexpr size_t kServerAssetCapBytes = 2u * 1024u * 1024u;
+      if (raw.empty() || raw.size() > kServerAssetCapBytes) return;
+      const std::string b64 = NarrowUtf8(EncodeBase64(raw));
+      VaultHttpPutNoteAsset(asset_note_id, name, L"image/png", b64);
+    }).detach();
+  }
   if (wysiwyg_ && web_.Ready()) {
-    web_.SetAssetBaseDir(NoteBaseDir());
-    web_.InsertImage(rel, name.substr(0, name.find_last_of(L'.')));
+    const std::wstring base_url = web_.SetAssetBaseDir(base_dir);
+    web_.InsertImage(rel, name.substr(0, name.find_last_of(L'.')), base_url);
     MarkDirty();
     return true;
   }
@@ -10120,6 +10368,8 @@ void NotesWindow::RememberOnlineBody(int note_id, const std::wstring& title,
     return;
   }
   online_body_cache_[note_id] = OnlineBodyCache{title, body};
+  BumpOnlineNoteLocalVer(note_id);
+  WriteOnlineDiskCache(note_id, body);
   constexpr size_t kMaxBodies = 24;
   if (online_body_cache_.size() <= kMaxBodies) {
     return;
@@ -10229,6 +10479,7 @@ void NotesWindow::EnsureCloudPushWorker() {
         // Clear expired session token so UI stops showing a fake logged-in state
         // and stops hammering the API until the user signs in again.
         VaultHttpLogout();
+        ClearAllOnlineDiskCache();
       }
       if (!ok_batch.empty()) {
         // Drop the committed bodies from the on-disk pending mirror so a later
@@ -10349,14 +10600,53 @@ void NotesWindow::EnsureLibraryListFetch() {
   // VaultHttp* is cookie-mutex guarded and safe off-thread. Only hwnd is
   // captured (no `this`): if the window dies before completion, PostMessage
   // fails and the payload is freed here.
-  std::thread([hwnd = hwnd_]() {
+  const uint64_t list_session_gen = VaultHttpSessionGeneration();
+  std::thread([hwnd = hwnd_, list_session_gen]() {
     std::vector<VaultHttpNote> remote;
     const bool ok = VaultHttpListNotes(&remote);
+    if (VaultHttpSessionGeneration() != list_session_gen) {
+      return;
+    }
+    std::vector<int> prefetch_ids;
+    if (ok && !remote.empty()) {
+      // 收集最近 6 篇尚未命中本地磁盘缓存的云笔记，在列表返回后低优先级静默预取。
+      for (const auto& item : remote) {
+        if (item.id <= 0) continue;
+        const std::wstring cache_p = OnlineDiskCachePath(item.id);
+        if (GetFileAttributesW(cache_p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+          prefetch_ids.push_back(item.id);
+          if (prefetch_ids.size() >= 6) break;
+        }
+      }
+    }
     auto* res =
         new std::pair<bool, std::vector<VaultHttpNote>>(ok, std::move(remote));
     if (!PostMessageW(hwnd, WM_APP + 85, 0,
                       reinterpret_cast<LPARAM>(res))) {
       delete res;
+      return;
+    }
+    // 后台低优先级预取热点云笔记正文落盘，让后续点击瞬间打开。
+    if (!prefetch_ids.empty() && IsWindow(hwnd)) {
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+      for (int pid : prefetch_ids) {
+        if (!IsWindow(hwnd) || !VaultHttpLoggedIn() ||
+            VaultHttpSessionGeneration() != list_session_gen) {
+          break;
+        }
+        VaultHttpNote n{};
+        if (VaultHttpGetNote(pid, &n) && n.id > 0) {
+          if (VaultHttpSessionGeneration() != list_session_gen) {
+            break;
+          }
+          std::wstring wide =
+              n.body.empty() ? (L"# " + n.title + L"\n\n") : n.body;
+          if (!n.title.empty() && wide.rfind(L"# ", 0) != 0) {
+            wide = L"# " + n.title + L"\n\n" + wide;
+          }
+          WriteOnlineDiskCache(n.id, wide, true);
+        }
+      }
     }
   }).detach();
 }
@@ -11150,9 +11440,29 @@ void NotesWindow::RenameOnlineNote(int note_id,
                                  NormalizePathKey(online_path).c_str()) == 0) {
     SetNativeTitleText(new_title);
     RefreshTitle();
+    // 若重命名目标就是当前打开的云笔记，拉取当前编辑器最新正文，避免用旧缓存覆写未保存编辑。
+    if (dirty_) {
+      if (wysiwyg_) {
+        SyncFromWysiwyg();
+      }
+      const std::wstring live_plain = CurrentPlainText();
+      if (!live_plain.empty()) {
+        body = live_plain;
+        if (it_b != online_body_cache_.end()) {
+          it_b->second.body = body;
+        }
+      }
+    }
   }
   RebuildTabControl();
   PushLibraryRailState(false);
+
+  // 已有正文时直接走串行云推送队列，避免另起线程并发 VaultHttpUpdateNote 覆写队列中的新正文。
+  if (!body.empty()) {
+    NoteCloudPushEnqueue(note_id, new_title, body);
+    EnsureCloudPushWorker();
+    return;
+  }
 
   std::thread([hwnd = hwnd_, note_id, new_title, body]() {
     if (!VaultHttpLoggedIn()) {
@@ -11170,19 +11480,20 @@ void NotesWindow::RenameOnlineNote(int note_id,
     if (!have_body && !send_body.empty()) {
       have_body = true;
     }
-    // Without the real body, an update would overwrite the cloud note's
-    // content with an empty/short placeholder (the "content cross-write" class
-    // of data loss). Refuse the push and leave the cloud copy untouched.
     if (!have_body) {
       if (hwnd && IsWindow(hwnd)) {
         PostMessageW(hwnd, kMsgCloudPushFailed, 0, 0);
       }
       return;
     }
-    VaultHttpNote updated;
-    if (!VaultHttpUpdateNote(note_id, new_title, send_body, &updated)) {
-      if (hwnd && IsWindow(hwnd)) {
+    NoteCloudPushEnqueue(note_id, new_title, send_body);
+    if (hwnd && IsWindow(hwnd)) {
+      // 触发主线程已有的串行推送 worker（若已在运行则直接消费新入队项）。
+      VaultHttpNote updated;
+      if (!VaultHttpUpdateNote(note_id, new_title, send_body, &updated)) {
         PostMessageW(hwnd, kMsgCloudPushFailed, 0, 0);
+      } else {
+        NoteCloudPushDrop(note_id);
       }
     }
   }).detach();
@@ -11255,6 +11566,7 @@ void NotesWindow::DeleteOnlineNote(int note_id,
   }
 
   online_body_cache_.erase(note_id);
+  DeleteOnlineDiskCache(note_id);
   cloud_sync_.links.erase(
       std::remove_if(cloud_sync_.links.begin(), cloud_sync_.links.end(),
                      [note_id](const auto& L) { return L.note_id == note_id; }),
@@ -11380,10 +11692,15 @@ void NotesWindow::SyncRefreshFromCloud() {
   }
   sync_cloud_busy_ = true;
   sync_cloud_busy_since_ = GetTickCount64();
+  const uint64_t session_gen = VaultHttpSessionGeneration();
   // Only hwnd captured (no `this`); result marshalled via WM_APP+86.
-  std::thread([hwnd = hwnd_, links = std::move(links), online_ids = std::move(online_ids)]() {
+  std::thread([hwnd = hwnd_, session_gen, links = std::move(links), online_ids = std::move(online_ids)]() {
     auto* res = new SyncCloudResult();
     res->list_ok = VaultHttpListNotes(&res->list);
+    if (VaultHttpSessionGeneration() != session_gen) {
+      delete res;
+      return;
+    }
     if (res->list_ok) {
       for (const auto& L : links) {
         VaultHttpNote n;
@@ -11426,7 +11743,9 @@ void NotesWindow::SyncRefreshFromCloud() {
         }
       }
     }
-    if (!PostMessageW(hwnd, WM_APP + 86, 0, reinterpret_cast<LPARAM>(res))) {
+    if (VaultHttpSessionGeneration() != session_gen ||
+        !PostMessageW(hwnd, WM_APP + 86, static_cast<WPARAM>(session_gen),
+                      reinterpret_cast<LPARAM>(res))) {
       delete res;
     }
   }).detach();
@@ -12464,20 +12783,84 @@ void NotesWindow::CleanOrphanNoteAssets() {
     if (!DecodeTextFileBytes(raw, &body, &enc)) {
       body = WidenUtf8(raw);
     }
-    size_t pos = 0;
-    const std::wstring needle = L"assets/";
-    while ((pos = body.find(needle, pos)) != std::wstring::npos) {
-      size_t begin = pos + needle.size();
-      size_t end = begin;
-      while (end < body.size() && body[end] != L'"' && body[end] != L'\'' &&
-             body[end] != L')' && body[end] != L' ' && body[end] != L'\n' &&
-             body[end] != L'\r' && body[end] != L'>' && body[end] != L'#') {
-        ++end;
+    auto scan_asset_refs = [&](const std::wstring& body) {
+      auto hex_nibble = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') return c - L'0';
+        if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+        if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+        return -1;
+      };
+      auto url_decode_leaf = [&](const std::wstring& raw_ref) -> std::wstring {
+        std::string utf8;
+        utf8.reserve(raw_ref.size());
+        for (size_t k = 0; k < raw_ref.size(); ++k) {
+          if (raw_ref[k] == L'%' && k + 2 < raw_ref.size()) {
+            const int hi = hex_nibble(raw_ref[k + 1]);
+            const int lo = hex_nibble(raw_ref[k + 2]);
+            if (hi >= 0 && lo >= 0) {
+              utf8.push_back(static_cast<char>((hi << 4) | lo));
+              k += 2;
+              continue;
+            }
+          }
+          if (raw_ref[k] <= 0x7F) {
+            utf8.push_back(static_cast<char>(raw_ref[k]));
+          } else {
+            utf8 += NarrowUtf8(std::wstring(1, raw_ref[k]));
+          }
+        }
+        return WidenUtf8(utf8);
+      };
+      for (const wchar_t* needle : {L"assets/", L"assets\\"}) {
+        const size_t nlen = wcslen(needle);
+        size_t pos = 0;
+        while ((pos = body.find(needle, pos)) != std::wstring::npos) {
+          size_t begin = pos + nlen;
+          size_t end = begin;
+          while (end < body.size() && body[end] != L'"' && body[end] != L'\'' &&
+                 body[end] != L')' && body[end] != L' ' && body[end] != L'\n' &&
+                 body[end] != L'\r' && body[end] != L'>' && body[end] != L'#' &&
+                 body[end] != L'?') {
+            ++end;
+          }
+          if (end > begin) {
+            const std::wstring ref = body.substr(begin, end - begin);
+            referenced.insert(AssetKey(ref));
+            const std::wstring decoded = url_decode_leaf(ref);
+            if (!decoded.empty()) {
+              referenced.insert(AssetKey(decoded));
+            }
+          }
+          pos = end;
+        }
       }
-      if (end > begin) {
-        referenced.insert(AssetKey(body.substr(begin, end - begin)));
+    };
+    scan_asset_refs(body);
+  }
+  // 将当前尚未落盘的脏编辑正文也纳入引用集合，避免刚插入图片未保存就被清理误删。
+  if (dirty_) {
+    const std::wstring live_body =
+        wysiwyg_ ? web_.CachedMarkdown() : CurrentPlainText();
+    if (!live_body.empty()) {
+      for (const wchar_t* needle : {L"assets/", L"assets\\"}) {
+        const size_t nlen = wcslen(needle);
+        size_t pos = 0;
+        while ((pos = live_body.find(needle, pos)) != std::wstring::npos) {
+          size_t begin = pos + nlen;
+          size_t end = begin;
+          while (end < live_body.size() && live_body[end] != L'"' &&
+                 live_body[end] != L'\'' && live_body[end] != L')' &&
+                 live_body[end] != L' ' && live_body[end] != L'\n' &&
+                 live_body[end] != L'\r' && live_body[end] != L'>' &&
+                 live_body[end] != L'#' && live_body[end] != L'?') {
+            ++end;
+          }
+          if (end > begin) {
+            referenced.insert(AssetKey(live_body.substr(begin, end - begin)));
+          }
+          pos = end;
+        }
       }
-      pos = end;
     }
   }
 
@@ -14294,6 +14677,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
                           MistMsgTone::Warn)) {
             VaultHttpLogout();
             NoteCloudPushClearAll();
+            ClearAllOnlineDiskCache();
             // Drop everything tied to the previous session. Without this the
             // rail kept listing the signed-out account's online notes and the
             // body cache still short-circuited later fetches.
@@ -14636,6 +15020,11 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (!res) {
         return 0;
       }
+      if (wparam != 0 &&
+          wparam != static_cast<WPARAM>(VaultHttpSessionGeneration())) {
+        delete res;
+        return 0;
+      }
       if (!res->list_ok) {
         library_online_stale_ = true;
         MistAlert(hwnd_, L"同步", L"拉取云端列表失败。", MistMsgTone::Warn);
@@ -14768,12 +15157,27 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_APP + 95: {
-      // A cloud note image finished downloading; repaint the active preview
-      // so the <img> which previously 404'd now resolves.
-      UpdatePreview();
-      if (wysiwyg_) {
-        web_.SetMarkdown(CurrentPlainText(), NoteBaseDir());
+      // A cloud note image finished downloading; only refresh if this note is
+      // still active, and reload broken <img> elements in-place without wiping
+      // unsaved WYSIWYG keystrokes or jumping the caret.
+      const int loaded_note_id = static_cast<int>(wparam);
+      if (loaded_note_id > 0 &&
+          (!IsOnlineNotePath(path_) ||
+           OnlineNoteIdFromPath(path_) != loaded_note_id)) {
+        return 0;
       }
+      if (preview_) {
+        UpdatePreview();
+      }
+      if (wysiwyg_ && web_.Ready()) {
+        web_.SetAssetBaseDir(NoteBaseDir());
+        web_.ReloadBrokenImages();
+      }
+      return 0;
+    }
+    case WM_APP + 96: {
+      // WYSIWYG 图片插件请求打开原生本地图片选择框。
+      InsertImageFromFile();
       return 0;
     }
     case WM_APP + 88: {
@@ -14809,11 +15213,17 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       pending_online_load_ids_.erase(n->id);
       if (wparam == 0) {
-        // Record the failure: the editor still holds the '# ' placeholder, and
-        // saving it would overwrite the real cloud body with an empty one.
-        online_load_failed_ids_.insert(n->id);
+        // 若已有本地磁盘缓存则不阻止保存，仅轻提示当前为离线缓存。
+        const bool has_cached = online_body_cache_.count(n->id) > 0;
+        if (!has_cached) {
+          online_load_failed_ids_.insert(n->id);
+        }
         if (status_ && IsOnlineNotePath(path_) && OnlineNoteIdFromPath(path_) == n->id) {
-          SetWindowTextW(status_, L"云端笔记加载失败，请检查网络或登录状态（已禁止保存以免覆盖云端正文）");
+          SetWindowTextW(
+              status_,
+              has_cached
+                  ? L"云端同步暂时不可用，当前显示本地缓存"
+                  : L"云端笔记加载失败，请检查网络或登录状态（已禁止保存以免覆盖云端正文）");
         }
         return 0;
       }
@@ -14823,18 +15233,12 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (!n->title.empty() && wide.rfind(L"# ", 0) != 0) {
         wide = L"# " + n->title + L"\n\n" + wide;
       }
-      RememberOnlineBody(n->id, n->title, wide);
-      // Cloud bodies reference assets/... but the binaries never left the
-      // local library. Gather them before the WebView renders this body.
-      MaterializeOnlineNoteAssets(
-          hwnd_, n->id, wide,
-          JoinPath(JoinPath(NotesLibraryDir(true), L"云笔记"), L"assets"));
-      if (!IsOnlineNotePath(path_) || OnlineNoteIdFromPath(path_) != n->id) {
-        return 0;
-      }
-      std::wstring cur_plain = CurrentPlainText();
-      bool is_placeholder = LooksLikeEmptyMarkdownSeed(cur_plain) || cur_plain.empty();
-      if (!is_placeholder) {
+      const bool is_active_note =
+          IsOnlineNotePath(path_) && OnlineNoteIdFromPath(path_) == n->id;
+      std::wstring cur_plain = is_active_note ? CurrentPlainText() : L"";
+      bool is_placeholder =
+          LooksLikeEmptyMarkdownSeed(cur_plain) || cur_plain.empty();
+      if (is_active_note && !is_placeholder) {
         std::wstring trimmed = cur_plain;
         while (!trimmed.empty() && iswspace(trimmed.back())) trimmed.pop_back();
         while (!trimmed.empty() && iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
@@ -14842,7 +15246,22 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           is_placeholder = true;
         }
       }
-      if (dirty_ && !is_placeholder) {
+      if (is_active_note && dirty_ && !is_placeholder) {
+        // 用户已在本地缓存基础上做了编辑，不覆盖内存/磁盘缓存与编辑器。
+        return 0;
+      }
+      RememberOnlineBody(n->id, n->title, wide);
+      // Cloud bodies reference assets/... but the binaries never left the
+      // local library. Gather them before the WebView renders this body.
+      MaterializeOnlineNoteAssets(
+          hwnd_, n->id, wide,
+          JoinPath(JoinPath(NotesLibraryDir(true), L"云笔记"), L"assets"));
+      if (!is_active_note) {
+        return 0;
+      }
+      // 若磁盘缓存与云端最新版本完全一致，直接跳过重绘（零闪烁、不跳光标）。
+      if (cur_plain == wide) {
+        UpdateStatusBar();
         return 0;
       }
       text_enc_ = TextFileEncoding::Utf8;

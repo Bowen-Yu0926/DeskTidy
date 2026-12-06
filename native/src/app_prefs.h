@@ -113,6 +113,20 @@ struct AppPrefs {
   int notes_search_max_hits = 200;
   // Skip files larger than this many bytes during content search (Python 512KiB).
   int notes_search_max_file_bytes = 512 * 1024;
+  // 全屏/游戏自动节能让路（检测到前台全屏覆盖应用时暂停桌面动效与挂件高频刷新）
+  bool balanced_game_mode = true;
+  // 液态玻璃材质微调：0 表示跟随当前预设，>0 覆盖全局圆角/透明度；高光强度 0-150%
+  int glass_radius_override = 0;
+  int glass_opacity_pct = 0;
+  int glass_specular_pct = 100;
+  // 轻量桌面挂件：液态玻璃时钟与倒数日（默认关闭，按需在设置页开启，避免遮挡满屏分区）
+  bool clock_widget_enabled = false;
+  int clock_widget_x = -1;
+  int clock_widget_y = -1;
+  std::wstring countdown_title;
+  std::wstring countdown_date;
+  // 右侧边缘液态玻璃灵动岛（合并原分页条 + 灵动岛，严格桌面层永不置顶）
+  bool dynamic_island_enabled = true;
 };
 
 AppPrefs LoadAppPrefs();

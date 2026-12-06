@@ -14,6 +14,7 @@
 #include <TlHelp32.h>
 
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -30,7 +31,7 @@ bool WipeDirectory(const std::wstring& dir) {
   op.wFunc = FO_DELETE;
   op.pFrom = from.c_str();
   op.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_ALLOWUNDO;
-  return SHFileOperationW(&op) == 0;
+  return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
 }
 
 void KillOtherNativeInstances() {
@@ -39,6 +40,7 @@ void KillOtherNativeInstances() {
   if (snap == INVALID_HANDLE_VALUE) {
     return;
   }
+  std::vector<HANDLE> terminated;
   PROCESSENTRY32W pe{};
   pe.dwSize = sizeof(pe);
   if (Process32FirstW(snap, &pe)) {
@@ -50,15 +52,23 @@ void KillOtherNativeInstances() {
           _wcsicmp(pe.szExeFile, L"deskNote.exe") != 0) {
         continue;
       }
-      HANDLE proc =
-          OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+      HANDLE proc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
+                                pe.th32ProcessID);
+      if (!proc) {
+        proc = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+      }
       if (proc) {
         TerminateProcess(proc, 0);
-        CloseHandle(proc);
+        terminated.push_back(proc);
       }
     } while (Process32NextW(snap, &pe));
   }
   CloseHandle(snap);
+  // 等待被结束的旧实例退出释放文件句柄，避免后续清理数据目录因占用失败。
+  for (HANDLE proc : terminated) {
+    WaitForSingleObject(proc, 2000);
+    CloseHandle(proc);
+  }
 }
 
 void RemoveDesktopShortcuts() {
@@ -236,10 +246,13 @@ void RunNativeCleanup(HWND owner) {
   RemoveDesktopShortcuts();
 
   if (wipe == MistMsgResult::Yes) {
-    WipeDirectory(NativeDataDir());
+    // 删数据目录前先释放本进程持有的 desktidy.log 文件句柄，防止删除因占用失败。
+    LogShutdown();
+    const bool wiped = WipeDirectory(NativeDataDir());
     MistAlert(owner, L"卸载清理",
-              L"已恢复桌面图标、清理注册项与开机启动，并尝试删除数据目录。",
-              MistMsgTone::Info);
+              wiped ? L"已恢复桌面图标、清理注册项与开机启动，并删除数据目录。"
+                    : L"已恢复桌面图标、清理注册项与开机启动，但部分数据目录文件可能被占用未能完全删除。",
+              wiped ? MistMsgTone::Info : MistMsgTone::Warn);
   } else {
     MistAlert(owner, L"卸载清理",
               L"已恢复桌面图标，并取消右键动词与开机启动。数据目录保留。",

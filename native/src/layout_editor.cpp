@@ -637,6 +637,9 @@ void AddPage() {
   }
   g_state->page_names.push_back(
       NextPageName(g_state->page_names.size() + 1));
+  if (g_state->page_locked.size() + 1 < g_state->page_names.size()) {
+    g_state->page_locked.resize(g_state->page_names.size() - 1, false);
+  }
   g_state->page_locked.push_back(false);
   SwitchPage(static_cast<int>(g_state->page_names.size()) - 1);
 }
@@ -1161,7 +1164,8 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             SetFencePos(o.first, SnapGrid(o.second.x + vdx, work.left),
                         SnapGrid(o.second.y + vdy, work.top));
           }
-          if (!g_drag_origins.empty()) {
+          // 仅单选拖拽时启用边缘吸附，避免多选拖拽时首项把同组选中项当作障碍物导致错位。
+          if (g_drag_origins.size() == 1) {
             ApplyEdgeSnap(g_drag_origins.front().first);
           }
           InvalidateRect(hwnd, nullptr, FALSE);

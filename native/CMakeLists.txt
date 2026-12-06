@@ -40,6 +40,8 @@ add_executable(desktidy_native WIN32
   src/ole_drag.cpp
   src/organize.cpp
   src/dock_window.cpp
+  src/clock_widget.cpp
+  src/dynamic_island.cpp
   src/pet_window.cpp
   src/desknote_launch.cpp
   src/mist_msg.cpp

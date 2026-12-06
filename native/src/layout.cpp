@@ -847,6 +847,7 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
     }
     return nullptr;
   };
+  bool profile_restored = false;
   if (!FingerprintIsTransient(current)) {
     bool any = false;
     for (auto& f : state.fences) {
@@ -858,7 +859,9 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
         any = true;
       }
     }
-    if (!any && !last_fp.empty() && last_fp != current) {
+    if (any) {
+      profile_restored = true;
+    } else if (!last_fp.empty() && last_fp != current) {
       const IconGridMetrics grid = QueryIconGridMetrics();
       const int content_min = MinFenceHeightForIconRows(2, &grid);
       for (auto& f : state.fences) {
@@ -883,15 +886,15 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
         if (f.h > wh) {
           f.h = wh;
         }
+        profile_restored = true;
       }
     }
   }
-  // G3: page_geometries is the last user resize on that page. Profiles / fences[]
-  // can lag after automatic proportion "heal" wiped top-level sizes — promote
-  // home-page overrides so reboot matches what the user left on screen.
-  // Cross-fingerprint: skip absolute promote when page_geo cannot fit the
-  // current work area (would stomp donor ratios with old-machine pixels).
-  PromoteHomePageGeometries(&state.fences);
+  // 跨显示器指纹切换或已命中当前 profile 恢复时，跳过无指纹的绝对像素提升，
+  // 防止旧屏幕分辨率的 page_geometries 覆盖刚恢复的多屏独立布局。
+  if (!profile_restored || (!last_fp.empty() && last_fp == current)) {
+    PromoteHomePageGeometries(&state.fences);
+  }
   if (inject_defaults) {
     HealFenceLayouts(&state.fences);
   }
@@ -1003,27 +1006,25 @@ bool SaveAppState(const AppState& state) {
   }
   struct Kept {
     std::string fp, id;
-    int x, y, w, h, rx, ry, rw, rh;
+    int x = 0, y = 0, w = 0, h = 0;
+    int rx = -1, ry = -1, rw = -1, rh = -1;
   };
   std::vector<Kept> kept;
   const std::string live = DisplayFingerprint();
-  // PersistLayouts passes display_fp_ via last_display_fingerprint. On
-  // WM_DISPLAYCHANGE that is still the OLD topology while live already moved —
-  // write the profile row under the old key so donor restore can find it
-  // (Fences: remember geometry on the outgoing display before switching).
   std::string profile_fp = state.last_display_fingerprint;
   if (profile_fp.empty() || FingerprintIsTransient(profile_fp)) {
     profile_fp = live;
   }
+  // 仅当实时拓扑与 profile_fp 一致时才用实时工作区重算并覆写该指纹行；
+  // 热插拔瞬间 profile_fp != live，保留 previous 中已有比例避免用新屏幕尺寸污染旧 donor。
+  const bool can_recompute_profile = (profile_fp == live);
 
   size_t pos = 0;
   std::string obj;
   while (!previous.empty() && NextFlatJsonObject(previous, &pos, &obj)) {
     std::string fp, id;
-    // U3: drop transient / stale fingerprints (Python purge_transient_display_profiles)
-    // so plug/unplug intermediates never survive as donor profiles.
-    // Also drop rows we are about to rewrite (profile_fp and live).
-    if (!FindString(obj, "fp", &fp) || fp.empty() || fp == profile_fp ||
+    if (!FindString(obj, "fp", &fp) || fp.empty() ||
+        (can_recompute_profile && fp == profile_fp) ||
         FingerprintIsTransient(fp)) {
       continue;
     }
@@ -1166,7 +1167,7 @@ bool SaveAppState(const AppState& state) {
   for (const auto& k : kept) {
     write_row(k.fp, k.id, k.x, k.y, k.w, k.h, k.rx, k.ry, k.rw, k.rh);
   }
-  if (!FingerprintIsTransient(profile_fp)) {
+  if (can_recompute_profile && !FingerprintIsTransient(profile_fp)) {
     for (const auto& f : state.fences) {
       // U3: ratios are relative to the fence's own monitor work area (Python
       // _target_screen_rect / _ratios_for), not the primary work area. This

@@ -7,29 +7,29 @@
 <style>
   /* Mist palette — mirror src/ui/styles.py get_theme_palette("mist") (360 light rail) */
   :root {
-    --window: #F1F4F8;
-    --sidebar: #F7F9FC;
-    --sidebar-text: #172033;
-    --sidebar-muted: #66788C;
-    --sidebar-hover: rgba(47, 111, 237, 0.10);
-    --sidebar-active: rgba(47, 111, 237, 0.14);
-    --sidebar-line: rgba(47, 111, 237, 0.14);
-    --content: #F4F6FA;
+    --window: #F5F5F7;
+    --sidebar: #FBFBFC;
+    --sidebar-text: #1D1D1F;
+    --sidebar-muted: #6E6E73;
+    --sidebar-hover: rgba(10, 132, 255, 0.08);
+    --sidebar-active: rgba(10, 132, 255, 0.12);
+    --sidebar-line: rgba(29, 29, 31, 0.08);
+    --content: #F5F5F7;
     --card: #FFFFFF;
-    --card-sub: #F8FAFC;
-    --border: rgba(15, 23, 42, 0.10);
-    --text: #172033;
-    --muted: #66788C;
-    --accent: #2F6FED;
-    --accent-soft: #EAF1FE;
-    --accent-hover: #255CD1;
-    --primary: #16A34A;
-    --primary-hover: #15803D;
-    --danger: #E5484D;
-    --inlay: #2F6FED;
-    --nav-active: #1D4FD8;
-    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.06);
-    --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+    --card-sub: #F7F7F9;
+    --border: #E1E1E6;
+    --text: #1D1D1F;
+    --muted: #6E6E73;
+    --accent: #0A84FF;
+    --accent-soft: rgba(10, 132, 255, 0.10);
+    --accent-hover: #0070E0;
+    --primary: #0A84FF;
+    --primary-hover: #0070E0;
+    --danger: #FF3B30;
+    --inlay: #0A84FF;
+    --nav-active: #0070E0;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.03), 0 2px 6px rgba(0, 0, 0, 0.04);
+    --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.07);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -142,11 +142,12 @@
     position: relative;
     background: var(--card);
     border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 14px 16px;
+    border-radius: 16px;
+    padding: 16px 18px;
     margin-bottom: 14px;
     overflow: visible;
     box-shadow: var(--shadow-sm);
+    transition: box-shadow 0.16s ease, border-color 0.16s ease;
   }
   .card:hover { box-shadow: var(--shadow-md); }
   .card h3 {
@@ -198,22 +199,28 @@
   }
   input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
   button.btn {
-    min-height: 34px; padding: 7px 13px; border-radius: 10px;
-    border: 1px solid var(--border); background: var(--card);
+    min-height: 34px; padding: 7px 16px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--card-sub);
     color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease;
   }
   button.btn:hover {
     background: var(--accent-soft); border-color: var(--accent); color: var(--accent-hover);
   }
+  button.btn:active { transform: scale(0.975); }
   button.btn.primary {
-    background: var(--primary); border: none; color: #fff;
-    font-weight: 700; font-size: 13px; padding: 8px 16px; border-radius: 10px;
+    background: var(--primary); border: 1px solid transparent; color: #fff;
+    font-weight: 600; font-size: 13px; padding: 7px 18px; border-radius: 999px;
+    box-shadow: 0 2px 8px rgba(10, 132, 255, 0.24);
   }
-  button.btn.primary:hover { background: var(--primary-hover); color: #fff; }
+  button.btn.primary:hover {
+    background: var(--primary-hover); color: #fff;
+    box-shadow: 0 4px 12px rgba(10, 132, 255, 0.32);
+  }
   button.btn.danger {
-    color: var(--danger); border-color: #FECACA;
+    color: var(--danger); border-color: rgba(255, 59, 48, 0.28); background: rgba(255, 59, 48, 0.05);
   }
-  button.btn.danger:hover { background: #FEF2F2; border-color: var(--danger); }
+  button.btn.danger:hover { background: rgba(255, 59, 48, 0.12); border-color: var(--danger); }
   .toggles { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
   .toggle {
     display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;
@@ -998,7 +1005,15 @@
     <section class="panel" id="page-extensions">
       <div class="page-header">
         <h1 class="page-title" data-i18n="title_extensions">扩展功能</h1>
-        <p class="page-sub" data-i18n="sub_extensions">纪要、壁纸、录屏与文件夹</p>
+        <p class="page-sub" data-i18n="sub_extensions">灵动岛、时钟挂件、纪要、壁纸与录屏</p>
+      </div>
+      <div class="card">
+        <h3>右侧灵动岛与时钟挂件</h3>
+        <p class="hint">纯原生液态玻璃桌面挂件，严格位于桌面层绝不遮挡任务栏。右侧灵动岛已与分页条合并，收起时为右侧纤薄胶囊，悬停展开时间、全部分页与快捷工具，支持上下拖动。</p>
+        <div class="toggles" style="margin-top:0">
+          <label class="toggle"><input type="checkbox" id="ext_dynamic_island_card" checked /> 显示右侧桌面灵动岛（合并分页切换 / 时间 / 搜索 / 整理 / 待办 / 笔记）</label>
+          <label class="toggle"><input type="checkbox" id="ext_clock_widget_card" /> 显示桌面液态玻璃时钟与倒数日挂件（右键挂件可设置倒数日）</label>
+        </div>
       </div>
       <div class="card">
         <h3>会议纪要</h3>
@@ -1170,6 +1185,7 @@
           </div>
           <div class="row" style="margin-top:10px; align-items:center; gap:12px">
             <button class="btn" data-act="updates" title="联网查询 GitHub Releases 是否有新版本">检查更新</button>
+            <button class="btn" data-act="copy_diagnostics" title="一键复制系统环境画像与最近运行日志，便于排查兼容问题">复制诊断信息</button>
             <span class="hint" id="settings-app-ver" style="margin:0">当前版本 …</span>
             <span class="hint" id="settings-update-status" style="margin:0; color:#38bdf8;" aria-live="polite"></span>
           </div>
@@ -1181,6 +1197,9 @@
             <label class="toggle"><input type="checkbox" id="org_startup2" /> 启动时自动整理桌面（按规则钉选到分区）</label>
             <label class="toggle"><input type="checkbox" id="org_watch2" checked /> 监视桌面变化（新文件自动出现在桌面）</label>
             <p class="hint">规则整理（分类映射 / 扩展名 / 分区类型）只在点「一键整理」「重新整理」时执行，不会自动抢走新文件。</p>
+            <label class="toggle"><input type="checkbox" id="ext_balanced_game_mode" checked /> 全屏/游戏自动节能让路（全屏应用时暂停桌面动效与高频刷新）</label>
+            <label class="toggle"><input type="checkbox" id="ext_clock_widget" /> 显示桌面液态玻璃时钟与倒数日挂件（右键挂件可设置倒数日）</label>
+            <label class="toggle"><input type="checkbox" id="ext_dynamic_island" checked /> 显示右侧桌面灵动岛（合并分页切换、时间与快捷工具，支持上下拖动）</label>
             <label class="toggle" hidden><input type="checkbox" id="ext_dblclick_hide" /> 双击桌面空白处隐藏/显示系统桌面图标</label>
             <label class="toggle" hidden><input type="checkbox" id="ext_public_desktop" checked /> 启用公共区域（未入分区图标跨分页共享）</label>
           </div>
@@ -1223,6 +1242,32 @@
           <div class="field-row">
             <span class="label">全局主题</span>
             <select id="ext_ui_theme"></select>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="titles">
+              <h3>液态玻璃材质微调</h3>
+              <p class="hint">自由微调所有桌面分区的圆角、透明度与高光折射强度（0 表示跟随预设）。</p>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn" id="btn-glass-reset">恢复默认</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="label">圆角半径</span>
+            <input type="range" id="ext_glass_radius" min="0" max="28" step="1" value="0" style="flex:1;max-width:240px" />
+            <span class="hint" id="ext_glass_radius_lbl" style="margin:0;min-width:64px">跟随预设</span>
+          </div>
+          <div class="field-row">
+            <span class="label">玻璃不透明度</span>
+            <input type="range" id="ext_glass_opacity" min="0" max="100" step="2" value="0" style="flex:1;max-width:240px" />
+            <span class="hint" id="ext_glass_opacity_lbl" style="margin:0;min-width:64px">跟随预设</span>
+          </div>
+          <div class="field-row">
+            <span class="label">折射高光强度</span>
+            <input type="range" id="ext_glass_specular" min="0" max="150" step="5" value="100" style="flex:1;max-width:240px" />
+            <span class="hint" id="ext_glass_specular_lbl" style="margin:0;min-width:64px">100%</span>
           </div>
         </div>
         <div class="card">
@@ -2387,6 +2432,26 @@
     set('ext_dblclick_hide', state.double_click_hide);
     set('ext_public_desktop', state.enable_public_desktop);
     set('ext_page_indicator', state.show_page_indicator);
+    set('ext_balanced_game_mode', state.balanced_game_mode !== false);
+    set('ext_clock_widget', !!state.clock_widget_enabled);
+    set('ext_clock_widget_card', !!state.clock_widget_enabled);
+    set('ext_dynamic_island', !!state.dynamic_island_enabled);
+    set('ext_dynamic_island_card', !!state.dynamic_island_enabled);
+    const grEl = document.getElementById('ext_glass_radius');
+    const grLbl = document.getElementById('ext_glass_radius_lbl');
+    const grVal = Number(state.glass_radius_override || 0);
+    if (grEl) grEl.value = String(grVal);
+    if (grLbl) grLbl.textContent = grVal > 0 ? (grVal + ' px') : '跟随预设';
+    const goEl = document.getElementById('ext_glass_opacity');
+    const goLbl = document.getElementById('ext_glass_opacity_lbl');
+    const goVal = Number(state.glass_opacity_pct || 0);
+    if (goEl) goEl.value = String(goVal);
+    if (goLbl) goLbl.textContent = goVal > 0 ? (goVal + '%') : '跟随预设';
+    const gsEl = document.getElementById('ext_glass_specular');
+    const gsLbl = document.getElementById('ext_glass_specular_lbl');
+    const gsVal = state.glass_specular_pct == null ? 100 : Number(state.glass_specular_pct);
+    if (gsEl) gsEl.value = String(gsVal);
+    if (gsLbl) gsLbl.textContent = gsVal + '%';
     setVal('ext_page_chrome_style', state.page_chrome_style === 'tabs' ? 'tabs' : 'float');
     setVal('ext_page_bar_style', state.page_bar_style || 'navy');
     const themeSel = document.getElementById('ext_ui_theme');
@@ -2875,7 +2940,8 @@
      'desktop_right_click_menu','close_to_tray','show_fences',
      'double_click_hide','enable_public_desktop','show_page_indicator',
      'minutes_enabled','calculator_enabled','todos_enabled','record_enabled',
-     'search_include_open_folders','search_include_hidden'].forEach(copyBool);
+     'search_include_open_folders','search_include_hidden',
+     'balanced_game_mode','clock_widget_enabled','dynamic_island_enabled'].forEach(copyBool);
     ['minutes_folder','notepad_folder','wallpaper_folder','record_dir','record_mic',
      'minutes_folder_default','notepad_folder_default','record_dir_default',
      'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','lang','app_version'].forEach(copyStr);
@@ -2887,7 +2953,8 @@
     if (typeof msg.category_fence_map === 'string') state.category_fence_map = msg.category_fence_map;
     if (typeof msg.filename_rules === 'string') state.filename_rules = msg.filename_rules;
     ['screenshot_max_pins','record_quality','search_max_results','search_max_depth',
-     'dock_edge','dock_opacity','search_threads'].forEach(copyNum);
+     'dock_edge','dock_opacity','search_threads',
+     'glass_radius_override','glass_opacity_pct','glass_specular_pct'].forEach(copyNum);
     if (typeof msg.pet_size_scale === 'number') state.pet_size_scale = msg.pet_size_scale;
     if (Array.isArray(msg.pet_characters)) state.pet_characters = msg.pet_characters;
     if (msg.pet_actions && typeof msg.pet_actions === 'object') state.pet_actions = msg.pet_actions;
@@ -3067,8 +3134,39 @@
     ext_dblclick_hide: 'double_click_hide',
     ext_public_desktop: 'enable_public_desktop',
     ext_page_indicator: 'show_page_indicator',
+    ext_balanced_game_mode: 'balanced_game_mode',
+    ext_clock_widget: 'clock_widget_enabled',
+    ext_clock_widget_card: 'clock_widget_enabled',
+    ext_dynamic_island: 'dynamic_island_enabled',
+    ext_dynamic_island_card: 'dynamic_island_enabled',
   };
   Object.keys(extToggles).forEach((elId) => bindToggle(elId, extToggles[elId]));
+
+  // 液态玻璃材质微调滑块与恢复默认
+  (function bindGlassSliders() {
+    const bindRange = (id, lblId, key, fmt) => {
+      const el = document.getElementById(id);
+      const lbl = document.getElementById(lblId);
+      if (!el) return;
+      el.addEventListener('input', () => {
+        const v = Number(el.value || 0);
+        if (lbl) lbl.textContent = fmt(v);
+        post({ type: 'field', id: key, value: v });
+      });
+    };
+    bindRange('ext_glass_radius', 'ext_glass_radius_lbl', 'glass_radius_override',
+              (v) => v > 0 ? (v + ' px') : '跟随预设');
+    bindRange('ext_glass_opacity', 'ext_glass_opacity_lbl', 'glass_opacity_pct',
+              (v) => v > 0 ? (v + '%') : '跟随预设');
+    bindRange('ext_glass_specular', 'ext_glass_specular_lbl', 'glass_specular_pct',
+              (v) => v + '%');
+    const resetBtn = document.getElementById('btn-glass-reset');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        post({ type: 'action', id: 'glass_reset' });
+      });
+    }
+  })();
 
   function bindField(elId, fieldId, asNumber) {
     const el = document.getElementById(elId);

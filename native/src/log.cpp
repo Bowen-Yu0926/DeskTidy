@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 
+#include <atomic>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <cwchar>
 #include <exception>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -25,11 +27,17 @@ constexpr DWORD kLogShareMode =
     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 CRITICAL_SECTION g_lock;
-bool g_inited = false;
+std::once_flag g_lock_once;
+std::atomic<bool> g_inited{false};
 std::wstring g_log_path;
 std::wstring g_hist_path;
 HANDLE g_log_file = INVALID_HANDLE_VALUE;
 LONGLONG g_log_bytes = 0;
+ULONGLONG g_rotate_retry_after_ms = 0;
+
+void EnsureLogLock() {
+  std::call_once(g_lock_once, []() { InitializeCriticalSection(&g_lock); });
+}
 
 // Guard against recursive crashes inside a handler (the handler must never
 // fault again and re-enter itself).
@@ -105,18 +113,30 @@ void CrashWrite(const wchar_t* message) {
 // Core append: thread-safe, persistent file handle, rotates when oversized,
 // flushes at ~2 Hz.
 void WriteCore(const char* utf8, size_t len) {
-  if (!g_inited) {
+  if (!g_inited.load(std::memory_order_acquire)) {
     return;
   }
+  EnsureLogLock();
   EnterCriticalSection(&g_lock);
+  if (!g_inited.load(std::memory_order_acquire)) {
+    LeaveCriticalSection(&g_lock);
+    return;
+  }
 
   bool fresh = false;
-  if (g_log_file != INVALID_HANDLE_VALUE && g_log_bytes > kMaxLogBytes) {
+  const ULONGLONG now_tick = GetTickCount64();
+  if (g_log_file != INVALID_HANDLE_VALUE && g_log_bytes > kMaxLogBytes &&
+      now_tick >= g_rotate_retry_after_ms) {
     CloseHandle(g_log_file);
     g_log_file = INVALID_HANDLE_VALUE;
-    g_log_bytes = 0;
-    MoveFileExW(g_log_path.c_str(), g_hist_path.c_str(),
-                MOVEFILE_REPLACE_EXISTING);
+    if (MoveFileExW(g_log_path.c_str(), g_hist_path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING)) {
+      g_log_bytes = 0;
+      g_rotate_retry_after_ms = 0;
+    } else {
+      // 轮转失败（例如另一进程占用）时冷却 30s 再试，避免每行反复开关文件。
+      g_rotate_retry_after_ms = now_tick + 30000;
+    }
   }
   if (g_log_file == INVALID_HANDLE_VALUE) {
     g_log_file =
@@ -130,11 +150,12 @@ void WriteCore(const char* utf8, size_t len) {
     if (GetFileSizeEx(g_log_file, &size)) {
       g_log_bytes = size.QuadPart;
       fresh = (size.QuadPart == 0);
-      if (size.QuadPart > kMaxLogBytes) {
+      if (size.QuadPart > kMaxLogBytes && now_tick >= g_rotate_retry_after_ms) {
         CloseHandle(g_log_file);
         g_log_file = INVALID_HANDLE_VALUE;
-        MoveFileExW(g_log_path.c_str(), g_hist_path.c_str(),
-                    MOVEFILE_REPLACE_EXISTING);
+        const bool moved =
+            MoveFileExW(g_log_path.c_str(), g_hist_path.c_str(),
+                        MOVEFILE_REPLACE_EXISTING) != FALSE;
         g_log_file =
             CreateFileW(g_log_path.c_str(), FILE_APPEND_DATA, kLogShareMode,
                         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -142,8 +163,17 @@ void WriteCore(const char* utf8, size_t len) {
           LeaveCriticalSection(&g_lock);
           return;
         }
-        g_log_bytes = 0;
-        fresh = true;
+        if (moved) {
+          g_log_bytes = 0;
+          fresh = true;
+          g_rotate_retry_after_ms = 0;
+        } else {
+          LARGE_INTEGER cur_sz{};
+          g_log_bytes = GetFileSizeEx(g_log_file, &cur_sz) ? cur_sz.QuadPart
+                                                           : size.QuadPart;
+          fresh = (g_log_bytes == 0);
+          g_rotate_retry_after_ms = now_tick + 30000;
+        }
       }
     }
   }
@@ -227,24 +257,29 @@ void TerminateHandler() {
 }  // namespace
 
 void LogInit() {
-  if (g_inited) {
+  EnsureLogLock();
+  EnterCriticalSection(&g_lock);
+  if (g_inited.load(std::memory_order_acquire)) {
+    LeaveCriticalSection(&g_lock);
     return;
   }
-  InitializeCriticalSection(&g_lock);
   const std::wstring dir = LogDirPath();
   g_log_path = dir + L"\\" + kLogName;
   g_hist_path = dir + L"\\" + kLogHistName;
-  g_inited = true;
+  g_rotate_retry_after_ms = 0;
+  g_inited.store(true, std::memory_order_release);
+  LeaveCriticalSection(&g_lock);
 }
 
 void LogShutdown() {
-  if (!g_inited) {
+  if (!g_inited.load(std::memory_order_acquire)) {
     return;
   }
   static const char kShutdown[] = "[log] shutdown";
   WriteCore(kShutdown, strlen(kShutdown));
+  EnsureLogLock();
   EnterCriticalSection(&g_lock);
-  g_inited = false;
+  g_inited.store(false, std::memory_order_release);
   if (g_log_file != INVALID_HANDLE_VALUE) {
     FlushFileBuffers(g_log_file);
     CloseHandle(g_log_file);

@@ -212,13 +212,30 @@ std::wstring PromptTextWin32(HWND owner, const wchar_t* title,
   const int height = MulDiv(168, static_cast<int>(dpi), 96);
 
   RECT anchor{};
+  RECT work{};
   if (ctx.owner) {
     GetWindowRect(ctx.owner, &anchor);
+    HMONITOR mon = MonitorFromWindow(ctx.owner, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+      work = mi.rcWork;
+    } else {
+      SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
   } else {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor, 0);
+    work = anchor;
   }
-  const int x = anchor.left + ((anchor.right - anchor.left) - width) / 2;
-  const int y = anchor.top + ((anchor.bottom - anchor.top) - height) / 3;
+  int x = anchor.left + ((anchor.right - anchor.left) - width) / 2;
+  int y = anchor.top + ((anchor.bottom - anchor.top) - height) / 3;
+  // 钳位在显示器工作区内，避免 owner 靠近屏边或隐藏在屏外时对话框跑出屏幕。
+  if (work.right > work.left && work.bottom > work.top) {
+    x = (std::max)(static_cast<int>(work.left),
+                   (std::min)(x, static_cast<int>(work.right) - width));
+    y = (std::max)(static_cast<int>(work.top),
+                   (std::min)(y, static_cast<int>(work.bottom) - height));
+  }
 
   HWND hwnd = CreateWindowExW(
       WS_EX_DLGMODALFRAME, kClass, title && title[0] ? title : L"输入",

@@ -760,7 +760,7 @@ SnapshotCardData BuildSnapshotCard(const SnapshotInfo& info,
     const std::wstring path =
         kMaxFreeThumbs > 0 ? path_for_shell_name(shell[i].name)
                            : std::wstring();
-    if (kMaxFreeThumbs > 0 && is_pinned_shell(shell[i].name, path)) {
+    if (is_pinned_shell(shell[i].name, path)) {
       continue;
     }
     SnapshotPreviewIcon ic;
@@ -1025,9 +1025,12 @@ bool RenameSnapshot(const std::wstring& path, const std::wstring& new_name) {
   if (!MoveFileW(path.c_str(), target.c_str())) {
     return false;
   }
-  MoveFileW(IconsSidecarPath(path).c_str(), IconsSidecarPath(target).c_str());
-  MoveFileW(PinsSidecarPath(path).c_str(), PinsSidecarPath(target).c_str());
-  MoveFileW(FloatsSidecarPath(path).c_str(), FloatsSidecarPath(target).c_str());
+  MoveFileExW(IconsSidecarPath(path).c_str(), IconsSidecarPath(target).c_str(),
+              MOVEFILE_REPLACE_EXISTING);
+  MoveFileExW(PinsSidecarPath(path).c_str(), PinsSidecarPath(target).c_str(),
+              MOVEFILE_REPLACE_EXISTING);
+  MoveFileExW(FloatsSidecarPath(path).c_str(),
+              FloatsSidecarPath(target).c_str(), MOVEFILE_REPLACE_EXISTING);
   {
     std::lock_guard<std::mutex> lock(g_snapshot_card_mutex);
     g_snapshot_card_cache.erase(path);

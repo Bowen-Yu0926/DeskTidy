@@ -65,9 +65,33 @@ std::wstring TitleForFence(
   return WidenUtf8(id);
 }
 
+bool IsTransientDownloadOrLockFile(const std::wstring& name) {
+  if (name.size() >= 2 && name[0] == L'~' && name[1] == L'$') {
+    return true;
+  }
+  const size_t dot = name.find_last_of(L'.');
+  if (dot == std::wstring::npos || dot + 1 >= name.size()) {
+    return false;
+  }
+  const wchar_t* ext = name.c_str() + dot;
+  static constexpr const wchar_t* kTransientExts[] = {
+      L".tmp",  L".temp", L".download", L".crdownload", L".part",
+      L".partial", L".wbk", L".asd", L".xlk", L".lck",
+  };
+  for (const wchar_t* e : kTransientExts) {
+    if (_wcsicmp(ext, e) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool ShouldSkipVirtual(const DesktopItem& it, const PinMap& pins,
                        const std::vector<std::wstring>& wl, bool reassign,
                        bool honor_suppress) {
+  if (IsTransientDownloadOrLockFile(it.name)) {
+    return true;
+  }
   // 一键整理：已钉选保持用户座位。重新整理：按当前规则允许换区。
   if (!reassign) {
     const std::string* pin = FindPin(pins, it.path);

@@ -673,11 +673,17 @@ void NoteCloudPushRequeue(
     const std::map<int, std::pair<std::wstring, std::wstring>>& batch) {
   std::lock_guard<std::mutex> lock(g_push_mutex);
   for (const auto& kv : batch) {
+    // 若上传期间该笔记已被删除（Drop）或账号已登出（ClearAll），g_push_inflight 中
+    // 已无该条目，绝对不能重入队列复活已删/跨账号笔记。
+    auto inflight = g_push_inflight.find(kv.first);
+    if (inflight == g_push_inflight.end()) {
+      continue;
+    }
     // emplace, not operator[]: never overwrite a newer body that was queued
     // while this batch was in flight (latest-wins).
     g_push_queue.emplace(kv.first, kv.second);
     // No longer in flight — it is queued again and will be retried.
-    g_push_inflight.erase(kv.first);
+    g_push_inflight.erase(inflight);
   }
   PersistPushPendingLocked();
 }

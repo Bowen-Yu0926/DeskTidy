@@ -15,16 +15,38 @@ namespace {
 
 // Local copy of icon_actions::SameVolume — deskNote links ole_drag without
 // icon_actions.obj, and PathDropTarget needs volume-aware MOVE/COPY.
+std::wstring VolumeKeyLocal(const std::wstring& p) {
+  if (p.empty()) {
+    return L"";
+  }
+  const DWORD cap = static_cast<DWORD>((std::max<size_t>)(MAX_PATH, p.size() + 4));
+  std::vector<wchar_t> buf(cap, L'\0');
+  if (GetVolumePathNameW(p.c_str(), buf.data(), cap)) {
+    return std::wstring(buf.data());
+  }
+  std::wstring s = p;
+  if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+    s = L"\\\\" + s.substr(8);
+  } else if (s.rfind(L"\\\\?\\", 0) == 0) {
+    s = s.substr(4);
+  }
+  if (s.size() >= 2 && s[1] == L':') {
+    return s.substr(0, 2) + L"\\";
+  }
+  if (s.size() > 2 && s[0] == L'\\' && s[1] == L'\\') {
+    const size_t s1 = s.find(L'\\', 2);
+    if (s1 != std::wstring::npos) {
+      const size_t s2 = s.find(L'\\', s1 + 1);
+      return (s2 == std::wstring::npos) ? (s + L"\\") : s.substr(0, s2 + 1);
+    }
+  }
+  return L"";
+}
+
 bool SameVolumeLocal(const std::wstring& a, const std::wstring& b) {
-  wchar_t va[MAX_PATH] = {};
-  wchar_t vb[MAX_PATH] = {};
-  if (!GetVolumePathNameW(a.c_str(), va, MAX_PATH)) {
-    wcsncpy_s(va, a.c_str(), _TRUNCATE);
-  }
-  if (!GetVolumePathNameW(b.c_str(), vb, MAX_PATH)) {
-    wcsncpy_s(vb, b.c_str(), _TRUNCATE);
-  }
-  return _wcsicmp(va, vb) == 0;
+  const std::wstring va = VolumeKeyLocal(a);
+  const std::wstring vb = VolumeKeyLocal(b);
+  return !va.empty() && !vb.empty() && _wcsicmp(va.c_str(), vb.c_str()) == 0;
 }
 
 CLIPFORMAT PinTransferFormat() {

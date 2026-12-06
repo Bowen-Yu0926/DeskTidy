@@ -92,6 +92,9 @@ LRESULT CALLBACK CapProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       if (GetKeyState(VK_MENU) & 0x8000) {
         mods |= MOD_ALT;
       }
+      if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
+        mods |= MOD_WIN;
+      }
       // Reject a bare printable key: RegisterHotKey with no modifiers takes
       // that character away from every application. Function keys may stand
       // alone (F2 is the default screenshot hotkey).
@@ -239,7 +242,7 @@ std::wstring FormatHotkey(UINT modifiers, UINT vk) {
     s += L"Up";
   } else if (vk == VK_DOWN) {
     s += L"Down";
-  } else if (vk >= VK_F1 && vk <= VK_F12) {
+  } else if (vk >= VK_F1 && vk <= VK_F24) {
     s += L"F" + std::to_wstring(vk - VK_F1 + 1);
   } else if (vk >= '0' && vk <= '9') {
     s.push_back(static_cast<wchar_t>(vk));
@@ -339,22 +342,27 @@ bool ParseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
     return false;
   }
   if (_wcsicmp(t.c_str(), L"Space") == 0) {
+    if (*modifiers == 0) return false;
     *vk = VK_SPACE;
     return true;
   }
   if (_wcsicmp(t.c_str(), L"Left") == 0) {
+    if (*modifiers == 0) return false;
     *vk = VK_LEFT;
     return true;
   }
   if (_wcsicmp(t.c_str(), L"Right") == 0) {
+    if (*modifiers == 0) return false;
     *vk = VK_RIGHT;
     return true;
   }
   if (_wcsicmp(t.c_str(), L"Up") == 0) {
+    if (*modifiers == 0) return false;
     *vk = VK_UP;
     return true;
   }
   if (_wcsicmp(t.c_str(), L"Down") == 0) {
+    if (*modifiers == 0) return false;
     *vk = VK_DOWN;
     return true;
   }

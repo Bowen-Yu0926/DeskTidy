@@ -59,6 +59,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <sstream>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -89,6 +90,7 @@ constexpr UINT kTimerBandSettle = 43;
 // permanently flapping band probe cannot spin the timer forever.
 constexpr ULONGLONG kBandSettleMaxMs = 1500;
 constexpr UINT kTimerUpdate = 44;
+constexpr UINT kTimerDeferredCapture = 46;
 constexpr UINT kTimerOpenSettingsOrg = 47;
 constexpr UINT kTimerDisplayChange = 49;
 constexpr UINT kTimerIconsRefresh = 50;
@@ -700,10 +702,25 @@ void App::WireFence(FenceWindow* fence) {
     const LayoutRect work_r{work.left, work.top, work.right - work.left,
                             work.bottom - work.top};
     if (moved->IsCollapsed()) {
-      // Collapsed chrome height is not a layout rect; snap edges + persist.
+      // Collapsed chrome height is not a layout rect; snap edges + sync page_geometries_ + tab peers + persist.
       SnapRectToWorkArea(&mr, 0);
       SetWindowPos(moved->Hwnd(), nullptr, mr.left, mr.top, 0, 0,
                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+      FencePageGeometry geo = moved->GeometryForPage(page);
+      geo.x = mr.left;
+      geo.y = mr.top;
+      geo.w = mr.right - mr.left;
+      geo.collapsed = true;
+      moved->SetPageGeometry(page, geo);
+      if (!moved->TabGroup().empty()) {
+        for (auto& peer : fences_) {
+          if (peer && peer.get() != moved &&
+              peer->TabGroup() == moved->TabGroup()) {
+            peer->SetPageGeometry(page, geo);
+            peer->ApplyPageGeometry(geo, /*present=*/false);
+          }
+        }
+      }
       PersistLayouts();
       return;
     }
@@ -787,12 +804,15 @@ void App::WireFence(FenceWindow* fence) {
       geo.h = new_h;
       geo.visible = fw->VisibleOnPage(page);
       geo.collapsed = fw->IsCollapsed();
-      // ApplyPageGeometry refreshes expanded_h_ so Present keeps owned size.
+      // ApplyPageGeometry refreshes expanded_h_ so Present keeps owned size;
+      // 同步写入当前页 page_geometries_[page]，防止切页返回时被旧坐标还原。
+      fw->SetPageGeometry(page, geo);
       fw->ApplyPageGeometry(geo, /*present=*/true);
       fw->AttachToDesktopLayer();
       if (!fw->TabGroup().empty()) {
         for (auto& peer : fences_) {
           if (peer && peer.get() != fw && peer->TabGroup() == fw->TabGroup()) {
+            peer->SetPageGeometry(page, geo);
             peer->ApplyPageGeometry(geo, /*present=*/false);
           }
         }
@@ -1255,6 +1275,7 @@ bool App::Init(HINSTANCE instance) {
       prefs_.todos_enabled = value;
       if (!value) {
         prefs_.todos_on_bar = false;
+        todos_.Hide();
       }
     } else if (id == L"todos_on_bar") {
       prefs_.todos_on_bar = value;
@@ -1301,6 +1322,15 @@ bool App::Init(HINSTANCE instance) {
       SetPublicVisible(value);
     } else if (id == L"show_page_indicator") {
       prefs_.show_page_indicator = value;
+    } else if (id == L"balanced_game_mode") {
+      prefs_.balanced_game_mode = value;
+      SetBalancedGameModeEnabled(value);
+    } else if (id == L"clock_widget_enabled") {
+      prefs_.clock_widget_enabled = value;
+      clock_widget_.SetVisible(!icons_visible_intent_ && value);
+    } else if (id == L"dynamic_island_enabled") {
+      prefs_.dynamic_island_enabled = value;
+      dynamic_island_.SetVisible(!icons_visible_intent_ && value);
     } else {
       return;
     }
@@ -1453,15 +1483,103 @@ bool App::Init(HINSTANCE instance) {
       }
       SaveAppPrefs(prefs_);
       RebuildDockItems();
+    } else if (id == L"glass_radius_override" ||
+               id == L"glass_opacity_pct" ||
+               id == L"glass_specular_pct") {
+      const int v = _wtoi(value.c_str());
+      if (id == L"glass_radius_override") {
+        prefs_.glass_radius_override = (std::max)(0, (std::min)(28, v));
+      } else if (id == L"glass_opacity_pct") {
+        prefs_.glass_opacity_pct = (std::max)(0, (std::min)(100, v));
+      } else {
+        prefs_.glass_specular_pct = (std::max)(0, (std::min)(150, v));
+      }
+      FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
+                                           prefs_.glass_opacity_pct,
+                                           prefs_.glass_specular_pct);
+      SaveAppPrefs(prefs_);
+      for (auto& f : fences_) {
+        if (f && f->Hwnd() && IsWindowVisible(f->Hwnd())) {
+          f->RefreshLayer();
+        }
+      }
+      return;
     } else {
       return;
     }
     PushExtensionSettings();
   });
 
+  SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
+  FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
+                                       prefs_.glass_opacity_pct,
+                                       prefs_.glass_specular_pct);
+
   todos_.Create(instance);
   search_.Create(instance);
   dock_.Create(instance);
+  clock_widget_.Create(instance);
+  clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
+  clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
+  clock_widget_.SetOnMoved([this](int x, int y) {
+    prefs_.clock_widget_x = x;
+    prefs_.clock_widget_y = y;
+    SaveAppPrefs(prefs_);
+  });
+  clock_widget_.SetOnCountdownChanged(
+      [this](const std::wstring& title, const std::wstring& date) {
+        prefs_.countdown_title = title;
+        prefs_.countdown_date = date;
+        SaveAppPrefs(prefs_);
+      });
+  clock_widget_.SetOnHideRequested([this]() {
+    prefs_.clock_widget_enabled = false;
+    SaveAppPrefs(prefs_);
+    PushExtensionSettings();
+  });
+  if (prefs_.clock_widget_enabled) {
+    clock_widget_.SetVisible(true);
+  }
+
+  dynamic_island_.Create(instance);
+  dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
+  dynamic_island_.SetPages(page_names_, current_page_);
+  dynamic_island_.SetOnSelectPage([this](int page) { SetPage(page); });
+  dynamic_island_.SetOnTool([this](const std::wstring& tool_id) {
+    if (tool_id == L"search") {
+      OpenSearch();
+    } else if (tool_id == L"organize") {
+      OrganizeVirtual(false, false);
+    } else if (tool_id == L"note") {
+      OpenNotes();
+    } else if (tool_id == L"todo") {
+      OpenTodos();
+    } else if (tool_id == L"minutes") {
+      OpenMinutes();
+    } else if (tool_id == L"calculator") {
+      OpenCalculator();
+    } else if (tool_id == L"record") {
+      if (IsScreenRecording()) {
+        StopScreenRecord();
+      } else {
+        StartScreenRecord(message_hwnd_);
+      }
+    }
+  });
+  dynamic_island_.SetOnAnchorChanged([this](int y) {
+    prefs_.page_bar_anchor_y = y;
+    page_bar_.SetAnchorY(y);
+    SaveAppPrefs(prefs_);
+  });
+  dynamic_island_.SetOnHideRequested([this]() {
+    prefs_.dynamic_island_enabled = false;
+    SaveAppPrefs(prefs_);
+    SyncPageChrome();
+    PushExtensionSettings();
+  });
+  if (prefs_.dynamic_island_enabled) {
+    dynamic_island_.SetVisible(true);
+  }
   pet_.Create(instance);
   pet_.SetOnTrash([this](const std::vector<std::wstring>& paths) -> bool {
     std::vector<std::pair<std::wstring, std::wstring>> ns_entries;
@@ -1720,6 +1838,9 @@ bool App::Init(HINSTANCE instance) {
   fences_hidden_ = false;
   SaveAppPrefs(prefs_);
   todos_.ApplyUiTheme(prefs_.ui_theme);
+  const bool light_ui = (prefs_.ui_theme == "mica");
+  clock_widget_.SetLightTheme(light_ui);
+  dynamic_island_.SetLightTheme(light_ui);
   page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
   public_host_.SetIconZoom(prefs_.public_icon_zoom);
   ApplyDockPrefs();
@@ -1864,6 +1985,8 @@ bool App::Init(HINSTANCE instance) {
   ApplyPageVisibility();
   InstallFenceKeyHook();
   dock_.SetVisible(dock_visible_);
+  clock_widget_.SetVisible(prefs_.clock_widget_enabled);
+  dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
   pet_.SetVisible(pet_visible_);
   public_host_.SetVisible(public_visible_);
   RebuildDockItems();
@@ -1961,6 +2084,12 @@ bool App::Init(HINSTANCE instance) {
     }
   }
   MaybeShowFirstRun(settings_.Hwnd());
+  // 同步引导写入的标记字段到内存 prefs_，避免后续 SaveAppPrefs 写回旧值导致重复弹窗。
+  {
+    const AppPrefs after_guide = LoadAppPrefs();
+    prefs_.first_run_guide_done = after_guide.first_run_guide_done;
+    prefs_.last_seen_version = after_guide.last_seen_version;
+  }
   // 旧实现会在这里把 auto_organize_watch 强制改成 true（「Fences 式」默认值
   // 迁移）。这条迁移现在已无意义——监视文件不再自动套规则——而且它会覆盖
   // 用户手动关闭的选择，正是"关了开关还是被整理"的元凶。只保留标记文件，
@@ -2003,7 +2132,6 @@ void App::ReregisterHotkeys() {
   if (!message_hwnd_) {
     return;
   }
-  RebuildLlHotkeyVkIndex();
   // 注销范围必须覆盖「已注册过的全部 id」，否则重新注册时旧钩子残留 →
   // 同一 chord 触发两次。hotkeys_ 可能超过 32（配置里多条/后续扩展），
   // 因此按 max(hotkeys_.size(), 32) 注销。
@@ -2011,6 +2139,7 @@ void App::ReregisterHotkeys() {
   for (size_t i = 0; i < unreg_count; ++i) {
     UnregisterHotKey(message_hwnd_, static_cast<int>(kHotkeyBase + i));
   }
+  live_hotkeys_ = hotkeys_;
   std::vector<std::wstring> conflicts;
   for (size_t i = 0; i < hotkeys_.size(); ++i) {
     const HotkeyDef& k = hotkeys_[i];
@@ -2032,6 +2161,7 @@ void App::ReregisterHotkeys() {
     // hotkeys.json — persisting fallbacks was wiping user chords (e.g. F1→Ctrl+Alt+1).
     bool fell_back = false;
     std::wstring live_chord;
+    UINT live_m = 0, live_v = 0;
     for (const auto& alt : HotkeyFallbacks(k.id)) {
       UINT m = 0, v = 0;
       if (!ParseHotkey(alt, &m, &v) || v == 0) {
@@ -2044,6 +2174,8 @@ void App::ReregisterHotkeys() {
           RegisterHotKey(message_hwnd_, hid, m, v)) {
         fell_back = true;
         live_chord = alt;
+        live_m = m;
+        live_v = v;
         LogLine(L"[hotkey] %s primary occupied -> runtime fallback %s "
                 L"(prefs kept %s)",
                 WidenUtf8(k.id).c_str(), alt.c_str(),
@@ -2052,16 +2184,22 @@ void App::ReregisterHotkeys() {
       }
     }
     if (!fell_back) {
+      live_hotkeys_[i].modifiers = 0;
+      live_hotkeys_[i].vk = 0;
       conflicts.push_back(k.label + L"（" + FormatHotkey(k.modifiers, k.vk) +
                           L"）");
       LogLine(L"[hotkey] register FAILED %s (%s)", WidenUtf8(k.id).c_str(),
               FormatHotkey(k.modifiers, k.vk).c_str());
     } else if (!live_chord.empty()) {
+      live_hotkeys_[i].modifiers = live_m;
+      live_hotkeys_[i].vk = live_v;
       conflicts.push_back(k.label + L"（偏好 " +
                           FormatHotkey(k.modifiers, k.vk) + L" 被占用，本机暂用 " +
                           live_chord + L"）");
     }
   }
+  // LL 钩子与提权中继统一使用运行时实际生效的 live_hotkeys_（不抢被占用的主键）。
+  RebuildLlHotkeyVkIndex();
   // Do not SaveHotkeys here — registration must not mutate user prefs.
   PushHotkeyState();
   SyncHotkeyRelay();
@@ -2078,21 +2216,25 @@ void App::SyncHotkeyRelay() {
   if (!message_hwnd_) {
     return;
   }
+  const auto& active_keys = live_hotkeys_.empty() ? hotkeys_ : live_hotkeys_;
   const bool elevate = prefs_.elevate_hotkey_helper;
   if (hotkey_relay_.Running()) {
-    hotkey_relay_.UpdateMapping(hotkeys_);
+    hotkey_relay_.UpdateMapping(active_keys);
     if (elevate && !hotkey_relay_.HelperLaunched()) {
       hotkey_relay_.EnsureElevatedHelper();
     }
     return;
   }
   // Default: no UAC. Pref elevate_hotkey_helper opts into runas helper (P1-28).
-  if (!hotkey_relay_.Start(message_hwnd_, kMsgRelayHotkey, hotkeys_, elevate)) {
+  if (!hotkey_relay_.Start(message_hwnd_, kMsgRelayHotkey, active_keys, elevate)) {
     LogLineA("[hotkey_relay] Start failed");
   }
 }
 
 void App::OnRelayHotkeyAction(const std::string& action) {
+  if (capturing_hotkey_) {
+    return;
+  }
   if (action == "show_desktop") {
     MinimizeFullscreenCover();
     ScheduleDesktopBandRestore();
@@ -2113,7 +2255,8 @@ void App::OnRelayHotkeyAction(const std::string& action) {
 
 void App::RebuildLlHotkeyVkIndex() {
   std::fill(std::begin(ll_hotkey_vk_), std::end(ll_hotkey_vk_), false);
-  for (const auto& k : hotkeys_) {
+  const auto& active_keys = live_hotkeys_.empty() ? hotkeys_ : live_hotkeys_;
+  for (const auto& k : active_keys) {
     if (k.vk != 0 && k.vk < 256) {
       ll_hotkey_vk_[k.vk] = true;
     }
@@ -2121,7 +2264,7 @@ void App::RebuildLlHotkeyVkIndex() {
 }
 
 void App::TryDispatchLlHotkey(UINT vk) {
-  if (!message_hwnd_ || vk == 0 || session_locked_) {
+  if (!message_hwnd_ || vk == 0 || session_locked_ || capturing_hotkey_) {
     return;
   }
   // Ignore pure modifier keys.
@@ -2152,8 +2295,9 @@ void App::TryDispatchLlHotkey(UINT vk) {
   if ((mods & MOD_WIN) && (vk == 'D' || vk == 'L')) {
     return;
   }
-  for (size_t i = 0; i < hotkeys_.size(); ++i) {
-    const HotkeyDef& k = hotkeys_[i];
+  const auto& active_keys = live_hotkeys_.empty() ? hotkeys_ : live_hotkeys_;
+  for (size_t i = 0; i < active_keys.size(); ++i) {
+    const HotkeyDef& k = active_keys[i];
     if (k.vk == 0) {
       continue;
     }
@@ -2179,6 +2323,8 @@ void App::SetIconsVisible(bool visible, bool toast) {
       }
     }
     public_host_.Hide();
+    clock_widget_.SetVisible(false);
+    dynamic_island_.SetVisible(false);
   } else if (!fences_hidden_ && !peek_active_) {
     ApplyPageVisibility();
   }
@@ -2193,6 +2339,13 @@ void App::SetIconsVisible(bool visible, bool toast) {
 }
 
 void App::DispatchHotkey(const std::string& id) {
+  // 截图模态另存为弹窗期间屏蔽全部热键；普通截图遮罩激活期间屏蔽其他热键。
+  if (capture_.IsInModalDialog()) {
+    return;
+  }
+  if (capture_.IsActive() && id != "screenshot" && id != "shot") {
+    return;
+  }
   if (id == "organize") {
     OrganizeVirtual(true);
   } else if (id == "toggle_fences" || id == "fences") {
@@ -2227,15 +2380,22 @@ void App::DispatchHotkey(const std::string& id) {
 
     // 2. 若剪贴板无新图，则在历史截图 recent_shots_ 中查找第一张尚未贴出的截图（从最新到较旧）
     if (!pinned_one) {
-      for (const auto& path : recent_shots_) {
+      for (auto it = recent_shots_.begin(); it != recent_shots_.end();) {
+        const std::wstring& path = *it;
         if (path.empty() || IsPathPinned(path)) {
+          ++it;
           continue;
         }
         if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-          PinImage(path);
-          pinned_one = true;
-          break;  // 关键：单次仅贴出一张，依序贴出下一张历史截图
+          if (PinImage(path)) {
+            pinned_one = true;
+            break;  // 关键：单次仅贴出一张，依序贴出下一张历史截图
+          }
+          // 不可解码/损坏图片：剔除出历史队列，避免永久堵死后续贴图。
+          it = recent_shots_.erase(it);
+          continue;
         }
+        ++it;
       }
     }
 
@@ -2311,17 +2471,17 @@ void App::CaptureHotkey(const std::wstring& key_id) {
     return;
   }
   HotkeyDef* target = &hotkeys_[static_cast<size_t>(idx)];
-  // Unregister while capturing so the global hotkey cannot fire mid-capture
-  // (the capture loop pumps the thread queue and would otherwise dispatch it).
-  UnregisterHotKey(message_hwnd_, static_cast<int>(kHotkeyBase + idx));
+  // 录制期间全局屏蔽所有热键（含 LL 钩子与其他动作的 RegisterHotKey），避免中途误触发。
+  capturing_hotkey_ = true;
+  const size_t unreg_count = (std::max)(hotkeys_.size(), kHotkeySlotCount);
+  for (size_t i = 0; i < unreg_count; ++i) {
+    UnregisterHotKey(message_hwnd_, static_cast<int>(kHotkeyBase + i));
+  }
   UINT mods = 0, vk = 0;
-  if (!CaptureHotkeyChord(settings_.Hwnd(), &mods, &vk)) {
-    if (target->vk) {
-      RegisterHotKey(message_hwnd_, static_cast<int>(kHotkeyBase + idx),
-                     target->modifiers | MOD_NOREPEAT, target->vk) ||
-          RegisterHotKey(message_hwnd_, static_cast<int>(kHotkeyBase + idx),
-                         target->modifiers, target->vk);
-    }
+  const bool captured = CaptureHotkeyChord(settings_.Hwnd(), &mods, &vk);
+  capturing_hotkey_ = false;
+  if (!captured) {
+    ReregisterHotkeys();
     return;
   }
   target->modifiers = mods;
@@ -2525,6 +2685,8 @@ void App::Shutdown() {
     page_bar_.Destroy();
     public_host_.Destroy();
     dock_.Destroy();
+    clock_widget_.Destroy();
+    dynamic_island_.Destroy();
     pet_.Destroy();
   });
 
@@ -2559,13 +2721,14 @@ void App::Shutdown() {
 
   // 15) finalize.
   RunShutdownStep("step 15 done", []() {
+    CancelPendingUpdateTasks();
     ShutdownIconPreloadWorker();
     InvalidateDefViewCache();
   });
 }
 
 void App::StartRegionCapture() {
-  capture_.Cancel();
+  // 由 CaptureOverlay::Begin() 统一接管旧会话销毁与 DwmFlush()，避免提前 Cancel 架空防套娃保护。
   capture_.Begin(
       instance_,
       [this](const std::wstring& path) {
@@ -2629,9 +2792,9 @@ static int GetPngEncoderClsid(CLSID* pClsid) {
   return -1;
 }
 
-void App::PinImage(const std::wstring& path) {
+bool App::PinImage(const std::wstring& path) {
   if (path.empty()) {
-    return;
+    return false;
   }
   PruneClosedPins();
   // Same path already open → just raise it (Snipaste: no duplicate sticker).
@@ -2642,7 +2805,7 @@ void App::PinImage(const std::wstring& path) {
         break;
       }
     }
-    return;
+    return true;
   }
   int max_pins = prefs_.screenshot_max_pins;
   if (max_pins < 1) {
@@ -2659,10 +2822,11 @@ void App::PinImage(const std::wstring& path) {
   }
   auto img = std::make_unique<PinnedImage>();
   if (!img->Create(instance_, path, message_hwnd_)) {
-    return;
+    return false;
   }
   img->Show();
   pins_img_.push_back(std::move(img));
+  return true;
 }
 
 void App::CleanStalePinFiles() {
@@ -2727,7 +2891,7 @@ bool App::PinClipboardImage() {
             std::wstring ext = p.substr(dot);
             for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
             if (ext == L".png" || ext == L".jpg" || ext == L".jpeg" ||
-                ext == L".bmp" || ext == L".gif" || ext == L".webp") {
+                ext == L".bmp" || ext == L".gif") {
               file_path = p;
               break;
             }
@@ -2754,7 +2918,10 @@ bool App::PinClipboardImage() {
       RememberPinClipboardSeq();
       return false;
     }
-    PinImage(file_path);
+    if (!PinImage(file_path)) {
+      RememberPinClipboardSeq();
+      return false;
+    }
     recent_shots_.insert(recent_shots_.begin(), file_path);
     if (recent_shots_.size() > 12) {
       recent_shots_.resize(12);
@@ -3116,6 +3283,21 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     }
   } else if (id == L"updates") {
     OpenUpdatePage(owner);
+  } else if (id == L"copy_diagnostics") {
+    CopyDiagnosticsReport(owner);
+  } else if (id == L"glass_reset") {
+    prefs_.glass_radius_override = 0;
+    prefs_.glass_opacity_pct = 0;
+    prefs_.glass_specular_pct = 100;
+    FenceWindow::SetGlobalGlassOverrides(0, 0, 100);
+    SaveAppPrefs(prefs_);
+    for (auto& f : fences_) {
+      if (f && f->Hwnd() && IsWindowVisible(f->Hwnd())) {
+        f->RefreshLayer();
+      }
+    }
+    PushExtensionSettings();
+    ShowToast(L"液态玻璃参数已恢复默认");
   } else if (id == L"peek") {
     TogglePeek();
   } else if (id == L"toggle_fences") {
@@ -3227,13 +3409,8 @@ void App::HandleCliAction(const std::wstring& action) {
   } else if (action == L"--quit") {
     RequestQuit();
   } else if (action == L"--focus") {
-    // Second-launch focus: restore chrome + foreground main window without
-    // aggressively stealing focus (no flash).
-    RestoreDesktopChrome();
-    if (settings_.Hwnd() && IsWindow(settings_.Hwnd())) {
-      settings_.Show();
-      SetForegroundWindow(settings_.Hwnd());
-    }
+    // Second-launch focus: 走统一的 OpenSettings() 以清除 Win+D 恢复队列并防止分区盖住设置窗。
+    OpenSettings();
   }
 }
 
@@ -3430,15 +3607,20 @@ void App::ReloadFencesFromState(const AppState& state, bool heal_geometry,
   SyncFenceTabGroups();
   ApplyPageVisibility();
   dock_.SetVisible(dock_visible_);
+  clock_widget_.SetVisible(prefs_.clock_widget_enabled);
+  dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
   pet_.SetVisible(pet_visible_);
   NudgePetClearOfFences(pet_, fences_, current_page_);
 }
 
 void App::HealLayoutsNow(bool toast) {
+  std::vector<FenceWindow*> targets;
   std::vector<FenceLayout> layouts;
+  targets.reserve(fences_.size());
   layouts.reserve(fences_.size());
   for (auto& f : fences_) {
     if (f) {
+      targets.push_back(f.get());
       layouts.push_back(f->CurrentLayout());
     }
   }
@@ -3451,15 +3633,18 @@ void App::HealLayoutsNow(bool toast) {
     }
     return;
   }
-  for (size_t i = 0; i < fences_.size() && i < layouts.size(); ++i) {
-    if (!fences_[i]) {
-      continue;
+  for (size_t i = 0; i < targets.size(); ++i) {
+    FenceWindow* fw = targets[i];
+    const int home = layouts[i].page;
+    const FencePageGeometry home_geo = FenceGeometryForPage(layouts[i], home);
+    fw->SetPageGeometry(home, home_geo);
+    if (fw->OnPage(current_page_)) {
+      const FencePageGeometry cur_geo =
+          FenceGeometryForPage(layouts[i], current_page_);
+      fw->SetPageGeometry(current_page_, cur_geo);
+      fw->ApplyPageGeometry(cur_geo, /*present=*/true);
+      fw->AttachToDesktopLayer();
     }
-    const FencePageGeometry geo =
-        FenceGeometryForPage(layouts[i], layouts[i].page);
-    fences_[i]->SetPageGeometry(fences_[i]->Page(), geo);
-    fences_[i]->ApplyPageGeometry(geo, /*present=*/true);
-    fences_[i]->AttachToDesktopLayer();
   }
   PersistLayouts();
   if (toast) {
@@ -3728,6 +3913,12 @@ void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
   if (page_bar_.Hwnd() && IsWindowVisible(page_bar_.Hwnd())) {
     push_hwnd_block(page_bar_.Hwnd(), 4);
   }
+  if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+    push_hwnd_block(dynamic_island_.Hwnd(), 4);
+  }
+  if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
+    push_hwnd_block(clock_widget_.Hwnd(), 4);
+  }
   if (pet_visible_ && pet_.Hwnd()) {
     push_hwnd_block(pet_.Hwnd(), 4);
     if (pet_.PagesHwnd()) {
@@ -3848,6 +4039,12 @@ void App::PushExtensionSettings() {
   ext.double_click_hide = prefs_.double_click_hide;
   ext.enable_public_desktop = prefs_.enable_public_desktop;
   ext.show_page_indicator = prefs_.show_page_indicator;
+  ext.balanced_game_mode = prefs_.balanced_game_mode;
+  ext.glass_radius_override = prefs_.glass_radius_override;
+  ext.glass_opacity_pct = prefs_.glass_opacity_pct;
+  ext.glass_specular_pct = prefs_.glass_specular_pct;
+  ext.clock_widget_enabled = prefs_.clock_widget_enabled;
+  ext.dynamic_island_enabled = prefs_.dynamic_island_enabled;
   ext.page_chrome_style = prefs_.page_chrome_style == "tabs" ? "tabs" : "float";
   ext.lang = CurrentLang() ? CurrentLang() : "zh";
   ext.app_version = NativeDisplayVersion();
@@ -4114,15 +4311,20 @@ bool App::TryConsumeTrayOpen() {
 }
 
 void App::OpenSettings() {
-  // 保持后台纯净打开：暂停并抑制任何桌面层级重排，确保分区绝对原封不动
+  // 保持后台纯净打开：立即终止 Win+D 恢复队列与桌面层级重排，确保分区不会盖住设置窗口。
+  win_d_restore_deadline_ms_ = 0;
+  band_restore_force_ = false;
   if (message_hwnd_ && band_restore_left_ > 0) {
     KillTimer(message_hwnd_, kTimerBandSettle);
     band_restore_left_ = 0;
   }
+  band_settle_started_ms_ = 0;
   suppress_band_restore_until_ = GetTickCount64() + 2000;
   // Tray click: show the HWND immediately; fill data on the next timer tick.
   settings_.Show();
   if (settings_.Hwnd()) {
+    // 立即将桌面覆盖层归位到设置窗口之下，避免刚从桌面态切换时分区浮在设置窗上方。
+    SeatAllFencesUnderApps();
     SetWindowPos(settings_.Hwnd(), HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     SetForegroundWindow(settings_.Hwnd());
@@ -4587,6 +4789,8 @@ void App::ShowStockDesktopView() {
     }
   }
   dock_.SetVisible(false);
+  clock_widget_.SetVisible(false);
+  dynamic_island_.SetVisible(false);
   page_bar_.Hide();
   pet_.SetVisible(false);
   public_host_.SetItems({});
@@ -4605,6 +4809,8 @@ void App::ShowOrganizedDesktopView() {
     ApplyPageVisibility();
   }
   dock_.SetVisible(dock_visible_);
+  clock_widget_.SetVisible(prefs_.clock_widget_enabled);
+  dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
   pet_.SetVisible(pet_visible_);
   SyncPageChrome();
   RefreshDesktopIcons();
@@ -4615,10 +4821,24 @@ void App::ApplyLoadedGeneralPrefs() {
   prefs_.show_fences = true;
   prefs_.double_click_hide = false;
   fences_hidden_ = false;
+  SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
+  FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
+                                       prefs_.glass_opacity_pct,
+                                       prefs_.glass_specular_pct);
+  clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
+  clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
+  clock_widget_.SetVisible(!icons_visible_intent_ && prefs_.clock_widget_enabled);
+  dynamic_island_.SetVisible(!icons_visible_intent_ &&
+                             prefs_.dynamic_island_enabled);
   SyncNativeShellVerbs(prefs_.desktop_right_click_menu);
   // Public/loose visibility is derived in RefreshDesktopIcons (pin-only + floats).
   RefreshDesktopIcons();
   ApplyPageVisibility();
+  for (auto& f : fences_) {
+    if (f && f->Hwnd() && IsWindowVisible(f->Hwnd())) {
+      f->RefreshLayer();
+    }
+  }
   public_host_.SetIconZoom(prefs_.public_icon_zoom);
   ApplyDockPrefs();
   SyncPageChrome();
@@ -4806,6 +5026,19 @@ void App::SeatAllFencesUnderApps() {
       dock_.RefreshLayer();
     }
   }
+  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
+      clock_widget_.Hwnd()) {
+    if (seat(clock_widget_.Hwnd()) && IsWindowVisible(clock_widget_.Hwnd())) {
+      clock_widget_.RefreshLayer();
+    }
+  }
+  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
+      dynamic_island_.Hwnd()) {
+    if (seat(dynamic_island_.Hwnd()) &&
+        IsWindowVisible(dynamic_island_.Hwnd())) {
+      dynamic_island_.RefreshLayer();
+    }
+  }
   if (!icons_visible_intent_ && pet_visible_ && pet_.Hwnd()) {
     const bool healed = seat(pet_.Hwnd());
     if (pet_.PagesHwnd() && IsWindowVisible(pet_.PagesHwnd())) {
@@ -4819,8 +5052,9 @@ void App::SeatAllFencesUnderApps() {
     }
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar =
-      !icons_visible_intent_ && !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
+                             prefs_.show_page_indicator &&
+                             !prefs_.dynamic_island_enabled;
   if (show_page_bar && page_bar_.Hwnd()) {
     if (seat(page_bar_.Hwnd()) && IsWindowVisible(page_bar_.Hwnd()) &&
         !IsIconic(page_bar_.Hwnd())) {
@@ -4833,8 +5067,36 @@ void App::SeatAllFencesUnderApps() {
   SetDesktopIconsVisible(icons_visible_intent_);
   // Do not sink notes into the desktop band — it is a normal app window.
   if (settings_.Hwnd() && settings_.IsOpen()) {
-    SetWindowPos(settings_.Hwnd(), HWND_TOP, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    const HWND sh = settings_.Hwnd();
+    // 兜底守卫：若有任何同进程桌面覆盖层（分区/公共浮层/Dock/宠物/页码条）
+    // 在 Z-Order 上跑到了设置窗口之上，立即压回设置窗口正下方（不碰 TOPMOST）。
+    auto ensure_below_settings = [sh](HWND ov) {
+      if (!ov || !IsWindow(ov) || !IsWindowVisible(ov)) {
+        return;
+      }
+      for (HWND cur = GetWindow(sh, GW_HWNDPREV); cur;
+           cur = GetWindow(cur, GW_HWNDPREV)) {
+        if (cur == ov) {
+          SetWindowPos(ov, sh, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+                           SWP_NOOWNERZORDER);
+          return;
+        }
+      }
+    };
+    ensure_below_settings(public_host_.Hwnd());
+    for (auto& fence : fences_) {
+      if (fence) {
+        ensure_below_settings(fence->Hwnd());
+      }
+    }
+    ensure_below_settings(dock_.Hwnd());
+    ensure_below_settings(clock_widget_.Hwnd());
+    ensure_below_settings(dynamic_island_.Hwnd());
+    ensure_below_settings(pet_.Hwnd());
+    ensure_below_settings(pet_.PagesHwnd());
+    ensure_below_settings(pet_.MenuHwnd());
+    ensure_below_settings(page_bar_.Hwnd());
   }
 }
 
@@ -4852,13 +5114,10 @@ AppState App::BuildAppState() const {
       continue;
     }
     FenceLayout fl = fence->CurrentLayout();
-    // Keep G3 page overrides aligned with the live HWND so reboot cannot
-    // resurrect a stale page_geometries row after fences[] was updated.
-    if (fl.page_geometries.count(current_page_)) {
+    // 仅当该分区属于当前展示页时，才用实时 HWND 同步当前页的 page_geometries；
+    // 绝不用当前页坐标反写其它页（例如跨页分区的 fl.page），避免覆盖独立分页几何。
+    if (fence->OnPage(current_page_) && fl.page_geometries.count(current_page_)) {
       SyncPageGeometryFromTopLevel(&fl, current_page_);
-    }
-    if (fl.page_geometries.count(fl.page)) {
-      SyncPageGeometryFromTopLevel(&fl, fl.page);
     }
     state.fences.push_back(std::move(fl));
   }
@@ -4936,6 +5195,12 @@ void App::ReflowPublicFloats() {
   if (page_bar_.Hwnd() && IsWindowVisible(page_bar_.Hwnd())) {
     push_hwnd_block(page_bar_.Hwnd(), 4);
   }
+  if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+    push_hwnd_block(dynamic_island_.Hwnd(), 4);
+  }
+  if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
+    push_hwnd_block(clock_widget_.Hwnd(), 4);
+  }
   if (pet_visible_ && pet_.Hwnd()) {
     push_hwnd_block(pet_.Hwnd(), 4);
     if (pet_.PagesHwnd()) {
@@ -4989,11 +5254,13 @@ auto updateStatus = [this](const std::wstring& text) {
     settings_.SetUpdateStatus(text);
   };
   if (answer == MistMsgResult::No) {
-    ShellExecuteW(nullptr, L"open",
-                  html_url.empty()
-                      ? L"https://github.com/Bowen-Yu0926/DeskTidy/releases/latest"
-                      : html_url.c_str(),
-                  nullptr, nullptr, SW_SHOWNORMAL);
+    const std::wstring safe_url =
+        IsAllowedReleasePageUrl(html_url)
+            ? html_url
+            : std::wstring(
+                  L"https://github.com/Bowen-Yu0926/DeskTidy/releases/latest");
+    ShellExecuteW(nullptr, L"open", safe_url.c_str(), nullptr, nullptr,
+                  SW_SHOWNORMAL);
   } else if (answer == MistMsgResult::Yes) {
     update_progress_last_pct_ = -1;
     updateStatus(L"正在下载更新…");
@@ -5076,7 +5343,7 @@ void App::OnUpdateInstallDone(UpdateInstallResult* r) {
   settings_.SetUpdateStatus(L"正在启动安装程序…");
   // Launch + WaitForInputIdle run on a worker; completion lands back on
   // kMsgUpdateInstallLaunched (never block the UI thread for 12s+).
-  StartInstallerLaunchAsync(message_hwnd_, r->path);
+  StartInstallerLaunchAsync(message_hwnd_, r->path, r->expected_sha256);
 }
 
 void App::OnUpdateInstallLaunched(UpdateInstallResult* r) {
@@ -5159,7 +5426,8 @@ void App::SyncPageChrome() {
   pet_.SetPages(page_names_, current_page_);
   public_host_.SetPageNames(page_names_);
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool edge_ok = prefs_.show_page_indicator;
+  const bool edge_ok =
+      prefs_.show_page_indicator && !prefs_.dynamic_island_enabled;
   if (pet_hosts) {
     page_bar_.Hide();
   } else if (edge_ok) {
@@ -5182,6 +5450,34 @@ void App::SyncPageChrome() {
     page_bar_.AttachToDesktopLayer();
   } else {
     page_bar_.Hide();
+  }
+  dynamic_island_.SetPages(page_names_, current_page_);
+  {
+    std::vector<DynamicIsland::ToolEntry> island_tools;
+    island_tools.push_back({L"search", L"搜索"});
+    island_tools.push_back({L"organize", L"整理"});
+    island_tools.push_back({L"note", L"笔记"});
+    if (prefs_.todos_enabled && prefs_.todos_on_bar) {
+      island_tools.push_back({L"todo", L"待办"});
+    }
+    if (prefs_.minutes_enabled && prefs_.minutes_on_bar) {
+      island_tools.push_back({L"minutes", L"纪要"});
+    }
+    if (prefs_.calculator_enabled && prefs_.calculator_on_bar) {
+      island_tools.push_back({L"calculator", L"计算器"});
+    }
+    if (prefs_.record_enabled && prefs_.record_on_bar) {
+      island_tools.push_back({L"record", L"录屏"});
+    }
+    dynamic_island_.SetTools(std::move(island_tools));
+  }
+  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
+      clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
+    clock_widget_.AttachToDesktopLayer();
+  }
+  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
+      dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+    dynamic_island_.AttachToDesktopLayer();
   }
   for (auto& fence : fences_) {
     if (fence) {
@@ -5219,19 +5515,7 @@ void App::RenameCurrentPage() {
       current_page_ >= static_cast<int>(page_names_.size())) {
     current_page_ = 0;
   }
-  const std::wstring& current = page_names_[static_cast<size_t>(current_page_)];
-  const std::wstring name =
-      PromptText(settings_.Hwnd(), Tr("rename_page").c_str(),
-                 Tr("rename_page_label").c_str(), current);
-  if (name.empty()) {
-    return;
-  }
-  page_names_[static_cast<size_t>(current_page_)] = name;
-  SyncPageChrome();
-  PersistLayouts();
-  settings_.SetPageNames(page_names_, false);
-  PushExtensionSettings();
-  ShowToast(L"页面已重命名");
+  RenamePageAt(current_page_);
 }
 
 void App::CreateFenceOnPage(int page, bool switch_to_page) {
@@ -5434,9 +5718,23 @@ void App::OpenLayoutEditor() {
     }
   }
   fences_.clear();
-  for (const auto& layout : state.fences) {
+  // 布局编辑器只修改了 page_geometries，重建前先将对应页几何提升到顶层字段，
+  // 避免 SpawnFence 以旧坐标建窗后被 PersistLayouts 反写覆盖。
+  for (auto layout : state.fences) {
+    const int use_page =
+        layout.page_geometries.count(current_page_) ? current_page_ : layout.page;
+    const auto it = layout.page_geometries.find(use_page);
+    if (it != layout.page_geometries.end()) {
+      layout.x = it->second.x;
+      layout.y = it->second.y;
+      layout.w = it->second.w;
+      layout.h = it->second.h;
+      layout.visible = it->second.visible;
+      layout.collapsed = it->second.collapsed;
+    }
     SpawnFence(layout);
   }
+  SyncFenceTabGroups();
   PersistLayouts();
   SyncPageChrome();
   RefreshDesktopIcons();
@@ -5459,6 +5757,9 @@ void App::ApplyUiThemeId(const std::string& ui_theme) {
   SaveAppPrefs(prefs_);
   settings_.ApplyUiThemeVars(UiThemeCssVars(id));
   todos_.ApplyUiTheme(id);
+  const bool light_ui = (id == "mica");
+  clock_widget_.SetLightTheme(light_ui);
+  dynamic_island_.SetLightTheme(light_ui);
   ApplyTrayThemeIcon();
   ApplyChromeTheme();
   PushExtensionSettings();
@@ -7123,6 +7424,12 @@ void App::RefreshOverlays() {
   if (dock_.Hwnd() && IsWindowVisible(dock_.Hwnd())) {
     dock_.RefreshLayer();
   }
+  if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
+    clock_widget_.RefreshLayer();
+  }
+  if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+    dynamic_island_.RefreshLayer();
+  }
   if (public_host_.Hwnd() && IsWindowVisible(public_host_.Hwnd())) {
     public_host_.RefreshLayer();
   }
@@ -7481,8 +7788,9 @@ void App::ApplyPageVisibility() {
     }
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar =
-      !icons_visible_intent_ && !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
+                             prefs_.show_page_indicator &&
+                             !prefs_.dynamic_island_enabled;
   if (show_page_bar) {
     page_bar_.SetPage(current_page_);
     page_bar_.Show();
@@ -7492,6 +7800,17 @@ void App::ApplyPageVisibility() {
     }
   } else {
     page_bar_.Hide();
+  }
+  dynamic_island_.SetPages(page_names_, current_page_);
+  if (!icons_visible_intent_ && prefs_.clock_widget_enabled) {
+    clock_widget_.SetVisible(true);
+  } else {
+    clock_widget_.SetVisible(false);
+  }
+  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled) {
+    dynamic_island_.SetVisible(true);
+  } else {
+    dynamic_island_.SetVisible(false);
   }
   if (!icons_visible_intent_ && dock_visible_ && dock_.HasItems() &&
       (!dock_.Hwnd() || !IsWindowVisible(dock_.Hwnd()))) {
@@ -7520,11 +7839,13 @@ void App::SetPage(int page) {
     page = max_page;
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar =
+      !pet_hosts && prefs_.show_page_indicator && !prefs_.dynamic_island_enabled;
   if (page == current_page_) {
     if (show_page_bar) {
       page_bar_.SetPage(current_page_);
     }
+    dynamic_island_.SetCurrentPage(current_page_);
     // AIGC START
     // Re-click current page (esp.「文档」): lift fences buried under DefView
     // after organize — same cure as desktop-FG restore after 微信截图.
@@ -7538,6 +7859,34 @@ void App::SetPage(int page) {
   // Selection paint only — do not Attach/Relayout the edge bar (page flash).
   if (show_page_bar) {
     page_bar_.SetPage(current_page_);
+  }
+  dynamic_island_.SetPages(page_names_, current_page_);
+  {
+    std::vector<DynamicIsland::ToolEntry> island_tools;
+    island_tools.push_back({L"search", L"搜索"});
+    island_tools.push_back({L"organize", L"整理"});
+    island_tools.push_back({L"note", L"笔记"});
+    if (prefs_.todos_enabled && prefs_.todos_on_bar) {
+      island_tools.push_back({L"todo", L"待办"});
+    }
+    if (prefs_.minutes_enabled && prefs_.minutes_on_bar) {
+      island_tools.push_back({L"minutes", L"纪要"});
+    }
+    if (prefs_.calculator_enabled && prefs_.calculator_on_bar) {
+      island_tools.push_back({L"calculator", L"计算器"});
+    }
+    if (prefs_.record_enabled && prefs_.record_on_bar) {
+      island_tools.push_back({L"record", L"录屏"});
+    }
+    dynamic_island_.SetTools(std::move(island_tools));
+  }
+  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
+      clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
+    clock_widget_.AttachToDesktopLayer();
+  }
+  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
+      dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+    dynamic_island_.AttachToDesktopLayer();
   }
   pet_.SetPages(page_names_, current_page_);
   settings_.SetCurrentPage(current_page_, settings_.IsOpen());
@@ -7563,10 +7912,12 @@ void App::SetPage(int page) {
     }
   }
 
-  // 1. 预先更新并显示入场分区（Arrivals）：位图在显存准备好后再映射，保证第一帧饱满
+  // 1. 预先更新并显示入场分区（Arrivals）：隐藏窗先设几何但不提前 ULW，由 Show() 映射+落座后统一绘制。
   for (FenceWindow* fence : arrivals) {
     const FencePageGeometry geo = fence->GeometryForPage(current_page_);
-    fence->ApplyPageGeometry(geo, /*present=*/true);
+    const bool already_vis =
+        IsWindowVisible(fence->Hwnd()) && !IsIconic(fence->Hwnd());
+    fence->ApplyPageGeometry(geo, /*present=*/already_vis);
     if (!fence->Show()) {
       fence->RefreshLayer();
     }
@@ -7855,10 +8206,8 @@ void CALLBACK App::ForegroundWinEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG,
 
 bool App::DesktopChromeMayRestack() const {
   // Market: while any owned modal owns FG chrome, do not raise/seat fences.
+  // 注：todos_ 是常驻桌面层小组件，不应阻塞 Win+D 桌面恢复与保活。
   if (settings_.IsOpen()) {
-    return false;
-  }
-  if (todos_.Hwnd() && IsWindowVisible(todos_.Hwnd())) {
     return false;
   }
   return true;
@@ -7908,7 +8257,18 @@ bool App::DesktopChromeHealthy() const {
       return false;
     }
   }
-  if (dock_visible_ && dock_.Hwnd() && !mapped_attached(dock_.Hwnd())) {
+  if (dock_visible_ && dock_.Hwnd() && dock_.HasItems() &&
+      !mapped_attached(dock_.Hwnd())) {
+    return false;
+  }
+  if (prefs_.clock_widget_enabled && clock_widget_.Hwnd() &&
+      (!mapped_attached(clock_widget_.Hwnd()) ||
+       !IsOverlayAboveDefView(clock_widget_.Hwnd(), &host))) {
+    return false;
+  }
+  if (prefs_.dynamic_island_enabled && dynamic_island_.Hwnd() &&
+      (!mapped_attached(dynamic_island_.Hwnd()) ||
+       !IsOverlayAboveDefView(dynamic_island_.Hwnd(), &host))) {
     return false;
   }
   if (pet_visible_ && pet_.Hwnd() && !mapped_attached(pet_.Hwnd())) {
@@ -7919,7 +8279,8 @@ bool App::DesktopChromeHealthy() const {
     return false;
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar =
+      !pet_hosts && prefs_.show_page_indicator && !prefs_.dynamic_island_enabled;
   if (show_page_bar && page_bar_.Hwnd() &&
       !mapped_attached(page_bar_.Hwnd())) {
     return false;
@@ -8104,6 +8465,24 @@ void App::RestoreDesktopChrome() {
   } else if (dock_.Hwnd() && IsWindowVisible(dock_.Hwnd())) {
     dock_.Hide();
   }
+  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
+      clock_widget_.Hwnd()) {
+    const bool need_present = reattach(clock_widget_.Hwnd());
+    if (need_present && IsWindowVisible(clock_widget_.Hwnd())) {
+      clock_widget_.RefreshLayer();
+    }
+  } else if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
+    clock_widget_.SetVisible(false);
+  }
+  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
+      dynamic_island_.Hwnd()) {
+    const bool need_present = reattach(dynamic_island_.Hwnd());
+    if (need_present && IsWindowVisible(dynamic_island_.Hwnd())) {
+      dynamic_island_.RefreshLayer();
+    }
+  } else if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+    dynamic_island_.SetVisible(false);
+  }
   if (!icons_visible_intent_ && pet_visible_ && pet_.Hwnd()) {
     const bool need_present = reattach(pet_.Hwnd());
     if (pet_.PagesHwnd() && IsWindowVisible(pet_.PagesHwnd())) {
@@ -8118,8 +8497,9 @@ void App::RestoreDesktopChrome() {
     }
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar =
-      !icons_visible_intent_ && !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
+                             prefs_.show_page_indicator &&
+                             !prefs_.dynamic_island_enabled;
   if (show_page_bar && page_bar_.Hwnd()) {
     const bool need_present = reattach(page_bar_.Hwnd());
     if (need_present && IsWindowVisible(page_bar_.Hwnd()) &&
@@ -8769,7 +9149,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         self->win_d_restore_deadline_ms_ = 0;
         self->band_restore_force_ = false;
         self->HideOffPageFences();
-        self->SeatAllFencesUnderApps();
+        if (self->DesktopChromeMayRestack()) {
+          self->SeatAllFencesUnderApps();
+        }
       }
       return 0;
     }
@@ -8785,12 +9167,10 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       // still delivers it (copy progress must not rebuild fences).
       long event = 0;
       PIDLIST_ABSOLUTE* pidls = nullptr;
-      // SHCNRF_NewDelivery: wParam is the change handle and lParam is the
-      // SENDING PROCESS ID — it is NOT a value to pass back as dwProcId.
-      // Passing lParam made every lock fail, so all shell notifications were
-      // dropped and desktop changes only surfaced on the ~10 s poll.
+      // SHCNRF_NewDelivery: wParam is the shared-memory handle and lParam is
+      // the SENDING PROCESS ID required by SHChangeNotification_Lock.
       HANDLE lock = SHChangeNotification_Lock(
-          reinterpret_cast<HANDLE>(wparam), GetCurrentProcessId(), &pidls,
+          reinterpret_cast<HANDLE>(wparam), static_cast<DWORD>(lparam), &pidls,
           &event);
       if (lock) {
         std::wstring rename_from;
@@ -9085,6 +9465,11 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         self->MaybeStartupUpdateCheck();
         return 0;
       }
+      if (wparam == kTimerDeferredCapture) {
+        KillTimer(hwnd, kTimerDeferredCapture);
+        self->StartRegionCapture();
+        return 0;
+      }
       if (wparam == kTimerOpenSettingsOrg) {
         KillTimer(hwnd, kTimerOpenSettingsOrg);
         if (self->settings_.IsOpen()) {
@@ -9317,7 +9702,8 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             self->OpenMinutes();
             break;
           case 7:
-            self->StartRegionCapture();
+            // 延后 180ms 启动截图，等待托盘菜单完全淡出并刷新 DWM，防止截进菜单残影。
+            SetTimer(hwnd, kTimerDeferredCapture, 180, nullptr);
             break;
           case 8:
             if (IsScreenRecording() && IsScreenRecordPaused()) {
@@ -9435,6 +9821,13 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       self->RebuildDockItems();
       self->RebuildPublicItems();
       self->pet_.SetPages(self->page_names_, self->current_page_);
+      if (self->prefs_.dynamic_island_enabled && self->dynamic_island_.Hwnd()) {
+        self->dynamic_island_.SetPages(self->page_names_, self->current_page_);
+        self->dynamic_island_.RefreshLayer();
+      }
+      if (self->prefs_.clock_widget_enabled && self->clock_widget_.Hwnd()) {
+        self->clock_widget_.RefreshLayer();
+      }
       self->PersistLayouts();
       return 0;
     }
@@ -9451,6 +9844,10 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
     case WM_SETTINGCHANGE: {
       if (wparam == SPI_SETWORKAREA) {
         InvalidateDisplayGeomCache();
+        if (self->prefs_.dynamic_island_enabled && self->dynamic_island_.Hwnd()) {
+          self->dynamic_island_.SetPages(self->page_names_, self->current_page_);
+          self->dynamic_island_.RefreshLayer();
+        }
       }
       // P2-17: Explorer icon size / spacing changes → refresh fence grids.
       if (wparam == SPI_SETICONMETRICS || wparam == SPI_SETICONS ||
@@ -9560,6 +9957,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     case kMsgLlHotkey:
     case WM_HOTKEY: {
+      if (self->capturing_hotkey_) {
+        return 0;
+      }
       int idx = -1;
       if (msg == kMsgLlHotkey) {
         idx = static_cast<int>(wparam);
@@ -9590,4 +9990,64 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       break;
   }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void App::CopyDiagnosticsReport(HWND owner) {
+  std::wostringstream out;
+  out << L"=== DeskTidy 诊断报告 ===\r\n";
+  out << L"版本: " << NativeDisplayVersion()
+      << (IsDevRuntime() ? L" (dev)" : L" (release)") << L"\r\n";
+  out << L"数据目录: " << NativeDataDir()
+      << (IsPortableMode() ? L" [便携模式]" : L" [安装模式]") << L"\r\n";
+  out << L"Shell 状态: raised_desktop=" << (IsRaisedDesktopShell() ? 1 : 0)
+      << L", fullscreen_cover=" << (HasVisibleFullscreenCover() ? 1 : 0)
+      << L", game_mode=" << (prefs_.balanced_game_mode ? 1 : 0) << L"\r\n";
+  const DefViewHost dv = FindDefViewHost();
+  wchar_t host_cls[64]{};
+  if (dv.host) {
+    GetClassNameW(dv.host, host_cls, 64);
+  }
+  out << L"DefView 宿主: " << (host_cls[0] ? host_cls : L"(none)") << L"\r\n";
+  const RECT work = PrimaryWorkArea();
+  const int dpi = SystemDpi();
+  out << L"主屏工作区: (" << work.left << L"," << work.top << L")-("
+      << work.right << L"," << work.bottom << L"), DPI=" << dpi << L"\r\n";
+  out << L"分区与页面: pages=" << page_names_.size()
+      << L", current=" << current_page_
+      << L", fences=" << fences_.size()
+      << L", pins=" << pins_.size() << L"\r\n";
+  out << L"液态玻璃参数: radius=" << prefs_.glass_radius_override
+      << L", opacity=" << prefs_.glass_opacity_pct
+      << L", specular=" << prefs_.glass_specular_pct << L"%\r\n";
+  out << L"挂件: clock=" << (prefs_.clock_widget_enabled ? 1 : 0)
+      << L", island=" << (prefs_.dynamic_island_enabled ? 1 : 0)
+      << L", dock=" << (dock_visible_ ? 1 : 0)
+      << L", pet=" << (pet_visible_ ? 1 : 0) << L"\r\n";
+
+  // 附带最近 30 行运行日志（实际日志路径位于 <data>\logs\desktidy.log）
+  const std::wstring log_path =
+      JoinPath(JoinPath(NativeDataDir(), L"logs"), L"desktidy.log");
+  std::ifstream fin(log_path, std::ios::binary);
+  if (fin) {
+    std::vector<std::string> tail;
+    std::string line;
+    while (std::getline(fin, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      tail.push_back(std::move(line));
+      if (tail.size() > 30) {
+        tail.erase(tail.begin());
+      }
+    }
+    if (!tail.empty()) {
+      out << L"\r\n--- 最近运行日志 (最后 " << tail.size() << L" 行) ---\r\n";
+      for (const auto& l : tail) {
+        out << WidenUtf8(l) << L"\r\n";
+      }
+    }
+  }
+  if (ClipboardSetText(owner, out.str())) {
+    ShowToast(L"诊断信息已复制到剪贴板");
+  } else {
+    ShowToast(L"复制诊断信息失败");
+  }
 }

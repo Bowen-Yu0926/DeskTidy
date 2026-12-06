@@ -891,37 +891,194 @@
       position: fixed;
       inset: 0;
       z-index: 999;
-      background: rgba(0, 0, 0, 0.72);
+      background: rgba(10, 14, 22, 0.84);
+      backdrop-filter: blur(4px);
       align-items: center;
       justify-content: center;
+      overflow: hidden;
       cursor: zoom-out;
+      user-select: none;
+      -webkit-user-select: none;
     }
     #dsk-lightbox.on { display: flex; }
     #dsk-lightbox img {
-      max-width: 90vw;
-      max-height: 88vh;
+      max-width: 88vw;
+      max-height: 80vh;
       border-radius: 6px;
-      box-shadow: 0 8px 40px rgba(0,0,0,0.6);
+      box-shadow: 0 12px 48px rgba(0,0,0,0.65);
       object-fit: contain;
-      cursor: default;
-      pointer-events: none;
+      cursor: grab;
+      pointer-events: auto;
+      transform-origin: center center;
+      transition: transform 80ms ease-out;
       animation: lbIn 160ms cubic-bezier(0.16,1,0.3,1);
     }
+    #dsk-lightbox img.dragging {
+      cursor: grabbing;
+      transition: none;
+    }
     @keyframes lbIn {
-      from { opacity: 0; transform: scale(0.88); }
+      from { opacity: 0; transform: scale(0.92); }
       to   { opacity: 1; transform: none; }
     }
     #dsk-lightbox-close {
       position: fixed;
-      top: 14px; right: 18px;
-      background: rgba(255,255,255,0.14);
-      border: none; color: #fff;
+      top: 16px; right: 20px;
+      background: rgba(255,255,255,0.16);
+      border: 1px solid rgba(255,255,255,0.18);
+      color: #fff;
       font-size: 22px; line-height: 1;
-      width: 32px; height: 32px;
+      width: 34px; height: 34px;
       border-radius: 50%; cursor: pointer;
       display: flex; align-items: center; justify-content: center;
+      z-index: 1001;
     }
-    #dsk-lightbox-close:hover { background: rgba(255,255,255,0.28); }
+    #dsk-lightbox-close:hover { background: rgba(255,255,255,0.30); }
+    #dsk-lightbox-bar {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 1001;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(24, 28, 36, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      color: #f1f5f9;
+      font-size: 12px;
+    }
+    #dsk-lightbox-bar button {
+      border: none;
+      background: transparent;
+      color: #f1f5f9;
+      height: 26px;
+      min-width: 28px;
+      padding: 0 8px;
+      border-radius: 13px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 120ms ease;
+    }
+    #dsk-lightbox-bar button:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+    #dsk-lightbox-bar .lb-scale {
+      min-width: 44px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+      color: #cbd5e1;
+    }
+    /* 图片插入浮层（工具栏/斜杠命令触发） */
+    #dsk-image-picker {
+      position: fixed;
+      z-index: 95;
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      width: 288px;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      background: rgba(255, 255, 255, 0.98);
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+      font-family: "Microsoft YaHei", "微软雅黑", sans-serif;
+      color: #1e293b;
+      box-sizing: border-box;
+    }
+    body.theme-dark #dsk-image-picker {
+      background: rgba(28, 32, 40, 0.98);
+      border-color: rgba(255, 255, 255, 0.12);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+      color: #e2e8f0;
+    }
+    #dsk-image-picker .dip-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #334155;
+    }
+    body.theme-dark #dsk-image-picker .dip-title {
+      color: #cbd5e1;
+    }
+    #dsk-image-picker .dip-local-btn {
+      width: 100%;
+      height: 34px;
+      border: none;
+      border-radius: 7px;
+      background: #1f6bff;
+      color: #fff;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 120ms ease;
+    }
+    #dsk-image-picker .dip-local-btn:hover {
+      background: #1557e0;
+    }
+    #dsk-image-picker .dip-row {
+      display: flex;
+      gap: 6px;
+    }
+    #dsk-image-picker .dip-input {
+      flex: 1;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #0f172a;
+      font: inherit;
+      font-size: 12.5px;
+      outline: none;
+      min-width: 0;
+    }
+    #dsk-image-picker .dip-input:focus {
+      border-color: #1f6bff;
+    }
+    body.theme-dark #dsk-image-picker .dip-input {
+      background: #1e222b;
+      border-color: #3f4756;
+      color: #e2e8f0;
+    }
+    #dsk-image-picker .dip-ok {
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #1e293b;
+      font: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    #dsk-image-picker .dip-ok:hover {
+      background: #eef2ff;
+      border-color: #93c5fd;
+      color: #1d4ed8;
+    }
+    body.theme-dark #dsk-image-picker .dip-ok {
+      background: #2b303c;
+      border-color: #4b5563;
+      color: #e2e8f0;
+    }
+    #dsk-image-picker .dip-hint {
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.35;
+    }
     /* --- Image mask overlay: fixed placeholder mask with "预览" button & delete --- */
     #dsk-img-chrome {
       position: fixed;
@@ -1419,30 +1576,34 @@
     if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
     var prefix = "";
     if (/^---\r?\n/.test(raw)) {
-      var fmEnd = raw.indexOf("\n---", 4);
-      if (fmEnd >= 0) {
-        var afterFm = raw.indexOf("\n", fmEnd + 4);
-        if (afterFm >= 0) {
-          prefix = raw.slice(0, afterFm + 1);
-          raw = raw.slice(afterFm + 1).replace(/^\r?\n*/, "");
+      var fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+      if (fmMatch) {
+        var fmLines = fmMatch[1].split(/\r?\n/);
+        var looksLikeYaml = fmLines.length > 0 && fmLines.every(function (ln) {
+          return /^\s*$/.test(ln) || /^\s*#/.test(ln) ||
+            /^[A-Za-z0-9_.\-]+\s*:/.test(ln) || /^\s+-\s+/.test(ln) || /^\s+/.test(ln);
+        });
+        if (looksLikeYaml) {
+          prefix = fmMatch[0];
+          raw = raw.slice(fmMatch[0].length).replace(/^\r?\n*/, "");
         }
       }
     }
     frontMatterPrefix = prefix;
-    var m = /^(#{1,6})[ \t]*(.*?)[ \t]*\r?\n([\s\S]*)$/.exec(raw);
+    var m = /^(#{1,6})(?:[ \t]+(.*?))?[ \t]*\r?\n([\s\S]*)$/.exec(raw);
     if (m) {
       emitTitleLine = true;
       titleHashes = m[1];
       return {
-        title: trimStr(m[2].replace(/\s+#+\s*$/, "")),
+        title: trimStr((m[2] || "").replace(/\s+#+\s*$/, "")),
         body: m[3].replace(/^\r?\n*/, "")
       };
     }
-    m = /^(#{1,6})[ \t]*(.*?)\s*$/.exec(raw);
+    m = /^(#{1,6})(?:[ \t]+(.*?))?\s*$/.exec(raw);
     if (m) {
       emitTitleLine = true;
       titleHashes = m[1];
-      return { title: trimStr(m[2].replace(/\s+#+\s*$/, "")), body: "" };
+      return { title: trimStr((m[2] || "").replace(/\s+#+\s*$/, "")), body: "" };
     }
     emitTitleLine = false;
     titleHashes = "#";
@@ -1715,6 +1876,7 @@
     var elLive = document.getElementById("editor");
     if (elLive) elLive.classList.remove("desknote-body-pending");
     docGen += 1;
+    pendingReplaceImgNode = null;
     if (suppressTimer) { clearTimeout(suppressTimer); suppressTimer = null; }
     suppress = true;
     try {
@@ -1724,12 +1886,12 @@
     } catch (e) {
       post({ type: "contentReady" });
     } finally {
+      suppress = false;
       suppressTimer = setTimeout(function () {
         suppressTimer = null;
-        suppress = false;
         window.__desknoteWysiwygResize(window.innerHeight);
         try { focusBody(); } catch (e) {}
-      }, 50);
+      }, 0);
     }
   };
 
@@ -1808,32 +1970,318 @@
   }
 
   // ---------------------------------------------------------------------
-  // Lightbox: preview image at full size.
+  // Asset URL resolver & broken image self-healing
+  // ---------------------------------------------------------------------
+  function resolveAssetUrl(rawUrl) {
+    var s = String(rawUrl || "").trim();
+    if (!s) return "";
+    if (/^(data:|blob:|file:)/i.test(s)) return s;
+    var base = assetBaseUrl ||
+      (location && location.hostname === "app.desknote" ? "https://note.assets/" : "");
+    // 修复被浏览器按页面域 https://app.desknote/ 错误解析的相对资产路径
+    if (/^https?:\/\/app\.desknote\/assets\//i.test(s) && base) {
+      return base + s.replace(/^https?:\/\/app\.desknote\//i, "");
+    }
+    if (/^https?:\/\//i.test(s) || s.indexOf("://") >= 0) return s;
+    if (!base) return s;
+    return base + s.replace(/^\.?\//, "");
+  }
+
+  function healEditorImages() {
+    var root = document.getElementById("editor");
+    if (!root) return;
+    var imgs = root.querySelectorAll("img");
+    for (var i = 0; i < imgs.length; i++) {
+      var im = imgs[i];
+      var raw = im.getAttribute("src") || "";
+      if (!raw) continue;
+      var fixed = resolveAssetUrl(raw);
+      if (fixed && fixed !== raw && fixed !== im.src) {
+        im.src = fixed;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Lightbox: preview image with wheel zoom, pan & rotate.
   // ---------------------------------------------------------------------
   var lbEl = null;
+  var lbScale = 1;
+  var lbRotate = 0;
+  var lbTx = 0;
+  var lbTy = 0;
+  var lbDragging = false;
+  var lbStartX = 0;
+  var lbStartY = 0;
+
+  function lbApplyTransform() {
+    if (!lbEl) return;
+    var img = lbEl.querySelector("img");
+    var lbl = lbEl.querySelector(".lb-scale");
+    if (img) {
+      img.style.transform =
+        "translate(" + lbTx + "px, " + lbTy + "px) scale(" + lbScale + ") rotate(" + lbRotate + "deg)";
+    }
+    if (lbl) lbl.textContent = Math.round(lbScale * 100) + "%";
+  }
+
+  function lbReset() {
+    lbScale = 1;
+    lbRotate = 0;
+    lbTx = 0;
+    lbTy = 0;
+    lbApplyTransform();
+  }
 
   function lbEnsure() {
     if (lbEl) return lbEl;
     var el = document.createElement("div");
     el.id = "dsk-lightbox";
-    el.innerHTML = '<button id="dsk-lightbox-close" aria-label="关闭">×</button><img />';
+    el.innerHTML =
+      '<button id="dsk-lightbox-close" type="button" aria-label="关闭">×</button>' +
+      '<img draggable="false" />' +
+      '<div id="dsk-lightbox-bar">' +
+        '<button type="button" data-act="zoom-out" title="缩小">－</button>' +
+        '<span class="lb-scale">100%</span>' +
+        '<button type="button" data-act="zoom-in" title="放大">＋</button>' +
+        '<button type="button" data-act="reset" title="原始比例">1:1</button>' +
+        '<button type="button" data-act="rotate" title="顺时针旋转 90°">↻ 旋转</button>' +
+      '</div>';
+    var img = el.querySelector("img");
     el.addEventListener("click", function (e) {
       if (e.target === el || e.target.id === "dsk-lightbox-close") hideLightbox();
     });
+    el.addEventListener("wheel", function (e) {
+      if (!el.classList.contains("on")) return;
+      e.preventDefault();
+      var delta = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      lbScale = Math.max(0.25, Math.min(5, lbScale * delta));
+      lbApplyTransform();
+    }, { passive: false });
+    img.addEventListener("mousedown", function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      lbDragging = true;
+      lbStartX = e.clientX - lbTx;
+      lbStartY = e.clientY - lbTy;
+      img.classList.add("dragging");
+    });
+    window.addEventListener("mousemove", function (e) {
+      if (!lbDragging) return;
+      lbTx = e.clientX - lbStartX;
+      lbTy = e.clientY - lbStartY;
+      lbApplyTransform();
+    });
+    window.addEventListener("mouseup", function () {
+      if (!lbDragging) return;
+      lbDragging = false;
+      if (img) img.classList.remove("dragging");
+    });
+    el.querySelector("#dsk-lightbox-bar").addEventListener("click", function (e) {
+      e.stopPropagation();
+      var btn = e.target.closest("button");
+      if (!btn) return;
+      var act = btn.dataset.act;
+      if (act === "zoom-in") {
+        lbScale = Math.min(5, lbScale * 1.25);
+        lbApplyTransform();
+      } else if (act === "zoom-out") {
+        lbScale = Math.max(0.25, lbScale / 1.25);
+        lbApplyTransform();
+      } else if (act === "reset") {
+        lbReset();
+      } else if (act === "rotate") {
+        lbRotate = (lbRotate + 90) % 360;
+        lbApplyTransform();
+      }
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && el.classList.contains("on")) {
+        e.preventDefault();
+        hideLightbox();
+      }
+    }, true);
     document.body.appendChild(el);
     lbEl = el;
     return el;
   }
 
   function showLightbox(src) {
+    var resolved = resolveAssetUrl(src);
+    if (!resolved) return;
     var el = lbEnsure();
     var img = el.querySelector("img");
-    img.src = src;
+    lbReset();
+    img.src = resolved;
     el.classList.add("on");
   }
 
   function hideLightbox() {
+    lbDragging = false;
     if (lbEl) lbEl.classList.remove("on");
+  }
+
+  // ---------------------------------------------------------------------
+  // Image plugin picker: intercept top-bar / slash image button so clicking
+  // always gives instant feedback (native local picker or image URL).
+  // ---------------------------------------------------------------------
+  var imgPickerEl = null;
+  var pendingReplaceImgNode = null;
+
+  function ensureImgPicker() {
+    if (imgPickerEl) return imgPickerEl;
+    var el = document.createElement("div");
+    el.id = "dsk-image-picker";
+    el.innerHTML =
+      '<div class="dip-title">插入图片</div>' +
+      '<button type="button" class="dip-local-btn">选择本地图片…</button>' +
+      '<div class="dip-row">' +
+        '<input type="text" class="dip-input" placeholder="或粘贴图片链接 https://..." />' +
+        '<button type="button" class="dip-ok">插入</button>' +
+      '</div>' +
+      '<div class="dip-hint">支持多选导入，也可直接 Ctrl+V 粘贴或拖拽图片到文档</div>';
+    el.addEventListener("mousedown", function (e) {
+      e.stopPropagation();
+    });
+    var localBtn = el.querySelector(".dip-local-btn");
+    var input = el.querySelector(".dip-input");
+    var okBtn = el.querySelector(".dip-ok");
+    function submitUrl() {
+      var raw = String(input.value || "").trim();
+      if (!raw) return;
+      hideImgPicker();
+      if (editorApi && editorApi.insertImage) {
+        try {
+          editorApi.insertImage(raw, "");
+          mdDirty = true;
+          signalDirty();
+          scheduleChangePost();
+          setTimeout(healEditorImages, 30);
+        } catch (err) {}
+      }
+    }
+    localBtn.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      hideImgPicker();
+      post({ type: "pickImage" });
+    });
+    okBtn.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      submitUrl();
+    });
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitUrl();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        hideImgPicker();
+      }
+    });
+    document.body.appendChild(el);
+    imgPickerEl = el;
+    return el;
+  }
+
+  function showImgPicker(anchorRect) {
+    var el = ensureImgPicker();
+    hideTablePicker();
+    el.style.display = "flex";
+    var input = el.querySelector(".dip-input");
+    if (input) input.value = "";
+    var pw = el.offsetWidth || 288;
+    var ph = el.offsetHeight || 136;
+    var left = anchorRect ? anchorRect.left : (window.innerWidth - pw) / 2;
+    var top = anchorRect ? (anchorRect.bottom + 6) : 72;
+    if (left + pw > window.innerWidth - 10) left = window.innerWidth - pw - 10;
+    if (left < 10) left = 10;
+    if (top + ph > window.innerHeight - 10) top = Math.max(10, (anchorRect ? anchorRect.top : window.innerHeight) - ph - 6);
+    el.style.left = Math.round(left) + "px";
+    el.style.top = Math.round(top) + "px";
+    setTimeout(function () {
+      if (input) { try { input.focus(); } catch (_) {} }
+    }, 10);
+  }
+
+  function hideImgPicker() {
+    if (imgPickerEl) imgPickerEl.style.display = "none";
+  }
+
+  function bindImagePluginShortcuts() {
+    if (document.__dskImgPluginBound) return;
+    document.__dskImgPluginBound = true;
+    // 1. 拦截顶部工具栏「插入图片」按钮与文档内空图片上传占位区
+    document.addEventListener("mousedown", function (e) {
+      var t = e.target;
+      if (imgPickerEl && imgPickerEl.style.display === "flex") {
+        if (!t || !t.closest || !t.closest("#dsk-image-picker")) {
+          hideImgPicker();
+        }
+      }
+    }, true);
+    document.addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      var topBtn = t.closest("#editor .milkdown-top-bar .top-bar-item");
+      if (topBtn) {
+        var tip = topBtn.dataset ? topBtn.dataset.tip : "";
+        var allItems = Array.prototype.slice.call(
+          document.querySelectorAll("#editor .milkdown-top-bar .top-bar-item")
+        );
+        if (tip === "插入图片" || allItems.indexOf(topBtn) === 8) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof e.stopImmediatePropagation === "function") {
+            e.stopImmediatePropagation();
+          }
+          showImgPicker(topBtn.getBoundingClientRect());
+          return;
+        }
+      }
+      // 拦截空图片占位块上的上传按钮，记录待替换占位块并弹出原生选图
+      var uploadHit = t.closest(
+        ".milkdown-image-inline .image-edit .uploader, " +
+        ".milkdown-image-block .image-edit .uploader, " +
+        ".milkdown-image-inline .empty-image-inline"
+      );
+      if (uploadHit && !t.closest("input[type='text']")) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") {
+          e.stopImmediatePropagation();
+        }
+        pendingReplaceImgNode = uploadHit.closest(
+          ".milkdown-image-inline, .milkdown-image-block"
+        );
+        post({ type: "pickImage" });
+        return;
+      }
+    }, true);
+    // 2. 双击编辑器内图片直接全屏预览
+    document.addEventListener("dblclick", function (e) {
+      var img = e.target && e.target.closest ? e.target.closest(IMG_SELECTOR) : null;
+      if (img) {
+        e.preventDefault();
+        e.stopPropagation();
+        showLightbox(img.currentSrc || img.getAttribute("src") || img.src);
+      }
+    }, true);
+    // 3. 图片加载失败自愈：若相对路径或 app.desknote 路径 404，则改写到 note.assets 重试一次
+    document.addEventListener("error", function (e) {
+      var im = e.target;
+      if (!im || im.tagName !== "IMG") return;
+      if (im.dataset && im.dataset.dskHealed === "1") return;
+      var raw = im.getAttribute("src") || im.src || "";
+      var fixed = resolveAssetUrl(raw);
+      if (fixed) {
+        if (im.dataset) im.dataset.dskHealed = "1";
+        var sep = fixed.indexOf("?") >= 0 ? "&" : "?";
+        im.src = fixed + sep + "_t=" + Date.now();
+      }
+    }, true);
   }
 
   // ---------------------------------------------------------------------
@@ -1893,7 +2341,10 @@
       if (e.target.closest(".del")) return;
       e.preventDefault();
       e.stopPropagation();
-      if (imgTarget && imgTarget.src) showLightbox(imgTarget.src);
+      if (imgTarget) {
+        var s = imgTarget.currentSrc || imgTarget.getAttribute("src") || imgTarget.src;
+        if (s) showLightbox(s);
+      }
     });
     el.querySelector(".del").addEventListener("mousedown", function (e) {
       e.preventDefault();
@@ -2452,17 +2903,57 @@
       } else if (msg.type === "get") {
         post({ type: "md", md: window.__desknoteWysiwygGet() });
       } else if (msg.type === "uploadedImage") {
+        if (msg.baseUrl) {
+          assetBaseUrl = String(msg.baseUrl);
+          if (editorApi && editorApi.setAssetBaseUrl) {
+            try { editorApi.setAssetBaseUrl(assetBaseUrl); } catch (_) {}
+          }
+        }
         var cb = msg.id && pendingUploads[msg.id];
         if (cb) cb(msg.url || "");
+        setTimeout(healEditorImages, 40);
+      } else if (msg.type === "reloadBrokenImages") {
+        var rootEl = document.getElementById("editor");
+        if (rootEl) {
+          var imgs = rootEl.querySelectorAll("img");
+          for (var ri = 0; ri < imgs.length; ri++) {
+            var im = imgs[ri];
+            if (!im.complete || im.naturalWidth === 0) {
+              if (im.dataset) delete im.dataset.dskHealed;
+              var rawSrc = im.getAttribute("src") || im.src || "";
+              var resolved = resolveAssetUrl(rawSrc.split("?")[0]);
+              if (resolved) {
+                var sep = resolved.indexOf("?") >= 0 ? "&" : "?";
+                im.src = resolved + sep + "_r=" + Date.now();
+              }
+            }
+          }
+        }
       } else if (msg.type === "insertImage") {
         if (!editorApi) return;
         var url = msg.url || "";
         if (!url) return;
+        if (msg.baseUrl) {
+          assetBaseUrl = String(msg.baseUrl);
+          if (editorApi.setAssetBaseUrl) {
+            try { editorApi.setAssetBaseUrl(assetBaseUrl); } catch (_) {}
+          }
+        }
         try {
+          if (pendingReplaceImgNode && document.body.contains(pendingReplaceImgNode)) {
+            var oldNode = pendingReplaceImgNode;
+            pendingReplaceImgNode = null;
+            if (editorApi.deleteImage) {
+              try { editorApi.deleteImage(oldNode); } catch (_) {}
+            }
+          } else {
+            pendingReplaceImgNode = null;
+          }
           editorApi.insertImage(url, msg.alt || "");
           mdDirty = true;
           signalDirty();
           scheduleChangePost();
+          setTimeout(healEditorImages, 40);
         } catch (err) {}
       } else if (msg.type === "insert") {
         if (!editorApi) return;
@@ -2916,6 +3407,7 @@
   function ready() {
     bindSoftBreakKeys();
     bindImageChrome();
+    bindImagePluginShortcuts();
     bindBlockDeleteChrome();
     bindTableActionBar();
     bindGutterHeading();

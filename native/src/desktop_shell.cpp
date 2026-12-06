@@ -508,8 +508,9 @@ bool IsShowDesktopActive() {
     if (fg && IsWindowAlive(fg)) {
       DWORD fg_pid = 0;
       GetWindowThreadProcessId(fg, &fg_pid);
-      if (fg_pid != GetCurrentProcessId() && !IsWindowDwmCloaked(fg) &&
-          !IsIconic(fg)) {
+      const bool own_desktop_overlay =
+          (fg_pid == GetCurrentProcessId() && IsAttachedToDesktop(fg, &host));
+      if (!own_desktop_overlay && !IsWindowDwmCloaked(fg) && !IsIconic(fg)) {
         wchar_t fg_cls[64] = {};
         GetClassNameW(fg, fg_cls, 64);
         if (wcscmp(fg_cls, L"Shell_TrayWnd") != 0 &&
@@ -544,7 +545,7 @@ bool IsShowDesktopActive() {
     }
     DWORD pid = 0;
     GetWindowThreadProcessId(cur, &pid);
-    if (pid == GetCurrentProcessId()) {
+    if (pid == GetCurrentProcessId() && IsAttachedToDesktop(cur, &host)) {
       continue;
     }
     wchar_t cls[64] = {};
@@ -642,25 +643,33 @@ HWND WindowAboveDefView(HWND defview, HWND host, HWND self) {
   return found;
 }
 
+bool IsShellFullscreenClass(HWND hwnd);
+
 bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
   if (!IsWindowAlive(hwnd)) {
     return false;
   }
   if (insert_after == HWND_TOP) {
-    // "Top of the normal band" means no *non-topmost* window sits in front.
-    // Checking for a literal nullptr previous-window never matched: topmost
-    // shell windows (taskbar helpers, IME hosts) always sit above, so this
-    // returned false on every pass and re-issued SetWindowPos ~4× per Win+D.
-    // Each restack forces DWM to re-composite the layered surface, which is
-    // what the user sees as a flicker.
+    // 必须同时确认当前窗口确实在桌面宿主之上（否则被埋在 Progman 下方时会误判为已就位）。
+    if (!IsOverlayAboveDefView(hwnd)) {
+      return false;
+    }
+    const DWORD own_pid = GetCurrentProcessId();
+    const DefViewHost dv = FindDefViewHost();
     for (HWND cur = GetWindow(hwnd, GW_HWNDPREV); cur;
          cur = GetWindow(cur, GW_HWNDPREV)) {
-      if (!IsWindowVisible(cur) || IsIconic(cur)) {
+      if (!IsWindowVisible(cur) || IsIconic(cur) || IsWindowDwmCloaked(cur) ||
+          IsShellFullscreenClass(cur)) {
         continue;
       }
       const LONG_PTR ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
       if ((ex & WS_EX_TOPMOST) != 0) {
         continue;  // taskbar band — above us by design
+      }
+      DWORD cur_pid = 0;
+      GetWindowThreadProcessId(cur, &cur_pid);
+      if (cur_pid == own_pid && IsAttachedToDesktop(cur, &dv)) {
+        continue;  // 同进程桌面覆盖层彼此在桌面带内共存，避免互相抢栈重排
       }
       return false;  // a normal window is still in front
     }
@@ -672,14 +681,43 @@ bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
   if (!insert_after || !IsWindow(insert_after)) {
     return false;
   }
-  // SetWindowPos(hwnd, X) places hwnd AFTER (behind) X, so X is immediately
-  // above hwnd (GW_HWNDPREV). Only when X is the owner (Progman/WorkerW) does
-  // Win32 keep owned windows above their owner (GW_HWNDNEXT == X).
-  if (GetWindow(hwnd, GW_HWNDPREV) == insert_after) {
-    return true;
+  if (!IsWindowVisible(hwnd)) {
+    return false;
   }
-  return insert_after == OwnerOf(hwnd) &&
-         GetWindow(hwnd, GW_HWNDNEXT) == insert_after;
+  // SetWindowPos(hwnd, X) places hwnd AFTER (behind) X, so X is immediately
+  // above hwnd (GW_HWNDPREV). Allow other same-process desktop overlays
+  // between hwnd and X so N overlays don't thrash each other.
+  const DWORD own_pid = GetCurrentProcessId();
+  auto is_peer_overlay = [own_pid](HWND w) -> bool {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    return pid == own_pid && IsAttachedToDesktop(w);
+  };
+  {
+    HWND cur = GetWindow(hwnd, GW_HWNDPREV);
+    for (int hops = 0; cur && hops < 32; ++hops) {
+      if (cur == insert_after) {
+        return true;
+      }
+      if (!is_peer_overlay(cur)) {
+        break;
+      }
+      cur = GetWindow(cur, GW_HWNDPREV);
+    }
+  }
+  if (insert_after == OwnerOf(hwnd)) {
+    HWND cur = GetWindow(hwnd, GW_HWNDNEXT);
+    for (int hops = 0; cur && hops < 32; ++hops) {
+      if (cur == insert_after) {
+        return true;
+      }
+      if (!is_peer_overlay(cur)) {
+        break;
+      }
+      cur = GetWindow(cur, GW_HWNDNEXT);
+    }
+  }
+  return false;
 }
 
 bool CoversMonitorRect(HWND hwnd, const RECT& mon) {
@@ -786,6 +824,21 @@ bool HasVisibleFullscreenCover() {
   }
   HWND cover = FindFullscreenCoverWindow();
   return cover != nullptr && IsWindowVisible(cover) && !IsIconic(cover);
+}
+
+namespace {
+bool g_balanced_game_mode = true;
+}
+
+void SetBalancedGameModeEnabled(bool enabled) {
+  g_balanced_game_mode = enabled;
+}
+
+bool IsBalancedGameModeSuspended() {
+  if (!g_balanced_game_mode) {
+    return false;
+  }
+  return HasVisibleFullscreenCover();
 }
 
 void InvalidateFullscreenCoverCache() {
@@ -912,25 +965,43 @@ void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state) {
     // normal application windows, so switching back from Win+D to an app leaves
     // fences covering the app!
     HWND host_top = host.host ? host.host : (host.defview ? host.defview : nullptr);
-    HWND above_host = host_top ? GetWindow(host_top, GW_HWNDPREV) : nullptr;
-    // Skip shell UI that covers the screen (Task View / Alt+Tab switcher,
-    // tooltips): anchoring behind them hides the overlay completely, and their
-    // flicker during a Win+D burst is what made fences flash.
-    for (int hops = 0; above_host && hops < 8; ++hops) {
-      if (above_host == hwnd || IsShellFullscreenClass(above_host)) {
-        above_host = GetWindow(above_host, GW_HWNDPREV);
+    HWND cur = host_top ? GetWindow(host_top, GW_HWNDPREV) : nullptr;
+    HWND found = nullptr;
+    const DWORD own_pid = GetCurrentProcessId();
+    // Skip shell UI, invisible/minimized/cloaked ghost windows, WS_EX_TOPMOST
+    // windows (inserting a non-topmost window after a topmost one lifts it to
+    // HWND_TOP!) and same-process desktop overlays.
+    for (int hops = 0; cur && hops < 512; ++hops) {
+      const LONG_PTR cur_ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
+      DWORD cur_pid = 0;
+      GetWindowThreadProcessId(cur, &cur_pid);
+      const bool own_overlay =
+          (cur_pid == own_pid && IsAttachedToDesktop(cur, &host));
+      if (cur == hwnd || own_overlay || (cur_ex & WS_EX_TOPMOST) != 0 ||
+          IsShellFullscreenClass(cur) || !IsWindowVisible(cur) ||
+          IsIconic(cur) || IsWindowDwmCloaked(cur)) {
+        cur = GetWindow(cur, GW_HWNDPREV);
         continue;
       }
       wchar_t fc[64] = {};
-      GetClassNameW(above_host, fc, 64);
+      GetClassNameW(cur, fc, 64);
       if (wcscmp(fc, L"tooltips_class32") == 0 ||
           wcscmp(fc, L"MultitaskingViewFrame") == 0) {
-        above_host = GetWindow(above_host, GW_HWNDPREV);
+        cur = GetWindow(cur, GW_HWNDPREV);
         continue;
       }
+      found = cur;
       break;
     }
-    insert_after = above_host ? above_host : (host_top ? host_top : HWND_BOTTOM);
+    // 关键 Z-Order 不变量：
+    // - 当桌面宿主上方存在可见普通应用窗口（found != nullptr）时，插入到 found 之后，
+    //   保证分区严格位于所有应用窗口下方、桌面宿主上方。
+    // - 当桌面宿主上方不存在任何可见普通应用窗口（found == nullptr，纯桌面 / Win+D）时，
+    //   不能传 host_top（SetWindowPos(hwnd, Progman) 语义是把窗口放到 Progman 后面，
+    //   在 Win11 24H2 raised desktop 下会导致刚切出的分页分区被埋到壁纸后面不可见！），
+    //   此时应使用 HWND_TOP（仅在非置顶层顶部，严格位于 WS_EX_TOPMOST 任务栏之下、
+    //   Progman 之上，且已证明当前无普通应用窗口可遮挡）。
+    insert_after = found ? found : HWND_TOP;
     // Deliberately NO "foreground app wins" override here.
     //
     // The overlay lives in the desktop band; a normal app window is above that

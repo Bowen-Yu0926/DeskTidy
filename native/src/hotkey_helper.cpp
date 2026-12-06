@@ -424,7 +424,8 @@ int RunHotkeyHelper(int port, const std::wstring& mapping_path) {
         LogLine(L"[hotkey_helper] mapping reloaded chords=%zu", g_chords.size());
       }
     }
-    Sleep(20);
+    // 使用 MsgWaitForMultipleObjects 替代 Sleep(20)，使 WH_KEYBOARD_LL 钩子在有输入消息时 0ms 立即唤醒。
+    MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
   }
   g_relay_stop.store(true);
   g_relay_cv.notify_all();

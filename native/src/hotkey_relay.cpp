@@ -158,6 +158,7 @@ bool HotkeyRelay::Start(HWND notify_hwnd, UINT notify_msg,
   port_ = ntohs(addr.sin_port);
   if (!WriteMapping(keys)) {
     closesocket(s);
+    port_ = 0;
     return false;
   }
   auto st = std::make_shared<RelayState>();
@@ -214,18 +215,11 @@ bool HotkeyRelay::EnsureElevatedHelper() {
 
 void HotkeyRelay::Stop() {
   if (state_) {
+    // 仅置位停止标志，由 ServeLoop 退出时独占 closesocket，避免并发关闭引发
+    // OS 立即复用 SOCKET 数值导致 select/accept 作用到其他网络句柄。
     state_->stop.store(true, std::memory_order_release);
-    std::lock_guard<std::mutex> lk(state_->mu);
-    if (state_->sock != INVALID_SOCKET) {
-      closesocket(state_->sock);
-      state_->sock = INVALID_SOCKET;
-    }
   }
   if (thread_) {
-    // closesocket() does not reliably unblock select/recv on another thread.
-    // The worker uses only an atomic stop flag and its own local socket copy
-    // after Start(), so a late wake cannot touch this object's members. Wait
-    // briefly for a clean exit, then close the handle.
     WaitForSingleObject(thread_, 5000);
     CloseHandle(thread_);
     thread_ = nullptr;
@@ -245,7 +239,8 @@ void HotkeyRelay::Stop() {
 }
 
 bool HotkeyRelay::WriteMapping(const std::vector<HotkeyDef>& keys) {
-  if (mapping_path_.empty()) {
+  std::wstring target = mapping_path_;
+  if (target.empty()) {
     wchar_t tmp[MAX_PATH]{};
     if (GetTempPathW(MAX_PATH, tmp) == 0) {
       return false;
@@ -256,10 +251,14 @@ bool HotkeyRelay::WriteMapping(const std::vector<HotkeyDef>& keys) {
     }
     // Remove the empty placeholder created by GetTempFileNameW and use .json.
     DeleteFileW(file);
-    mapping_path_ = std::wstring(file) + L".json";
+    target = std::wstring(file) + L".json";
   }
   const std::string body = MappingJson(keys);
-  return AtomicWriteUtf8File(mapping_path_, body, false);
+  if (!AtomicWriteUtf8File(target, body, false)) {
+    return false;
+  }
+  mapping_path_ = std::move(target);
+  return true;
 }
 
 bool HotkeyRelay::LaunchHelper() {
@@ -308,7 +307,7 @@ void HotkeyRelay::ServeLoop(const std::shared_ptr<RelayState>& state) {
     FD_SET(s, &rd);
     timeval tv{};
     tv.tv_sec = 0;
-    tv.tv_usec = 500000;
+    tv.tv_usec = 200000;
     const int sel = select(0, &rd, nullptr, nullptr, &tv);
     if (sel <= 0) {
       continue;
@@ -346,6 +345,11 @@ void HotkeyRelay::ServeLoop(const std::shared_ptr<RelayState>& state) {
                       reinterpret_cast<LPARAM>(heap))) {
       delete heap;
     }
+  }
+  std::lock_guard<std::mutex> lk(state->mu);
+  if (state->sock != INVALID_SOCKET) {
+    closesocket(state->sock);
+    state->sock = INVALID_SOCKET;
   }
 }
 

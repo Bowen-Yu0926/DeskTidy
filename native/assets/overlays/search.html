@@ -6,19 +6,19 @@
 <title>文件搜索</title>
 <style>
   :root {
-    --bg: #F4F6FA;
+    --bg: #F5F5F7;
     --card: #FFFFFF;
-    --border: #D8E0EA;
-    --text: #152033;
-    --muted: #6B7A90;
-    --accent: #2563EB;
-    --accent-soft: #EFF4FF;
-    --accent-deep: #1D4ED8;
-    --row: #F8FAFC;
-    --sidebar: #15233A;
-    --chip: #EEF2F7;
-    --chip-on: #DBEAFE;
-    --chip-on-border: #93C5FD;
+    --border: #E1E1E6;
+    --text: #1D1D1F;
+    --muted: #6E6E73;
+    --accent: #0A84FF;
+    --accent-soft: rgba(10, 132, 255, 0.10);
+    --accent-deep: #0070E0;
+    --row: #F7F7F9;
+    --sidebar: #1D1D1F;
+    --chip: #F2F2F7;
+    --chip-on: rgba(10, 132, 255, 0.14);
+    --chip-on-border: rgba(10, 132, 255, 0.42);
     --danger-soft: #FEE2E2;
   }
   * { box-sizing: border-box; }
@@ -29,9 +29,9 @@
   }
   #card {
     height: 100%; display: flex; flex-direction: column;
-    background: linear-gradient(180deg, #FFFFFF 0%, #F7F9FC 100%);
-    border: 1px solid var(--border); border-radius: 16px;
-    overflow: hidden; box-shadow: 0 18px 48px rgba(21, 32, 51, 0.18);
+    background: linear-gradient(180deg, #FFFFFF 0%, #F7F7F9 100%);
+    border: 1px solid var(--border); border-radius: 18px;
+    overflow: hidden; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
   }
   #title {
     display: flex; align-items: center; gap: 10px;
@@ -41,10 +41,11 @@
   #title .t { font-weight: 750; font-size: 14px; letter-spacing: 0.2px; }
   #title .hint { color: #9AAFCB; font-size: 12px; flex: 1; text-align: right; }
   #hide {
-    width: 30px; height: 30px; border: 0; border-radius: 9px;
-    background: transparent; color: #9AAFCB; font-size: 18px; line-height: 1; cursor: pointer;
+    width: 28px; height: 28px; border: 0; border-radius: 50%;
+    background: rgba(255,255,255,0.08); color: #D1D1D6; font-size: 16px; line-height: 1; cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
   }
-  #hide:hover { background: rgba(37,99,235,0.28); color: #fff; }
+  #hide:hover { background: rgba(255,255,255,0.20); color: #fff; }
   .body { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px 14px 0; gap: 10px; }
   .toolbar { display: flex; gap: 8px; align-items: center; }
   #q {
@@ -54,13 +55,17 @@
   }
   #q:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,0.14); }
   .btn {
-    border: 1px solid var(--border); background: #fff; border-radius: 11px;
-    padding: 9px 14px; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap;
-    transition: background .12s, border-color .12s, color .12s, opacity .12s;
+    border: 1px solid var(--border); background: #F7F7F9; color: var(--text); border-radius: 999px;
+    padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
+    transition: background .14s, border-color .14s, color .14s, box-shadow .14s, transform .08s, opacity .12s;
   }
   .btn:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-deep); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn.primary:hover { background: var(--accent-deep); color: #fff; }
+  .btn:active { transform: scale(0.975); }
+  .btn.primary {
+    background: var(--accent); border-color: transparent; color: #fff;
+    box-shadow: 0 2px 8px rgba(10, 132, 255, 0.26);
+  }
+  .btn.primary:hover { background: var(--accent-deep); color: #fff; box-shadow: 0 4px 12px rgba(10, 132, 255, 0.34); }
   .btn:disabled { opacity: 0.55; cursor: default; }
   .section-label {
     font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em;
@@ -147,7 +152,7 @@
       <div class="section-label">搜索范围</div>
       <div class="chips" id="drives"></div>
       <div style="margin-top:6px;font-size:11px;color:var(--muted)">
-        未选磁盘时，仅搜索桌面 / 文档 / 下载。多个关键词用空格分隔（同时命中，顺序不限）
+        未选磁盘时，默认搜索全部磁盘；勾选则仅搜索指定磁盘。多个关键词用空格分隔（同时命中，顺序不限）
       </div>
     </div>
     <div>
@@ -267,7 +272,6 @@
     const bar = document.getElementById('bar');
     const fill = document.getElementById('bar_fill');
     wrap.classList.toggle('show', !!show);
-    document.getElementById('go').disabled = !!show;
     searching = !!show;
     if (!show) {
       fill.style.width = '0%';
@@ -292,7 +296,6 @@
       .map(x => `<option value="${esc(x)}"></option>`).join('');
   }
   function doSearch() {
-    if (searching) return;
     const q = document.getElementById('q').value;
     // Remember recent queries in this WebView profile (local convenience only).
     try {

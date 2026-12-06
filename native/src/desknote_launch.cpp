@@ -245,7 +245,9 @@ bool LaunchOrFocusDeskNote(const std::vector<std::wstring>& paths) {
       if (FindWindowW(kDeskNoteMsgClass, kDeskNoteMsgTitle)) {
         break;
       }
-      Sleep(40);
+      if (WaitForSingleObject(sei.hProcess, 40) == WAIT_OBJECT_0) {
+        break;
+      }
     }
     CloseHandle(sei.hProcess);
   }

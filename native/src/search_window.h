@@ -41,14 +41,8 @@ class SearchWindow {
     if (options_.threads > 64) {
       options_.threads = 64;
     }
-    // "Search all drives" is a persistent preference: preselect every fixed
-    // drive so a fresh Show() actually scans them. Users can still narrow the
-    // selection with drive chips for a single search.
-    if (options_.all_drives) {
-      selected_drives_ = EnumFixedDriveLetters();
-    } else {
-      selected_drives_.clear();
-    }
+    // 未勾选磁盘时默认搜索全部固定磁盘，勾选则仅搜索指定磁盘；
+    // 不再因 options_.all_drives 而强行预勾选所有盘符芯片。
   }
   void SetOnPathReplaced(
       std::function<void(const std::wstring&, const std::wstring&)> fn) {

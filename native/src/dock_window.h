@@ -51,6 +51,7 @@ class DockWindow {
     DesktopItem item;
     HICON icon = nullptr;
     RECT bounds{};
+    float anim_t = 0.f;  // 悬停弹性插值 0.0 -> 1.0
   };
   // Design sheet @ 96 DPI; LayoutSlots fills live px for the host monitor.
   struct Metrics {
@@ -84,6 +85,8 @@ class DockWindow {
   // Reused ULW back-buffer — avoid CreateDIBSection churn each Present.
   void ReleaseLayerBuffer();
   bool EnsureLayerBuffer(int w, int h);
+  void KickHoverAnim();
+  void TickHoverAnim();
 
   HWND hwnd_ = nullptr;
   HWND tip_ = nullptr;

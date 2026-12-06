@@ -68,6 +68,8 @@ std::string PathToFileUri(const std::wstring& abs_path) {
 std::string InlineFormat(const std::string& line,
                          const std::wstring& base_dir) {
   // Convert ![alt](src) before HTML-escaping the rest.
+  // 先提取安全生成的 <img> 到占位符数组，防止正文原始 <img onerror=...> 绕过 HTML 转义。
+  std::vector<std::string> safe_imgs;
   std::string work;
   work.reserve(line.size() + 16);
   size_t i = 0;
@@ -82,11 +84,16 @@ std::string InlineFormat(const std::string& line,
           const std::string src =
               ResolveImageSrc(line.substr(alt_end + 2, src_end - (alt_end + 2)),
                               base_dir);
-          work += "<img src=\"";
-          work += EscapeHtml(src);
-          work += "\" alt=\"";
-          work += EscapeHtml(alt);
-          work += "\">";
+          std::string img_html = "<img src=\"";
+          img_html += EscapeHtml(src);
+          img_html += "\" alt=\"";
+          img_html += EscapeHtml(alt);
+          img_html += "\">";
+          const size_t idx = safe_imgs.size();
+          safe_imgs.push_back(std::move(img_html));
+          work += "\x01IMG";
+          work += std::to_string(idx);
+          work += "\x02";
           i = src_end + 1;
           continue;
         }
@@ -100,12 +107,16 @@ std::string InlineFormat(const std::string& line,
   s.reserve(work.size() + 16);
   i = 0;
   while (i < work.size()) {
-    if (work.compare(i, 4, "<img") == 0) {
-      const size_t end = work.find('>', i);
+    if (work[i] == '\x01' && work.compare(i + 1, 3, "IMG") == 0) {
+      const size_t end = work.find('\x02', i + 4);
       if (end != std::string::npos) {
-        s.append(work, i, end - i + 1);
-        i = end + 1;
-        continue;
+        const size_t idx = static_cast<size_t>(
+            std::strtoull(work.substr(i + 4, end - (i + 4)).c_str(), nullptr, 10));
+        if (idx < safe_imgs.size()) {
+          s += safe_imgs[idx];
+          i = end + 1;
+          continue;
+        }
       }
     }
     switch (work[i]) {
@@ -321,6 +332,30 @@ bool PreviewMarkdownText(HWND owner, const std::wstring& md,
                          const std::wstring& title,
                          const std::wstring& base_dir) {
   const std::wstring html = MarkdownToHtmlDocument(md, title, base_dir);
+  // 清理历史过期的预览临时 HTML（超过 1 小时），避免无限堆积。
+  {
+    const std::wstring dir = NativeDataDir();
+    WIN32_FIND_DATAW fd{};
+    HANDLE hf = FindFirstFileW(JoinPath(dir, L"preview_note_*.html").c_str(), &fd);
+    if (hf != INVALID_HANDLE_VALUE) {
+      FILETIME now_ft{};
+      GetSystemTimeAsFileTime(&now_ft);
+      ULARGE_INTEGER now_u{};
+      now_u.LowPart = now_ft.dwLowDateTime;
+      now_u.HighPart = now_ft.dwHighDateTime;
+      constexpr ULONGLONG kOneHour100ns = 3600ULL * 10000000ULL;
+      do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        ULARGE_INTEGER ft_u{};
+        ft_u.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+        ft_u.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        if (now_u.QuadPart > ft_u.QuadPart + kOneHour100ns) {
+          DeleteFileW(JoinPath(dir, fd.cFileName).c_str());
+        }
+      } while (FindNextFileW(hf, &fd));
+      FindClose(hf);
+    }
+  }
   // One fixed file meant previewing note B reused note A's URL, so the browser
   // just re-focused the existing tab and kept showing A. A fresh name per
   // preview makes the navigation a real load.
@@ -374,7 +409,31 @@ bool PreviewMarkdownFile(HWND owner, const std::wstring& path) {
   if (slash != std::wstring::npos) {
     base = path.substr(0, slash);
   }
-  return PreviewMarkdownText(owner, WidenUtf8(raw), path, base);
+  // 兼容 UTF-8 BOM 与本地 GBK 编码的 Markdown 文件。
+  if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+      static_cast<unsigned char>(raw[1]) == 0xBB &&
+      static_cast<unsigned char>(raw[2]) == 0xBF) {
+    raw.erase(0, 3);
+  }
+  std::wstring decoded;
+  if (!raw.empty()) {
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
+                                static_cast<int>(raw.size()), nullptr, 0);
+    if (n > 0) {
+      decoded.resize(static_cast<size_t>(n));
+      MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
+                          static_cast<int>(raw.size()), decoded.data(), n);
+    } else {
+      n = MultiByteToWideChar(CP_ACP, 0, raw.data(),
+                              static_cast<int>(raw.size()), nullptr, 0);
+      if (n > 0) {
+        decoded.resize(static_cast<size_t>(n));
+        MultiByteToWideChar(CP_ACP, 0, raw.data(), static_cast<int>(raw.size()),
+                            decoded.data(), n);
+      }
+    }
+  }
+  return PreviewMarkdownText(owner, decoded, path, base);
 }
 
 namespace {
@@ -408,7 +467,12 @@ std::wstring DecodeEntities(const std::wstring& s) {
     } else if (ent == L"#160") {
       o.push_back(L' ');
     } else if (!ent.empty() && ent[0] == L'#') {
-      const int cp = _wtoi(ent.c_str() + 1);
+      int cp = 0;
+      if (ent.size() >= 2 && (ent[1] == L'x' || ent[1] == L'X')) {
+        cp = static_cast<int>(wcstoul(ent.c_str() + 2, nullptr, 16));
+      } else {
+        cp = _wtoi(ent.c_str() + 1);
+      }
       if (cp > 0 && cp <= 0x10FFFF) {
         if (cp <= 0xFFFF) {
           o.push_back(static_cast<wchar_t>(cp));
@@ -629,8 +693,19 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
       i = j + 1;
       const bool close = !tag.empty() && tag[0] == L'/';
       std::wstring name = close ? tag.substr(1) : tag;
-      size_t sp = name.find_first_of(L" \t");
+      size_t sp = name.find_first_of(L" \t/\r\n");
       name = LowerTag(name.substr(0, sp));
+      if (skip_depth > 0) {
+        if (name == L"style" || name == L"script" || name == L"head" ||
+            name == L"title") {
+          if (!close) {
+            ++skip_depth;
+          } else {
+            --skip_depth;
+          }
+        }
+        continue;
+      }
       if (name == L"br") {
         buf += L"\n";
       } else if (name == L"p") {

@@ -383,6 +383,14 @@ std::wstring RunPickDialog(HWND owner, const std::wstring& dir,
     const std::wstring name = PromptText(
         parent, L"新建笔记", L"文件名（不含路径，如 idea.md）：", L"note.md");
     if (!name.empty()) {
+      const bool bad_name =
+          (name == L"." || name == L".." ||
+           name.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos);
+      if (bad_name) {
+        MistAlert(parent, L"新建笔记", L"文件名不能包含路径分隔符或非法字符。",
+                  MistMsgTone::Warn);
+        return;
+      }
       result = JoinPath(dir, name);
       MistWebDialogClose(&dlg);
     }
@@ -453,7 +461,30 @@ void EnsureDirRecursive(const std::wstring& dir) {
   CreateDirectoryW(dir.c_str(), nullptr);
 }
 
+bool IsSameOrSubPath(const std::wstring& parent, const std::wstring& child) {
+  auto norm = [](std::wstring s) {
+    for (auto& c : s) {
+      if (c == L'/') c = L'\\';
+      else if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    while (!s.empty() && s.back() == L'\\') {
+      s.pop_back();
+    }
+    return s;
+  };
+  const std::wstring p = norm(parent);
+  const std::wstring c = norm(child);
+  if (p.empty() || c.empty()) {
+    return false;
+  }
+  return c == p || (c.size() > p.size() && c.compare(0, p.size(), p) == 0 &&
+                    c[p.size()] == L'\\');
+}
+
 void CopyDirRecursive(const std::wstring& src, const std::wstring& dst) {
+  if (IsSameOrSubPath(src, dst)) {
+    return;
+  }
   EnsureDirRecursive(dst);
   WIN32_FIND_DATAW fd{};
   HANDLE h = FindFirstFileW(JoinPath(src, L"*").c_str(), &fd);
@@ -466,6 +497,9 @@ void CopyDirRecursive(const std::wstring& src, const std::wstring& dst) {
     }
     const std::wstring s = JoinPath(src, fd.cFileName);
     const std::wstring d = JoinPath(dst, fd.cFileName);
+    if (IsSameOrSubPath(s, d)) {
+      continue;
+    }
     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
       CopyDirRecursive(s, d);
     } else {
@@ -498,7 +532,8 @@ void MaybeMigrateNotes(const std::wstring& new_dir, AppPrefs* prefs) {
     return;  // already has notes — treat as migrated
   }
   const std::wstring old_dir = LegacyNotesDir();
-  if (_wcsicmp(old_dir.c_str(), new_dir.c_str()) == 0) {
+  if (_wcsicmp(old_dir.c_str(), new_dir.c_str()) == 0 ||
+      IsSameOrSubPath(old_dir, new_dir)) {
     return;
   }
   if (!DirExists(old_dir) || !DirHasEntries(old_dir)) {

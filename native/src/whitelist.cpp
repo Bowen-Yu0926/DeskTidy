@@ -215,34 +215,40 @@ std::wstring BuildState(Ctx* ctx) {
   return json;
 }
 
+std::mutex g_wl_cache_mu;
+std::vector<std::wstring> g_wl_cached;
+FILETIME g_wl_cached_write{};
+ULONGLONG g_wl_cached_size = 0;
+bool g_wl_have_cache = false;
+
 }  // namespace
 
 std::vector<std::wstring> LoadWhitelist() {
   // Short cache: icon RMB used to re-read+parse JSON every click.
-  static std::mutex s_cache_mu;
-  static std::vector<std::wstring> cached;
-  static FILETIME cached_write{};
-  static bool have_cache = false;
-  std::lock_guard<std::mutex> lock(s_cache_mu);
+  std::lock_guard<std::mutex> lock(g_wl_cache_mu);
   const std::wstring path = WhitelistFile();
   WIN32_FILE_ATTRIBUTE_DATA fad{};
   FILETIME write{};
+  ULONGLONG fsize = 0;
   if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
     write = fad.ftLastWriteTime;
-    if (have_cache && CompareFileTime(&write, &cached_write) == 0) {
-      return cached;
+    fsize = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    if (g_wl_have_cache && CompareFileTime(&write, &g_wl_cached_write) == 0 &&
+        fsize == g_wl_cached_size) {
+      return g_wl_cached;
     }
-  } else if (have_cache && cached_write.dwLowDateTime == 0 &&
-             cached_write.dwHighDateTime == 0) {
-    return cached;
+  } else if (g_wl_have_cache && g_wl_cached_write.dwLowDateTime == 0 &&
+             g_wl_cached_write.dwHighDateTime == 0 && g_wl_cached_size == 0) {
+    return g_wl_cached;
   }
 
   std::vector<std::wstring> out;
   std::ifstream in(path);
   if (!in) {
-    cached.clear();
-    cached_write = {};
-    have_cache = true;
+    g_wl_cached.clear();
+    g_wl_cached_write = {};
+    g_wl_cached_size = 0;
+    g_wl_have_cache = true;
     return out;
   }
   std::ostringstream ss;
@@ -314,9 +320,10 @@ std::vector<std::wstring> LoadWhitelist() {
     }
   }
   Dedup(&cleaned);
-  cached = cleaned;
-  cached_write = write;
-  have_cache = true;
+  g_wl_cached = cleaned;
+  g_wl_cached_write = write;
+  g_wl_cached_size = fsize;
+  g_wl_have_cache = true;
   return cleaned;
 }
 
@@ -334,8 +341,12 @@ bool SaveWhitelist(const std::vector<std::wstring>& names) {
   }
   out << "  ]\n}\n";
   const bool ok = AtomicWriteUtf8File(WhitelistFile(), out.str());
-  // Bust LoadWhitelist cache after write.
+  // 写入成功后显式使缓存失效，避免同一时间戳粒度下 LoadWhitelist 命中旧缓存。
   if (ok) {
+    {
+      std::lock_guard<std::mutex> lock(g_wl_cache_mu);
+      g_wl_have_cache = false;
+    }
     LoadWhitelist();
   }
   return ok;

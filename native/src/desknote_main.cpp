@@ -135,6 +135,10 @@ bool CreateMsgWindow(HINSTANCE instance) {
   RegisterClassExW(&wc);
   g_msg = CreateWindowExW(0, kDeskNoteMsgClass, kDeskNoteMsgTitle, WS_POPUP, 0,
                           0, 0, 0, nullptr, nullptr, instance, nullptr);
+  if (g_msg) {
+    // 允许低权限/中权限进程向单实例消息窗口转发 WM_COPYDATA（UIPI 兼容）
+    ChangeWindowMessageFilterEx(g_msg, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+  }
   return g_msg != nullptr;
 }
 

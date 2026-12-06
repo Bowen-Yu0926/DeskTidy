@@ -58,6 +58,7 @@ class OnlineNotesWindow {
   bool web_available_ = false;
   bool web_init_in_flight_ = false;
   bool web_ready_ = false;
+  bool modal_busy_ = false;
   bool dragging_ = false;
   POINT drag_last_{};
   VoidFn on_hide_;
