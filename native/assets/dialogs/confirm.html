@@ -216,7 +216,7 @@
     yes.className = 'btn ' + (danger ? 'danger' : 'primary');
     cancel.className = 'btn ghost';
     setTimeout(function () {
-      (danger ? cancel : yes).focus();
+      ((danger && mode !== 'alert') ? cancel : yes).focus();
     }, 40);
   };
   function finish(id) { post({ type: 'action', id: id }); }

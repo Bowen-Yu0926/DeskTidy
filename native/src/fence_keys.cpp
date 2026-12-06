@@ -115,6 +115,11 @@ bool TryTypeAheadChar(DWORD vk, wchar_t* out_ch) {
 }
 
 bool HandleFenceKeyDown(DWORD vk) {
+  // Never swallow system Win+<key> chords (Win+D, Win+L, Win+E, Win+R, ...).
+  if ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+      (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) {
+    return false;
+  }
   const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
   const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
   const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;

@@ -589,9 +589,6 @@ void ConfigureScreenRecord(HWND owner) {
       fps = 30;
     }
     const std::vector<std::wstring> mics = ListAudioCaptureDevices();
-    if (prefs.record_mic.empty() && !mics.empty()) {
-      prefs.record_mic = mics.front();
-    }
     std::wstring json = L"{\"type\":\"state\",\"seconds\":";
     json += std::to_wstring(prefs.record_seconds);
     json += L",\"fps\":";

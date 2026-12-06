@@ -821,7 +821,10 @@ std::string ResolveFenceId(const std::wstring& path, bool is_link,
     return pit->second;
   }
   const std::wstring name = BaseNameOf(path);
-  const std::wstring ext = is_link ? L".lnk" : ExtOf(path);
+  std::wstring ext = ExtOf(path);
+  if (ext.empty() && is_link) {
+    ext = L".lnk";
+  }
 
   // Lazily-filled attributes for the attribute rules. One GetFileAttributesExW
   // per resolve, and only when a size:/age:/dir: rule actually exists.
@@ -1016,11 +1019,24 @@ CategoryFenceMap ParseStrStrObject(const std::string& obj) {
     if (colon == std::string::npos) {
       break;
     }
-    const size_t vq = obj.find('"', colon + 1);
-    if (vq == std::string::npos) {
+    size_t v = colon + 1;
+    while (v < obj.size() && (obj[v] == ' ' || obj[v] == '\t' ||
+                              obj[v] == '\r' || obj[v] == '\n')) {
+      ++v;
+    }
+    if (v >= obj.size()) {
       break;
     }
-    i = vq;
+    if (obj[v] != '"') {
+      // Skip non-string values (e.g. null / bool / number) without consuming
+      // the next key as this entry's value.
+      while (v < obj.size() && obj[v] != ',' && obj[v] != '}') {
+        ++v;
+      }
+      pos = (v < obj.size() && obj[v] == ',') ? (v + 1) : v;
+      continue;
+    }
+    i = v;
     std::string val;
     if (!ReadQuoted(obj, &i, &val)) {
       break;

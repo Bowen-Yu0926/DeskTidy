@@ -288,8 +288,9 @@ int RestoreShellIconPositions(const std::vector<ShellIconPos>& icons) {
 bool SaveShellIconsSidecar(const std::wstring& snapshot_json_path,
                            const std::vector<ShellIconPos>& icons) {
   std::wstring path = snapshot_json_path;
+  const size_t sep = path.find_last_of(L"\\/");
   const size_t dot = path.find_last_of(L'.');
-  if (dot != std::wstring::npos) {
+  if (dot != std::wstring::npos && (sep == std::wstring::npos || dot > sep)) {
     path = path.substr(0, dot) + L".icons.json";
   } else {
     path += L".icons.json";
@@ -313,8 +314,9 @@ std::vector<ShellIconPos> LoadShellIconsSidecar(
     const std::wstring& snapshot_json_path) {
   std::vector<ShellIconPos> out;
   std::wstring path = snapshot_json_path;
+  const size_t sep = path.find_last_of(L"\\/");
   const size_t dot = path.find_last_of(L'.');
-  if (dot != std::wstring::npos) {
+  if (dot != std::wstring::npos && (sep == std::wstring::npos || dot > sep)) {
     path = path.substr(0, dot) + L".icons.json";
   } else {
     path += L".icons.json";

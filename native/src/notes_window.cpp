@@ -3164,6 +3164,28 @@ std::wstring JoinMarkdownTitleBody(const std::wstring& title,
   if (t.empty() && !emit_title_line) {
     return b;
   }
+  // Keep YAML frontmatter at the very top (never place "# Title" above "---").
+  if (b.rfind(L"---\n", 0) == 0 || b.rfind(L"---\r\n", 0) == 0) {
+    size_t nl = b.find(L'\n');
+    while (nl != std::wstring::npos) {
+      size_t ls = nl + 1;
+      size_t le = b.find(L'\n', ls);
+      std::wstring ln =
+          (le == std::wstring::npos) ? b.substr(ls) : b.substr(ls, le - ls);
+      if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
+      if (ln == L"---" || ln == L"...") {
+        const size_t fm_end = (le == std::wstring::npos) ? b.size() : (le + 1);
+        std::wstring fm = b.substr(0, fm_end);
+        if (!fm.empty() && fm.back() != L'\n') fm.push_back(L'\n');
+        std::wstring rest = b.substr(fm_end);
+        while (!rest.empty() && (rest[0] == L'\n' || rest[0] == L'\r')) {
+          rest.erase(rest.begin());
+        }
+        return fm + L"# " + t + L"\n\n" + rest;
+      }
+      nl = le;
+    }
+  }
   return L"# " + t + L"\n\n" + b;
 }
 
@@ -4300,15 +4322,21 @@ void NotesWindow::LoadTabSession() {
       tab_index_ = atoi(json.c_str() + colon + 1);
     }
   }
-  // Drop session paths that no longer exist on disk (keep title aligned).
+  // Drop session paths that no longer exist on disk (keep online:// tabs & align tab_index_).
   {
     std::vector<std::wstring> alive;
     std::vector<std::wstring> alive_titles;
     alive.reserve(tab_paths_.size());
     alive_titles.reserve(tab_paths_.size());
+    int new_tab_index = 0;
     for (size_t i = 0; i < tab_paths_.size(); ++i) {
-      if (GetFileAttributesW(tab_paths_[i].c_str()) !=
-          INVALID_FILE_ATTRIBUTES) {
+      const bool keep = IsOnlineNotePath(tab_paths_[i]) ||
+                        GetFileAttributesW(tab_paths_[i].c_str()) !=
+                            INVALID_FILE_ATTRIBUTES;
+      if (keep) {
+        if (static_cast<int>(i) == tab_index_) {
+          new_tab_index = static_cast<int>(alive.size());
+        }
         alive.push_back(tab_paths_[i]);
         alive_titles.push_back(i < session_titles.size() ? session_titles[i]
                                                          : L"");
@@ -4316,6 +4344,7 @@ void NotesWindow::LoadTabSession() {
     }
     tab_paths_ = std::move(alive);
     session_titles = std::move(alive_titles);
+    tab_index_ = new_tab_index;
   }
   // Match Python _restore_session: merge recent library notes so files saved
   // outside the last tab list still reopen (capped at NewTab max of 12).
@@ -9442,8 +9471,14 @@ void NotesWindow::MoveCurrentLine(int delta) {
     out.resize(static_cast<size_t>(e - s));
     return out;
   };
-  const std::wstring first = grab(a0, a1);
-  const std::wstring second = grab(b0, b1);
+  std::wstring first = grab(a0, a1);
+  std::wstring second = grab(b0, b1);
+  const bool first_cr = !first.empty() && first.back() == L'\r';
+  const bool second_cr = !second.empty() && second.back() == L'\r';
+  if (first_cr && !second_cr) {
+    first.pop_back();
+    second.push_back(L'\r');
+  }
   std::wstring swapped = second + first;
   CHARRANGE sel{a0, b1};
   SendMessageW(edit_, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&sel));
@@ -9749,9 +9784,10 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
       found = try_find(0, -1, true);
     }
   } else {
-    found = try_find(0, sel.cpMin, false);
+    found = try_find(sel.cpMin, 0, false);
     if (!found && wrap) {
-      found = try_find(0, -1, false);
+      const LONG doc_len = GetWindowTextLengthW(edit_);
+      found = try_find(doc_len, 0, false);
     }
   }
   if (status_out) {
@@ -11530,14 +11566,15 @@ void NotesWindow::RenameOnlineNote(int note_id,
       }
       return;
     }
-    NoteCloudPushEnqueue(note_id, new_title, send_body);
-    if (hwnd && IsWindow(hwnd)) {
-      // 触发主线程已有的串行推送 worker（若已在运行则直接消费新入队项）。
-      VaultHttpNote updated;
-      if (!VaultHttpUpdateNote(note_id, new_title, send_body, &updated)) {
+    if (NoteCloudPushHasPending(note_id)) {
+      NoteCloudPushEnqueue(note_id, new_title, send_body);
+      return;
+    }
+    VaultHttpNote updated;
+    if (!VaultHttpUpdateNote(note_id, new_title, send_body, &updated)) {
+      NoteCloudPushEnqueue(note_id, new_title, send_body);
+      if (hwnd && IsWindow(hwnd)) {
         PostMessageW(hwnd, kMsgCloudPushFailed, 0, 0);
-      } else {
-        NoteCloudPushDrop(note_id);
       }
     }
   }).detach();
@@ -12701,17 +12738,30 @@ void NotesWindow::LoadSidebarOrder() {
   if (end == std::string::npos) {
     return;
   }
+  auto find_closing_quote = [&](size_t open_q, size_t limit) -> size_t {
+    for (size_t p = open_q + 1; p < limit; ++p) {
+      if (raw[p] == '\\' && p + 1 < limit) {
+        ++p;
+      } else if (raw[p] == '"') {
+        return p;
+      }
+    }
+    return std::string::npos;
+  };
   size_t i = pos + 1;
   while (i < end) {
     const size_t kq = raw.find('"', i);
     if (kq == std::string::npos || kq >= end) {
       break;
     }
-    const size_t kq2 = raw.find('"', kq + 1);
+    const size_t kq2 = find_closing_quote(kq, end);
     if (kq2 == std::string::npos) {
       break;
     }
-    const std::string dir_u8 = raw.substr(kq + 1, kq2 - kq - 1);
+    const std::wstring dir_key_raw =
+        WidenUtf8(UnescapeJsonUtf8(raw.substr(kq + 1, kq2 - kq - 1)));
+    const bool is_rail_key = dir_key_raw.rfind(L"__rail:", 0) == 0;
+    const bool is_online_rail = (dir_key_raw == L"__rail:online__");
     const size_t arr_open = raw.find('[', kq2);
     if (arr_open == std::string::npos || arr_open > end) {
       break;  // no array for this key — stop rather than search past the end
@@ -12727,16 +12777,19 @@ void NotesWindow::LoadSidebarOrder() {
       if (q1 == std::string::npos || q1 >= arr_close) {
         break;
       }
-      const size_t q2 = raw.find('"', q1 + 1);
+      const size_t q2 = find_closing_quote(q1, arr_close);
       if (q2 == std::string::npos) {
         break;
       }
-      items.push_back(NormalizePathKey(
-          WidenUtf8(raw.substr(q1 + 1, q2 - q1 - 1))));
+      const std::wstring item_raw =
+          WidenUtf8(UnescapeJsonUtf8(raw.substr(q1 + 1, q2 - q1 - 1)));
+      items.push_back(is_online_rail ? item_raw : NormalizePathKey(item_raw));
       j = q2 + 1;
     }
     if (!items.empty()) {
-      sidebar_order_[NormalizePathKey(WidenUtf8(dir_u8))] = std::move(items);
+      const std::wstring map_key =
+          is_rail_key ? dir_key_raw : NormalizePathKey(dir_key_raw);
+      sidebar_order_[map_key] = std::move(items);
     }
     i = arr_close + 1;
   }

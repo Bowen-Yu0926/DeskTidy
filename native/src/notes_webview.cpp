@@ -1665,10 +1665,14 @@ std::wstring NotesWebView::PullMarkdown(
     const std::wstring pulled_head = first_line(pending_md_);
     const std::wstring cached_head = first_line(cache_before);
     // Reject a pull whose first line matches neither the host cache nor the
-    // caller's expected title: this is a stale document from before a tab
+    // caller's expected ATX heading: this is a stale document from before a tab
     // switch, which would otherwise be saved under the current note's id.
-    if (!pulled_head.empty() && pulled_head != cached_head &&
-        (!expected_head.empty() && pulled_head != expected_head)) {
+    // Body-only notes (no leading "# " heading) allow editing line 1 freely.
+    const bool has_heading =
+        expected_head.size() >= 2 && expected_head[0] == L'#' &&
+        expected_head[1] == L' ';
+    if (has_heading && !pulled_head.empty() && pulled_head != cached_head &&
+        pulled_head != expected_head) {
       pending_md_ = cache_before;
     }
   }

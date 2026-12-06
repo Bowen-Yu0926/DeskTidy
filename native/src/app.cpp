@@ -481,6 +481,14 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
                        (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
       if (win) {
         PostMessageW(g_band_hwnd, kMsgBandRestore, 1, 0);
+        return CallNextHookEx(nullptr, code, wparam, lparam);
+      }
+    }
+    if (kb && kb->vkCode == 'L') {
+      const bool win = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+                       (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+      if (win) {
+        return CallNextHookEx(nullptr, code, wparam, lparam);
       }
     }
   }
@@ -947,7 +955,11 @@ void App::WireFence(FenceWindow* fence) {
       ShowToast(L"该页面已锁定，无法移动分区");
       return;
     }
+    if (!f->TabGroup().empty()) {
+      f->SetTabGroup("");
+    }
     f->SetPage(page);
+    SyncFenceTabGroups();
     PersistLayouts();
     ApplyPageVisibility();
     RefreshSettingsList();
@@ -957,6 +969,7 @@ void App::WireFence(FenceWindow* fence) {
     if (!f) {
       return;
     }
+    SyncFenceTabGroups();
     PersistLayouts();
     RefreshSettingsList();
   });
@@ -3044,7 +3057,12 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
   }
   if (id.rfind(L"snap_apply:", 0) == 0) {
     const int index = _wtoi(id.c_str() + 11);
-    const auto list = ListSnapshots();
+    auto list = ListSnapshots();
+    std::stable_sort(list.begin(), list.end(),
+                     [](const SnapshotInfo& a, const SnapshotInfo& b) {
+                       return SnapshotMtimeQuad(a.path) >
+                              SnapshotMtimeQuad(b.path);
+                     });
     if (index >= 0 && index < static_cast<int>(list.size())) {
       const auto& item = list[static_cast<size_t>(index)];
       const std::wstring ask =
@@ -3052,7 +3070,8 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       if (MistConfirm(owner, L"恢复快照", ask.c_str(), MistMsgTone::Warn)) {
         AppState state;
         if (LoadSnapshotWithIcons(item.path, &state)) {
-          ReloadFencesFromState(state, /*heal_geometry=*/false);
+          ReloadFencesFromState(state, /*heal_geometry=*/false,
+                                /*apply_dock_visibility=*/true);
           RestoreSnapshotShellIcons(item.path);
           ShowToast(L"已恢复所选快照");
           PushExtensionSettings();
@@ -3065,7 +3084,12 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
   }
   if (id.rfind(L"snap_delete:", 0) == 0) {
     const int index = _wtoi(id.c_str() + 12);
-    const auto list = ListSnapshots();
+    auto list = ListSnapshots();
+    std::stable_sort(list.begin(), list.end(),
+                     [](const SnapshotInfo& a, const SnapshotInfo& b) {
+                       return SnapshotMtimeQuad(a.path) >
+                              SnapshotMtimeQuad(b.path);
+                     });
     if (index >= 0 && index < static_cast<int>(list.size())) {
       const auto& item = list[static_cast<size_t>(index)];
       const std::wstring ask =
@@ -5425,8 +5449,8 @@ void App::SyncPageChrome() {
   pet_.SetPages(page_names_, current_page_);
   public_host_.SetPageNames(page_names_);
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool edge_ok =
-      prefs_.show_page_indicator && !prefs_.dynamic_island_enabled;
+  const bool edge_ok = !icons_visible_intent_ && prefs_.show_page_indicator &&
+                       !prefs_.dynamic_island_enabled;
   if (pet_hosts) {
     page_bar_.Hide();
   } else if (edge_ok) {
@@ -9985,6 +10009,13 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       }
       break;
     }
+    case WM_QUERYENDSESSION:
+      return TRUE;
+    case WM_ENDSESSION:
+      if (wparam != 0 && self) {
+        self->Shutdown();
+      }
+      return 0;
     case WM_DESTROY:
       PostQuitMessage(0);
       return 0;

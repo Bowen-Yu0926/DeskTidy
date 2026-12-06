@@ -1412,7 +1412,7 @@ void FenceWindow::InsertPinOrder(const std::vector<std::wstring>& paths,
   // against that order — an empty/stale pin_order_ made `at` clamp to 0 and the
   // icon jump to the front / name-sort tail instead of the drop slot.
   std::vector<std::wstring> base;
-  if (!cells_.empty()) {
+  if (!FilterActive() && !cells_.empty()) {
     base.reserve(cells_.size());
     for (const auto& c : cells_) {
       if (!c.item.path.empty()) {
@@ -2434,6 +2434,7 @@ void FenceWindow::SetViewMode(const std::string& mode) {
     return;
   }
   view_mode_ = next;
+  ClearIconCache();
   // Reload icons at the size matching the view (cache-hit sync; cold async).
   const int sz = IconSizePx();
   std::vector<std::pair<std::wstring, int>> cold;
@@ -2975,7 +2976,7 @@ void FenceWindow::SortCells() {
       if (!a.ok || !b.ok) {
         return a.ok && !b.ok;  // unreadable entries always sink
       }
-      return desc ? (a.ft < b.ft) : (a.ft > b.ft);
+      return desc ? (a.ft > b.ft) : (a.ft < b.ft);
     });
     std::vector<Cell> ordered;
     ordered.reserve(cells_.size());
@@ -2995,7 +2996,7 @@ void FenceWindow::SortCells() {
     }
     std::stable_sort(recs.begin(), recs.end(),
                      [desc = sort_desc_](const Rec& a, const Rec& b) {
-                       return desc ? (a.size < b.size) : (a.size > b.size);
+                       return desc ? (a.size > b.size) : (a.size < b.size);
                      });
     std::vector<Cell> ordered;
     ordered.reserve(cells_.size());
@@ -3660,9 +3661,10 @@ void FenceWindow::HandleFenceHotkey(int vk, bool ctrl, bool shift) {
     return;
   }
   if (vk == VK_ESCAPE) {
-    // Explorer: Esc first clears typeahead; then cancels drag/rubber; then selection.
-    if (!typeahead_.empty()) {
+    // Explorer: Esc first clears typeahead/filter; then cancels drag/rubber; then selection.
+    if (!typeahead_.empty() || FilterActive()) {
       typeahead_.clear();
+      EndFilter();
       return;
     }
     if (rubber_) {
@@ -4926,6 +4928,10 @@ void FenceWindow::ApplySelectionCommand(int cmd, int clicked) {
     paths.push_back(cells_[static_cast<size_t>(clicked)].item.path);
   }
   if (cmd == 3) {
+    if (content_locked_) {
+      ShowToast(L"该分区已锁定内容，无法移出");
+      return;
+    }
     // Menu「移出分区」: auto-pack floats (Fences); do not seat at menu cursor.
     for (const auto& p : paths) {
       if (on_unpin_) {
@@ -4935,6 +4941,10 @@ void FenceWindow::ApplySelectionCommand(int cmd, int clicked) {
     return;
   }
   if (cmd == 4 || cmd == 5) {
+    if (cmd == 5 && content_locked_) {
+      ShowToast(L"该分区已锁定内容，无法剪切");
+      return;
+    }
     if (ClipboardSetFiles(hwnd_, paths, cmd == 5)) {
       ShowToast(cmd == 5 ? L"已剪切到剪贴板" : L"已复制到剪贴板");
       PresentLayered();
@@ -5338,6 +5348,10 @@ void FenceWindow::CopySelection() {
 }
 
 void FenceWindow::CutSelection() {
+  if (content_locked_) {
+    ShowToast(L"该分区已锁定内容，无法剪切");
+    return;
+  }
   const auto paths = SelectedPaths();
   if (!paths.empty() && ClipboardSetFiles(hwnd_, paths, true)) {
     ShowToast(L"已剪切到剪贴板");

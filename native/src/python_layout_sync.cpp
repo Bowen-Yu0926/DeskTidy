@@ -927,7 +927,12 @@ void MigratePythonPrefs(const std::string& json) {
     auto defs = DefaultHotkeys();
     for (auto& d : defs) {
       std::string chord;
-      if (FindString(hk, d.id.c_str(), &chord) && !chord.empty()) {
+      if (FindString(hk, d.id.c_str(), &chord)) {
+        if (chord.empty()) {
+          d.modifiers = 0;
+          d.vk = 0;
+          continue;
+        }
         // Upgrade legacy Ctrl+Alt+F → Ctrl+Alt+4 (Python apply_file_search…).
         if (d.id == "file_search") {
           std::string lower = chord;

@@ -111,6 +111,17 @@ void ShowAppHelpCenter(HWND owner) {
     return;
   }
   dlg.build_state = []() { return std::wstring(L"{\"type\":\"state\"}"); };
+  constexpr WPARAM kDeferOpenDocs = 1;
+  constexpr WPARAM kDeferUpdates = 2;
+  bool launch_guide = false;
+  dlg.on_deferred = [&](WPARAM op, LPARAM) {
+    HWND parent = dlg.hwnd ? dlg.hwnd : owner;
+    if (op == kDeferOpenDocs) {
+      OpenHelpDocs(parent);
+    } else if (op == kDeferUpdates) {
+      OpenUpdatePage(parent);
+    }
+  };
   dlg.on_message = [&](const std::wstring& json) -> bool {
     const std::wstring type = MistJsonStringField(json, L"type");
     if (type != L"action") {
@@ -122,19 +133,26 @@ void ShowAppHelpCenter(HWND owner) {
       return false;
     }
     if (id == L"open_docs") {
-      OpenHelpDocs(dlg.hwnd ? dlg.hwnd : owner);
+      if (dlg.hwnd) {
+        PostMessageW(dlg.hwnd, WM_APP + 81, kDeferOpenDocs, 0);
+      }
       return false;
     }
     if (id == L"guide") {
+      launch_guide = true;
       MistWebDialogClose(&dlg);
-      ReplayFirstRunGuide(owner);
       return true;
     }
     if (id == L"updates") {
-      OpenUpdatePage(dlg.hwnd ? dlg.hwnd : owner);
+      if (dlg.hwnd) {
+        PostMessageW(dlg.hwnd, WM_APP + 81, kDeferUpdates, 0);
+      }
       return false;
     }
     return id == L"close";
   };
   MistWebDialogRun(&dlg, L"帮助", 680, 620);
+  if (launch_guide) {
+    ReplayFirstRunGuide(owner);
+  }
 }

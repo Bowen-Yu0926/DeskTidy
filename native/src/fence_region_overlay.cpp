@@ -46,10 +46,13 @@ bool FenceRegionOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
 }
 
 void FenceRegionOverlay::Cancel() {
-  if (hwnd_) {
-    ReleaseCapture();
-    DestroyWindow(hwnd_);
+  HWND h = hwnd_;
+  if (h) {
     hwnd_ = nullptr;
+    if (GetCapture() == h) {
+      ReleaseCapture();
+    }
+    DestroyWindow(h);
   }
 }
 
@@ -82,6 +85,11 @@ LRESULT CALLBACK FenceRegionOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
         GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   }
   if (!self) {
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
     return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
   return self->HandleMessage(msg, wparam, lparam);
@@ -132,7 +140,6 @@ LRESULT FenceRegionOverlay::HandleMessage(UINT msg, WPARAM wparam,
       return 0;
     }
     case WM_DESTROY:
-      hwnd_ = nullptr;
       return 0;
     default:
       break;

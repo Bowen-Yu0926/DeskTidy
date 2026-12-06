@@ -220,30 +220,45 @@ void EditPageFoldersDialog(HWND owner) {
   // Mist prompt from that stack freezes the page-folders dialog).
   constexpr WPARAM kDeferAdd = 1;
   constexpr WPARAM kDeferRename = 2;
+  bool defer_busy = false;
   dlg.on_deferred = [&](WPARAM op, LPARAM index_lp) {
+    if (defer_busy) {
+      return;
+    }
+    defer_busy = true;
     HWND parent = dlg.hwnd ? dlg.hwnd : owner;
     if (op == kDeferAdd) {
       if (BrowseAddFolder(parent, &ctx)) {
         PersistIfDirty(&ctx);
         MistWebDialogPushState(&dlg);
       }
+      defer_busy = false;
       return;
     }
     if (op == kDeferRename) {
       const int index = static_cast<int>(index_lp);
       if (index >= 0 && index < static_cast<int>(ctx.items.size())) {
-        auto& it = ctx.items[static_cast<size_t>(index)];
+        const std::wstring target_path =
+            ctx.items[static_cast<size_t>(index)].path;
+        const std::wstring old_name =
+            ctx.items[static_cast<size_t>(index)].name;
         const std::wstring neu =
-            PromptText(parent, L"重命名", L"显示名称：", it.name);
+            PromptText(parent, L"重命名", L"显示名称：", old_name);
         if (!neu.empty()) {
-          it.name = neu;
-          ctx.sel = index;
-          ctx.dirty = true;
-          PersistIfDirty(&ctx);
-          MistWebDialogPushState(&dlg);
+          for (size_t i = 0; i < ctx.items.size(); ++i) {
+            if (_wcsicmp(ctx.items[i].path.c_str(), target_path.c_str()) == 0) {
+              ctx.items[i].name = neu;
+              ctx.sel = static_cast<int>(i);
+              ctx.dirty = true;
+              PersistIfDirty(&ctx);
+              MistWebDialogPushState(&dlg);
+              break;
+            }
+          }
         }
       }
     }
+    defer_busy = false;
   };
   dlg.on_message = [&](const std::wstring& json) -> bool {
     const std::wstring type = MistJsonStringField(json, L"type");
@@ -256,20 +271,23 @@ void EditPageFoldersDialog(HWND owner) {
       return false;
     }
     if (id == L"add") {
-      if (dlg.hwnd) {
+      if (!defer_busy && dlg.hwnd) {
         PostMessageW(dlg.hwnd, WM_APP + 81, kDeferAdd, 0);
       }
       return false;
     }
     if (id == L"rename") {
       const int index = MistJsonIntField(json, L"index", -1);
-      if (dlg.hwnd && index >= 0) {
+      if (!defer_busy && dlg.hwnd && index >= 0) {
         PostMessageW(dlg.hwnd, WM_APP + 81, kDeferRename,
                      static_cast<LPARAM>(index));
       }
       return false;
     }
     if (id == L"del") {
+      if (defer_busy) {
+        return false;
+      }
       const int index = MistJsonIntField(json, L"index", -1);
       if (index >= 0 && index < static_cast<int>(ctx.items.size())) {
         ctx.items.erase(ctx.items.begin() + index);

@@ -584,6 +584,19 @@ std::wstring InlineToMd(const std::wstring& text) {
       }
       continue;
     }
+    if (c == L'&') {
+      const size_t semi = text.find(L';', i);
+      if (semi != std::wstring::npos && semi - i <= 8) {
+        const std::wstring decoded = DecodeEntities(text.substr(i, semi - i + 1));
+        if (in_a) {
+          link_text += decoded;
+        } else {
+          out += decoded;
+        }
+        i = semi;
+        continue;
+      }
+    }
     if (in_a) {
       link_text.push_back(c);
     } else {
@@ -867,14 +880,6 @@ std::wstring HtmlToMarkdown(const std::wstring& html) {
     if (skip_depth > 0) {
       ++i;
       continue;
-    }
-    if (c == L'&') {
-      const size_t semi = text.find(L';', i);
-      if (semi != std::wstring::npos && semi - i <= 8) {
-        buf += DecodeEntities(text.substr(i, semi - i + 1));
-        i = semi + 1;
-        continue;
-      }
     }
     buf.push_back(c);
     ++i;

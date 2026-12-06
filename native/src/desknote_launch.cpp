@@ -147,7 +147,7 @@ void ReleaseDeskNoteInstanceLock() {
 bool IsDeskNoteRunning() {
   HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kDeskNoteMutex);
   if (!m) {
-    return false;
+    return GetLastError() == ERROR_ACCESS_DENIED;
   }
   CloseHandle(m);
   return true;

@@ -369,6 +369,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
     return 0;
   }
 
+  // No instance was running when --quit / --quit-silent was requested: exit
+  // cleanly without booting the full desktop overlay just to tear it down.
+  if (effective_action == L"--quit-silent" || effective_action == L"--quit") {
+    ReleaseNativeInstanceLock();
+    LogLineA("[boot] quit requested while no instance is running, exiting");
+    LogShutdown();
+    return 0;
+  }
+
   const HRESULT hr = OleInitialize(nullptr);
   if (FAILED(hr) && hr != S_FALSE && hr != OLE_E_WRONGCOMPOBJ) {
     ReleaseNativeInstanceLock();

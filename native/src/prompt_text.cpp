@@ -83,6 +83,9 @@ void Finish(HWND hwnd, PromptCtx* ctx, bool ok) {
     ctx->accepted = false;
     ctx->result.clear();
   }
+  if (ctx->owner && IsWindow(ctx->owner)) {
+    EnableWindow(ctx->owner, TRUE);
+  }
   DestroyWindow(hwnd);
 }
 
@@ -270,7 +273,7 @@ std::wstring PromptTextWin32(HWND owner, const wchar_t* title,
   if (!ctx.done && gm == 0) {
     PostQuitMessage(static_cast<int>(msg.wParam));
   }
-  if (ctx.owner) {
+  if (ctx.owner && IsWindow(ctx.owner)) {
     EnableWindow(ctx.owner, TRUE);
     SetForegroundWindow(ctx.owner);
   }

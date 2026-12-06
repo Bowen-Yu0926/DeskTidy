@@ -1048,11 +1048,17 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       const int btn = HitFooter(pt);
       if (btn == 1) {
         g_ok = true;
+        if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
+          EnableWindow(ow, TRUE);
+        }
         DestroyWindow(hwnd);
         return 0;
       }
       if (btn == 2) {
         g_ok = false;
+        if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
+          EnableWindow(ow, TRUE);
+        }
         DestroyWindow(hwnd);
         return 0;
       }
@@ -1209,6 +1215,9 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_CLOSE:
+      if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
+        EnableWindow(ow, TRUE);
+      }
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
@@ -1256,14 +1265,16 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
   }
   g_hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kClass,
                            Tr("layout_editor").c_str(),
-                           WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, 80, 80, 860,
+                           WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, 80, 80, 920,
                            620, owner, nullptr, hinst, nullptr);
   if (!g_hwnd) {
     return false;
   }
   LayoutChrome(g_hwnd);
   ShowWindow(g_hwnd, SW_SHOW);
-  EnableWindow(owner, FALSE);
+  if (owner && IsWindow(owner)) {
+    EnableWindow(owner, FALSE);
+  }
   MSG msg{};
   while (IsWindow(g_hwnd)) {
     const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
@@ -1277,8 +1288,10 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
-  EnableWindow(owner, TRUE);
-  SetForegroundWindow(owner);
+  if (owner && IsWindow(owner)) {
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+  }
   if (g_hwnd && IsWindow(g_hwnd)) {
     DestroyWindow(g_hwnd);
     g_hwnd = nullptr;
