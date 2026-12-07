@@ -1709,6 +1709,10 @@ VaultHttpNote ParseNoteObj(const std::string& obj) {
   if (FindStringField(obj, "updated_at", &updated)) {
     n.updated_at = WidenUtf8(updated);
   }
+  std::string client_uid;
+  if (FindStringField(obj, "client_uid", &client_uid)) {
+    n.client_uid = WidenUtf8(client_uid);
+  }
   if (FindStringField(obj, "created_at", &created)) {
     n.created_at = WidenUtf8(created);
   }
@@ -1764,11 +1768,15 @@ std::vector<VaultHttpNote> ParseNoteItems(const std::string& json) {
   return out;
 }
 
-std::string MakeNoteBody(const std::wstring& title, const std::wstring& body) {
+std::string MakeNoteBody(const std::wstring& title, const std::wstring& body,
+                         const std::wstring& client_uid = {}) {
   std::ostringstream ss;
   ss << "{\"title\":\"" << EscapeJson(NarrowUtf8(title)) << "\","
-     << "\"body\":\"" << EscapeJson(NarrowUtf8(body)) << "\","
-     << "\"enc_ver\":0}";
+     << "\"body\":\"" << EscapeJson(NarrowUtf8(body)) << "\",";
+  if (!client_uid.empty()) {
+    ss << "\"client_uid\":\"" << EscapeJson(NarrowUtf8(client_uid)) << "\",";
+  }
+  ss << "\"enc_ver\":0}";
   return ss.str();
 }
 
@@ -1815,14 +1823,15 @@ bool VaultHttpGetNote(int id, VaultHttpNote* out) {
 }
 
 bool VaultHttpCreateNote(const std::wstring& title, const std::wstring& body,
-                         VaultHttpNote* created) {
+                         VaultHttpNote* created,
+                         const std::wstring& client_uid) {
   Session s = LoadSession();
   if (s.token.empty()) {
     return false;
   }
   VaultClient client(s.api_base);
   client.SetToken(s.token);
-  const std::string payload = MakeNoteBody(title, body);
+  const std::string payload = MakeNoteBody(title, body, client_uid);
   HttpResponse resp;
   if (!RequestRetry(&client, L"POST", L"notes", &payload, true, &resp) ||
       !JsonOkTrue(resp.body)) {
@@ -1836,7 +1845,7 @@ bool VaultHttpCreateNote(const std::wstring& title, const std::wstring& body,
 
 bool VaultHttpUpdateNote(int id, const std::wstring& title,
                          const std::wstring& body, VaultHttpNote* updated,
-                         int* out_status) {
+                         int* out_status, const std::wstring& client_uid) {
   if (out_status) {
     *out_status = 0;
   }
@@ -1849,7 +1858,7 @@ bool VaultHttpUpdateNote(int id, const std::wstring& title,
   }
   VaultClient client(s.api_base);
   client.SetToken(s.token);
-  const std::string payload = MakeNoteBody(title, body);
+  const std::string payload = MakeNoteBody(title, body, client_uid);
   HttpResponse resp;
   const std::wstring path = L"notes/" + std::to_wstring(id);
   const bool transport_ok =

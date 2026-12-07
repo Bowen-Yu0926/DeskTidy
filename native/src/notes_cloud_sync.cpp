@@ -3,6 +3,7 @@
 #include "paths_util.h"
 
 #include <Windows.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <chrono>
@@ -61,6 +62,45 @@ std::wstring NormPath(std::wstring p) {
     p.pop_back();
   }
   return p;
+}
+
+std::wstring NormUid(std::wstring u) {
+  std::wstring out;
+  out.reserve(u.size());
+  for (wchar_t c : u) {
+    if (c >= L'A' && c <= L'Z') {
+      c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') ||
+        c == L'-' || c == L'_') {
+      out.push_back(c);
+    }
+  }
+  if (out.size() < 8 || out.size() > 64) {
+    return {};
+  }
+  return out;
+}
+
+std::wstring RelativeUnderRoot(const std::wstring& root,
+                               const std::wstring& full) {
+  const std::wstring nr = NormPath(root);
+  const std::wstring nf = NormPath(full);
+  if (nr.empty() || nf.size() <= nr.size() + 1) {
+    return {};
+  }
+  if (_wcsnicmp(nf.c_str(), nr.c_str(), nr.size()) != 0 ||
+      nf[nr.size()] != L'\\') {
+    return {};
+  }
+  return nf.substr(nr.size() + 1);
+}
+
+std::wstring LibraryIndexPath(const std::wstring& library_root) {
+  if (library_root.empty()) {
+    return {};
+  }
+  return JoinPath(library_root, L".desknote_index.json");
 }
 
 bool ReadFileUtf8(const std::wstring& path, std::string* out) {
@@ -323,11 +363,10 @@ NoteCloudSyncStore LoadNoteCloudSync() {
         link.path = NormPath(JsonStringAfter(json, obj, end, "path"));
         link.note_id = JsonIntAfter(json, obj, end, "note_id");
         link.sync = JsonBoolAfter(json, obj, end, "sync");
-        if (!link.path.empty() && link.note_id > 0) {
+        link.client_uid = NormUid(JsonStringAfter(json, obj, end, "client_uid"));
+        if (!link.path.empty() && (link.note_id > 0 || !link.client_uid.empty())) {
           // Dedupe on load: each local path must own at most one link, and each
-          // note_id must be bound to exactly one local file. A duplicated
-          // binding is how sync can cross-write one note's body into another's
-          // file (the reported "谷歌邮箱备用码 ↔ 产品问题清单" mix-up).
+          // note_id / client_uid must be bound to exactly one local file.
           bool dup_path = false;
           for (const auto& prev : store.links) {
             if (_wcsicmp(prev.path.c_str(), link.path.c_str()) == 0) {
@@ -336,13 +375,25 @@ NoteCloudSyncStore LoadNoteCloudSync() {
             }
           }
           bool dup_id = false;
-          for (const auto& prev : store.links) {
-            if (prev.note_id == link.note_id) {
-              dup_id = true;
-              break;
+          if (link.note_id > 0) {
+            for (const auto& prev : store.links) {
+              if (prev.note_id == link.note_id) {
+                dup_id = true;
+                break;
+              }
             }
           }
-          if (!dup_path && !dup_id) {
+          bool dup_uid = false;
+          if (!link.client_uid.empty()) {
+            for (const auto& prev : store.links) {
+              if (!prev.client_uid.empty() &&
+                  _wcsicmp(prev.client_uid.c_str(), link.client_uid.c_str()) == 0) {
+                dup_uid = true;
+                break;
+              }
+            }
+          }
+          if (!dup_path && !dup_id && !dup_uid) {
             store.links.push_back(std::move(link));
           }
         }
@@ -368,7 +419,11 @@ bool SaveNoteCloudSync(const NoteCloudSyncStore& store) {
   for (size_t i = 0; i < store.links.size(); ++i) {
     const auto& L = store.links[i];
     out << "    {\"path\":\"" << Esc(Narrow(L.path)) << "\",\"note_id\":"
-        << L.note_id << ",\"sync\":" << (L.sync ? "true" : "false") << "}";
+        << L.note_id << ",\"sync\":" << (L.sync ? "true" : "false");
+    if (!L.client_uid.empty()) {
+      out << ",\"client_uid\":\"" << Esc(Narrow(L.client_uid)) << "\"";
+    }
+    out << "}";
     if (i + 1 < store.links.size()) {
       out << ",";
     }
@@ -413,32 +468,235 @@ NoteCloudLink* FindNoteCloudLinkMut(NoteCloudSyncStore* store,
   return nullptr;
 }
 
+const NoteCloudLink* FindNoteCloudLinkByUid(const NoteCloudSyncStore& store,
+                                            const std::wstring& client_uid) {
+  const std::wstring key = NormUid(client_uid);
+  if (key.empty()) {
+    return nullptr;
+  }
+  for (const auto& L : store.links) {
+    if (!L.client_uid.empty() && _wcsicmp(L.client_uid.c_str(), key.c_str()) == 0) {
+      return &L;
+    }
+  }
+  return nullptr;
+}
+
+const NoteCloudLink* FindNoteCloudLinkByNoteId(const NoteCloudSyncStore& store,
+                                               int note_id) {
+  if (note_id <= 0) {
+    return nullptr;
+  }
+  for (const auto& L : store.links) {
+    if (L.note_id == note_id) {
+      return &L;
+    }
+  }
+  return nullptr;
+}
+
+std::wstring NoteCloudGenerateUid() {
+  GUID g{};
+  if (SUCCEEDED(CoCreateGuid(&g))) {
+    wchar_t buf[64]{};
+    swprintf_s(buf,
+               L"%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+               g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2],
+               g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+    return buf;
+  }
+  wchar_t fallback[64]{};
+  swprintf_s(fallback, L"dn-%llx-%lx",
+             static_cast<unsigned long long>(GetTickCount64()),
+             static_cast<unsigned long>(GetCurrentProcessId()));
+  return fallback;
+}
+
 void NoteCloudUpsertLink(NoteCloudSyncStore* store, const std::wstring& path,
-                         int note_id, bool sync) {
-  if (!store || path.empty() || note_id <= 0) {
+                         int note_id, bool sync,
+                         const std::wstring& client_uid) {
+  if (!store || path.empty()) {
     return;
   }
   const std::wstring norm = NormPath(path);
-  // A note_id must map to exactly one local file, otherwise sync can push one
-  // file's body into the other's cloud note (content cross-write). Re-bind by
-  // dropping any other path that currently claims this note_id.
+  std::wstring uid = NormUid(client_uid);
+  if (uid.empty()) {
+    if (const auto* cur = FindNoteCloudLink(*store, norm)) {
+      uid = cur->client_uid;
+    }
+  }
+  if (note_id <= 0 && uid.empty()) {
+    return;
+  }
+  if (uid.empty()) {
+    uid = NoteCloudGenerateUid();
+  }
+  // A note_id or client_uid must map to exactly one local file, otherwise sync
+  // can push one file's body into the other's cloud note (content cross-write).
   for (auto it = store->links.begin(); it != store->links.end();) {
-    if (it->note_id == note_id && it->path != norm) {
+    const bool same_path = (_wcsicmp(it->path.c_str(), norm.c_str()) == 0);
+    const bool dup_id = (note_id > 0 && it->note_id == note_id && !same_path);
+    const bool dup_uid =
+        (!uid.empty() && !it->client_uid.empty() &&
+         _wcsicmp(it->client_uid.c_str(), uid.c_str()) == 0 && !same_path);
+    if (dup_id || dup_uid) {
       it = store->links.erase(it);
       continue;
     }
     ++it;
   }
-  if (auto* L = FindNoteCloudLinkMut(store, path)) {
-    L->note_id = note_id;
+  if (auto* L = FindNoteCloudLinkMut(store, norm)) {
+    if (note_id > 0) {
+      L->note_id = note_id;
+    }
     L->sync = sync;
+    L->client_uid = uid;
     return;
   }
   NoteCloudLink L;
   L.path = norm;
   L.note_id = note_id;
   L.sync = sync;
+  L.client_uid = uid;
   store->links.push_back(std::move(L));
+}
+
+std::map<std::wstring, std::wstring> LoadLibraryUidIndex(
+    const std::wstring& library_root) {
+  std::map<std::wstring, std::wstring> out;
+  const std::wstring idx_path = LibraryIndexPath(library_root);
+  if (idx_path.empty()) {
+    return out;
+  }
+  std::string json;
+  if (!ReadUtf8FileWithBak(idx_path, &json) || json.empty()) {
+    return out;
+  }
+  auto find_unquoted = [&](char target, size_t start, size_t limit) -> size_t {
+    bool in_str = false;
+    for (size_t i = start; i < limit && i < json.size(); ++i) {
+      const char c = json[i];
+      if (in_str) {
+        if (c == '\\' && i + 1 < json.size()) {
+          ++i;
+        } else if (c == '"') {
+          in_str = false;
+        }
+      } else {
+        if (c == '"') {
+          in_str = true;
+        } else if (c == target) {
+          return i;
+        }
+      }
+    }
+    return std::string::npos;
+  };
+  const std::string key = "\"items\"";
+  const size_t sec = json.find(key);
+  if (sec == std::string::npos) {
+    return out;
+  }
+  const size_t arr = find_unquoted('[', sec + key.size(), json.size());
+  if (arr == std::string::npos) {
+    return out;
+  }
+  const size_t arr_end = find_unquoted(']', arr + 1, json.size());
+  if (arr_end == std::string::npos) {
+    return out;
+  }
+  size_t pos = arr + 1;
+  while (pos < arr_end) {
+    const size_t obj = find_unquoted('{', pos, arr_end);
+    if (obj == std::string::npos || obj >= arr_end) {
+      break;
+    }
+    const size_t end = find_unquoted('}', obj + 1, arr_end);
+    if (end == std::string::npos || end > arr_end) {
+      break;
+    }
+    const std::wstring rel = NormPath(JsonStringAfter(json, obj, end, "rel"));
+    const std::wstring uid = NormUid(JsonStringAfter(json, obj, end, "uid"));
+    if (!rel.empty() && !uid.empty()) {
+      out[rel] = uid;
+    }
+    pos = end + 1;
+  }
+  return out;
+}
+
+bool SaveLibraryUidIndex(const std::wstring& library_root,
+                         const NoteCloudSyncStore& store) {
+  const std::wstring idx_path = LibraryIndexPath(library_root);
+  if (idx_path.empty()) {
+    return false;
+  }
+  // 合并已有索引（保留未在 links 里的文件 UID），避免丢失其他本地笔记的 UID。
+  auto merged = LoadLibraryUidIndex(library_root);
+  for (const auto& L : store.links) {
+    if (L.client_uid.empty() || L.path.empty()) {
+      continue;
+    }
+    const std::wstring rel = RelativeUnderRoot(library_root, L.path);
+    if (!rel.empty()) {
+      merged[rel] = L.client_uid;
+    }
+  }
+  std::ostringstream out;
+  out << "{\n  \"items\": [\n";
+  size_t idx = 0;
+  for (const auto& kv : merged) {
+    out << "    {\"rel\":\"" << Esc(Narrow(kv.first)) << "\",\"uid\":\""
+        << Esc(Narrow(kv.second)) << "\"}";
+    if (++idx < merged.size()) {
+      out << ",";
+    }
+    out << "\n";
+  }
+  out << "  ]\n}\n";
+  const bool ok = AtomicWriteUtf8File(idx_path, out.str(), false);
+  if (ok) {
+    const DWORD attrs = GetFileAttributesW(idx_path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_HIDDEN)) {
+      SetFileAttributesW(idx_path.c_str(), attrs | FILE_ATTRIBUTE_HIDDEN);
+    }
+  }
+  return ok;
+}
+
+std::wstring EnsureLocalNoteUid(NoteCloudSyncStore* store,
+                                const std::wstring& library_root,
+                                const std::wstring& full_path) {
+  if (!store || full_path.empty()) {
+    return {};
+  }
+  const std::wstring norm = NormPath(full_path);
+  if (auto* L = FindNoteCloudLinkMut(store, norm)) {
+    if (L->client_uid.empty()) {
+      // 先尝试从笔记库目录的 .desknote_index.json 找回历史 UID
+      const std::wstring rel = RelativeUnderRoot(library_root, norm);
+      if (!rel.empty()) {
+        auto idx = LoadLibraryUidIndex(library_root);
+        auto it = idx.find(rel);
+        if (it != idx.end() && !it->second.empty()) {
+          L->client_uid = it->second;
+        }
+      }
+      if (L->client_uid.empty()) {
+        L->client_uid = NoteCloudGenerateUid();
+      }
+    }
+    return L->client_uid;
+  }
+  const std::wstring rel = RelativeUnderRoot(library_root, norm);
+  if (!rel.empty()) {
+    auto idx = LoadLibraryUidIndex(library_root);
+    auto it = idx.find(rel);
+    if (it != idx.end() && !it->second.empty()) {
+      return it->second;
+    }
+  }
+  return NoteCloudGenerateUid();
 }
 
 bool NoteCloudRetargetLink(NoteCloudSyncStore* store,

@@ -473,9 +473,11 @@ class NotesWindow {
   NotesWebView library_web_;  // Unified online+local list (notes_library.html)
   struct LibraryOnlineItem {
     int id = 0;
+    std::wstring client_uid;
     std::wstring title;
     std::wstring updated_at;
   };
+  void ReconcileCloudLinksWithRemote(const std::vector<VaultHttpNote>& remote_list);
   struct OnlineBodyCache {
     std::wstring title;
     std::wstring body;

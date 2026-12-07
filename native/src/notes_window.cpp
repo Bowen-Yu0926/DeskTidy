@@ -5425,6 +5425,7 @@ void NotesWindow::RetargetNotePath(const std::wstring& old_path,
   // syncing and the cloud copy becomes an orphan.
   if (NoteCloudRetargetLink(&cloud_sync_, old_path, new_path)) {
     SaveNoteCloudSync(cloud_sync_);
+    SaveLibraryUidIndex(NotesLibraryDir(true), cloud_sync_);
   }
   SchedulePersistTabs();
 }
@@ -10424,8 +10425,98 @@ bool NotesWindow::PathIsCloudSynced(const std::wstring& path) const {
   if (IsOnlineNotePath(path)) {
     return true;
   }
+  if (!VaultHttpLoggedIn()) {
+    return false;
+  }
   const auto* L = FindNoteCloudLink(cloud_sync_, path);
   return L && L->sync && L->note_id > 0;
+}
+
+void NotesWindow::ReconcileCloudLinksWithRemote(
+    const std::vector<VaultHttpNote>& remote_list) {
+  const std::wstring root = NotesLibraryDir(true);
+  auto norm_lower = [](std::wstring s) {
+    for (auto& c : s) {
+      if (c == L'/') c = L'\\';
+      if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    while (!s.empty() && (s.back() == L'\\' || s.back() == L' ')) {
+      s.pop_back();
+    }
+    return s;
+  };
+  auto file_exists = [](const std::wstring& p) {
+    if (p.empty()) return false;
+    const DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+  };
+
+  std::set<int> pending_delete_ids;
+  for (const auto& d : cloud_sync_.pending_deletes) {
+    if (d.note_id > 0) {
+      pending_delete_ids.insert(d.note_id);
+    }
+  }
+
+  // 构建 client_uid -> 真实存在的本地路径 索引（合并 notes_cloud_sync.json 与笔记库内的 .desknote_index.json）
+  std::map<std::wstring, std::wstring> uid_to_local;
+  for (const auto& L : cloud_sync_.links) {
+    if (!L.client_uid.empty() && file_exists(L.path)) {
+      uid_to_local[norm_lower(L.client_uid)] = L.path;
+    }
+  }
+  if (!root.empty()) {
+    const auto idx = LoadLibraryUidIndex(root);
+    for (const auto& kv : idx) {
+      const std::wstring full = JoinPath(root, kv.first);
+      if (!kv.second.empty() && file_exists(full)) {
+        const std::wstring uk = norm_lower(kv.second);
+        if (uid_to_local.find(uk) == uid_to_local.end()) {
+          uid_to_local[uk] = full;
+        }
+      }
+    }
+  }
+
+  bool changed = false;
+  for (const auto& n : remote_list) {
+    if (n.id <= 0 || pending_delete_ids.count(n.id)) {
+      continue;
+    }
+    // 1. 已有 note_id 绑定且本地文件仍在：同步补齐 client_uid 并保持合并态
+    bool matched_by_id = false;
+    for (auto& L : cloud_sync_.links) {
+      if (L.note_id == n.id && file_exists(L.path)) {
+        matched_by_id = true;
+        if (!n.client_uid.empty() &&
+            _wcsicmp(L.client_uid.c_str(), n.client_uid.c_str()) != 0) {
+          L.client_uid = n.client_uid;
+          changed = true;
+        }
+        if (!L.sync) {
+          L.sync = true;
+          changed = true;
+        }
+        break;
+      }
+    }
+    if (matched_by_id) {
+      continue;
+    }
+    // 2. 通过稳定唯一标识 client_uid 精准匹配（不受改名、改正文、重装影响）
+    if (!n.client_uid.empty()) {
+      const auto it = uid_to_local.find(norm_lower(n.client_uid));
+      if (it != uid_to_local.end() && file_exists(it->second)) {
+        NoteCloudUpsertLink(&cloud_sync_, it->second, n.id, true, n.client_uid);
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    SaveNoteCloudSync(cloud_sync_);
+    SaveLibraryUidIndex(root, cloud_sync_);
+  }
 }
 
 namespace {
@@ -11300,8 +11391,13 @@ void NotesWindow::ConvertPathToCloud(const std::wstring& path) {
     title.resize(title.size() - 3);
   }
   int note_id = 0;
+  const std::wstring lib_root = NotesLibraryDir(true);
+  std::wstring client_uid = EnsureLocalNoteUid(&cloud_sync_, lib_root, path);
   if (const auto* existing = FindNoteCloudLink(cloud_sync_, path)) {
     note_id = existing->note_id;
+    if (!existing->client_uid.empty()) {
+      client_uid = existing->client_uid;
+    }
   }
   // Uploading blocks the UI thread; show progress so the click does not look
   // ignored while the request is in flight.
@@ -11312,8 +11408,8 @@ void NotesWindow::ConvertPathToCloud(const std::wstring& path) {
   VaultHttpNote remote;
   if (note_id > 0) {
     int st = 0;
-    if (!VaultHttpUpdateNote(note_id, title, body, &remote, &st)) {
-      if (st == 404 && VaultHttpCreateNote(title, body, &remote) &&
+    if (!VaultHttpUpdateNote(note_id, title, body, &remote, &st, client_uid)) {
+      if (st == 404 && VaultHttpCreateNote(title, body, &remote, client_uid) &&
           remote.id > 0) {
         // Cloud copy was purged after an earlier "转本地" 24h sweep; recreate.
         note_id = remote.id;
@@ -11329,7 +11425,7 @@ void NotesWindow::ConvertPathToCloud(const std::wstring& path) {
       }
     }
   } else {
-    if (!VaultHttpCreateNote(title, body, &remote) || remote.id <= 0) {
+    if (!VaultHttpCreateNote(title, body, &remote, client_uid) || remote.id <= 0) {
       if (status_) {
         SetWindowTextW(status_, L"");
       }
@@ -11341,7 +11437,10 @@ void NotesWindow::ConvertPathToCloud(const std::wstring& path) {
     }
     note_id = remote.id;
   }
-  NoteCloudUpsertLink(&cloud_sync_, path, note_id, true);
+  if (!remote.client_uid.empty()) {
+    client_uid = remote.client_uid;
+  }
+  NoteCloudUpsertLink(&cloud_sync_, path, note_id, true, client_uid);
   // Cancel pending delete if re-clouded.
   cloud_sync_.pending_deletes.erase(
       std::remove_if(cloud_sync_.pending_deletes.begin(),
@@ -11351,6 +11450,7 @@ void NotesWindow::ConvertPathToCloud(const std::wstring& path) {
                      }),
       cloud_sync_.pending_deletes.end());
   SaveNoteCloudSync(cloud_sync_);
+  SaveLibraryUidIndex(lib_root, cloud_sync_);
   RememberOnlineBody(note_id, title, body);
   if (status_) {
     SetWindowTextW(status_, L"已转云（同一文件，已开启同步）");
@@ -11444,7 +11544,16 @@ void NotesWindow::ConvertPathToLocal(const std::wstring& path, int note_id) {
     if (_wcsicmp(path_.c_str(), old_key.c_str()) == 0) {
       path_ = local_path;
     }
-    NoteCloudUpsertLink(&cloud_sync_, local_path, id, false);
+    std::wstring preserved_uid = n.client_uid;
+    if (preserved_uid.empty()) {
+      for (const auto& cached : library_online_cache_) {
+        if (cached.id == id && !cached.client_uid.empty()) {
+          preserved_uid = cached.client_uid;
+          break;
+        }
+      }
+    }
+    NoteCloudUpsertLink(&cloud_sync_, local_path, id, false, preserved_uid);
   } else {
     if (id <= 0) {
       if (const auto* L = FindNoteCloudLink(cloud_sync_, path)) {
@@ -11478,6 +11587,7 @@ void NotesWindow::ConvertPathToLocal(const std::wstring& path, int note_id) {
         library_online_cache_.end());
   }
   SaveNoteCloudSync(cloud_sync_);
+  SaveLibraryUidIndex(NotesLibraryDir(true), cloud_sync_);
   RebuildSidebar();
   RebuildTabControl();
   if (status_) {
@@ -11900,8 +12010,9 @@ void NotesWindow::NewOnlineNoteInEditor() {
     SetWindowTextW(status_, L"正在创建在线笔记…");
     UpdateWindow(status_);
   }
+  const std::wstring new_uid = NoteCloudGenerateUid();
   VaultHttpNote created;
-  const bool created_ok = VaultHttpCreateNote(L"未命名", seed, &created);
+  const bool created_ok = VaultHttpCreateNote(L"未命名", seed, &created, new_uid);
   if (status_) {
     SetWindowTextW(status_, prev_status.c_str());
   }
@@ -11946,11 +12057,15 @@ void NotesWindow::NewOnlineNoteInEditor() {
     }
     return;
   }
-  NoteCloudUpsertLink(&cloud_sync_, path, created.id, true);
+  const std::wstring final_uid =
+      created.client_uid.empty() ? new_uid : created.client_uid;
+  NoteCloudUpsertLink(&cloud_sync_, path, created.id, true, final_uid);
   SaveNoteCloudSync(cloud_sync_);
+  SaveLibraryUidIndex(NotesLibraryDir(true), cloud_sync_);
   RememberOnlineBody(created.id, L"未命名", seed);
   LibraryOnlineItem row;
   row.id = created.id;
+  row.client_uid = final_uid;
   row.title = L"未命名";
   row.updated_at = created.updated_at;
   library_online_cache_.insert(library_online_cache_.begin(), std::move(row));
@@ -15035,10 +15150,12 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           for (const auto& n : res->second) {
             LibraryOnlineItem it;
             it.id = n.id;
+            it.client_uid = n.client_uid;
             it.title = n.title.empty() ? L"未命名" : n.title;
             it.updated_at = n.updated_at;
             library_online_cache_.push_back(std::move(it));
           }
+          ReconcileCloudLinksWithRemote(res->second);
           library_online_stale_ = false;
           library_list_loaded_once_ = true;
           refreshed = true;
@@ -15161,10 +15278,12 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         remote_ids.insert(n.id);
         LibraryOnlineItem it;
         it.id = n.id;
+        it.client_uid = n.client_uid;
         it.title = n.title.empty() ? L"未命名" : n.title;
         it.updated_at = n.updated_at;
         library_online_cache_.push_back(std::move(it));
       }
+      ReconcileCloudLinksWithRemote(res->list);
       // Demote local synced links whose cloud note no longer exists on server.
       for (auto& L : cloud_sync_.links) {
         if (L.sync && L.note_id > 0 && !remote_ids.count(L.note_id) &&

@@ -1676,6 +1676,7 @@ bool App::Init(HINSTANCE instance) {
                   SW_SHOWNORMAL);
   };
   pet_.SetOnFolder(open_folder);
+  dynamic_island_.SetOnFolder(open_folder);
   page_bar_.Create(instance);
   page_bar_.SetOnPage([this](int page) { SetPage(page); });
   page_bar_.SetOnRenamePage([this]() { RenameCurrentPage(); });
@@ -5436,13 +5437,16 @@ void App::SyncPageChrome() {
 
   std::vector<PageBar::FolderChip> folders;
   std::vector<PetWindow::FolderChip> pet_folders;
+  std::vector<DynamicIsland::FolderEntry> island_folders;
   for (const auto& f : LoadPageFolders()) {
     PageBar::FolderChip c{f.name, f.path};
     folders.push_back(c);
     pet_folders.push_back(PetWindow::FolderChip{f.name, f.path});
+    island_folders.push_back(DynamicIsland::FolderEntry{f.name, f.path});
   }
   page_bar_.SetFolders(folders);
   pet_.SetFolders(pet_folders);
+  dynamic_island_.SetFolders(std::move(island_folders));
 
   // Python: pet visible + show_page_bubbles ⇒ float bar on pet; else edge peeks.
   // show_page_indicator gates the right-edge bar (not pet bubbles).

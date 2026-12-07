@@ -7,9 +7,10 @@
 
 // Local file ↔ vault online-note link. 「转云 / 转本地」只改同步属性，文件仍是同一份。
 struct NoteCloudLink {
-  std::wstring path;  // normalized absolute path
+  std::wstring path;        // normalized absolute path
   int note_id = 0;
-  bool sync = false;  // true → 出现在在线区并参与同步
+  bool sync = false;        // true → 出现在在线区并参与同步
+  std::wstring client_uid;  // 稳定唯一标识（UUID），跨设备/重命名/重新登录后精准识别同一篇笔记
 };
 
 struct NoteCloudPendingDelete {
@@ -30,9 +31,24 @@ const NoteCloudLink* FindNoteCloudLink(const NoteCloudSyncStore& store,
                                        const std::wstring& path);
 NoteCloudLink* FindNoteCloudLinkMut(NoteCloudSyncStore* store,
                                     const std::wstring& path);
+const NoteCloudLink* FindNoteCloudLinkByUid(const NoteCloudSyncStore& store,
+                                            const std::wstring& client_uid);
+const NoteCloudLink* FindNoteCloudLinkByNoteId(const NoteCloudSyncStore& store,
+                                               int note_id);
 
+std::wstring NoteCloudGenerateUid();
 void NoteCloudUpsertLink(NoteCloudSyncStore* store, const std::wstring& path,
-                         int note_id, bool sync);
+                         int note_id, bool sync,
+                         const std::wstring& client_uid = {});
+// 笔记库目录内的隐藏索引文件（.desknote_index.json）：保存「相对路径 -> client_uid」，
+// 不污染 .md 正文，重装或拷贝笔记库文件夹到新电脑后依然能找回每篇笔记的唯一标识。
+std::map<std::wstring, std::wstring> LoadLibraryUidIndex(
+    const std::wstring& library_root);
+bool SaveLibraryUidIndex(const std::wstring& library_root,
+                         const NoteCloudSyncStore& store);
+std::wstring EnsureLocalNoteUid(NoteCloudSyncStore* store,
+                                const std::wstring& library_root,
+                                const std::wstring& full_path);
 // Follow a renamed/moved local file so its cloud link keeps working. Without
 // this the link keeps the stale path, PathIsCloudSynced() goes false, saves
 // stop being pushed, and the note silently drops out of the online section.

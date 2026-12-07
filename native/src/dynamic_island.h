@@ -14,8 +14,13 @@ class DynamicIsland {
     std::wstring id;
     std::wstring label;
   };
+  struct FolderEntry {
+    std::wstring name;
+    std::wstring path;
+  };
   using ActionFn = std::function<void()>;
   using ToolFn = std::function<void(const std::wstring& tool_id)>;
+  using FolderFn = std::function<void(const std::wstring& path)>;
   using PageFn = std::function<void(int page_index)>;
   using AnchorFn = std::function<void(int y)>;
 
@@ -29,6 +34,7 @@ class DynamicIsland {
   HWND Hwnd() const { return hwnd_; }
 
   void SetPages(const std::vector<std::wstring>& page_names, int current_page);
+  void SetFolders(std::vector<FolderEntry> folders);
   void SetTools(std::vector<ToolEntry> tools);
   void SetCurrentPage(int current_page);
   void SetLightTheme(bool light);
@@ -37,14 +43,16 @@ class DynamicIsland {
   void RefreshLayer();
 
   void SetOnSelectPage(PageFn fn) { on_select_page_ = std::move(fn); }
+  void SetOnFolder(FolderFn fn) { on_folder_ = std::move(fn); }
   void SetOnTool(ToolFn fn) { on_tool_ = std::move(fn); }
   void SetOnHideRequested(ActionFn fn) { on_hide_ = std::move(fn); }
   void SetOnAnchorChanged(AnchorFn fn) { on_anchor_changed_ = std::move(fn); }
 
  private:
+  enum class SlotKind { Page, Folder, Tool };
   struct HitSlot {
-    bool is_page = true;
-    int index = 0;  // page index 或 tool index (0=搜索,1=整理,2=待办,3=笔记)
+    SlotKind kind = SlotKind::Page;
+    int index = 0;  // page / folder / tool index
     RECT rc{};
   };
 
@@ -78,10 +86,12 @@ class DynamicIsland {
 
   std::vector<std::wstring> page_names_{L"工作", L"文档"};
   int current_page_ = 0;
+  std::vector<FolderEntry> folders_;
   std::vector<ToolEntry> tools_;
   std::vector<HitSlot> slots_;
 
   PageFn on_select_page_;
+  FolderFn on_folder_;
   ToolFn on_tool_;
   ActionFn on_hide_;
   AnchorFn on_anchor_changed_;

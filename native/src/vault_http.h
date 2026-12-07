@@ -98,6 +98,7 @@ int VaultHttpMigrateLegacyToE2e(const std::vector<BYTE>& key);
 // Online notes (same Bearer session as credentials). List omits body.
 struct VaultHttpNote {
   int id = 0;
+  std::wstring client_uid;
   std::wstring title;
   std::wstring body;
   std::wstring updated_at;
@@ -108,10 +109,12 @@ struct VaultHttpNote {
 bool VaultHttpListNotes(std::vector<VaultHttpNote>* out);
 bool VaultHttpGetNote(int id, VaultHttpNote* out);
 bool VaultHttpCreateNote(const std::wstring& title, const std::wstring& body,
-                         VaultHttpNote* created);
+                         VaultHttpNote* created,
+                         const std::wstring& client_uid = {});
 bool VaultHttpUpdateNote(int id, const std::wstring& title,
                          const std::wstring& body, VaultHttpNote* updated,
-                         int* out_status = nullptr);
+                         int* out_status = nullptr,
+                         const std::wstring& client_uid = {});
 bool VaultHttpDeleteNote(int id);
 
 // Online-note image assets. Bodies only carry `assets/<name>` references; the

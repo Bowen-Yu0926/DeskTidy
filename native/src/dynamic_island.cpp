@@ -4,6 +4,7 @@
 #include "desktop_shell.h"
 #include "display_geom.h"
 
+#include <Shellapi.h>
 #include <Windowsx.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -60,11 +61,16 @@ int DynamicIsland::S(int px) const {
 int DynamicIsland::ComputeFullHeight() const {
   const int pages = (std::max)(1, static_cast<int>(page_names_.size()));
   const int pages_h = pages * S(kRowH) + (pages - 1) * S(kRowGap);
+  const int folders = static_cast<int>(folders_.size());
+  const int folders_h =
+      folders > 0 ? (folders * S(kRowH) + (folders - 1) * S(kRowGap)) : 0;
+  const int folder_sep = folders > 0 ? S(kSepGap) : 0;
   const int tool_rows = (static_cast<int>(tools_.size()) + 1) / 2;
   const int tools_h =
       tool_rows > 0 ? (tool_rows * S(kRowH) + (tool_rows - 1) * S(kRowGap)) : 0;
-  const int sep = tool_rows > 0 ? S(kSepGap) : 0;
-  const int desired = S(kPadY) * 2 + S(kHeaderH) + pages_h + sep + tools_h;
+  const int tool_sep = tool_rows > 0 ? S(kSepGap) : 0;
+  const int desired = S(kPadY) * 2 + S(kHeaderH) + pages_h + folder_sep +
+                      folders_h + tool_sep + tools_h;
   const RECT work = PrimaryWorkArea();
   const int max_h =
       (std::max)(S(120), static_cast<int>(work.bottom - work.top) - S(16));
@@ -122,6 +128,35 @@ void DynamicIsland::SetPages(const std::vector<std::wstring>& page_names,
   }
   current_page_ = (std::max)(
       0, (std::min)(current_page, static_cast<int>(page_names_.size()) - 1));
+  if (hwnd_) {
+    UpdateGeometry();
+    if (IsWindowVisible(hwnd_)) {
+      Present();
+    }
+  }
+}
+
+void DynamicIsland::SetFolders(std::vector<FolderEntry> folders) {
+  std::vector<FolderEntry> clean;
+  clean.reserve(folders.size());
+  for (auto& f : folders) {
+    if (f.path.empty()) continue;
+    if (f.name.empty()) f.name = L"文件夹";
+    clean.push_back(std::move(f));
+  }
+  bool same = (clean.size() == folders_.size());
+  if (same) {
+    for (size_t i = 0; i < clean.size(); ++i) {
+      if (clean[i].name != folders_[i].name ||
+          clean[i].path != folders_[i].path) {
+        same = false;
+        break;
+      }
+    }
+  }
+  if (same) return;
+  folders_ = std::move(clean);
+  hover_slot_ = -1;
   if (hwnd_) {
     UpdateGeometry();
     if (IsWindowVisible(hwnd_)) {
@@ -246,10 +281,13 @@ void DynamicIsland::RebuildSlots(int w, int h) {
   slots_.clear();
   const int pad_x = S(kPadX);
   const int pages = (std::max)(1, static_cast<int>(page_names_.size()));
+  const int folders = static_cast<int>(folders_.size());
   const int tool_rows = (static_cast<int>(tools_.size()) + 1) / 2;
-  const int sep = tool_rows > 0 ? S(kSepGap) : 0;
-  const int avail = (std::max)(S(60), h - S(kPadY) * 2 - S(kHeaderH) - sep);
-  const int total_rows = pages + tool_rows;
+  const int folder_sep = folders > 0 ? S(kSepGap) : 0;
+  const int tool_sep = tool_rows > 0 ? S(kSepGap) : 0;
+  const int avail =
+      (std::max)(S(60), h - S(kPadY) * 2 - S(kHeaderH) - folder_sep - tool_sep);
+  const int total_rows = pages + folders + tool_rows;
   int gap = S(kRowGap);
   int row_h = S(kRowH);
   if (total_rows * row_h + (std::max)(0, total_rows - 1) * gap > avail) {
@@ -263,14 +301,25 @@ void DynamicIsland::RebuildSlots(int w, int h) {
 
   for (int i = 0; i < static_cast<int>(page_names_.size()); ++i) {
     HitSlot hs;
-    hs.is_page = true;
+    hs.kind = SlotKind::Page;
     hs.index = i;
     hs.rc = {pad_x, y, pad_x + full_inner_w, y + row_h};
     slots_.push_back(hs);
     y += row_h + gap;
   }
+  if (folders > 0) {
+    y += folder_sep - gap;
+    for (int f = 0; f < folders; ++f) {
+      HitSlot hs;
+      hs.kind = SlotKind::Folder;
+      hs.index = f;
+      hs.rc = {pad_x, y, pad_x + full_inner_w, y + row_h};
+      slots_.push_back(hs);
+      y += row_h + gap;
+    }
+  }
   if (tool_rows > 0) {
-    y += sep - gap;
+    y += tool_sep - gap;
     const int col_gap = S(6);
     const int col_w = (std::max)(1, (full_inner_w - col_gap) / 2);
     const int n_tools = static_cast<int>(tools_.size());
@@ -279,7 +328,7 @@ void DynamicIsland::RebuildSlots(int w, int h) {
       const int col = t % 2;
       const bool solo_last = (t == n_tools - 1) && (col == 0);
       HitSlot hs;
-      hs.is_page = false;
+      hs.kind = SlotKind::Tool;
       hs.index = t;
       const int bx = pad_x + col * (col_w + col_gap);
       const int by = y + row * (row_h + gap);
@@ -497,8 +546,13 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         const int hit = HitTestSlot(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
         if (hit >= 0 && hit == orig_slot && hit < static_cast<int>(slots_.size())) {
           const HitSlot& hs = slots_[static_cast<size_t>(hit)];
-          if (hs.is_page) {
+          if (hs.kind == SlotKind::Page) {
             if (on_select_page_) on_select_page_(hs.index);
+          } else if (hs.kind == SlotKind::Folder) {
+            if (hs.index >= 0 && hs.index < static_cast<int>(folders_.size()) &&
+                on_folder_) {
+              on_folder_(folders_[static_cast<size_t>(hs.index)].path);
+            }
           } else if (hs.index >= 0 &&
                      hs.index < static_cast<int>(tools_.size()) && on_tool_) {
             on_tool_(tools_[static_cast<size_t>(hs.index)].id);
@@ -525,7 +579,21 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_RBUTTONUP: {
       POINT pt{};
       GetCursorPos(&pt);
+      const int hit = HitTestSlot(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      std::wstring folder_path;
+      if (hit >= 0 && hit < static_cast<int>(slots_.size()) &&
+          slots_[static_cast<size_t>(hit)].kind == SlotKind::Folder) {
+        const int idx = slots_[static_cast<size_t>(hit)].index;
+        if (idx >= 0 && idx < static_cast<int>(folders_.size())) {
+          folder_path = folders_[static_cast<size_t>(idx)].path;
+        }
+      }
       HMENU menu = CreatePopupMenu();
+      if (!folder_path.empty()) {
+        AppendMenuW(menu, MF_STRING, 2, L"打开文件夹");
+        AppendMenuW(menu, MF_STRING, 3, L"在资源管理器中定位");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+      }
       AppendMenuW(menu, MF_STRING, 1, L"隐藏右侧灵动岛");
       int cmd = 0;
       {
@@ -538,6 +606,12 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (cmd == 1) {
         Hide();
         if (on_hide_) on_hide_();
+      } else if (cmd == 2 && !folder_path.empty()) {
+        if (on_folder_) on_folder_(folder_path);
+      } else if (cmd == 3 && !folder_path.empty()) {
+        const std::wstring args = L"/select,\"" + folder_path + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr,
+                      SW_SHOWNORMAL);
       } else if (hwnd_ && IsWindow(hwnd_)) {
         POINT cur{};
         RECT wrc{};
@@ -700,8 +774,15 @@ void DynamicIsland::Present() {
                                   static_cast<float>(S(16))),
                    &fmt_c, &ink_muted);
 
-      // 绘制分页与动态工具胶囊
+      // 绘制分页、文件夹快捷方式与动态工具胶囊
       int last_page_bottom = 0;
+      int last_folder_bottom = 0;
+      Gdiplus::StringFormat fmt_l;
+      fmt_l.SetAlignment(Gdiplus::StringAlignmentNear);
+      fmt_l.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+      fmt_l.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+      fmt_l.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+
       for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
         const HitSlot& hs = slots_[static_cast<size_t>(i)];
         const bool hov = (i == hover_slot_);
@@ -713,7 +794,7 @@ void DynamicIsland::Present() {
         Gdiplus::GraphicsPath bp;
         AddRoundRectPath(&bp, rx, ry, rw, rh, rh * 0.48f);
 
-        if (hs.is_page) {
+        if (hs.kind == SlotKind::Page) {
           last_page_bottom = r.bottom;
           const bool on = (hs.index == current_page_);
           if (on) {
@@ -734,7 +815,40 @@ void DynamicIsland::Present() {
           g.DrawString(lbl.c_str(), -1, &f_page,
                        Gdiplus::RectF(rx, ry, rw, rh), &fmt_c,
                        on ? &white_ink : &ink_main);
-        } else if (hs.index >= 0 && hs.index < static_cast<int>(tools_.size())) {
+        } else if (hs.kind == SlotKind::Folder && hs.index >= 0 &&
+                   hs.index < static_cast<int>(folders_.size())) {
+          last_folder_bottom = r.bottom;
+          Gdiplus::SolidBrush fb(
+              hov ? Gdiplus::Color(235, 10, 132, 255)
+                  : (light_theme_ ? Gdiplus::Color(16, 15, 23, 42)
+                                  : Gdiplus::Color(24, 255, 255, 255)));
+          g.FillPath(&fb, &bp);
+          // 绘制简洁文件夹线框图标
+          const float isz = static_cast<float>(S(12));
+          const float ix = rx + static_cast<float>(S(10));
+          const float iy = ry + (rh - isz) * 0.5f;
+          Gdiplus::Pen fpen(
+              hov ? Gdiplus::Color(255, 255, 255, 255)
+                  : (light_theme_ ? Gdiplus::Color(210, 59, 130, 246)
+                                  : Gdiplus::Color(220, 147, 197, 253)),
+              1.35f);
+          fpen.SetLineJoin(Gdiplus::LineJoinRound);
+          Gdiplus::PointF fpts[6] = {
+              {ix, iy + isz * 0.22f},
+              {ix + isz * 0.38f, iy + isz * 0.22f},
+              {ix + isz * 0.50f, iy + isz * 0.36f},
+              {ix + isz, iy + isz * 0.36f},
+              {ix + isz, iy + isz * 0.88f},
+              {ix, iy + isz * 0.88f},
+          };
+          g.DrawPolygon(&fpen, fpts, 6);
+          const float text_x = ix + isz + static_cast<float>(S(6));
+          const float text_w = (std::max)(1.f, rx + rw - text_x - static_cast<float>(S(6)));
+          g.DrawString(folders_[static_cast<size_t>(hs.index)].name.c_str(), -1,
+                       &f_tool, Gdiplus::RectF(text_x, ry, text_w, rh), &fmt_l,
+                       hov ? &white_ink : &ink_main);
+        } else if (hs.kind == SlotKind::Tool && hs.index >= 0 &&
+                   hs.index < static_cast<int>(tools_.size())) {
           Gdiplus::SolidBrush tb(
               hov ? Gdiplus::Color(235, 10, 132, 255)
                   : (light_theme_ ? Gdiplus::Color(20, 15, 23, 42)
@@ -752,11 +866,15 @@ void DynamicIsland::Present() {
         }
       }
 
-      if (last_page_bottom > 0 && !tools_.empty()) {
+      Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(32, 15, 23, 42)
+                                    : Gdiplus::Color(42, 255, 255, 255),
+                       1.f);
+      if (last_page_bottom > 0 && (!folders_.empty() || !tools_.empty())) {
         const float sep_y = static_cast<float>(last_page_bottom + S(kSepGap) / 2);
-        Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(32, 15, 23, 42)
-                                      : Gdiplus::Color(42, 255, 255, 255),
-                         1.f);
+        g.DrawLine(&sep, pad_x + S(6), sep_y, fw - pad_x - S(6), sep_y);
+      }
+      if (last_folder_bottom > 0 && !tools_.empty()) {
+        const float sep_y = static_cast<float>(last_folder_bottom + S(kSepGap) / 2);
         g.DrawLine(&sep, pad_x + S(6), sep_y, fw - pad_x - S(6), sep_y);
       }
     }
