@@ -6887,25 +6887,38 @@ void App::MoveDesktopItemsToFence(const std::vector<std::wstring>& paths,
   }
   std::vector<std::wstring> moved;
   moved.reserve(paths.size());
+  bool skipped_locked = false;
   for (const auto& p : paths) {
     // Skip system namespace paths (not pinnable).
     if (p.find(L"::") != std::wstring::npos) {
       continue;
     }
     // Leave the previous virtual fence's pin_order (menu move ≠ TransferPins).
+    bool locked_src = false;
     if (const std::string* cur = FindPin(pins_, p)) {
       if (*cur != fence_id) {
         for (auto& f : fences_) {
           if (f && f->Id() == *cur) {
-            f->RemovePinOrder({p});
+            if (f->IsContentLocked()) {
+              locked_src = true;
+            } else {
+              f->RemovePinOrder({p});
+            }
             break;
           }
         }
       }
     }
+    if (locked_src) {
+      skipped_locked = true;
+      continue;
+    }
     SetPin(&pins_, p, fence_id);
     EraseFloatPlacement(&float_placements_, p);
     moved.push_back(p);
+  }
+  if (skipped_locked) {
+    ShowToast(L"部分项目所在分区已锁定内容，已跳过");
   }
   if (moved.empty()) {
     return;
@@ -6925,20 +6938,33 @@ void App::MoveDesktopItemsToPage(const std::vector<std::wstring>& paths,
   // Fences-class: unpin and park the float on the target page only (page_local).
   bool pins_changed = false;
   bool order_changed = false;
+  bool skipped_locked = false;
   for (const auto& p : paths) {
+    bool locked_src = false;
     if (const std::string* cur = FindPin(pins_, p)) {
       for (auto& f : fences_) {
         if (f && f->Id() == *cur) {
-          f->RemovePinOrder({p});
-          order_changed = true;
+          if (f->IsContentLocked()) {
+            locked_src = true;
+          } else {
+            f->RemovePinOrder({p});
+            order_changed = true;
+          }
           break;
         }
+      }
+      if (locked_src) {
+        skipped_locked = true;
+        continue;
       }
       ClearPin(&pins_, p);
       pins_changed = true;
     }
     SuppressOrganizePath(p, 24.0 * 3600.0);
     SetFloatPage(&float_placements_, p, page_index, /*page_local=*/true);
+  }
+  if (skipped_locked) {
+    ShowToast(L"部分项目所在分区已锁定内容，已跳过");
   }
   if (pins_changed) {
     BumpPinsEpoch();

@@ -2326,9 +2326,9 @@ void NotesWindow::WrapSelectionMarkdown(const wchar_t* left,
 }
 
 void NotesWindow::EnsureSourceEditForFormat() {
-  // Format / insert acts on the source editor — leave preview first so the
-  // change is visible (and menu actions are not no-ops on a hidden pane).
-  if (preview_) {
+  // Format / insert acts on the source editor — leave preview or WYSIWYG first
+  // so the change is visible (and menu actions are not no-ops on a hidden pane).
+  if (preview_ || wysiwyg_) {
     ShowEditMode();
   }
 }
@@ -7807,7 +7807,11 @@ void NotesWindow::PasteHtmlAsMarkdown() {
     return;
   }
   const std::wstring wide = HtmlToMarkdown(WidenUtf8(html));
-  SendMessageW(edit_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(wide.c_str()));
+  EnsureSourceEditForFormat();
+  if (edit_) {
+    SendMessageW(edit_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(wide.c_str()));
+    MarkDirty();
+  }
 }
 
 void NotesWindow::ToggleToast() {
@@ -15583,12 +15587,14 @@ bool NotesWindow::ConfirmCloseAll() {
 }
 
 void NotesWindow::InsertTemplate() {
+  EnsureSourceEditForFormat();
   if (!edit_) {
     return;
   }
   const wchar_t* tpl =
       L"\r\n---\r\n# 笔记\r\n\r\n- 要点：\r\n- 待办：\r\n- 链接：\r\n";
   SendMessageW(edit_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(tpl));
+  MarkDirty();
 }
 
 void NotesWindow::OpenFileDialog() {
