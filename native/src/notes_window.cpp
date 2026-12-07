@@ -5264,14 +5264,17 @@ bool TryRenameNoteFile(const std::wstring& src, const std::wstring& dest) {
           del.pFrom = doomed.data();
           del.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT |
                        FOF_ALLOWUNDO | FOF_NORECURSION;
-          if (SHFileOperationW(&del) == 0 && !del.fAnyOperationsAborted) {
+          if (SHFileOperationW(&del) == 0 && !del.fAnyOperationsAborted &&
+              GetFileAttributesW(src.c_str()) == INVALID_FILE_ATTRIBUTES) {
             restore_readonly(dest);
             return true;
           }
-          LogLine(L"[notes] renamed via copy but source linger %lu: %s",
+          // 原文件删不掉（被占用）：绝不能留下两份文件！回滚删掉刚复制出的 dest 并返回失败。
+          DeleteFileW(dest.c_str());
+          LogLine(L"[notes] rename copy aborted because source is locked %lu: %s",
                   GetLastError(), src.c_str());
-          restore_readonly(dest);
-          return true;
+          restore_readonly(src);
+          return false;
         }
       }
     }
@@ -13445,6 +13448,31 @@ bool NotesWindow::ApplySidebarRename(const std::wstring& path,
   InvalidateNotesFileCache();
   NotifyShellFileRenamed(path, new_path);
   RetargetNotePath(path, new_path);
+  // 若该文件已开启云同步，重命名后立即同步更新云端标题与列表缓存
+  if (const auto* L = FindNoteCloudLink(cloud_sync_, new_path)) {
+    if (L->sync && L->note_id > 0) {
+      for (auto& row : library_online_cache_) {
+        if (row.id == L->note_id) {
+          row.title = new_stem;
+          break;
+        }
+      }
+      std::wstring body;
+      if (_wcsicmp(NormalizePathKey(path_).c_str(),
+                   NormalizePathKey(new_path).c_str()) == 0) {
+        body = CurrentPlainText();
+      } else {
+        std::string raw;
+        if (ReadBinaryFile(new_path, &raw)) {
+          DecodeTextFileBytes(raw, &body, nullptr);
+        }
+      }
+      if (!body.empty()) {
+        RememberOnlineBody(L->note_id, new_stem, body);
+        QueueCloudNotePush(L->note_id, new_stem, body);
+      }
+    }
+  }
   if (quiet) {
     // Keep focus in title field while typing (no full tree/tab rebuild).
     RefreshSidebarLabelForPath(new_path);

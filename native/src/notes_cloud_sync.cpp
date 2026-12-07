@@ -631,7 +631,7 @@ bool SaveLibraryUidIndex(const std::wstring& library_root,
   if (idx_path.empty()) {
     return false;
   }
-  // 合并已有索引（保留未在 links 里的文件 UID），避免丢失其他本地笔记的 UID。
+  // 合并已有索引（保留未在 links 里的文件 UID），并清理改名后残留的旧相对路径，保持 1:1 唯一映射。
   auto merged = LoadLibraryUidIndex(library_root);
   for (const auto& L : store.links) {
     if (L.client_uid.empty() || L.path.empty()) {
@@ -639,6 +639,14 @@ bool SaveLibraryUidIndex(const std::wstring& library_root,
     }
     const std::wstring rel = RelativeUnderRoot(library_root, L.path);
     if (!rel.empty()) {
+      for (auto it = merged.begin(); it != merged.end();) {
+        if (_wcsicmp(it->second.c_str(), L.client_uid.c_str()) == 0 &&
+            _wcsicmp(it->first.c_str(), rel.c_str()) != 0) {
+          it = merged.erase(it);
+          continue;
+        }
+        ++it;
+      }
       merged[rel] = L.client_uid;
     }
   }
