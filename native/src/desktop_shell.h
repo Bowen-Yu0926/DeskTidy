@@ -96,4 +96,5 @@ class OverlayWindowBatch {
 };
 
 bool PollExplorerDesktopRebuild();
+bool PollExplorerDesktopRebuildFor(HWND* tracked_defview);
 void ResetExplorerRebuildTracking();

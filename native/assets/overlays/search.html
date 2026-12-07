@@ -346,7 +346,7 @@
       setProgress(true, m.pct || 0, m.status || '搜索中…');
       if (Array.isArray(m.items)) {
         items = m.items.slice();
-        if (sel >= items.length) sel = items.length ? 0 : -1;
+        if (sel < 0 || sel >= items.length) sel = items.length ? 0 : -1;
         render();
       }
       if (m.status) document.getElementById('status').textContent = m.status;
@@ -355,7 +355,7 @@
     if (m.type !== 'state') return;
     items = Array.isArray(m.items) ? m.items.slice() : [];
     if (typeof m.sel === 'number') sel = m.sel;
-    if (sel >= items.length) sel = items.length ? 0 : -1;
+    if (sel < 0 || sel >= items.length) sel = items.length ? 0 : -1;
     if (Array.isArray(m.drives)) drives = m.drives.map(x => String(x).toUpperCase());
     if (Array.isArray(m.selected_drives)) {
       // Never invent a default C:; only honor explicit host list (may be empty).

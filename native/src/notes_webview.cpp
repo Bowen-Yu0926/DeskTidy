@@ -1038,6 +1038,11 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       on_content_ready();
     }
   } else if (type == L"contentReady") {
+    const int tok = JsonIntField(json, L"token");
+    if (tok > 0 && tok != render_token_) {
+      // Stale contentReady from an earlier tab switch — keep applying_set_.
+      return;
+    }
     content_ready_ = true;
     applying_set_ = false;
     applying_set_deadline_ = 0;
@@ -1290,9 +1295,12 @@ void NotesWebView::SetMarkdown(const std::wstring& md,
   }
   const std::wstring theme =
       theme_.empty() ? L"light" : theme_;
+  ++render_token_;
   const std::wstring json = L"{\"type\":\"set\",\"theme\":\"" + theme +
                             L"\",\"baseUrl\":\"" + JsonEscape(base) +
-                            L"\",\"md\":\"" + JsonEscape(md) + L"\"}";
+                            L"\",\"md\":\"" + JsonEscape(md) +
+                            L"\",\"token\":" + std::to_wstring(render_token_) +
+                            L"}";
   web->PostWebMessageAsJson(json.c_str());
 }
 

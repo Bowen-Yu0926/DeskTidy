@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <locale>
 #include <sstream>
 
@@ -166,9 +167,17 @@ std::wstring FloatPlacementsPath() {
 
 FloatPlacementMap LoadFloatPlacements() {
   FloatPlacementMap map;
+  const std::wstring path = FloatPlacementsPath();
   std::string json;
-  if (!ReadUtf8FileWithBak(FloatPlacementsPath(), &json) || json.empty()) {
+  if (!ReadUtf8FileWithBak(path, &json) || json.empty()) {
     return map;
+  }
+  if (json.find("\"items\"") == std::string::npos) {
+    std::string bak;
+    if (ReadUtf8FileWithBak(path + L".bak", &bak) &&
+        bak.find("\"items\"") != std::string::npos) {
+      json = std::move(bak);
+    }
   }
   const size_t items_key = json.find("\"items\"");
   const size_t arr_start =

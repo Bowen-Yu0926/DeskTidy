@@ -72,7 +72,11 @@ void AppendFolder(const std::wstring& folder,
   // Excludes are resolved once per scan by the caller: this runs for the user
   // desktop AND public desktop, so loading prefs here read+parsed the same file
   // twice on every scan.
-  const std::wstring pattern = folder + L"\\*";
+  const std::wstring prefix =
+      (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/'))
+          ? folder
+          : (folder + L"\\");
+  const std::wstring pattern = prefix + L"*";
   WIN32_FIND_DATAW fd{};
   HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) {
@@ -113,7 +117,7 @@ void AppendFolder(const std::wstring& folder,
       }
     }
     DesktopItem item;
-    item.path = folder + L"\\" + fd.cFileName;
+    item.path = prefix + fd.cFileName;
     item.name = fd.cFileName;
     item.is_link = EndsWithIgnoreCase(item.name, L".lnk") ||
                    EndsWithIgnoreCase(item.name, L".url");

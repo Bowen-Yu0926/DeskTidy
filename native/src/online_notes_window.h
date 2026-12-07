@@ -47,7 +47,8 @@ class OnlineNotesWindow {
   void RefreshList();
   void OpenNote(int id);
   void CreateNote();
-  void SaveCurrent();
+  void SaveCurrent(const std::wstring& draft_title,
+                   const std::wstring& draft_body);
   void DeleteCurrent();
   void ConvertToLocal(const std::wstring& title, const std::wstring& body);
 

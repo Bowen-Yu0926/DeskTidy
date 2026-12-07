@@ -147,6 +147,14 @@ void DeleteDirBestEffort(const std::wstring& dir) {
   if (dir.empty()) {
     return;
   }
+  const DWORD attr = GetFileAttributesW(dir.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES) {
+    return;
+  }
+  if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+    RemoveDirectoryW(dir.c_str());
+    return;
+  }
   ClearReadOnlyRecursive(dir);
   std::wstring from = dir;
   from.push_back(L'\0');
@@ -202,6 +210,14 @@ void CleanNativeDataDir() {
       L"minutes.json",
       L"page_folders.json",
       L"whitelist.json",
+      L"pins.json",
+      L"float_placements.json",
+      L"layout.json",
+      L"rules.json",
+      L"categories.json",
+      L"dock_items.json",
+      L"pins_bak_heal.done",
+      L"adopted_portable_sidecar.done",
       L"firstrun.done",
       L"preview_note.html",
       L"python_layout_migrated.done",
@@ -215,7 +231,9 @@ void CleanNativeDataDir() {
       L"pet.png",
   };
   for (const wchar_t* f : files) {
-    DeleteFileBestEffort(JoinPath(base, f));
+    const std::wstring p = JoinPath(base, f);
+    DeleteFileBestEffort(p);
+    DeleteFileBestEffort(p + L".bak");
   }
   LogLine(L"[cleanup] 已清理数据目录（保留 笔记/录屏/纪要 等用户文档）：%s",
           base.c_str());

@@ -2087,6 +2087,7 @@ void NotesWindow::RefreshTitle() {
 }
 
 NotesWindow::~NotesWindow() {
+  Destroy();
   if (font_) {
     DeleteObject(font_);
     font_ = nullptr;
@@ -7245,11 +7246,12 @@ std::wstring NotesWindow::CurrentPlainText() const {
 void NotesWindow::PreviewMarkdown() {
   Save();
   const bool is_md =
-      path_.size() >= 3 &&
-      (_wcsicmp(path_.c_str() + path_.size() - 3, L".md") == 0 ||
-       _wcsicmp(path_.c_str() + path_.size() - 4, L".txt") == 0 ||
-       (path_.size() >= 4 &&
-        _wcsicmp(path_.c_str() + path_.size() - 4, L".markdown") == 0));
+      (path_.size() >= 3 &&
+       _wcsicmp(path_.c_str() + path_.size() - 3, L".md") == 0) ||
+      (path_.size() >= 4 &&
+       _wcsicmp(path_.c_str() + path_.size() - 4, L".txt") == 0) ||
+      (path_.size() >= 9 &&
+       _wcsicmp(path_.c_str() + path_.size() - 9, L".markdown") == 0);
   if (is_md && path_.find(L".rtf") == std::wstring::npos) {
     if (PreviewMarkdownFile(hwnd_, path_)) {
       return;
@@ -14481,8 +14483,13 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           OpenOnlineNotes(true);
           return 0;
         case kMenuToOnline: {
-          // Push current local note to cloud online notes.
+          // Push current local note to cloud online notes (reuse ConvertPathToCloud
+          // for saved local files so cloud_sync_ link dedupes instead of duplicating).
           Save(true);
+          if (!path_.empty() && !IsOnlineNotePath(path_)) {
+            ConvertPathToCloud(path_);
+            break;
+          }
           std::wstring title = TabLabel(path_);
           if (title.rfind(L"☁ ", 0) == 0) {
             title = title.substr(2);
@@ -14585,12 +14592,16 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           ExportPdf();
           return 0;
         case kMenuUndo:
-          if (edit_) {
+          if (wysiwyg_ && web_.Ready()) {
+            web_.ExecCommand(L"undo");
+          } else if (edit_) {
             SendMessageW(edit_, EM_UNDO, 0, 0);
           }
           return 0;
         case kMenuRedo:
-          if (edit_) {
+          if (wysiwyg_ && web_.Ready()) {
+            web_.ExecCommand(L"redo");
+          } else if (edit_) {
             SendMessageW(edit_, EM_REDO, 0, 0);
           }
           return 0;
@@ -14607,12 +14618,16 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           }
           return 0;
         case kMenuCut:
-          if (edit_) {
+          if (wysiwyg_ && web_.Ready()) {
+            web_.ExecCommand(L"cut");
+          } else if (edit_) {
             SendMessageW(edit_, WM_CUT, 0, 0);
           }
           return 0;
         case kMenuCopy:
-          if (edit_) {
+          if (wysiwyg_ && web_.Ready()) {
+            web_.ExecCommand(L"copy");
+          } else if (edit_) {
             SendMessageW(edit_, WM_COPY, 0, 0);
           }
           return 0;
@@ -14624,7 +14639,9 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           }
           return 0;
         case kMenuSelectAll:
-          if (edit_) {
+          if (wysiwyg_ && web_.Ready()) {
+            web_.ExecCommand(L"selectAll");
+          } else if (edit_) {
             SendMessageW(edit_, EM_SETSEL, 0, -1);
           }
           return 0;
@@ -15486,6 +15503,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     case WM_DESTROY:
       if (hwnd_) {
+        RevokePathDropTarget(hwnd_);
         SetClassLongPtrW(hwnd_, GCLP_HBRBACKGROUND,
                          reinterpret_cast<LONG_PTR>(GetStockObject(WHITE_BRUSH)));
       }

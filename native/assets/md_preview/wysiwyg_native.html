@@ -1835,11 +1835,13 @@
         },
         onMounted: function () {
           setTimeout(function () {
-            suppress = false;
-            applyDefaultFont();
-            post({ type: "contentReady" });
-            try { focusBody(); } catch (e) {}
-            installToolbarTooltips();
+            if (!pendingSetFinish) {
+              suppress = false;
+              applyDefaultFont();
+              post({ type: "contentReady", token: latestSetToken });
+              try { focusBody(); } catch (e) {}
+              installToolbarTooltips();
+            }
           }, 0);
         }
       });
@@ -1850,10 +1852,17 @@
     }
   }
 
+  var latestSetToken = 0;
+  var pendingSetFinish = false;
+
   // ---------------------------------------------------------------------
   // Host → page
   // ---------------------------------------------------------------------
-  window.__desknoteWysiwygSet = function (md, theme, baseUrl) {
+  window.__desknoteWysiwygSet = function (md, theme, baseUrl, token) {
+    if (typeof token === "number" && token > 0) {
+      latestSetToken = token;
+    }
+    var myToken = latestSetToken;
     mdDirty = false;
     hideImgChrome();
     hideTableActionBar();
@@ -1865,7 +1874,7 @@
     assetBaseUrl = String(baseUrl || "");
     var parts = applyDoc(md || "", theme || "");
     // Body surface ready to cover the RichEdit staging buffer.
-    post({ type: "chromeReady" });
+    post({ type: "chromeReady", token: myToken });
     if (!editorApi) {
       var elPend = document.getElementById("editor");
       if (elPend) elPend.classList.add("desknote-body-pending");
@@ -1879,19 +1888,30 @@
     pendingReplaceImgNode = null;
     if (suppressTimer) { clearTimeout(suppressTimer); suppressTimer = null; }
     suppress = true;
-    try {
-      editorApi.setAssetBaseUrl(assetBaseUrl);
-      editorApi.setMarkdown(parts.body || "");
-      post({ type: "contentReady" });
-    } catch (e) {
-      post({ type: "contentReady" });
-    } finally {
+    var finishSet = function () {
+      pendingSetFinish = false;
+      if (myToken !== latestSetToken) return;
       suppress = false;
+      post({ type: "contentReady", token: myToken });
       suppressTimer = setTimeout(function () {
         suppressTimer = null;
         window.__desknoteWysiwygResize(window.innerHeight);
         try { focusBody(); } catch (e) {}
       }, 0);
+    };
+    try {
+      editorApi.setAssetBaseUrl(assetBaseUrl);
+      editorApi.setMarkdown(parts.body || "");
+      if (editorApi.isReady && !editorApi.isReady() && editorApi.ready) {
+        pendingSetFinish = true;
+        editorApi.ready.then(function () {
+          setTimeout(finishSet, 0);
+        }, finishSet);
+      } else {
+        finishSet();
+      }
+    } catch (e) {
+      finishSet();
     }
   };
 
@@ -2895,7 +2915,7 @@
       }
       if (msg.type === "set") {
         window.__desknoteWysiwygSet(msg.md || "", msg.theme || "",
-                                    msg.baseUrl || "");
+                                    msg.baseUrl || "", msg.token || 0);
         window.__desknoteWysiwygResize(window.innerHeight);
       } else if (msg.type === "ackClean") {
         // Host saved — drop pending dirty posts so the tab check can stick.
@@ -2967,11 +2987,23 @@
         try {
           var cmd = String(msg.command || "");
           if (cmd === "selectAll") {
-            document.execCommand("selectAll");
+            if (editorApi && editorApi.selectAll) {
+              editorApi.selectAll();
+            } else {
+              document.execCommand("selectAll");
+            }
           } else if (cmd === "undo") {
-            try { document.execCommand("undo"); } catch (e) {}
+            if (editorApi && editorApi.undo) {
+              editorApi.undo();
+            } else {
+              try { document.execCommand("undo"); } catch (e) {}
+            }
           } else if (cmd === "redo") {
-            try { document.execCommand("redo"); } catch (e) {}
+            if (editorApi && editorApi.redo) {
+              editorApi.redo();
+            } else {
+              try { document.execCommand("redo"); } catch (e) {}
+            }
           } else if (cmd) {
             document.execCommand(cmd);
           }

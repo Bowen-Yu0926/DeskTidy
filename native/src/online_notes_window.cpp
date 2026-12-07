@@ -838,18 +838,8 @@ void OnlineNotesWindow::DispatchAction(const std::wstring& json) {
   } else if (id == L"add") {
     CreateNote();
   } else if (id == L"save") {
-    const std::wstring draft_title = JsonStringField(json, L"title");
-    const std::wstring draft_body = JsonStringField(json, L"body");
-    const std::wstring prev_title = current_title_;
-    const std::wstring prev_body = current_body_;
-    current_title_ = draft_title;
-    current_body_ = draft_body;
-    SaveCurrent();
-    // 若保存失败（状态为“保存失败”），恢复已保存基准值，前端不会误清脏标记。
-    if (status_ == L"保存失败") {
-      current_title_ = prev_title;
-      current_body_ = prev_body;
-    }
+    SaveCurrent(JsonStringField(json, L"title"),
+                JsonStringField(json, L"body"));
   } else if (id == L"to_local") {
     ConvertToLocal(JsonStringField(json, L"title"),
                    JsonStringField(json, L"body"));
@@ -1050,7 +1040,8 @@ void OnlineNotesWindow::CreateNote() {
   PushState();
 }
 
-void OnlineNotesWindow::SaveCurrent() {
+void OnlineNotesWindow::SaveCurrent(const std::wstring& draft_title,
+                                    const std::wstring& draft_body) {
   if (current_id_ <= 0) {
     status_ = L"请先新建或打开一条笔记";
     PushState();
@@ -1063,12 +1054,9 @@ void OnlineNotesWindow::SaveCurrent() {
       return;
     }
   }
-  if (current_title_.empty()) {
-    current_title_ = L"未命名";
-  }
+  std::wstring title = draft_title.empty() ? L"未命名" : draft_title;
   VaultHttpNote updated;
-  if (!VaultHttpUpdateNote(current_id_, current_title_, current_body_,
-                           &updated)) {
+  if (!VaultHttpUpdateNote(current_id_, title, draft_body, &updated)) {
     if (!modal_busy_) {
       modal_busy_ = true;
       MistAlert(hwnd_, L"在线笔记", L"保存失败。", MistMsgTone::Danger);
@@ -1082,6 +1070,8 @@ void OnlineNotesWindow::SaveCurrent() {
     PushState();
     return;
   }
+  current_title_ = title;
+  current_body_ = draft_body;
   for (auto& n : notes_) {
     if (n.id == current_id_) {
       n.title = current_title_;

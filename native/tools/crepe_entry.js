@@ -38,7 +38,8 @@ import {
   TableMap,
 } from '@milkdown/kit/prose/tables'
 import { uploadConfig } from '@milkdown/kit/plugin/upload'
-import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
+import { Plugin, PluginKey, TextSelection, AllSelection } from '@milkdown/kit/prose/state'
+import { undo as pmUndo, redo as pmRedo } from '@milkdown/kit/prose/history'
 import { Fragment } from '@milkdown/kit/prose/model'
 import { EditorView } from '@codemirror/view'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -857,6 +858,9 @@ export function createDeskNoteEditor(options) {
     })
   }
 
+  let pendingMd = defaultValue || ''
+  let pendingApplyQueued = false
+
   const ready = crepe.create().then(() => {
     isReady = true
     if (onMounted) onMounted(crepe)
@@ -866,21 +870,55 @@ export function createDeskNoteEditor(options) {
   return {
     crepe,
     ready,
-    getMarkdown: () => (isReady ? crepe.getMarkdown() : defaultValue || ''),
+    isReady: () => isReady,
+    getMarkdown: () => (isReady ? crepe.getMarkdown() : pendingMd),
     setMarkdown(md) {
+      pendingMd = md || ''
       const apply = () => {
+        pendingApplyQueued = false
         isApplyingSetMarkdown = true
         try {
-          crepe.editor.action(replaceAll(md || '', false))
+          crepe.editor.action(replaceAll(pendingMd, false))
         } finally {
           isApplyingSetMarkdown = false
         }
       }
-      if (isReady) apply()
-      else ready.then(apply)
+      if (isReady) {
+        apply()
+      } else if (!pendingApplyQueued) {
+        pendingApplyQueued = true
+        ready.then(apply)
+      }
     },
     setAssetBaseUrl(url) {
       baseHolder.url = url || ''
+    },
+    undo() {
+      if (!isReady) return false
+      return crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const ok = pmUndo(view.state, view.dispatch)
+        view.focus()
+        return ok
+      })
+    },
+    redo() {
+      if (!isReady) return false
+      return crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const ok = pmRedo(view.state, view.dispatch)
+        view.focus()
+        return ok
+      })
+    },
+    selectAll() {
+      if (!isReady) return false
+      return crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)))
+        view.focus()
+        return true
+      })
     },
     focus() {
       if (!isReady) return

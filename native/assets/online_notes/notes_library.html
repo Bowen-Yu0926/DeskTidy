@@ -410,7 +410,7 @@
         }
       });
 
-      if (kind === 'online' && !it.path) {
+      if (kind === 'online' && (!it.path || it.path.indexOf('online://') === 0)) {
         post({ type: 'action', id: 'open_online', note_id: Number(it.id) });
       } else if (it.path) {
         const payload = { type: 'action', id: 'open_local', path: it.path };
@@ -418,16 +418,25 @@
         post(payload);
       }
     };
+    const currentItem = () => ({
+      kind,
+      path: el.dataset.path || '',
+      id: el.dataset.id || 0,
+      line: (el.dataset.line != null && el.dataset.line !== '') ? Number(el.dataset.line) : -1,
+      title: el.dataset.title || '',
+      pinned: el.dataset.pinned === '1',
+      locked: el.dataset.locked === '1'
+    });
     el.oncontextmenu = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      showMenuAt(e.clientX, e.clientY, it, kind);
+      showMenuAt(e.clientX, e.clientY, currentItem(), kind);
     };
     const more = el.querySelector('.more');
     if (more) {
       more.onclick = (e) => {
         e.stopPropagation();
-        showMenuNear(more, it, kind);
+        showMenuNear(more, currentItem(), kind);
       };
     }
     const cloudBtn = el.querySelector('.cloud-icon');
@@ -511,10 +520,11 @@
     });
     el.addEventListener('dragover', function (e) {
       if ((state.query || '').trim()) return;
-      if (!dragEl || !dragEl.isConnected || dragEl === el) return;
+      if (!dragEl || !dragEl.isConnected) return;
       if (sectionOf(dragEl) !== sectionOf(el)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
+      if (dragEl === el) return;
       var r = el.getBoundingClientRect();
       var after = (e.clientY - r.top) > r.height / 2;
       if (after) {

@@ -107,8 +107,8 @@ bool SameVolume(const std::wstring& a, const std::wstring& b) {
   return !va.empty() && !vb.empty() && _wcsicmp(va.c_str(), vb.c_str()) == 0;
 }
 
-bool IsStrictPathPrefix(const std::wstring& ancestor,
-                        const std::wstring& path) {
+bool IsSameOrDescendantPath(const std::wstring& ancestor,
+                            const std::wstring& path) {
   if (ancestor.empty() || path.empty()) {
     return false;
   }
@@ -116,24 +116,34 @@ bool IsStrictPathPrefix(const std::wstring& ancestor,
     for (auto& c : s) {
       if (c == L'/') {
         c = L'\\';
-      } else if (c >= L'A' && c <= L'Z') {
-        c = static_cast<wchar_t>(c - L'A' + L'a');
       }
     }
-    while (s.size() > 1 && s.back() == L'\\') {
+    if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+      s = L"\\\\" + s.substr(8);
+    } else if (s.rfind(L"\\\\?\\", 0) == 0) {
+      s = s.substr(4);
+    }
+    while (s.size() > 3 && s.back() == L'\\') {
+      s.pop_back();
+    }
+    if (s.size() > 1 && s.back() == L'\\' &&
+        !(s.size() == 3 && s[1] == L':')) {
       s.pop_back();
     }
     return s;
   };
   const std::wstring a = norm(ancestor);
   const std::wstring p = norm(path);
-  if (a.empty() || p.size() <= a.size()) {
+  if (a.empty() || p.size() < a.size()) {
     return false;
   }
-  if (p.compare(0, a.size(), a) != 0) {
+  if (_wcsnicmp(p.c_str(), a.c_str(), a.size()) != 0) {
     return false;
   }
-  return p[a.size()] == L'\\';
+  if (p.size() == a.size()) {
+    return true;
+  }
+  return a.back() == L'\\' || p[a.size()] == L'\\';
 }
 
 int PasteClipboardToDesktopFolder(HWND owner,
@@ -267,7 +277,7 @@ bool MoveOrCopyFileIntoDir(HWND owner, const std::wstring& src,
   //    portal folder must not rename it via UniqueDestPath's "name (2)").
   //  - COPY into its own folder must still create a duplicate ("name - 副本"),
   //    otherwise Ctrl+C → paste-on-desktop reported success but showed nothing.
-  if (IsStrictPathPrefix(src, dest_dir)) {
+  if (IsSameOrDescendantPath(src, dest_dir)) {
     return false;
   }
   if (move) {
@@ -281,8 +291,11 @@ bool MoveOrCopyFileIntoDir(HWND owner, const std::wstring& src,
       return d;
     };
     const size_t slash = src.find_last_of(L"\\/");
+    const size_t parent_len =
+        (slash == 2 && src.size() > 2 && src[1] == L':') ? 3 : slash;
     const std::wstring parent =
-        slash == std::wstring::npos ? std::wstring() : norm_dir(src.substr(0, slash));
+        slash == std::wstring::npos ? std::wstring()
+                                    : norm_dir(src.substr(0, parent_len));
     const std::wstring norm_dest = norm_dir(dest_dir);
     if (!parent.empty() && _wcsicmp(parent.c_str(), norm_dest.c_str()) == 0) {
       if (landed) {

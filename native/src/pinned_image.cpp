@@ -102,7 +102,17 @@ bool PinnedImage::Create(HINSTANCE instance, const std::wstring& path,
   static int g_stack = 0;
   const int stagger = (g_stack++ % 8) * 28;
   RECT work{};
-  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  POINT cur{};
+  HMONITOR mon = GetCursorPos(&cur)
+                     ? MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST)
+                     : nullptr;
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (mon && GetMonitorInfoW(mon, &mi)) {
+    work = mi.rcWork;
+  } else {
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  }
   const int sw = (std::max)(320, static_cast<int>(work.right - work.left));
   const int sh = (std::max)(240, static_cast<int>(work.bottom - work.top));
   int init_w = orig_w_;
@@ -163,7 +173,17 @@ bool PinnedImage::CreateFromHBitmap(HINSTANCE instance, HBITMAP hbmp,
   static int g_stack = 0;
   const int stagger = (g_stack++ % 8) * 28;
   RECT work{};
-  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  POINT cur{};
+  HMONITOR mon = GetCursorPos(&cur)
+                     ? MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST)
+                     : nullptr;
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (mon && GetMonitorInfoW(mon, &mi)) {
+    work = mi.rcWork;
+  } else {
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  }
   const int sw = (std::max)(320, static_cast<int>(work.right - work.left));
   const int sh = (std::max)(240, static_cast<int>(work.bottom - work.top));
   int init_w = orig_w_;

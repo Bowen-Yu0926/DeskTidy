@@ -417,6 +417,7 @@ std::thread g_guard_thread;
 std::mutex g_ns_state_mutex;
 
 void GuardLoop() {
+  HWND tracked_defview = nullptr;
   std::unique_lock<std::mutex> lk(g_guard_mutex);
   while (!g_guard_stop.load()) {
     g_guard_cv.wait_for(lk, std::chrono::seconds(2),
@@ -425,7 +426,7 @@ void GuardLoop() {
       break;
     }
     lk.unlock();
-    if (PollExplorerDesktopRebuild()) {
+    if (PollExplorerDesktopRebuildFor(&tracked_defview)) {
       LogLineA("[namespace] Explorer desktop rebuilt; re-applying hidden state");
       ReapplyNamespaceIconHiddenState();
     }

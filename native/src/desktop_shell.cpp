@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cwchar>
+#include <mutex>
 
 #ifndef GWLP_HWNDPARENT
 #define GWLP_HWNDPARENT (-8)
@@ -18,6 +19,7 @@ namespace {
 constexpr UINT kSwpNoMoveNoSizeNoActivate =
     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 
+std::mutex g_cache_mutex;
 DefViewHost g_cache{};
 ULONGLONG g_cache_tick = 0;
 // DefView host 定位结果几乎不随 watch/keepalive 的 2s tick 变化；缓存 TTL
@@ -136,12 +138,34 @@ bool SoftSeatToOwner(HWND hwnd, HWND owner, bool show) {
 }  // namespace
 
 void InvalidateDefViewCache() {
+  std::lock_guard<std::mutex> lk(g_cache_mutex);
   g_cache = {};
   g_cache_tick = 0;
 }
 
 void ResetExplorerRebuildTracking() {
+  std::lock_guard<std::mutex> lk(g_cache_mutex);
   g_tracked_defview = nullptr;
+}
+
+bool PollExplorerDesktopRebuildFor(HWND* tracked_defview) {
+  if (!tracked_defview) {
+    return false;
+  }
+  const DefViewHost host = FindDefViewHost();
+  const HWND cur = host.defview;
+  if (cur == nullptr) {
+    return false;
+  }
+  if (*tracked_defview == nullptr) {
+    *tracked_defview = cur;
+    return false;
+  }
+  if (*tracked_defview != cur) {
+    *tracked_defview = cur;
+    return true;
+  }
+  return false;
 }
 
 bool PollExplorerDesktopRebuild() {
@@ -150,6 +174,7 @@ bool PollExplorerDesktopRebuild() {
   if (cur == nullptr) {
     return false;
   }
+  std::lock_guard<std::mutex> lk(g_cache_mutex);
   if (g_tracked_defview == nullptr) {
     g_tracked_defview = cur;
     return false;
@@ -163,9 +188,12 @@ bool PollExplorerDesktopRebuild() {
 
 DefViewHost FindDefViewHost() {
   const ULONGLONG now = GetTickCount64();
-  if (g_cache.host && g_cache.defview && now - g_cache_tick < kCacheTtlMs &&
-      IsWindowAlive(g_cache.host) && IsWindowAlive(g_cache.defview)) {
-    return g_cache;
+  {
+    std::lock_guard<std::mutex> lk(g_cache_mutex);
+    if (g_cache.host && g_cache.defview && now - g_cache_tick < kCacheTtlMs &&
+        IsWindowAlive(g_cache.host) && IsWindowAlive(g_cache.defview)) {
+      return g_cache;
+    }
   }
 
   DefViewHost out{};
@@ -175,6 +203,7 @@ DefViewHost FindDefViewHost() {
     if (defview) {
       out.host = progman;
       out.defview = defview;
+      std::lock_guard<std::mutex> lk(g_cache_mutex);
       g_cache = out;
       g_cache_tick = now;
       return out;
@@ -191,14 +220,18 @@ DefViewHost FindDefViewHost() {
     if (defview) {
       out.host = worker;
       out.defview = defview;
+      std::lock_guard<std::mutex> lk(g_cache_mutex);
       g_cache = out;
       g_cache_tick = now;
       return out;
     }
   }
 
-  g_cache = {};
-  g_cache_tick = now;
+  {
+    std::lock_guard<std::mutex> lk(g_cache_mutex);
+    g_cache = {};
+    g_cache_tick = now;
+  }
   return out;
 }
 

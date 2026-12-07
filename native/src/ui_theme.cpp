@@ -61,6 +61,10 @@ const Palette& PaletteFor(const std::string& id) {
       "#161021", "#1C142B", "#271C3D", "#201732", "#3F2D60", "#FAF5FF", "#D8B4FE",
       "#C084FC", "rgba(192, 132, 252, 0.18)", "#A855F7", "#A855F7", "#9333EA", "#EF4444",
       "#110C1B", "#FAF5FF", "#D8B4FE", "#C084FC"};
+  static const Palette kLiquidGlass{
+      "#0B1422", "#101D30", "#16263E", "#122036", "#3B628A", "#F0F9FF", "#7DD3FC",
+      "#38BDF8", "rgba(56, 189, 248, 0.22)", "#0EA5E9", "#38BDF8", "#0EA5E9", "#F87171",
+      "#09111E", "#F0F9FF", "#7DD3FC", "#38BDF8"};
 
   if (id == "navy") {
     return kNavy;
@@ -76,6 +80,9 @@ const Palette& PaletteFor(const std::string& id) {
   }
   if (id == "midnight") {
     return kMidnight;
+  }
+  if (id == "liquid_glass") {
+    return kLiquidGlass;
   }
   return kObsidian;
 }

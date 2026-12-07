@@ -17,6 +17,7 @@ class NotesWebView {
  public:
   enum class Kind { kWysiwyg, kViewer, kLibrary };
 
+  ~NotesWebView() { Destroy(); }
   bool Create(HWND parent);
   void Destroy();
   bool Available() const { return available_; }

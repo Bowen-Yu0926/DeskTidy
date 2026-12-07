@@ -629,7 +629,8 @@ void DockWindow::FinishInlineRename(bool commit) {
     }
     return;
   }
-  if (GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+  if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
+      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
     ShowToast(L"该名称已存在");
     return;
   }

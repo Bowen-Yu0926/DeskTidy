@@ -1555,7 +1555,7 @@
       const locked = i < 2 || !!locks[i];
       const systemPage = i < 2;
       row.innerHTML =
-        '<div class="page-swatch">' + sw + '</div>' +
+        '<div class="page-swatch">' + escHtml(sw) + '</div>' +
         '<div class="pr-body"><div class="pr-name"></div><div class="pr-meta"></div></div>' +
         '<div class="pr-acts">' +
         '<button type="button" class="icon-btn' + (locked ? ' on' : '') +
