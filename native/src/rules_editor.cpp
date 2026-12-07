@@ -161,8 +161,20 @@ bool EditRulesDialog(
         return false;
       }
       if (!pattern.empty() && !fence.empty()) {
-        ctx.rows.push_back({pattern, NarrowUtf8(fence)});
-        ctx.selected = static_cast<int>(ctx.rows.size()) - 1;
+        int dup = -1;
+        for (size_t i = 0; i < ctx.rows.size(); ++i) {
+          if (_wcsicmp(ctx.rows[i].first.c_str(), pattern.c_str()) == 0) {
+            dup = static_cast<int>(i);
+            break;
+          }
+        }
+        if (dup >= 0) {
+          ctx.rows[static_cast<size_t>(dup)] = {pattern, NarrowUtf8(fence)};
+          ctx.selected = dup;
+        } else {
+          ctx.rows.push_back({pattern, NarrowUtf8(fence)});
+          ctx.selected = static_cast<int>(ctx.rows.size()) - 1;
+        }
         MistWebDialogPushState(&dlg);
       }
       return false;

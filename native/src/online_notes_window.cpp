@@ -706,10 +706,6 @@ bool OnlineNotesWindow::CreateWebView() {
     web_init_in_flight_ = false;
     return false;
   }
-  if (FAILED(hr)) {
-    web_init_in_flight_ = false;
-    return false;
-  }
   return true;
 }
 

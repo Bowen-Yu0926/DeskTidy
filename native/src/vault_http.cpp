@@ -9,6 +9,7 @@
 #include <bcrypt.h>
 #include <winhttp.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>

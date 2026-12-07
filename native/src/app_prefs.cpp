@@ -471,8 +471,9 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   prefs.countdown_date = WidenUtf8(ParseStringField(json, "countdown_date"));
   prefs.dynamic_island_enabled =
       ParseBoolField(json, "dynamic_island_enabled", true);
-  if (!public_migrated) {
-    // Persist heal so a later opt-out is respected across restarts.
+  if (!public_migrated && _wcsicmp(path.c_str(), PrefsPath().c_str()) == 0) {
+    // Persist heal so a later opt-out is respected across restarts (only for
+    // the live prefs file — never mutate an arbitrary file during ImportPrefs).
     SaveAppPrefsToPath(prefs, path);
   }
   return prefs;

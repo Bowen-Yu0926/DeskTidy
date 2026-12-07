@@ -37,11 +37,14 @@ if "%STOPPED%"=="0" (
 
 set /a _wait=0
 :wait_loop
-tasklist /FI "IMAGENAME eq DeskTidy.exe" 2>nul | find /I "DeskTidy.exe" >nul
-if not errorlevel 1 (
+set "_alive=0"
+tasklist /FI "IMAGENAME eq DeskTidy.exe" 2>nul | find /I "DeskTidy.exe" >nul && set "_alive=1"
+tasklist /FI "IMAGENAME eq desktidy_native.exe" 2>nul | find /I "desktidy_native.exe" >nul && set "_alive=1"
+tasklist /FI "IMAGENAME eq deskNote.exe" 2>nul | find /I "deskNote.exe" >nul && set "_alive=1"
+if "!_alive!"=="1" (
     set /a _wait+=1
     if !_wait! GEQ 30 (
-        echo WARNING: DeskTidy.exe still running after wait; build may fail if exe is locked.
+        echo WARNING: DeskTidy/deskNote process still running after wait; build may fail if exe is locked.
         exit /b 1
     )
     timeout /t 1 /nobreak >nul

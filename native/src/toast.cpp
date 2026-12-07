@@ -74,23 +74,24 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
     if (clear_above && IsWindow(clear_above) && IsWindowVisible(clear_above)) {
       RECT cr{};
       if (GetWindowRect(clear_above, &cr)) {
-        if (cr.bottom >= ar.top - 200 && cr.top < ar.top) {
+        if (cr.bottom >= ar.top - ToastScale(200) && cr.top < ar.top) {
           stack_top = (std::min)(stack_top, static_cast<int>(cr.top));
         }
       }
     }
-    y = stack_top - hh - 10;
-    if (y < work.top + 4) {
-      y = ar.bottom + 8;
+    const int margin = ToastScale(4);
+    y = stack_top - hh - ToastScale(10);
+    if (y < work.top + margin) {
+      y = ar.bottom + ToastScale(8);
     }
-    x = (std::max)(static_cast<int>(work.left + 4),
-                   (std::min)(x, static_cast<int>(work.right - ww - 4)));
-    y = (std::max)(static_cast<int>(work.top + 4),
-                   (std::min)(y, static_cast<int>(work.bottom - hh - 4)));
+    x = (std::max)(static_cast<int>(work.left + margin),
+                   (std::min)(x, static_cast<int>(work.right - ww - margin)));
+    y = (std::max)(static_cast<int>(work.top + margin),
+                   (std::min)(y, static_cast<int>(work.bottom - hh - margin)));
   } else {
     const RECT work = PrimaryWorkArea();
     x = work.left + (work.right - work.left - ww) / 2;
-    y = work.top + 28;
+    y = work.top + ToastScale(28);
   }
   SetWindowPos(hwnd, nullptr, x, y, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE);
   if (ww != g_rgn_ww || hh != g_rgn_hh) {

@@ -180,9 +180,10 @@ bool BrowseAddFolder(HWND owner, Ctx* ctx) {
   // Called from on_deferred (off WebMessageReceived) — Mist prompt is safe.
   const std::wstring custom =
       PromptText(owner, L"分页文件夹", L"显示名称：", it.name);
-  if (!custom.empty()) {
-    it.name = custom;
+  if (custom.empty()) {
+    return false;
   }
+  it.name = custom;
   ctx->items.push_back(std::move(it));
   ctx->sel = static_cast<int>(ctx->items.size()) - 1;
   ctx->dirty = true;

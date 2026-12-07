@@ -66,9 +66,9 @@ def sync_version(*, bump: bool, dry_run: bool) -> str:
     return version
 
 
-def build_installer(*, dry_run: bool) -> Path:
+def build_installer(*, version: str = "", dry_run: bool) -> Path:
     if dry_run:
-        ver = read_version()
+        ver = version or read_version()
         print(f"\n>> {INSTALLER_BAT}")
         return ROOT / "dist" / f"DeskTidy_Setup_{ver}.exe"
     if not INSTALLER_BAT.is_file():
@@ -283,10 +283,22 @@ def main(argv: list[str] | None = None) -> int:
     # release's installer, not the previous version's.
     if not args.skip_docs:
         update_download_links(version, dry_run=args.dry_run)
-    setup = build_installer(dry_run=args.dry_run)
+    setup = build_installer(version=version, dry_run=args.dry_run)
     sidecar = write_sha256_sidecar(setup, dry_run=args.dry_run)
-    # 若本地提供了签名私钥（环境变量 UPDATE_SIGNING_KEY_PATH），同步签发 .manifest/.sig
-    key_path = Path(__import__("os").environ.get("UPDATE_SIGNING_KEY_PATH", ""))
+    # 校验并签发 .manifest/.sig（客户端已内置公钥时拒绝无签名发版）
+    uv_cpp = ROOT / "native" / "src" / "update_verify.cpp"
+    embedded_pub = ""
+    if uv_cpp.is_file():
+        m = re.search(
+            r'kBuiltinSigningKeyB64(?:\[\])?\s*=\s*"([^"]+)"',
+            uv_cpp.read_text(encoding="utf-8"),
+        )
+        if m:
+            embedded_pub = m.group(1).strip()
+    raw_key = __import__("os").environ.get(
+        "UPDATE_SIGNING_KEY_PATH", "~/.desktidy/update_signing.key"
+    )
+    key_path = Path(raw_key).expanduser() if raw_key else Path()
     if key_path.is_file():
         run(
             [
@@ -300,6 +312,23 @@ def main(argv: list[str] | None = None) -> int:
                 str(key_path),
             ],
             dry_run=args.dry_run,
+        )
+        if embedded_pub:
+            run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "update_signing.py"),
+                    "verify",
+                    f"{setup}.manifest",
+                    f"{setup}.sig",
+                    "--pubkey",
+                    embedded_pub,
+                ],
+                dry_run=args.dry_run,
+            )
+    elif embedded_pub and not args.dry_run:
+        raise SystemExit(
+            f"客户端已启用更新签名验签，但找不到签名私钥：{key_path}（设置 UPDATE_SIGNING_KEY_PATH）"
         )
     if not args.no_github:
         github_release(

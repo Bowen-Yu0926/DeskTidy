@@ -864,6 +864,9 @@ LRESULT PageBar::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     return HTCLIENT;
   }
   if (msg == WM_DPICHANGED) {
+    if (dragging_) {
+      return 0;
+    }
     const int dpi = HIWORD(wparam);
     ScaleForDpi(0, dpi > 0 ? dpi : SystemDpi());
     return 0;

@@ -1038,8 +1038,9 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       on_content_ready();
     }
   } else if (type == L"contentReady") {
-    const int tok = JsonIntField(json, L"token");
-    if (tok > 0 && tok != render_token_) {
+    const unsigned tok =
+        static_cast<unsigned>(JsonDoubleField(json, L"token", 0.0));
+    if (tok != 0 && tok != render_token_) {
       // Stale contentReady from an earlier tab switch — keep applying_set_.
       return;
     }

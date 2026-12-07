@@ -323,6 +323,9 @@ add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/../docs/desknote.html
           $<TARGET_FILE_DIR:desktidy_native>/docs/desknote.html
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_CURRENT_SOURCE_DIR}/../docs/images
+          $<TARGET_FILE_DIR:desktidy_native>/docs/images
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/overlays/search.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/overlays/search.html

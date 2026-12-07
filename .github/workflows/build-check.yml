@@ -77,8 +77,18 @@ jobs:
             exit 1
           }
 
+      - name: Run update-signature test
+        shell: pwsh
+        run: |
+          cmake --build native/build --config Release --target test_update_verify
+          if ($LASTEXITCODE -ne 0) { throw 'test_update_verify build failed' }
+          $exe = Get-ChildItem -Recurse -Filter test_update_verify.exe native/build | Select-Object -First 1
+          if (-not $exe) { throw 'test_update_verify.exe not found' }
+          & $exe.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'test_update_verify FAILED' }
+
       - name: Publish build log
-        if: always()
+        if: always() && github.event_name == 'push'
         shell: pwsh
         run: |
           # artifact downloads require an authenticated token; pushing the log
@@ -92,13 +102,3 @@ jobs:
           git add -f build-check.log
           git commit -m "build log for ${{ github.sha }}" --no-verify
           git push -f origin ci-log
-
-      - name: Run update-signature test
-        shell: pwsh
-        run: |
-          cmake --build native/build --config Release --target test_update_verify
-          if ($LASTEXITCODE -ne 0) { throw 'test_update_verify build failed' }
-          $exe = Get-ChildItem -Recurse -Filter test_update_verify.exe native/build | Select-Object -First 1
-          if (-not $exe) { throw 'test_update_verify.exe not found' }
-          & $exe.FullName
-          if ($LASTEXITCODE -ne 0) { throw 'test_update_verify FAILED' }

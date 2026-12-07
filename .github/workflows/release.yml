@@ -197,11 +197,11 @@ jobs:
             }
             # 使用客户端源码中内置的公钥做交叉验签，防止私钥与客户端公钥不匹配
             $uvText = Get-Content -Raw native/src/update_verify.cpp
-            if ($uvText -match 'kBuiltinSigningKeyB64\[\]\s*=\s*"([^"]+)"') {
+            if ($uvText -match 'kBuiltinSigningKeyB64(?:\[\])?\s*=\s*"([^"]+)"') {
               $embeddedPub = $Matches[1]
               python scripts/update_signing.py verify "$setup.manifest" "$setup.sig" --pubkey $embeddedPub
             } else {
-              python scripts/update_signing.py verify "$setup.manifest" "$setup.sig" --key $keyFile
+              throw 'kBuiltinSigningKeyB64 not found in native/src/update_verify.cpp'
             }
             if ($LASTEXITCODE -ne 0) { throw 'signature cross-check against builtin pubkey failed' }
           } finally {
