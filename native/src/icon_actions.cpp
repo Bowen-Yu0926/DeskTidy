@@ -107,33 +107,36 @@ bool SameVolume(const std::wstring& a, const std::wstring& b) {
   return !va.empty() && !vb.empty() && _wcsicmp(va.c_str(), vb.c_str()) == 0;
 }
 
+namespace {
+
+std::wstring NormalizePrefixPath(std::wstring s) {
+  for (auto& c : s) {
+    if (c == L'/') {
+      c = L'\\';
+    }
+  }
+  if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+    s = L"\\\\" + s.substr(8);
+  } else if (s.rfind(L"\\\\?\\", 0) == 0) {
+    s = s.substr(4);
+  }
+  while (s.size() > 3 && s.back() == L'\\') {
+    s.pop_back();
+  }
+  if (s.size() > 1 && s.back() == L'\\' &&
+      !(s.size() == 3 && s[1] == L':')) {
+    s.pop_back();
+  }
+  return s;
+}
+
 bool IsSameOrDescendantPath(const std::wstring& ancestor,
                             const std::wstring& path) {
   if (ancestor.empty() || path.empty()) {
     return false;
   }
-  auto norm = [](std::wstring s) {
-    for (auto& c : s) {
-      if (c == L'/') {
-        c = L'\\';
-      }
-    }
-    if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) {
-      s = L"\\\\" + s.substr(8);
-    } else if (s.rfind(L"\\\\?\\", 0) == 0) {
-      s = s.substr(4);
-    }
-    while (s.size() > 3 && s.back() == L'\\') {
-      s.pop_back();
-    }
-    if (s.size() > 1 && s.back() == L'\\' &&
-        !(s.size() == 3 && s[1] == L':')) {
-      s.pop_back();
-    }
-    return s;
-  };
-  const std::wstring a = norm(ancestor);
-  const std::wstring p = norm(path);
+  const std::wstring a = NormalizePrefixPath(ancestor);
+  const std::wstring p = NormalizePrefixPath(path);
   if (a.empty() || p.size() < a.size()) {
     return false;
   }
@@ -142,6 +145,24 @@ bool IsSameOrDescendantPath(const std::wstring& ancestor,
   }
   if (p.size() == a.size()) {
     return true;
+  }
+  return a.back() == L'\\' || p[a.size()] == L'\\';
+}
+
+}  // namespace
+
+bool IsStrictPathPrefix(const std::wstring& ancestor,
+                        const std::wstring& path) {
+  if (ancestor.empty() || path.empty()) {
+    return false;
+  }
+  const std::wstring a = NormalizePrefixPath(ancestor);
+  const std::wstring p = NormalizePrefixPath(path);
+  if (a.empty() || p.size() <= a.size()) {
+    return false;
+  }
+  if (_wcsnicmp(p.c_str(), a.c_str(), a.size()) != 0) {
+    return false;
   }
   return a.back() == L'\\' || p[a.size()] == L'\\';
 }
