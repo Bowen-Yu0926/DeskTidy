@@ -113,6 +113,7 @@ constexpr int kMenuOutline = 2123;
 constexpr int kMenuFocus = 2124;
 constexpr int kMenuTypewriter = 2125;
 constexpr int kMenuNewTab = 2126;
+constexpr int kMenuNewOnline = 2176;
 constexpr int kMenuCloseTab = 2127;
 constexpr int kMenuOpen = 2128;
 constexpr int kMenuCleanOrphanAssets = 2175;
@@ -1191,7 +1192,8 @@ bool NotesWindow::Create(HINSTANCE instance) {
 
   HMENU menu = CreateMenu();
   HMENU file = CreatePopupMenu();
-  AppendMenuW(file, MF_STRING, kMenuNewTab, L"新建\tCtrl+N");
+  AppendMenuW(file, MF_STRING, kMenuNewTab, L"新建本地文档\tCtrl+N");
+  AppendMenuW(file, MF_STRING, kMenuNewOnline, L"新建云文档");
   AppendMenuW(file, MF_STRING, kMenuOpen, L"打开…\tCtrl+O");
   AppendMenuW(file, MF_STRING, kMenuCloseTab, L"删除文件并关闭\tCtrl+W");
   AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
@@ -2982,6 +2984,7 @@ void NotesWindow::OpenOrActivatePath(const std::wstring& path) {
   RebuildTabControl();
   SwitchToTab(static_cast<int>(tab_paths_.size()) - 1, false);
   if (sidebar_visible_) {
+    PushLibraryRailState(false);
     HighlightSidebarPath(path_);
   }
 }
@@ -4718,6 +4721,8 @@ void NotesWindow::SyncTabsAndSidebar(bool reload_editor, bool rebuild_tree) {
   RebuildTabControl();
   if (rebuild_tree && sidebar_visible_) {
     RebuildSidebar();
+  } else if (sidebar_visible_) {
+    PushLibraryRailState(false);
   }
   SchedulePersistTabs();
 }
@@ -5511,6 +5516,29 @@ void NotesWindow::RevealPathInExplorer(std::wstring path) {
   }
 }
 
+void NotesWindow::ShowNewNoteMenu(POINT screen_pt) {
+  HMENU m = CreatePopupMenu();
+  if (!m) {
+    NewTab();
+    return;
+  }
+  AppendMenuW(m, MF_STRING, 1, L"新建本地文档");
+  AppendMenuW(m, MF_STRING, 2, L"新建云文档");
+  SetForegroundWindow(hwnd_);
+  const UINT cmd = TrackPopupMenu(
+      m, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+      screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
+  DestroyMenu(m);
+  if (cmd == 1) {
+    NewTab();
+    if (sidebar_visible_) {
+      RebuildSidebar();
+    }
+  } else if (cmd == 2) {
+    NewOnlineNoteInEditor();
+  }
+}
+
 void NotesWindow::NewTab() {
   if (tab_paths_.size() >= 12) {
     MistAlert(hwnd_, L"DeskNote", L"最多 12 个标签。", MistMsgTone::Info);
@@ -5625,7 +5653,7 @@ void NotesWindow::ReleaseFolderMappingIfUnused(
   // 仅当当前 WebView 映射的正是已关闭目录时才解除映射，避免把刚切过去的新标签
   // 的 https://note.assets/ 映射误清掉导致新标签图片全 404。
   const std::wstring active_mapped = NormalizePathKey(web_.AssetBaseDir());
-  if (!active_mapped.empty() &&
+  if (active_mapped.empty() ||
       _wcsicmp(active_mapped.c_str(), closed_dir.c_str()) != 0) {
     return;
   }
@@ -14071,7 +14099,9 @@ LRESULT CALLBACK NotesWindow::TabsProc(HWND hwnd, UINT msg, WPARAM wparam,
       int zone = 0;
       const int hit = self->HitTestTabBar(pt, &zone);
       if (zone == 3) {
-        self->NewTab();
+        POINT sp{self->tab_new_btn_rect_.left, self->tab_new_btn_rect_.bottom + 2};
+        ClientToScreen(hwnd, &sp);
+        self->ShowNewNoteMenu(sp);
         return 0;
       }
       if (hit >= 0) {
@@ -14202,7 +14232,9 @@ LRESULT CALLBACK NotesWindow::TabsProc(HWND hwnd, UINT msg, WPARAM wparam,
       int zone = 0;
       int hit = self->HitTestTabBar(pt, &zone);
       if (zone == 3) {
-        self->NewTab();
+        POINT sp{self->tab_new_btn_rect_.left, self->tab_new_btn_rect_.bottom + 2};
+        ClientToScreen(hwnd, &sp);
+        self->ShowNewNoteMenu(sp);
         return 0;
       }
       // Empty bar: new tab. Chip body: rename (× / middle-click still close).
@@ -14754,6 +14786,9 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         case kMenuNewTab:
           NewTab();
           return 0;
+        case kMenuNewOnline:
+          NewOnlineNoteInEditor();
+          return 0;
         case kMenuOpen:
           OpenFileDialog();
           return 0;
@@ -15086,8 +15121,16 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       if (LOWORD(wparam) == kSidebarNewId && HIWORD(wparam) == BN_CLICKED) {
-        NewTab();
-        RebuildSidebar();
+        POINT sp{};
+        if (sidebar_new_) {
+          RECT rc{};
+          GetWindowRect(sidebar_new_, &rc);
+          sp.x = rc.left;
+          sp.y = rc.bottom + 2;
+        } else {
+          GetCursorPos(&sp);
+        }
+        ShowNewNoteMenu(sp);
         return 0;
       }
       if (LOWORD(wparam) == kSidebarAccountId && HIWORD(wparam) == BN_CLICKED) {

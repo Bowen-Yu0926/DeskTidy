@@ -758,6 +758,28 @@
       font-size: 14px;
       table-layout: auto;
     }
+    #editor .ProseMirror table.dsk-table-sized {
+      table-layout: fixed !important;
+      max-width: none !important;
+    }
+    #editor .ProseMirror th[style*="text-align: center"],
+    #editor .ProseMirror td[style*="text-align: center"],
+    #editor .ProseMirror th[align="center"],
+    #editor .ProseMirror td[align="center"] {
+      text-align: center !important;
+    }
+    #editor .ProseMirror th[style*="text-align: right"],
+    #editor .ProseMirror td[style*="text-align: right"],
+    #editor .ProseMirror th[align="right"],
+    #editor .ProseMirror td[align="right"] {
+      text-align: right !important;
+    }
+    #editor .ProseMirror th[style*="text-align: left"],
+    #editor .ProseMirror td[style*="text-align: left"],
+    #editor .ProseMirror th[align="left"],
+    #editor .ProseMirror td[align="left"] {
+      text-align: left !important;
+    }
     #editor .ProseMirror th,
     #editor .ProseMirror td {
       border: 1px solid #dcdfe6;
@@ -765,7 +787,17 @@
       text-align: left;
       vertical-align: top;
       line-height: 1.6;
-      min-width: 108px;
+      min-width: 48px;
+      box-sizing: border-box;
+      overflow-wrap: break-word;
+      word-break: break-word;
+    }
+    #dsk-table-resize-guide {
+      position: fixed;
+      z-index: 2147483644;
+      pointer-events: none;
+      display: none;
+      background: rgba(31, 107, 255, 0.72);
     }
     /* 第一列（默认序号列）保持紧凑最小宽度，输入长内容仍自动撑宽 */
     #editor .ProseMirror th:first-child,
@@ -1793,8 +1825,108 @@
         }
       });
     }
+    function findActiveTextBlock() {
+      var sel = window.getSelection ? window.getSelection() : null;
+      if (!sel || !sel.anchorNode) return null;
+      var node = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+      if (!node || !node.closest) return null;
+      var root = document.getElementById("editor");
+      if (!root || !root.contains(node)) return null;
+      return node.closest("#editor .ProseMirror p, #editor .ProseMirror h1, #editor .ProseMirror h2, #editor .ProseMirror h3, #editor .ProseMirror h4, #editor .ProseMirror h5, #editor .ProseMirror h6, #editor .ProseMirror blockquote");
+    }
+
+    function updateAlignToolbarActive() {
+      var alignBtns = bar.querySelectorAll('.top-bar-item[data-dsk-align]');
+      if (!alignBtns.length) return;
+      var activeAlign = '';
+      if (editorApi && editorApi.getTableAlign) {
+        var ta = editorApi.getTableAlign();
+        if (ta) activeAlign = ta;
+      }
+      if (!activeAlign) {
+        var blk = findActiveTextBlock();
+        if (blk && blk.style && blk.style.textAlign) {
+          activeAlign = blk.style.textAlign;
+        }
+      }
+      alignBtns.forEach(function (b) {
+        b.classList.toggle('active', b.dataset.dskAlign === activeAlign);
+      });
+    }
+
+    function ensureAlignButtons() {
+      var inner = bar.querySelector('.top-bar-inner') || bar;
+      if (!inner || inner.querySelector('[data-dsk-align]')) return;
+      var div = document.createElement('span');
+      div.className = 'top-bar-divider';
+      div.setAttribute('data-dsk-align-div', '1');
+      inner.appendChild(div);
+      var defs = [
+        {
+          align: 'left',
+          tip: '靠左对齐',
+          svg: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/></svg>'
+        },
+        {
+          align: 'center',
+          tip: '居中对齐',
+          svg: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="5" y1="18" x2="19" y2="18"/></svg>'
+        },
+        {
+          align: 'right',
+          tip: '靠右对齐',
+          svg: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="6" y1="18" x2="20" y2="18"/></svg>'
+        }
+      ];
+      defs.forEach(function (d) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'top-bar-item';
+        btn.dataset.dskAlign = d.align;
+        btn.dataset.tip = d.tip;
+        btn.innerHTML = d.svg;
+        btn.addEventListener('mousedown', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        btn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          var handled = false;
+          if (editorApi && editorApi.setTableAlign && findActiveTableElement()) {
+            handled = !!editorApi.setTableAlign(d.align);
+            if (handled) {
+              mdDirty = true;
+              signalDirty();
+              scheduleChangePost();
+            }
+          }
+          if (!handled) {
+            var blk = findActiveTextBlock();
+            if (blk) {
+              blk.style.textAlign = d.align;
+              handled = true;
+            }
+          }
+          updateAlignToolbarActive();
+        });
+        inner.appendChild(btn);
+      });
+      if (!document.__dskAlignTrackBound) {
+        document.__dskAlignTrackBound = true;
+        document.addEventListener('selectionchange', updateAlignToolbarActive);
+        document.addEventListener('mouseup', updateAlignToolbarActive, true);
+        document.addEventListener('keyup', updateAlignToolbarActive, true);
+      }
+      updateAlignToolbarActive();
+    }
+
     applyTips();
-    var obs = new MutationObserver(applyTips);
+    ensureAlignButtons();
+    var obs = new MutationObserver(function () {
+      applyTips();
+      ensureAlignButtons();
+    });
     obs.observe(bar, { childList: true, subtree: true });
   }
 
@@ -1838,6 +1970,9 @@
             if (!pendingSetFinish) {
               suppress = false;
               applyDefaultFont();
+              healEditorImages();
+              setTimeout(healEditorImages, 60);
+              setTimeout(restoreAllTableSizes, 40);
               post({ type: "contentReady", token: latestSetToken });
               try { focusBody(); } catch (e) {}
               installToolbarTooltips();
@@ -1892,6 +2027,9 @@
       pendingSetFinish = false;
       if (myToken !== latestSetToken) return;
       suppress = false;
+      healEditorImages();
+      setTimeout(healEditorImages, 60);
+      setTimeout(restoreAllTableSizes, 40);
       post({ type: "contentReady", token: myToken });
       suppressTimer = setTimeout(function () {
         suppressTimer = null;
@@ -1998,9 +2136,9 @@
     if (/^(data:|blob:|file:)/i.test(s)) return s;
     var base = assetBaseUrl ||
       (location && location.hostname === "app.desknote" ? "https://note.assets/" : "");
-    // 修复被浏览器按页面域 https://app.desknote/ 错误解析的相对资产路径
-    if (/^https?:\/\/app\.desknote\/assets\//i.test(s) && base) {
-      return base + s.replace(/^https?:\/\/app\.desknote\//i, "");
+    // 修复被浏览器按页面域 https://app.desknote/ 或旧目录虚拟主机 note-*.assets 解析的资产路径
+    if (/^https?:\/\/(app\.desknote|note(?:-\d+)?\.assets)\//i.test(s) && base) {
+      return base + s.replace(/^https?:\/\/(app\.desknote|note(?:-\d+)?\.assets)\//i, "");
     }
     if (/^https?:\/\//i.test(s) || s.indexOf("://") >= 0) return s;
     if (!base) return s;
@@ -2015,9 +2153,16 @@
       var im = imgs[i];
       var raw = im.getAttribute("src") || "";
       if (!raw) continue;
-      var fixed = resolveAssetUrl(raw);
-      if (fixed && fixed !== raw && fixed !== im.src) {
-        im.src = fixed;
+      var cleanRaw = raw.split("?")[0];
+      var fixed = resolveAssetUrl(cleanRaw);
+      if (fixed && fixed !== cleanRaw) {
+        var sep = fixed.indexOf("?") >= 0 ? "&" : "?";
+        im.src = fixed + sep + "_v=" + Date.now();
+      } else if (fixed && im.complete && im.naturalWidth === 0 &&
+                 !(im.dataset && im.dataset.dskRetried === "1")) {
+        if (im.dataset) im.dataset.dskRetried = "1";
+        var sep2 = fixed.indexOf("?") >= 0 ? "&" : "?";
+        im.src = fixed + sep2 + "_r=" + Date.now();
       }
     }
   }
@@ -2289,7 +2434,7 @@
         showLightbox(img.currentSrc || img.getAttribute("src") || img.src);
       }
     }, true);
-    // 3. 图片加载失败自愈：若相对路径或 app.desknote 路径 404，则改写到 note.assets 重试一次
+    // 3. 图片加载失败自愈：若相对路径或旧虚拟主机路径 404，则改写到当前 assetBaseUrl 重试一次
     document.addEventListener("error", function (e) {
       var im = e.target;
       if (!im || im.tagName !== "IMG") return;
@@ -3022,6 +3167,7 @@
   }
 
   // Forward right-click context menu to native host (with export, undo/redo, clipboard actions).
+  // Inside a table cell (when no text range is selected), pop up the table action bar at cursor.
   window.addEventListener("contextmenu", function (e) {
     e.preventDefault();
     var sel = window.getSelection ? window.getSelection() : null;
@@ -3032,6 +3178,12 @@
       } catch (err) {
         hasSel = false;
       }
+    }
+    var cell = e.target && e.target.closest
+      ? e.target.closest("#editor .ProseMirror th, #editor .ProseMirror td")
+      : null;
+    if (cell && !hasSel && showTableActionBarAt(e.clientX, e.clientY)) {
+      return;
     }
     post({
       type: "contextMenu",
@@ -3075,6 +3227,7 @@
   var tableBarEl = null;
   var tableBarTarget = null;
   var tableBarRaf = 0;
+  var tableBarContextPos = null;
 
   function ensureTableActionBar() {
     if (tableBarEl) return tableBarEl;
@@ -3106,6 +3259,7 @@
         signalDirty();
         scheduleChangePost();
       }
+      tableBarContextPos = null;
       scheduleUpdateTableActionBar();
     });
     document.body.appendChild(bar);
@@ -3115,7 +3269,18 @@
 
   function hideTableActionBar() {
     tableBarTarget = null;
+    tableBarContextPos = null;
     if (tableBarEl) tableBarEl.style.display = "none";
+  }
+
+  function showTableActionBarAt(clientX, clientY) {
+    if (!editorApi || !editorApi.getTableState) return false;
+    var tbl = findActiveTableElement();
+    var state = tbl ? editorApi.getTableState() : null;
+    if (!tbl || !state || !state.inTable) return false;
+    tableBarContextPos = { x: clientX, y: clientY };
+    updateTableActionBar();
+    return true;
   }
 
   function findActiveTableElement() {
@@ -3164,14 +3329,22 @@
     var bh = bar.offsetHeight || 34;
     var topBar = document.querySelector("#editor .milkdown-top-bar");
     var minTop = topBar ? Math.round(topBar.getBoundingClientRect().bottom) + 4 : 46;
-    var top = r.top - bh - 6;
-    if (top < minTop) {
-      top = r.bottom + 6;
+    var top;
+    var left;
+    if (tableBarContextPos) {
+      top = Math.max(minTop, Math.min(tableBarContextPos.y + 4, window.innerHeight - bh - 6));
+      left = Math.max(12, Math.min(tableBarContextPos.x, window.innerWidth - bw - 12));
+    } else {
+      // 右上角对齐到表格右边缘，删表按钮紧贴表格右上角
+      top = r.top - bh - 6;
+      if (top < minTop) {
+        top = r.bottom + 6;
+      }
+      if (top + bh > window.innerHeight - 6) {
+        top = Math.max(minTop, window.innerHeight - bh - 6);
+      }
+      left = Math.max(12, Math.min(r.right - bw, window.innerWidth - bw - 12));
     }
-    if (top + bh > window.innerHeight - 6) {
-      top = Math.max(minTop, window.innerHeight - bh - 6);
-    }
-    var left = Math.max(12, Math.min(r.left, window.innerWidth - bw - 12));
     bar.style.top = Math.round(top) + "px";
     bar.style.left = Math.round(left) + "px";
   }
@@ -3181,11 +3354,350 @@
     tableBarRaf = requestAnimationFrame(updateTableActionBar);
   }
 
+  var cellCopyTipEl = null;
+  var cellCopyTipTimer = 0;
+
+  function showCellCopyTip(rect, text) {
+    if (!cellCopyTipEl) {
+      var tip = document.createElement("div");
+      tip.style.cssText =
+        "position:fixed;z-index:2147483645;pointer-events:none;padding:4px 10px;" +
+        "border-radius:999px;font-size:12px;line-height:1.4;color:#fff;" +
+        "background:rgba(15,23,42,0.86);box-shadow:0 4px 14px rgba(0,0,0,0.22);" +
+        "transition:opacity 0.16s ease;opacity:0;";
+      document.body.appendChild(tip);
+      cellCopyTipEl = tip;
+    }
+    cellCopyTipEl.textContent = text || "已复制";
+    var cx = rect ? (rect.left + rect.width / 2) : (window.innerWidth / 2);
+    var cy = rect ? Math.max(10, rect.top - 28) : 48;
+    cellCopyTipEl.style.left = Math.round(cx) + "px";
+    cellCopyTipEl.style.top = Math.round(cy) + "px";
+    cellCopyTipEl.style.transform = "translateX(-50%)";
+    cellCopyTipEl.style.opacity = "1";
+    if (cellCopyTipTimer) clearTimeout(cellCopyTipTimer);
+    cellCopyTipTimer = setTimeout(function () {
+      cellCopyTipTimer = 0;
+      if (cellCopyTipEl) cellCopyTipEl.style.opacity = "0";
+    }, 900);
+  }
+
+  function copyPlainTextToClipboard(text, onDone) {
+    if (window.chrome && chrome.webview && typeof chrome.webview.postMessage === "function") {
+      post({ type: "copyText", text: text });
+      if (onDone) onDone(true);
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        if (onDone) onDone(true);
+      }, function () {
+        var ok = false;
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.cssText = "position:fixed;left:-9999px;top:-9999px;opacity:0;";
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch (_) {}
+        if (onDone) onDone(ok);
+      });
+      return;
+    }
+    var ok = false;
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;left:-9999px;top:-9999px;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch (_) {}
+    if (onDone) onDone(ok);
+  }
+
+  // ---------------------------------------------------------------------
+  // Table column-width & row-height drag resize (persisted per table)
+  // ---------------------------------------------------------------------
+  var tableResizeState = null;
+  var tableResizeGuideEl = null;
+
+  function ensureTableResizeGuide() {
+    if (tableResizeGuideEl) return tableResizeGuideEl;
+    var g = document.createElement("div");
+    g.id = "dsk-table-resize-guide";
+    document.body.appendChild(g);
+    tableResizeGuideEl = g;
+    return g;
+  }
+
+  function tableStorageKeyFor(tbl) {
+    var root = document.getElementById("editor");
+    if (!root || !tbl) return "";
+    var tables = root.querySelectorAll(".ProseMirror table");
+    var idx = -1;
+    for (var i = 0; i < tables.length; i++) {
+      if (tables[i] === tbl) { idx = i; break; }
+    }
+    if (idx < 0) return "";
+    var firstRow = tbl.rows && tbl.rows[0];
+    var sig = "";
+    if (firstRow) {
+      for (var c = 0; c < Math.min(firstRow.cells.length, 4); c++) {
+        sig += (firstRow.cells[c].textContent || "").trim().slice(0, 12) + "|";
+      }
+    }
+    return "dskTblSz:" + (assetBaseUrl || "") + ":" + idx + ":" + sig;
+  }
+
+  function saveTableSizes(tbl) {
+    var key = tableStorageKeyFor(tbl);
+    if (!key) return;
+    var cols = [];
+    var rows = [];
+    if (tbl.rows && tbl.rows.length > 0) {
+      var r0 = tbl.rows[0];
+      for (var c = 0; c < r0.cells.length; c++) {
+        var w = parseFloat(r0.cells[c].style.width);
+        cols.push(Number.isFinite(w) && w > 0 ? Math.round(w) : 0);
+      }
+      for (var r = 0; r < tbl.rows.length; r++) {
+        var h = parseFloat(tbl.rows[r].style.height);
+        rows.push(Number.isFinite(h) && h > 0 ? Math.round(h) : 0);
+      }
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify({ cols: cols, rows: rows }));
+    } catch (_) {}
+  }
+
+  function applyTableColumnWidths(tbl, widths) {
+    if (!tbl || !widths || !widths.length) return;
+    tbl.classList.add("dsk-table-sized");
+    var total = 0;
+    for (var i = 0; i < widths.length; i++) {
+      total += Math.max(48, widths[i]);
+    }
+    tbl.style.setProperty("table-layout", "fixed", "important");
+    tbl.style.setProperty("width", Math.round(total) + "px", "important");
+    tbl.style.setProperty("max-width", "none", "important");
+    // 同步更新 <colgroup><col>：ProseMirror/Milkdown 表格自带 colgroup，
+    // table-layout: fixed 下优先读取 col 宽度，必须同步覆盖才能实时生效。
+    var cols = tbl.querySelectorAll("colgroup > col");
+    if (cols && cols.length) {
+      for (var ci = 0; ci < cols.length && ci < widths.length; ci++) {
+        var cw = Math.max(48, Math.round(widths[ci]));
+        cols[ci].style.setProperty("width", cw + "px", "important");
+        cols[ci].style.setProperty("min-width", cw + "px", "important");
+      }
+    }
+    for (var r = 0; r < tbl.rows.length; r++) {
+      var tr = tbl.rows[r];
+      for (var c = 0; c < tr.cells.length && c < widths.length; c++) {
+        var w = Math.max(48, Math.round(widths[c]));
+        tr.cells[c].style.setProperty("width", w + "px", "important");
+        tr.cells[c].style.setProperty("min-width", w + "px", "important");
+      }
+    }
+  }
+
+  function applyTableRowHeight(tr, heightPx) {
+    if (!tr) return;
+    var h = Math.max(32, Math.round(heightPx));
+    tr.style.setProperty("height", h + "px", "important");
+    for (var c = 0; c < tr.cells.length; c++) {
+      tr.cells[c].style.setProperty("height", h + "px", "important");
+    }
+  }
+
+  function restoreAllTableSizes() {
+    var root = document.getElementById("editor");
+    if (!root) return;
+    var tables = root.querySelectorAll(".ProseMirror table");
+    for (var i = 0; i < tables.length; i++) {
+      var tbl = tables[i];
+      var key = tableStorageKeyFor(tbl);
+      if (!key) continue;
+      try {
+        var raw = localStorage.getItem(key);
+        if (!raw) continue;
+        var data = JSON.parse(raw);
+        if (data && Array.isArray(data.cols) && data.cols.some(function (w) { return w > 0; })) {
+          var firstRow = tbl.rows && tbl.rows[0];
+          if (firstRow && firstRow.cells.length === data.cols.length) {
+            var widths = [];
+            for (var c = 0; c < data.cols.length; c++) {
+              widths.push(data.cols[c] > 0 ? data.cols[c] : Math.max(48, firstRow.cells[c].getBoundingClientRect().width));
+            }
+            applyTableColumnWidths(tbl, widths);
+          }
+        }
+        if (data && Array.isArray(data.rows)) {
+          for (var r = 0; r < tbl.rows.length && r < data.rows.length; r++) {
+            if (data.rows[r] > 0) applyTableRowHeight(tbl.rows[r], data.rows[r]);
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  function hitTableResizeEdge(e) {
+    var root = document.getElementById("editor");
+    if (!root) return null;
+    var tables = root.querySelectorAll(".ProseMirror table");
+    if (!tables || !tables.length) return null;
+    var x = e.clientX;
+    var y = e.clientY;
+    var edge = 6;
+    for (var t = 0; t < tables.length; t++) {
+      var tbl = tables[t];
+      var trc = tbl.getBoundingClientRect();
+      if (x < trc.left - edge || x > trc.right + edge ||
+          y < trc.top - edge || y > trc.bottom + edge) {
+        continue;
+      }
+      for (var r = 0; r < tbl.rows.length; r++) {
+        var tr = tbl.rows[r];
+        var rr = tr.getBoundingClientRect();
+        if (y < rr.top - edge || y > rr.bottom + edge) continue;
+        for (var c = 0; c < tr.cells.length; c++) {
+          var cell = tr.cells[c];
+          var cr = cell.getBoundingClientRect();
+          if (Math.abs(cr.right - x) <= edge && y >= cr.top - 2 && y <= cr.bottom + 2) {
+            return { mode: "col", tbl: tbl, tr: tr, cell: cell, colIdx: c };
+          }
+          if (Math.abs(cr.bottom - y) <= edge && x >= cr.left - 2 && x <= cr.right + 2) {
+            return { mode: "row", tbl: tbl, tr: tr, cell: cell, rowIdx: r };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function bindTableResize() {
+    document.addEventListener("mousemove", function (e) {
+      if (tableResizeState) {
+        var st = tableResizeState;
+        var guide = ensureTableResizeGuide();
+        var tblRect = st.tbl.getBoundingClientRect();
+        if (st.mode === "col") {
+          var dx = e.clientX - st.startX;
+          var nextW = Math.max(48, Math.round(st.startWidths[st.colIdx] + dx));
+          var widths = st.startWidths.slice();
+          widths[st.colIdx] = nextW;
+          applyTableColumnWidths(st.tbl, widths);
+          var cellRect = st.cell.getBoundingClientRect();
+          guide.style.display = "block";
+          guide.style.left = Math.round(cellRect.right - 1) + "px";
+          guide.style.top = Math.round(tblRect.top) + "px";
+          guide.style.width = "2px";
+          guide.style.height = Math.round(tblRect.height) + "px";
+        } else {
+          var dy = e.clientY - st.startY;
+          var nextH = Math.max(32, Math.round(st.startHeight + dy));
+          applyTableRowHeight(st.tr, nextH);
+          var rowRect = st.tr.getBoundingClientRect();
+          guide.style.display = "block";
+          guide.style.left = Math.round(tblRect.left) + "px";
+          guide.style.top = Math.round(rowRect.bottom - 1) + "px";
+          guide.style.width = Math.round(tblRect.width) + "px";
+          guide.style.height = "2px";
+        }
+        scheduleUpdateTableActionBar();
+        return;
+      }
+      var hit = hitTableResizeEdge(e);
+      var ed = document.getElementById("editor");
+      if (ed) {
+        if (hit && hit.mode === "col") {
+          ed.style.cursor = "col-resize";
+        } else if (hit && hit.mode === "row") {
+          ed.style.cursor = "row-resize";
+        } else if (ed.style.cursor === "col-resize" || ed.style.cursor === "row-resize") {
+          ed.style.cursor = "";
+        }
+      }
+    }, true);
+
+    document.addEventListener("mousedown", function (e) {
+      if (e.button !== 0) return;
+      var hit = hitTableResizeEdge(e);
+      if (!hit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var startWidths = [];
+      var firstRow = hit.tbl.rows && hit.tbl.rows[0];
+      if (firstRow) {
+        for (var c = 0; c < firstRow.cells.length; c++) {
+          startWidths.push(Math.max(48, Math.round(firstRow.cells[c].getBoundingClientRect().width)));
+        }
+      }
+      tableResizeState = {
+        mode: hit.mode,
+        tbl: hit.tbl,
+        tr: hit.tr,
+        cell: hit.cell,
+        colIdx: hit.colIdx,
+        startX: e.clientX,
+        startY: e.clientY,
+        startWidths: startWidths,
+        startHeight: Math.max(32, Math.round(hit.tr.getBoundingClientRect().height))
+      };
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = hit.mode === "col" ? "col-resize" : "row-resize";
+    }, true);
+
+    window.addEventListener("mouseup", function () {
+      if (!tableResizeState) return;
+      var tbl = tableResizeState.tbl;
+      tableResizeState = null;
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      var ed = document.getElementById("editor");
+      if (ed) ed.style.cursor = "";
+      if (tableResizeGuideEl) tableResizeGuideEl.style.display = "none";
+      saveTableSizes(tbl);
+      scheduleUpdateTableActionBar();
+    }, true);
+  }
+
   function bindTableActionBar() {
+    bindTableResize();
     document.addEventListener("selectionchange", scheduleUpdateTableActionBar);
+    document.addEventListener("dblclick", function (e) {
+      var target = e.target;
+      if (!target || !target.closest) return;
+      if (target.closest("img")) return;
+      var cell = target.closest("#editor .ProseMirror th, #editor .ProseMirror td");
+      if (!cell) return;
+      var txt = String(cell.innerText || cell.textContent || "").trim();
+      if (!txt) return;
+      var rect = cell.getBoundingClientRect();
+      copyPlainTextToClipboard(txt, function (ok) {
+        if (ok) showCellCopyTip(rect, "已复制单元格文字");
+      });
+    }, true);
+    document.addEventListener("mousedown", function (e) {
+      if (tableBarContextPos && (!tableBarEl || !tableBarEl.contains(e.target))) {
+        tableBarContextPos = null;
+      }
+      scheduleUpdateTableActionBar();
+    }, true);
     document.addEventListener("mouseup", scheduleUpdateTableActionBar, true);
-    document.addEventListener("keyup", scheduleUpdateTableActionBar, true);
-    window.addEventListener("scroll", scheduleUpdateTableActionBar, true);
+    document.addEventListener("keyup", function (e) {
+      if (e.key === "Escape" && tableBarContextPos) {
+        tableBarContextPos = null;
+      }
+      scheduleUpdateTableActionBar();
+    }, true);
+    window.addEventListener("scroll", function () {
+      tableBarContextPos = null;
+      scheduleUpdateTableActionBar();
+    }, true);
     window.addEventListener("resize", scheduleUpdateTableActionBar);
   }
 

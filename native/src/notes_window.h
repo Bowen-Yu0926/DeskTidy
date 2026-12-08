@@ -223,6 +223,7 @@ class NotesWindow {
   void DuplicateCurrentLine();
   void MoveCurrentLine(int delta);
   void NewTab();
+  void ShowNewNoteMenu(POINT screen_pt);
   // Ctrl+W / 菜单「删除文件并关闭」：确认后删文件（回收站）并关页签。
   void CloseTab();
   // 页签 × / 中键 / 双击：仅关页签，文件保留；未保存内容静默写入。

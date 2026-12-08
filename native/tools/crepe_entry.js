@@ -29,6 +29,7 @@ import {
   addRowAfterCommand,
   addColBeforeCommand,
   addColAfterCommand,
+  setAlignCommand,
 } from '@milkdown/kit/preset/gfm'
 import {
   deleteRow,
@@ -1041,6 +1042,60 @@ export function createDeskNoteEditor(options) {
     tableAction(action) {
       if (!isReady) return false
       return crepe.editor.action((ctx) => runTableAction(ctx, action))
+    },
+    setTableAlign(align) {
+      if (!isReady) return false
+      const val = align === 'center' || align === 'right' ? align : 'left'
+      return crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const info = getTableCursorInfo(view)
+        if (!info) return false
+        const commands = ctx.get(commandsCtx)
+        let ok = false
+        try {
+          ok = !!commands.call(setAlignCommand.key, val)
+        } catch (_) {
+          ok = false
+        }
+        if (!ok) {
+          const table = findTable(view.state.selection.$from)
+          if (table) {
+            const map = TableMap.get(table.node)
+            let tr = view.state.tr
+            const visited = new Set()
+            for (let r = 0; r < map.height; r++) {
+              const relPos = map.map[r * map.width + info.colIndex]
+              if (visited.has(relPos)) continue
+              visited.add(relPos)
+              const cell = table.node.nodeAt(relPos)
+              if (cell) {
+                tr = tr.setNodeMarkup(table.start + relPos, null, {
+                  ...cell.attrs,
+                  alignment: val,
+                })
+              }
+            }
+            view.dispatch(tr)
+            ok = true
+          }
+        }
+        view.focus()
+        return ok
+      })
+    },
+    getTableAlign() {
+      if (!isReady) return null
+      return crepe.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const $from = view.state.selection.$from
+        for (let d = $from.depth; d > 0; d--) {
+          const n = $from.node(d)
+          if (n.type.name === 'table_cell' || n.type.name === 'table_header') {
+            return n.attrs && n.attrs.alignment ? String(n.attrs.alignment) : 'left'
+          }
+        }
+        return null
+      })
     },
     // 原地切换指定块级 DOM 元素（p / h1~h6）的标题级别，不触发滚动跳动
     setBlockHeading(domEl, level) {

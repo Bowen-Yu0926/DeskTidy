@@ -11,6 +11,8 @@
 #include <wrl.h>
 
 #include <algorithm>
+#include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -30,6 +32,70 @@ int HexNibble(wchar_t c) {
     return c - L'A' + 10;
   }
   return -1;
+}
+
+const wchar_t* MimeForAssetPath(const std::wstring& path) {
+  const size_t dot = path.find_last_of(L'.');
+  if (dot == std::wstring::npos) {
+    return L"application/octet-stream";
+  }
+  std::wstring ext = path.substr(dot);
+  for (auto& c : ext) {
+    if (c >= L'A' && c <= L'Z') {
+      c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+  }
+  if (ext == L".png") return L"image/png";
+  if (ext == L".jpg" || ext == L".jpeg") return L"image/jpeg";
+  if (ext == L".gif") return L"image/gif";
+  if (ext == L".webp") return L"image/webp";
+  if (ext == L".svg") return L"image/svg+xml";
+  if (ext == L".bmp") return L"image/bmp";
+  if (ext == L".ico") return L"image/x-icon";
+  if (ext == L".avif") return L"image/avif";
+  return L"application/octet-stream";
+}
+
+bool IsSafeRelativeAssetPath(const std::wstring& rel) {
+  if (rel.empty() || rel.find(L':') != std::wstring::npos) {
+    return false;
+  }
+  size_t pos = 0;
+  while (pos <= rel.size()) {
+    size_t sep = rel.find_first_of(L"\\/", pos);
+    if (sep == std::wstring::npos) sep = rel.size();
+    const std::wstring seg = rel.substr(pos, sep - pos);
+    if (seg == L"..") {
+      return false;
+    }
+    if (sep >= rel.size()) break;
+    pos = sep + 1;
+  }
+  return true;
+}
+
+ComPtr<IStream> StreamFromBytes(const std::string& bytes) {
+  HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.empty() ? 1 : bytes.size());
+  if (!hmem) return nullptr;
+  if (!bytes.empty()) {
+    void* dst = GlobalLock(hmem);
+    if (!dst) {
+      GlobalFree(hmem);
+      return nullptr;
+    }
+    memcpy(dst, bytes.data(), bytes.size());
+    GlobalUnlock(hmem);
+  }
+  ComPtr<IStream> stream;
+  if (FAILED(CreateStreamOnHGlobal(hmem, TRUE, &stream)) || !stream) {
+    GlobalFree(hmem);
+    return nullptr;
+  }
+  if (bytes.empty()) {
+    ULARGE_INTEGER zero{};
+    stream->SetSize(zero);
+  }
+  return stream;
 }
 
 std::wstring UrlDecodePath(const std::wstring& in) {
@@ -435,10 +501,11 @@ bool NotesWebView::Create(HWND parent) {
                     reinterpret_cast<LONG_PTR>(this)) {
               return S_OK;
             }
+            ComPtr<ICoreWebView2Environment> env_keep(env);
             env->CreateCoreWebView2Controller(
                 host_guard,
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [this, host_guard, alive](HRESULT result2,
+                    [this, host_guard, alive, env_keep](HRESULT result2,
                            ICoreWebView2Controller* controller) -> HRESULT {
                       if (!alive || !*alive) {
                         if (controller) controller->Close();
@@ -701,6 +768,96 @@ bool NotesWebView::Create(HWND parent) {
                               .Get(),
                           &nav_tok);
                       complete_token_ = nav_tok.value;
+                      // 实时拦截 https://note.assets/* 并按当前 asset_base_dir_ 直接返回文件流。
+                      // 彻底避开 SetVirtualHostNameToFolderMapping 仅在下一次导航才生效的 WebView2 限制，
+                      // 跨目录切换页签时图片 100% 即时显示且不锁文件夹句柄。
+                      web->AddWebResourceRequestedFilter(
+                          L"https://note.assets/*",
+                          COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+                      EventRegistrationToken res_tok{};
+                      web->add_WebResourceRequested(
+                          Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                              [this, alive, env_keep](
+                                  ICoreWebView2*,
+                                  ICoreWebView2WebResourceRequestedEventArgs* args)
+                                  -> HRESULT {
+                                if (!alive || !*alive || !args || !env_keep) {
+                                  return S_OK;
+                                }
+                                ComPtr<ICoreWebView2WebResourceRequest> req;
+                                if (FAILED(args->get_Request(&req)) || !req) {
+                                  return S_OK;
+                                }
+                                LPWSTR uri_raw = nullptr;
+                                if (FAILED(req->get_Uri(&uri_raw)) || !uri_raw) {
+                                  return S_OK;
+                                }
+                                const std::wstring uri(uri_raw);
+                                CoTaskMemFree(uri_raw);
+                                const wchar_t* kPrefix = L"https://note.assets/";
+                                const size_t kPrefixLen = wcslen(kPrefix);
+                                if (_wcsnicmp(uri.c_str(), kPrefix, kPrefixLen) != 0) {
+                                  return S_OK;
+                                }
+                                std::wstring rel = uri.substr(kPrefixLen);
+                                const size_t q = rel.find_first_of(L"?#");
+                                if (q != std::wstring::npos) {
+                                  rel.resize(q);
+                                }
+                                rel = UrlDecodePath(rel);
+                                for (auto& c : rel) {
+                                  if (c == L'/') c = L'\\';
+                                }
+                                while (!rel.empty() && rel.front() == L'\\') {
+                                  rel.erase(rel.begin());
+                                }
+                                auto make_404 = [&]() {
+                                  ComPtr<IStream> empty = StreamFromBytes(std::string());
+                                  ComPtr<ICoreWebView2WebResourceResponse> resp;
+                                  if (SUCCEEDED(env_keep->CreateWebResourceResponse(
+                                          empty.Get(), 404, L"Not Found",
+                                          L"Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *",
+                                          &resp)) &&
+                                      resp) {
+                                    args->put_Response(resp.Get());
+                                  }
+                                };
+                                if (asset_base_dir_.empty() ||
+                                    !IsSafeRelativeAssetPath(rel)) {
+                                  make_404();
+                                  return S_OK;
+                                }
+                                const std::wstring full = JoinPath(asset_base_dir_, rel);
+                                std::ifstream in(full, std::ios::binary);
+                                if (!in) {
+                                  make_404();
+                                  return S_OK;
+                                }
+                                std::string data((std::istreambuf_iterator<char>(in)),
+                                                 std::istreambuf_iterator<char>());
+                                in.close();
+                                ComPtr<IStream> stream = StreamFromBytes(data);
+                                if (!stream) {
+                                  make_404();
+                                  return S_OK;
+                                }
+                                const std::wstring headers =
+                                    std::wstring(L"Content-Type: ") +
+                                    MimeForAssetPath(full) +
+                                    L"\r\nCache-Control: no-store"
+                                    L"\r\nAccess-Control-Allow-Origin: *";
+                                ComPtr<ICoreWebView2WebResourceResponse> resp;
+                                if (SUCCEEDED(env_keep->CreateWebResourceResponse(
+                                        stream.Get(), 200, L"OK", headers.c_str(),
+                                        &resp)) &&
+                                    resp) {
+                                  args->put_Response(resp.Get());
+                                }
+                                return S_OK;
+                              })
+                              .Get(),
+                          &res_tok);
+                      res_token_ = res_tok.value;
                       NavigateHome();
                       return S_OK;
                     })
@@ -748,14 +905,6 @@ void NotesWebView::NavigateHome() {
       web3->SetVirtualHostNameToFolderMapping(
           L"app.desknote", folder.c_str(),
           COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-    }
-    // Re-apply the note folder mapping (survives a controller rebuild).
-    if (!asset_base_dir_.empty()) {
-      if (SUCCEEDED(web3->SetVirtualHostNameToFolderMapping(
-              L"note.assets", asset_base_dir_.c_str(),
-              COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW))) {
-        mapped_asset_base_dir_ = asset_base_dir_;
-      }
     }
     const std::wstring url =
         L"https://app.desknote/" + leaf + L"?v=" + token;
@@ -1087,6 +1236,26 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     if (on_pick_image) {
       on_pick_image();
     }
+  } else if (type == L"copyText") {
+    const std::wstring text = JsonStringField(json, L"text");
+    if (!text.empty() && OpenClipboard(host_)) {
+      EmptyClipboard();
+      const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+      HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+      if (hmem) {
+        void* dst = GlobalLock(hmem);
+        if (dst) {
+          memcpy(dst, text.c_str(), bytes);
+          GlobalUnlock(hmem);
+          if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
+            GlobalFree(hmem);
+          }
+        } else {
+          GlobalFree(hmem);
+        }
+      }
+      CloseClipboard();
+    }
   } else if (type == L"contextMenu") {
     if (on_context_menu) {
       POINT pt{};
@@ -1128,6 +1297,12 @@ void NotesWebView::Destroy() {
       wv->remove_NavigationCompleted(t);
       complete_token_ = 0;
     }
+    if (res_token_ != 0) {
+      EventRegistrationToken t{};
+      t.value = res_token_;
+      wv->remove_WebResourceRequested(t);
+      res_token_ = 0;
+    }
   }
   if (controller_) {
     auto* ctrl = static_cast<ICoreWebView2Controller*>(controller_);
@@ -1153,7 +1328,6 @@ void NotesWebView::Destroy() {
   available_ = false;
   ready_ = false;
   content_ready_ = false;
-  mapped_asset_base_dir_.clear();
 }
 
 void NotesWebView::Show() {
@@ -1306,9 +1480,9 @@ void NotesWebView::SetMarkdown(const std::wstring& md,
 }
 
 // Relative image srcs inside the Toast page resolve against
-// https://app.desknote/ (the shell folder) and 404. Mapping the note's own
-// folder to a second virtual host lets the page prefix them with it; the
-// markdown itself keeps the plain `assets/x.png` form on disk.
+// https://app.desknote/ (the shell folder) and 404. We serve the active note's
+// folder dynamically under https://note.assets/ via WebResourceRequested so
+// switching tabs across folders takes effect immediately without navigation.
 std::wstring NotesWebView::SetAssetBaseDir(const std::wstring& dir) {
   const std::wstring target = dir.empty() ? asset_base_dir_ : dir;
   if (target.empty()) {
@@ -1320,39 +1494,16 @@ std::wstring NotesWebView::SetAssetBaseDir(const std::wstring& dir) {
     return asset_base_dir_.empty() ? std::wstring() : L"https://note.assets/";
   }
   const std::wstring full(canon);
-  // Online notes ("online://<id>") have no folder of their own — keep whatever
-  // mapping the last local note set rather than mapping a bogus path.
   const DWORD attr = GetFileAttributesW(full.c_str());
   if (attr == INVALID_FILE_ATTRIBUTES ||
       (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
     return asset_base_dir_.empty() ? std::wstring() : L"https://note.assets/";
   }
   asset_base_dir_ = full;
-  // Already mapped to this folder on the active controller — nothing to do.
-  if (_wcsicmp(full.c_str(), mapped_asset_base_dir_.c_str()) == 0) {
-    return L"https://note.assets/";
-  }
-  auto* web = static_cast<ICoreWebView2*>(webview_);
-  ComPtr<ICoreWebView2_3> web3;
-  if (!web || FAILED(web->QueryInterface(IID_PPV_ARGS(&web3))) || !web3) {
-    // Controller not up yet: NavigateHome / next SetAssetBaseDir will map it.
-    return L"https://note.assets/";
-  }
-  const HRESULT hr = web3->SetVirtualHostNameToFolderMapping(
-      L"note.assets", full.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-  if (SUCCEEDED(hr)) {
-    mapped_asset_base_dir_ = full;
-  }
   return L"https://note.assets/";
 }
 
 void NotesWebView::ClearAssetBaseDir() {
-  auto* web = static_cast<ICoreWebView2*>(webview_);
-  ComPtr<ICoreWebView2_3> web3;
-  if (web && SUCCEEDED(web->QueryInterface(IID_PPV_ARGS(&web3))) && web3) {
-    web3->ClearVirtualHostNameToFolderMapping(L"note.assets");
-  }
-  mapped_asset_base_dir_.clear();
   asset_base_dir_.clear();
 }
 

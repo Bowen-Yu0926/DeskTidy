@@ -162,9 +162,8 @@ class NotesWebView {
   std::wstring pending_md_;
   std::wstring pending_set_;
   std::wstring pending_base_;
-  // Folder currently mapped to https://note.assets/ (empty = none).
+  // Folder currently served under https://note.assets/ (empty = none).
   std::wstring asset_base_dir_;
-  std::wstring mapped_asset_base_dir_;
   std::wstring pending_library_json_;
   void PushLibraryData();
   bool got_scroll_ = false;
@@ -186,6 +185,7 @@ class NotesWebView {
   long long msg_token_ = 0;
   long long nav_token_ = 0;
   long long complete_token_ = 0;
+  long long res_token_ = 0;
   long long accel_token_ = 0;
   unsigned print_seq_ = 0;
   unsigned pull_seq_ = 0;
