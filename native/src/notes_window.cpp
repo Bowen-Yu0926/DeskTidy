@@ -5446,6 +5446,18 @@ void NotesWindow::RetargetNotePath(const std::wstring& old_path,
       s = new_path;
     }
   }
+  bool order_changed = false;
+  for (auto& kv : sidebar_order_) {
+    for (auto& item_key : kv.second) {
+      if (_wcsicmp(NormalizePathKey(item_key).c_str(), old_key.c_str()) == 0) {
+        item_key = new_key;
+        order_changed = true;
+      }
+    }
+  }
+  if (order_changed) {
+    PersistSidebarOrder();
+  }
   if (_wcsicmp(NormalizePathKey(path_).c_str(), old_key.c_str()) == 0) {
     path_ = new_path;
   }
@@ -7110,7 +7122,49 @@ void NotesWindow::ReorderTab(int from, int to) {
   RebuildTabControl();
   // Keep pinned tabs left after drag (Python _normalize_pin_order).
   ApplyPinnedTabOrder();
+  // 顶部页签拖拽后同步左侧栏自定义顺序，保持两边顺序一致。
+  {
+    std::vector<std::wstring> online_ord;
+    std::vector<std::wstring> local_ord;
+    for (const auto& tp : tab_paths_) {
+      if (tp.empty() || IsVaultAccountsNotePath(tp)) {
+        continue;
+      }
+      const std::wstring key = NormalizePathKey(tp);
+      if (IsOnlineNotePath(tp) || PathIsCloudSynced(tp)) {
+        online_ord.push_back(key);
+      } else {
+        local_ord.push_back(key);
+      }
+    }
+    auto merge_drag_order = [&](const std::wstring& sec_key,
+                                const std::vector<std::wstring>& open_seq) {
+      if (open_seq.empty()) return;
+      std::vector<std::wstring> next = open_seq;
+      auto it = sidebar_order_.find(sec_key);
+      if (it != sidebar_order_.end()) {
+        for (const auto& old_k : it->second) {
+          const std::wstring nk = NormalizePathKey(old_k);
+          bool exists = false;
+          for (const auto& x : next) {
+            if (_wcsicmp(x.c_str(), nk.c_str()) == 0) {
+              exists = true;
+              break;
+            }
+          }
+          if (!exists) {
+            next.push_back(nk);
+          }
+        }
+      }
+      sidebar_order_[sec_key] = std::move(next);
+    };
+    merge_drag_order(L"__rail:online__", online_ord);
+    merge_drag_order(L"__rail:local__", local_ord);
+    PersistSidebarOrder();
+  }
   PersistTabs();
+  PushLibraryRailState(false);
 }
 
 void NotesWindow::HandleTabContextMenu(int index, POINT screen_pt) {
@@ -11122,15 +11176,14 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
     // calls it, so anything that lands a file without a TreeView rebuild — most
     // visibly「转本地」— stayed missing from the tree. ListNoteFiles is
     // mtime-cached, so the per-push cost is one FindFirstFile per directory.
-    for (const auto& full : ListNoteFiles(root)) {
-      // SidebarRemovePaths clears slots to "" (keeps TreeView lParam); never
-      // paint those ghosts — and drop paths already recycled off disk.
+    std::set<std::wstring> emitted_local_keys;
+    auto emit_local_row = [&](const std::wstring& full) {
       if (full.empty() || IsOnlineNotePath(full) ||
           IsVaultAccountsNotePath(full)) {
-        continue;
+        return;
       }
       if (!path_exists(full)) {
-        continue;
+        return;
       }
       std::wstring key = full;
       for (auto& c : key) {
@@ -11141,9 +11194,11 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
           c = static_cast<wchar_t>(c - L'A' + L'a');
         }
       }
-      if (synced_keys.count(key) || PathIsCloudSynced(full)) {
-        continue;
+      if (synced_keys.count(key) || PathIsCloudSynced(full) ||
+          emitted_local_keys.count(key)) {
+        return;
       }
+      emitted_local_keys.insert(key);
       if (!first_local) {
         json += L',';
       }
@@ -11155,6 +11210,15 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
         const size_t slash = rel.find_last_of(L"\\/");
         if (slash != std::wstring::npos) {
           folder = rel.substr(0, slash);
+        }
+      } else {
+        // 笔记库之外已打开在顶部页签中的本地文件，显示其所在目录名，确保两侧页签完全同步。
+        const size_t slash = full.find_last_of(L"\\/");
+        if (slash != std::wstring::npos && slash > 0) {
+          const std::wstring parent = full.substr(0, slash);
+          const size_t pslash = parent.find_last_of(L"\\/");
+          folder = (pslash == std::wstring::npos) ? parent
+                                                  : parent.substr(pslash + 1);
         }
       }
       json += L"{\"kind\":\"local\",\"path\":\"";
@@ -11168,6 +11232,13 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
       json += L",\"locked\":";
       json += fast_is_locked(full) ? L"true" : L"false";
       json += L"}";
+    };
+    // 先按打开顺序纳入顶部页签中的本地文件，再补齐笔记库中尚未打开的文件。
+    for (const auto& tp : tab_paths_) {
+      emit_local_row(tp);
+    }
+    for (const auto& full : ListNoteFiles(root)) {
+      emit_local_row(full);
     }
   }
   // Ship the persisted rail order (notes_sidebar_order.json, keyed under
@@ -11201,7 +11272,23 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
     emit_order(on_key);
     json += L",\"local\":";
     emit_order(lo_key);
-    json += L"}";
+    json += L"},\"tab_order\":[";
+    {
+      bool first_tab = true;
+      for (const auto& tp : tab_paths_) {
+        if (tp.empty() || IsVaultAccountsNotePath(tp)) {
+          continue;
+        }
+        if (!first_tab) {
+          json += L",";
+        }
+        first_tab = false;
+        json += L"\"";
+        json += JsonEscLib(NormalizePathKey(tp));
+        json += L"\"";
+      }
+    }
+    json += L"]";
   }
   json += L"}";
   // Identical state → skip EvalScript + the page's full innerHTML rebuild.
@@ -11281,6 +11368,61 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
           std::wstring(L"__rail:") + section + L"__";
       sidebar_order_[key] = order;
       PersistSidebarOrder();
+      // 同步按新拖动顺序重排顶部已打开页签（保持另一区段槽位不动，置顶优先）。
+      if (!tab_paths_.empty()) {
+        EnsureTabStates();
+        std::map<std::wstring, size_t> rank;
+        for (size_t i = 0; i < order.size(); ++i) {
+          rank[NormalizePathKey(order[i])] = i;
+        }
+        const bool is_online_sec = (section == L"online");
+        std::vector<size_t> slots;
+        std::vector<std::pair<std::wstring, TabState>> entries;
+        for (size_t i = 0; i < tab_paths_.size(); ++i) {
+          const std::wstring& tp = tab_paths_[i];
+          if (tp.empty() || IsVaultAccountsNotePath(tp)) continue;
+          const bool tp_online = IsOnlineNotePath(tp) || PathIsCloudSynced(tp);
+          if (tp_online == is_online_sec) {
+            slots.push_back(i);
+            entries.push_back({tp, tab_states_[i]});
+          }
+        }
+        if (slots.size() > 1) {
+          const std::wstring active_key =
+              (tab_index_ >= 0 &&
+               tab_index_ < static_cast<int>(tab_paths_.size()))
+                  ? NormalizePathKey(tab_paths_[static_cast<size_t>(tab_index_)])
+                  : L"";
+          std::stable_sort(
+              entries.begin(), entries.end(),
+              [&](const auto& a, const auto& b) {
+                const auto ia = rank.find(NormalizePathKey(a.first));
+                const auto ib = rank.find(NormalizePathKey(b.first));
+                const size_t ra =
+                    (ia != rank.end()) ? ia->second : static_cast<size_t>(-1);
+                const size_t rb =
+                    (ib != rank.end()) ? ib->second : static_cast<size_t>(-1);
+                return ra < rb;
+              });
+          for (size_t k = 0; k < slots.size(); ++k) {
+            tab_paths_[slots[k]] = std::move(entries[k].first);
+            tab_states_[slots[k]] = std::move(entries[k].second);
+          }
+          if (!active_key.empty()) {
+            for (size_t i = 0; i < tab_paths_.size(); ++i) {
+              if (_wcsicmp(NormalizePathKey(tab_paths_[i]).c_str(),
+                           active_key.c_str()) == 0) {
+                tab_index_ = static_cast<int>(i);
+                break;
+              }
+            }
+          }
+          ApplyPinnedTabOrder();
+          RebuildTabControl();
+          PersistTabs();
+        }
+      }
+      PushLibraryRailState(false);
     }
     return;
   }
@@ -12400,6 +12542,7 @@ void NotesWindow::TogglePinPath(const std::wstring& path) {
       ApplyPinnedTabOrder();
       RebuildSidebar();
       RebuildTabControl();
+      PushLibraryRailState(false);
       return;
     }
   }
@@ -12408,6 +12551,7 @@ void NotesWindow::TogglePinPath(const std::wstring& path) {
   ApplyPinnedTabOrder();
   RebuildSidebar();
   RebuildTabControl();
+  PushLibraryRailState(false);
 }
 
 void NotesWindow::RunSidebarSearch() {

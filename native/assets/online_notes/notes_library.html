@@ -475,28 +475,37 @@
     var kind = el.dataset.kind || '';
     return normKey((kind === 'online' && !p) ? ('online://' + id) : p);
   }
-  // Stable sort: rows named in `order` come first in that exact order.
+  // Stable sort:
+  // 1) pinned items always come first;
+  // 2) user drag order (host saved_order is authoritative so renames & tab drags stay in sync);
+  // 3) open tab order (state.tab_order);
+  // 4) original order for unopened/unlisted rows.
   function applyOrder(items, section) {
-    // Prefer this page's own persisted order; fall back to the order the host
-    // saved to disk (notes_sidebar_order.json) so a fresh WebView profile that
-    // lost its localStorage still restores the user's arrangement.
-    var order = loadOrder(section);
-    if (!order.length && state.saved_order) {
-      var so = state.saved_order[section];
-      if (Array.isArray(so)) order = so;
+    var order = [];
+    if (state.saved_order && Array.isArray(state.saved_order[section]) && state.saved_order[section].length) {
+      order = state.saved_order[section];
+      saveOrder(section, order.map(normKey));
+    } else {
+      order = loadOrder(section);
     }
-    if (!order.length) return items;
-    var rank = {};
-    // `order` is stored already-normalised (see commitOrder -> rowKeyOf), but
-    // normalise again defensively so an older entry with backslashes still maps.
-    for (var i = 0; i < order.length; i++) rank[normKey(order[i])] = i;
+    var dragRank = {};
+    for (var i = 0; i < order.length; i++) dragRank[normKey(order[i])] = i;
+    var tabRank = {};
+    var tabs = Array.isArray(state.tab_order) ? state.tab_order : [];
+    for (var j = 0; j < tabs.length; j++) tabRank[normKey(tabs[j])] = j;
     return items.slice().sort(function (a, b) {
+      var pa = a && a.pinned ? 1 : 0;
+      var pb = b && b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
       var ka = normKey((rowKind(a, section) === 'online' && !a.path) ? ('online://' + a.id) : String(a.path || ''));
       var kb = normKey((rowKind(b, section) === 'online' && !b.path) ? ('online://' + b.id) : String(b.path || ''));
-      var ra = (ka in rank) ? rank[ka] : 1e9;
-      var rb = (kb in rank) ? rank[kb] : 1e9;
-      if (ra !== rb) return ra - rb;
-      return 0;  // keep original order for unlisted rows
+      var da = (ka in dragRank) ? dragRank[ka] : 1e9;
+      var db = (kb in dragRank) ? dragRank[kb] : 1e9;
+      if (da !== db) return da - db;
+      var ta = (ka in tabRank) ? tabRank[ka] : 1e9;
+      var tb = (kb in tabRank) ? tabRank[kb] : 1e9;
+      if (ta !== tb) return ta - tb;
+      return 0;
     });
   }
 
