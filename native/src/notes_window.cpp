@@ -4920,7 +4920,7 @@ std::vector<std::wstring> CachedNoteLibraryDirs() {
     }
     do {
       const std::wstring name = fd.cFileName;
-      if (name == L"." || name == L"..") {
+      if (name == L"." || name == L".." || (!name.empty() && name[0] == L'.')) {
         continue;
       }
       if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -4955,10 +4955,34 @@ void BumpOnlineNoteLocalVer(int note_id) {
   g_online_note_local_ver[note_id] += 1;
 }
 
+// 清理旧版本残留在笔记库「云笔记\.cache」下的磁盘快照缓存，避免污染用户笔记库目录。
+void PurgeLegacyOnlineCacheInLibrary() {
+  const std::wstring root = NotesLibraryDir(false);
+  if (root.empty()) {
+    return;
+  }
+  const std::wstring legacy_dir = JoinPath(JoinPath(root, L"云笔记"), L".cache");
+  const DWORD attr = GetFileAttributesW(legacy_dir.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    return;
+  }
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW(JoinPath(legacy_dir, L"*").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        DeleteFileW(JoinPath(legacy_dir, fd.cFileName).c_str());
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  RemoveDirectoryW(legacy_dir.c_str());
+}
+
 std::wstring OnlineDiskCacheDir() {
-  const std::wstring cloud_dir = JoinPath(NotesLibraryDir(true), L"云笔记");
-  CreateDirectoryW(cloud_dir.c_str(), nullptr);
-  const std::wstring cache_dir = JoinPath(cloud_dir, L".cache");
+  static std::once_flag s_purge_legacy;
+  std::call_once(s_purge_legacy, []() { PurgeLegacyOnlineCacheInLibrary(); });
+  const std::wstring cache_dir = JoinPath(NativeDataDir(), L"online_note_cache");
   CreateDirectoryW(cache_dir.c_str(), nullptr);
   return cache_dir;
 }
@@ -5037,6 +5061,7 @@ void ClearAllOnlineDiskCache() {
     }
   } while (FindNextFileW(h, &fd));
   FindClose(h);
+  PurgeLegacyOnlineCacheInLibrary();
 }
 
 void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
@@ -12534,7 +12559,8 @@ void NotesWindow::RebuildSidebar() {
         std::vector<Entry> entries;
         do {
           if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") ||
+                fd.cFileName[0] == L'.') {
               continue;
             }
             Entry e{fd.cFileName, dir + L"\\" + fd.cFileName, true, false, 0};

@@ -232,10 +232,12 @@ void WalkOpenable(const std::wstring& dir, int depth, int max_files,
     }
     const std::wstring full = JoinPath(dir, name);
     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (!name.empty() && name[0] == L'.') {
+        continue;
+      }
       const std::wstring low = WideLower(name);
-      if (low == L".git" || low == L"node_modules" || low == L"__pycache__" ||
-          low == L".venv" || low == L"venv" || low == L".svn" ||
-          low == L"assets") {
+      if (low == L"node_modules" || low == L"__pycache__" ||
+          low == L"venv" || low == L"assets") {
         continue;
       }
       WalkOpenable(full, depth + 1, max_files, out, stamps);
