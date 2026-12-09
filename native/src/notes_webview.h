@@ -58,6 +58,13 @@ class NotesWebView {
   // Host-side title compose without a Toast round-trip.
   void SetCachedMarkdown(const std::wstring& md,
                          const std::wstring& base_dir = std::wstring());
+  // Immediately invalidate the previous document's token and arm the set
+  // handshake before a deferred WM_APP+83 SetMarkdown() fires, closing the
+  // race window where in-flight `changed`/`dirty` or PullMarkdown() from the
+  // outgoing tab could overwrite the incoming tab.
+  void BeginDocumentSwitch(const std::wstring& md,
+                           const std::wstring& base_dir = std::wstring());
+  bool IsApplyingSet() const { return SetHandshakeActive(); }
   // Round-trip get (slow). Prefer CachedMarkdown when the cache is authoritative.
   // expected_first_line: when non-empty, a pulled body whose first line differs
   // is from a stale document still rendered in the WebView; it is discarded.

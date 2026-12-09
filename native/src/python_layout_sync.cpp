@@ -1021,7 +1021,7 @@ void MigratePythonPrefs(const std::string& json) {
       return out;
     };
     std::ostringstream out;
-    out << "{\n  \"character\":\"" << esc_json(character) << "\",\n  \"pose\":\"idle\"
+    out << "{\n  \"character\":\"" << esc_json(character) << "\",\n  \"pose\":\"idle\""
         << ",\n  \"show_page_bubbles\": " << (show_bubbles ? "true" : "false")
         << ",\n  \"size_scale\": " << scale
         << ",\n  \"pos_x\": 0,\n  \"pos_y\": 0"

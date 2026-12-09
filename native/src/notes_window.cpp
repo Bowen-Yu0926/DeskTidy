@@ -2976,7 +2976,9 @@ void NotesWindow::OpenOrActivatePath(const std::wstring& path) {
     MistAlert(hwnd_, L"DeskNote", L"最多 12 个标签。", MistMsgTone::Info);
     return;
   }
-  Save();
+  if (dirty_) {
+    Save(wysiwyg_, /*push_cloud=*/true);
+  }
   tab_paths_.push_back(norm);
   EnsureTabStates();
   // Opened .md defaults to editable preview (matches Typora / DeskNote product).
@@ -2990,7 +2992,9 @@ void NotesWindow::OpenOrActivatePath(const std::wstring& path) {
 }
 
 void NotesWindow::Hide() {
-  Save();
+  if (dirty_) {
+    Save(wysiwyg_, /*push_cloud=*/true);
+  }
   PersistTabs();
   if (hwnd_) {
     ShowWindow(hwnd_, SW_HIDE);
@@ -5544,7 +5548,9 @@ void NotesWindow::NewTab() {
     MistAlert(hwnd_, L"DeskNote", L"最多 12 个标签。", MistMsgTone::Info);
     return;
   }
-  Save();
+  if (dirty_) {
+    Save(wysiwyg_, /*push_cloud=*/true);
+  }
   const std::wstring path = MakeNewNotePath();
   {
     std::ofstream out(path, std::ios::binary);
@@ -6217,8 +6223,10 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
   if (wysiwyg_) {
     std::wstring from_toast;
     const bool cache_warm = !web_.CachedMarkdown().empty();
+    const bool web_doc_ready =
+        web_.Ready() && !has_pending_tab_markdown_ && !web_.IsApplyingSet();
     const bool need_pull =
-        web_.Ready() &&
+        web_doc_ready &&
         (authoritative_pull || dirty_ || !cache_warm);
     if (need_pull) {
       // Short pull: cache is kept warm by Toast `changed`. Long 1500ms waits
@@ -8054,6 +8062,7 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
     return;
   }
   if (!PathLooksMarkdown()) {
+    has_pending_tab_markdown_ = false;
     if (wysiwyg_) {
       SyncFromWysiwyg();
       wysiwyg_ = false;
@@ -8128,9 +8137,10 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
     }
   }
   if (entering || force_reload) {
-    // Cache immediately; PostMessage defers JsonEscape + WebView IPC so the
-    // tab strip / title can paint first (Typora-class feel).
-    web_.SetCachedMarkdown(md, NoteBaseDir());
+    // Invalidate the outgoing document's token immediately before deferring
+    // SetMarkdown via WM_APP+83 so in-flight `changed`/`dirty` or PullMarkdown
+    // from the previous tab can never cross-write into this tab.
+    web_.BeginDocumentSwitch(md, NoteBaseDir());
     pending_tab_markdown_ = md;
     has_pending_tab_markdown_ = true;
     if (hwnd_) {
@@ -12170,7 +12180,9 @@ void NotesWindow::OpenOnlineNoteInEditor(int note_id) {
     MistAlert(hwnd_, L"DeskNote", L"最多 12 个标签。", MistMsgTone::Info);
     return;
   }
-  Save(true);
+  if (dirty_) {
+    Save(wysiwyg_, /*push_cloud=*/true);
+  }
   tab_paths_.push_back(opath);
   EnsureTabStates();
   tab_states_.back() = TabState{};
@@ -12630,6 +12642,7 @@ void NotesWindow::OpenSidebarResult(int index) {
     return;
   }
   if (!PathLooksMarkdown()) {
+    has_pending_tab_markdown_ = false;
     if (wysiwyg_) {
       wysiwyg_ = false;
       ApplyWysiwygVisibility();

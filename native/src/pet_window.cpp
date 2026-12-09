@@ -164,8 +164,8 @@ PetMotion ComputePetMotion(const std::wstring& character,
 // so the window itself never resizes. Amplitude is ±0.8% (idle/pet) /
 // ±1.0% (sleep/lie) — a ~2px height change on a 280px pet.
 int BreathScaleQ(const std::wstring& character, const std::wstring& pose,
-                 float time_s) {
-  if (IsPixelArtCharacter(character)) {
+                 float time_s, bool dense_true_frames = false) {
+  if (IsPixelArtCharacter(character) || dense_true_frames) {
     return 1000;
   }
   // 剑仙倚树 sleep: scaling would pump the tree against the ground.
@@ -578,9 +578,11 @@ void PetWindow::ClearFrames() {
     }
   }
   frames_.clear();
-  frames_alpha_.clear();
   frames_pargb_.clear();
   frames_pargb_flip_.clear();
+  active_pose_files_.clear();
+  decoded_cel_count_ = 0;
+  predecode_cursor_ = 0;
   sprite_pargb_flip_.clear();
   present_content_valid_ = false;
   ++mask_gen_counter_;
@@ -610,14 +612,17 @@ void PetWindow::StorePoseCache() {
   if (frames_pargb_.empty() || pose_.empty()) {
     return;
   }
+  // Only cache completely decoded pose packs so RestorePoseCache always yields
+  // a ready-to-render pack without dangling file paths.
+  if (decoded_cel_count_ < frames_pargb_.size()) {
+    return;
+  }
   PoseCelCacheEntry entry;
   entry.pargb = std::move(frames_pargb_);
-  entry.alpha = std::move(frames_alpha_);
   entry.flip = std::move(frames_pargb_flip_);
   entry.sprite_w = sprite_w_;
   entry.sprite_h = sprite_h_;
-  entry.bytes = PosePackBytes(entry.pargb) + PosePackBytes(entry.alpha) +
-                PosePackBytes(entry.flip);
+  entry.bytes = PosePackBytes(entry.pargb) + PosePackBytes(entry.flip);
   const std::wstring key = PoseCacheKey(character_, pose_);
   auto it = pose_cache_.find(key);
   if (it != pose_cache_.end()) {
@@ -642,9 +647,11 @@ bool PetWindow::RestorePoseCache(const std::wstring& pose) {
   pose_cache_lru_.erase(entry.lru_it);
   pose_cache_.erase(it);
   frames_pargb_ = std::move(entry.pargb);
-  frames_alpha_ = std::move(entry.alpha);
   frames_pargb_flip_ = std::move(entry.flip);
   frames_.assign(frames_pargb_.size(), nullptr);
+  active_pose_files_.clear();
+  decoded_cel_count_ = frames_pargb_.size();
+  predecode_cursor_ = frames_pargb_.size();
   sprite_w_ = entry.sprite_w;
   sprite_h_ = entry.sprite_h;
   if (pose == L"idle") {
@@ -829,10 +836,16 @@ void PetWindow::LoadCharacters() {
         continue;
       }
       if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-        // Character dirs contain pose subdirs or pngs; skip known pose names.
-        if (name == L"idle" || name == L"sleep" || name == L"wait" ||
-            name == L"pet" || name == L"fall" || name == L"hold" ||
-            name == L"trash") {
+        // Character dirs contain pose subdirs or pngs; skip known pose & asset dirs.
+        if (_wcsicmp(name.c_str(), L"idle") == 0 ||
+            _wcsicmp(name.c_str(), L"sleep") == 0 ||
+            _wcsicmp(name.c_str(), L"wait") == 0 ||
+            _wcsicmp(name.c_str(), L"pet") == 0 ||
+            _wcsicmp(name.c_str(), L"fall") == 0 ||
+            _wcsicmp(name.c_str(), L"hold") == 0 ||
+            _wcsicmp(name.c_str(), L"trash") == 0 ||
+            _wcsicmp(name.c_str(), L"enter") == 0 ||
+            _wcsicmp(name.c_str(), L"props") == 0) {
           continue;
         }
         push_unique(name);
@@ -987,6 +1000,15 @@ void PetWindow::SetCharacter(const std::wstring& character) {
   } else {
     character_ = character;
   }
+  // Reset transient overlays / transition state so previous character's
+  // butterfly, trash prop, or enter sequence never bleeds onto the new one.
+  bfly_env_ = 0.f;
+  bfly_dodge_ = 0.f;
+  trash_prop_start_s_ = -1.f;
+  enter_done_ = false;
+  enter_reverse_ = false;
+  enter_target_.clear();
+  hearts_.clear();
   // Character switch (and the pose-pack rescan below) invalidates every
   // cached pack — keys are per character and pack contents may differ.
   InvalidatePoseCache();
@@ -1018,10 +1040,14 @@ void PetWindow::SetPose(const std::wstring& pose) {
     auto calm = [](const std::wstring& p) {
       return p == L"idle" || p == L"wait" || p == L"pet";
     };
+    const bool has_cur_scaled =
+        frame_i_ >= 0 &&
+        static_cast<size_t>(frame_i_) < scaled_cels_.size() &&
+        !scaled_cels_[static_cast<size_t>(frame_i_)].empty();
     if (hwnd_ && present_content_valid_ && !dragging_ && !falling_ &&
         !IsPixelArtCharacter(character_) && calm(pose_) &&
-        calm(pose) && scaled_frame_i_ == frame_i_ && !scaled_cel_.empty()) {
-      trans_src_pargb_ = scaled_cel_;
+        calm(pose) && has_cur_scaled) {
+      trans_src_pargb_ = scaled_cels_[static_cast<size_t>(frame_i_)];
       trans_src_w_ = scaled_buf_w_;
       trans_src_h_ = scaled_buf_h_;
       trans_scaled_.clear();
@@ -1038,8 +1064,14 @@ void PetWindow::SetPose(const std::wstring& pose) {
   // not a full PNG re-decode.
   StorePoseCache();
   pose_ = pose;
+  sleep_anim_dir_ = 1;
   if (pose != L"enter") {
     enter_done_ = false;  // a stale completion must never fire later
+    enter_reverse_ = false;
+    enter_target_.clear();
+  }
+  if (pose != L"trash") {
+    trash_prop_start_s_ = -1.f;
   }
   // 剑仙倚树：Doubao 原图已面朝左；勿镜像，也勿继承走路/拖拽朝向。
   // facing_=1 = 按素材原向（朝左）。
@@ -1057,82 +1089,40 @@ void PetWindow::SetPose(const std::wstring& pose) {
   if (files.empty()) {
     return;
   }
-  // Cache hit: frames_pargb_/frames_alpha_/flips and the pose stride
-  // are already in place — skip the decode loop and share the tail.
+  // Cache hit: frames_pargb_/flips and the pose stride are already in place —
+  // skip the decode loop and share the tail.
   const bool restored = RestorePoseCache(pose);
   if (!restored) {
     EnsureGdiplus();
-  // All cels of one pose MUST share a single stride: Paint()/the flip path read
-  // frames_pargb_ with `sprite_w_ * sprite_h_ * 4`. A pose directory can pick up
-  // a stray PNG of a different size; the old code overwrote sprite_w_/h_ on
-  // every frame, so earlier frames no longer matched the stride (garbled or
-  // skipped cels). Freeze the geometry from the first successfully-decoded cel
-  // and scale every later cel to it.
-  int target_w = 0;
-  int target_h = 0;
-  // Load every numbered cel (no 16-frame cap — Python scans until missing).
-  for (const auto& path : files) {
-    Gdiplus::Bitmap src(path.c_str());
-    if (src.GetLastStatus() != Gdiplus::Ok) {
-      continue;
-    }
-    int w = static_cast<int>(src.GetWidth());
-    int h = static_cast<int>(src.GetHeight());
-    // Unify soft-pet HEIGHT (not width) so every character renders the same
-    // size at a given zoom — previously a 220px width cap made hoodie ~263px
-    // tall but a full-body xianjian ~230px tall (pets looked different-sized).
-    // Sleep-with-tree needs extra headroom so the canopy is not crushed.
-    if (!IsPixelArtCharacter(character_)) {
-      const int kSpriteMaxH =
-          (character_ == L"xianjian" &&
-           (pose == L"sleep" || pose == L"lie" || pose == L"enter"))
-              ? 360
-              : 280;
-      if (h > kSpriteMaxH) {
-        w = w * kSpriteMaxH / h;
-        h = kSpriteMaxH;
+    // Lazy/progressive per-cel decoding: decode only the initial cel now so
+    // switching into a 30–66 cel pack never hitches the UI thread, and freeze
+    // sprite_w_/sprite_h_ from that cel; remaining cels decode on demand / in Tick.
+    active_pose_files_ = std::move(files);
+    frames_.assign(active_pose_files_.size(), nullptr);
+    frames_pargb_.assign(active_pose_files_.size(), {});
+    decoded_cel_count_ = 0;
+    predecode_cursor_ = 0;
+    sprite_w_ = 0;
+    sprite_h_ = 0;
+    const size_t first_idx =
+        (pose == L"enter" && enter_reverse_ && !active_pose_files_.empty())
+            ? (active_pose_files_.size() - 1)
+            : 0;
+    if (!EnsureDecodedCel(first_idx)) {
+      for (size_t i = 0; i < active_pose_files_.size(); ++i) {
+        if (i != first_idx && EnsureDecodedCel(i)) {
+          break;
+        }
       }
     }
-    if (target_w <= 0 || target_h <= 0) {
-      target_w = w;
-      target_h = h;
-    } else {
-      w = target_w;
-      h = target_h;
-    }
-    Gdiplus::Bitmap scaled(w, h, PixelFormat32bppPARGB);
-    {
-      Gdiplus::Graphics g(&scaled);
-      g.Clear(Gdiplus::Color(0, 0, 0, 0));
-      // Pixel pets must stay nearest-neighbor or color blocks smear.
-      const bool pixel = IsPixelArtCharacter(character_);
-      g.SetInterpolationMode(pixel ? Gdiplus::InterpolationModeNearestNeighbor
-                                   : Gdiplus::InterpolationModeHighQualityBicubic);
-      g.SetPixelOffsetMode(pixel ? Gdiplus::PixelOffsetModeNone
-                                 : Gdiplus::PixelOffsetModeHalf);
-      g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-      g.DrawImage(&src, 0, 0, w, h);
-    }  // destroy Graphics before LockBits (GDI+ refuses while it is alive)
-    std::vector<BYTE> pargb;
-    std::vector<BYTE> alpha;
-    if (!ExtractPargb(scaled, w, h, &pargb, &alpha)) {
-      continue;
-    }
-    frames_.push_back(nullptr);  // Paint uses frames_pargb_; avoid per-frame HBITMAP allocation
-    frames_alpha_.push_back(std::move(alpha));
-    frames_pargb_.push_back(std::move(pargb));
-    // Stride is fixed for this pose (target_w/target_h above). Assign from the
-    // first cel of THIS pose every time — ClearFrames() does not reset the
-    // members, so a stale size from the previous pose must be replaced.
-    sprite_w_ = w;
-    sprite_h_ = h;
-    if (pose == L"idle") {
-      base_sprite_h_ = h;
-    }
+  }  // if (!restored)
+  if (pose == L"enter" && enter_reverse_ && !frames_.empty()) {
+    frame_i_ = static_cast<int>(frames_.size()) - 1;
+    frame_pos_ = static_cast<float>(frame_i_);
+  } else {
+    frame_i_ = 0;
+    frame_pos_ = 0.f;
   }
-  }  // if (!restored): decode loop runs only on a cache miss
-  frame_i_ = 0;
-  frame_pos_ = 0.f;
   present_dirty_ = true;
   chrome_dirty_ = true;
   // No PersistPrefs here: SetPose is also hit by transient state switches
@@ -1405,7 +1395,15 @@ void PetWindow::EnterPet(DWORD now) {
     SetPose(L"idle");
   }
   const bool voyage = _wcsicmp(character_.c_str(), L"voyage") == 0;
-  state_until_ms_ = now + (voyage ? 3200 : 3000);
+  DWORD dur = voyage ? 3200u : 3000u;
+  if (pose_ == L"pet" && frames_.size() >= 12) {
+    const DWORD anim_ms =
+        static_cast<DWORD>(frames_.size()) * 66u + 150u;
+    if (anim_ms > dur) {
+      dur = anim_ms;
+    }
+  }
+  state_until_ms_ = now + dur;
   LogLine(L"[pet] click→pet pose=%s hearts=%d", pose_.c_str(),
           static_cast<int>(hearts_.size()));
   Say("pet");
@@ -1593,6 +1591,16 @@ void PetWindow::RunAi(DWORD now) {
   if (pose_ == L"pet" && now >= state_until_ms_) {
     ScheduleIdle(now);
     return;
+  }
+  if (pose_ == L"fall" && !falling_) {
+    const bool done =
+        frames_.empty() ||
+        frame_i_ >= static_cast<int>(frames_.size()) - 1 ||
+        now >= state_until_ms_;
+    if (done) {
+      ScheduleIdle(now);
+      return;
+    }
   }
   if (pose_ == L"sleep" && now >= state_until_ms_) {
     ExitRest(now);
@@ -1853,16 +1861,24 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
     if (pos_y_ >= static_cast<float>(base_y_)) {
       pos_y_ = static_cast<float>(base_y_);
       if (std::abs(vel_y_) < 220.f && std::abs(vel_x_) < 120.f) {
-        // Soft land → idle (Python enters dizzy; brief idle is acceptable here).
+        // Soft land: for v3 multi-cel fall packs (air → land → recover), keep
+        // playing the recovery cels on the ground until RunAi transitions to idle.
         falling_ = false;
         vel_y_ = 0.f;
         vel_x_ = 0.f;
         RebaseFloor();
         PersistPrefs();
-        if (HasPose(L"idle")) {
-          SetPose(L"idle");
+        const DWORD now_ms = GetTickCount();
+        const int total_cels = static_cast<int>(frames_.size());
+        if (pose_ == L"fall" && total_cels >= 12 && frame_i_ < total_cels - 1) {
+          const int rem = total_cels - 1 - frame_i_;
+          state_until_ms_ = now_ms + static_cast<DWORD>(rem) * 66u + 180u;
+        } else {
+          if (HasPose(L"idle")) {
+            SetPose(L"idle");
+          }
+          ScheduleIdle(now_ms);
         }
-        ScheduleIdle(GetTickCount());
       } else {
         // Bounce (Python vy = -|vy|*0.35, vx *= 0.72).
         vel_y_ = -std::abs(vel_y_) * 0.35f;
@@ -2869,44 +2885,30 @@ void PetWindow::PaintMenu(HDC) {
 void PetWindow::RunMenuAction(int index) {
   menu_open_ = false;
   PlaceMenu();
-  auto has_pose = [&](const wchar_t* name) {
-    return std::find(pose_names_.begin(), pose_names_.end(), name) !=
-           pose_names_.end();
-  };
-  auto stop_motion = [&]() { falling_ = false; };
+  const DWORD now = GetTickCount();
   if (index == 0) {
-    stop_motion();
-    if (has_pose(L"idle")) {
-      SetPose(L"idle");
-    }
-    Say("pet");
+    EnterPet(now);
   } else if (index == 1) {
-    stop_motion();
-    if (pose_ == L"wait" && has_pose(L"idle")) {
-      SetPose(L"idle");
+    falling_ = false;
+    const bool in_wait =
+        pose_ == L"wait" ||
+        (pose_ == L"enter" && !enter_reverse_ && enter_target_ == L"wait");
+    if (in_wait) {
+      ExitRest(now);
       Say("wake");
-    } else if (has_pose(L"wait")) {
-      SetPose(L"wait");
-      state_until_ms_ =
-          GetTickCount() + 12000u + static_cast<DWORD>(rand() % 10000);
-      Say("wait");
+    } else if (HasPose(L"wait")) {
+      EnterWait(now);
     }
   } else if (index == 2) {
-    stop_motion();
-    if (pose_ == L"sleep" && has_pose(L"idle")) {
-      SetPose(L"idle");
+    falling_ = false;
+    const bool in_sleep =
+        pose_ == L"sleep" ||
+        (pose_ == L"enter" && !enter_reverse_ && enter_target_ == L"sleep");
+    if (in_sleep) {
+      ExitRest(now);
       Say("wake");
-    } else if (has_pose(L"sleep")) {
-      if (character_ == L"xianjian") {
-        facing_ = 1;
-      }
-      SetPose(L"sleep");
-      cursor_was_near_ = true;
-      const DWORD now = GetTickCount();
-      const DWORD base = character_ == L"xianjian" ? 18000u : 14000u;
-      const DWORD span = character_ == L"xianjian" ? 12000u : 10000u;
-      state_until_ms_ = now + base + static_cast<DWORD>(rand() % span);
-      Say("sleep");
+    } else if (HasPose(L"sleep")) {
+      EnterSleep(now);
     }
   } else if (index == 3) {
     Say("fall");
@@ -3012,15 +3014,15 @@ void PetWindow::EnsureDropTarget() {
             // P5: one-shot crumple → hold last cel, then back to idle/wait.
             const bool voyage = _wcsicmp(character_.c_str(), L"voyage") == 0;
             int cels = static_cast<int>(frames_.size());
+            const bool dense = cels >= 12;
             int played = cels;
-            if (!voyage && cels >= 10) {
-              played = cels - 2;  // hoodie skips the last two cels (Python)
+            if (!dense && !voyage && cels >= 10) {
+              played = cels - 2;  // legacy Python hoodie pack skips last 2 cels
             }
             const int interval = FrameIntervalMs(L"trash");
             // v3 packs: the prop launches when the throw/slash lands in
             // the character's own timeline (folding/crumpling is slow),
             // and the state must outlast the prop's flight.
-            const bool dense = cels >= 12;
             trash_launch_s_ = !dense ? 0.55f
                               : voyage ? 2.70f
                               : character_ == L"xianjian" ? 0.65f
@@ -3028,6 +3030,13 @@ void PetWindow::EnsureDropTarget() {
                                                            : 0.55f;
             DWORD dur = static_cast<DWORD>(played * interval) +
                         (dense ? (voyage ? 1500 : 600) : (voyage ? 400 : 0));
+            const float prop_flight_s =
+                (character_ == L"xianjian") ? 1.25f : 1.45f;
+            const DWORD min_prop_dur =
+                static_cast<DWORD>((trash_launch_s_ + prop_flight_s) * 1000.f);
+            if (dur < min_prop_dur) {
+              dur = min_prop_dur;
+            }
             if (dur < 1200) {
               dur = 1200;
             }
@@ -3168,8 +3177,94 @@ HDC PetWindow::EnsureFlipBuffer(HDC hdc, HBITMAP bmp, int bw, int bh) {
   return dc;
 }
 
+bool PetWindow::EnsureDecodedCel(size_t idx) {
+  if (idx >= frames_pargb_.size()) {
+    return false;
+  }
+  if (!frames_pargb_[idx].empty()) {
+    return true;
+  }
+  if (idx >= active_pose_files_.size() || active_pose_files_[idx].empty()) {
+    return false;
+  }
+  EnsureGdiplus();
+  Gdiplus::Bitmap src(active_pose_files_[idx].c_str());
+  if (src.GetLastStatus() != Gdiplus::Ok) {
+    return false;
+  }
+  int w = static_cast<int>(src.GetWidth());
+  int h = static_cast<int>(src.GetHeight());
+  if (w <= 0 || h <= 0) {
+    return false;
+  }
+  if (!IsPixelArtCharacter(character_)) {
+    const int kSpriteMaxH =
+        (character_ == L"xianjian" &&
+         (pose_ == L"sleep" || pose_ == L"lie" || pose_ == L"enter"))
+            ? 360
+            : 280;
+    if (h > kSpriteMaxH) {
+      w = (std::max)(1, w * kSpriteMaxH / h);
+      h = kSpriteMaxH;
+    }
+  }
+  if (sprite_w_ > 0 && sprite_h_ > 0) {
+    w = sprite_w_;
+    h = sprite_h_;
+  }
+  Gdiplus::Bitmap scaled(w, h, PixelFormat32bppPARGB);
+  if (scaled.GetLastStatus() != Gdiplus::Ok) {
+    return false;
+  }
+  {
+    Gdiplus::Graphics g(&scaled);
+    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+    const bool pixel = IsPixelArtCharacter(character_);
+    g.SetInterpolationMode(pixel ? Gdiplus::InterpolationModeNearestNeighbor
+                                 : Gdiplus::InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(pixel ? Gdiplus::PixelOffsetModeNone
+                               : Gdiplus::PixelOffsetModeHalf);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+    g.DrawImage(&src, 0, 0, w, h);
+  }  // destroy Graphics before LockBits
+  std::vector<BYTE> pargb;
+  if (!ExtractPargb(scaled, w, h, &pargb, nullptr)) {
+    return false;
+  }
+  frames_pargb_[idx] = std::move(pargb);
+  ++decoded_cel_count_;
+  if (sprite_w_ <= 0 || sprite_h_ <= 0) {
+    sprite_w_ = w;
+    sprite_h_ = h;
+    if (pose_ == L"idle") {
+      base_sprite_h_ = h;
+    }
+  }
+  return true;
+}
+
+void PetWindow::PredecodeNextCels(int budget) {
+  if (budget <= 0 || decoded_cel_count_ >= frames_pargb_.size() ||
+      active_pose_files_.empty()) {
+    return;
+  }
+  const size_t n = frames_pargb_.size();
+  int done = 0;
+  for (size_t step = 0; step < n && done < budget; ++step) {
+    const size_t idx = (predecode_cursor_ + step) % n;
+    if (frames_pargb_[idx].empty()) {
+      EnsureDecodedCel(idx);
+      ++done;
+      predecode_cursor_ = (idx + 1) % n;
+    }
+  }
+}
+
 void PetWindow::EnsureFlippedPargbCel(size_t idx) {
   if (idx >= frames_pargb_.size()) {
+    return;
+  }
+  if (!EnsureDecodedCel(idx)) {
     return;
   }
   if (frames_pargb_flip_.size() != frames_pargb_.size()) {
@@ -3202,10 +3297,7 @@ void PetWindow::EnsureFlippedPargbCel(size_t idx) {
 }
 
 void PetWindow::ReleaseScaledCels() {
-  scaled_cel_.clear();
-  scaled_cel_next_.clear();
-  scaled_frame_i_ = -2;
-  scaled_next_i_ = -2;
+  scaled_cels_.clear();
   scaled_buf_w_ = 0;
   scaled_buf_h_ = 0;
   scaled_facing_ = 0;
@@ -3216,6 +3308,9 @@ bool PetWindow::EnsureScaledCel(int idx, int w, int h,
                                  std::vector<BYTE>* out) {
   if (!out || idx < 0 ||
       idx >= static_cast<int>(frames_pargb_.size())) {
+    return false;
+  }
+  if (!EnsureDecodedCel(static_cast<size_t>(idx))) {
     return false;
   }
   const int bw = sprite_w_;
@@ -3237,8 +3332,8 @@ bool PetWindow::EnsureScaledCel(int idx, int w, int h,
     out->assign(pargb, pargb + static_cast<size_t>(w) * h * 4);
     return true;
   }
-  // One GDI+ bicubic scale per (cel, display size) — cached by the caller,
-  // instead of scaling the full sprite on every Present.
+  // One GDI+ bicubic scale per (cel, display size) — cached per cel index so
+  // 15fps loops never re-run GDI+ bicubic after the first pass.
   EnsureGdiplus();
   Gdiplus::Bitmap src(bw, bh, bw * 4, PixelFormat32bppPARGB,
                       const_cast<BYTE*>(pargb));
@@ -3260,38 +3355,45 @@ bool PetWindow::EnsureScaledCel(int idx, int w, int h,
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
     g.DrawImage(&src, 0, 0, w, h);
   }  // destroy Graphics before LockBits (GDI+ refuses while it is alive)
-  std::vector<BYTE> alpha;
-  return ExtractPargb(scaled, w, h, out, &alpha);
+  return ExtractPargb(scaled, w, h, out, nullptr);
+}
+
+const std::vector<BYTE>* PetWindow::GetScaledCelPtr(int idx, int w, int h) {
+  if (idx < 0 || idx >= static_cast<int>(frames_pargb_.size()) || w <= 0 ||
+      h <= 0) {
+    return nullptr;
+  }
+  if (scaled_gen_ != mask_gen_counter_ || scaled_buf_w_ != w ||
+      scaled_buf_h_ != h || scaled_facing_ != facing_ ||
+      scaled_cels_.size() != frames_pargb_.size()) {
+    scaled_cels_.assign(frames_pargb_.size(), {});
+    scaled_buf_w_ = w;
+    scaled_buf_h_ = h;
+    scaled_facing_ = facing_;
+    scaled_gen_ = mask_gen_counter_;
+  }
+  auto& slot = scaled_cels_[static_cast<size_t>(idx)];
+  if (slot.empty()) {
+    if (!EnsureScaledCel(idx, w, h, &slot)) {
+      return nullptr;
+    }
+  }
+  return &slot;
 }
 
 bool PetWindow::EnsureScaledCels(int w, int h) {
   if (w <= 0 || h <= 0 || frames_pargb_.empty()) {
     return false;
   }
+  if (!GetScaledCelPtr(frame_i_, w, h)) {
+    return false;
+  }
   const int next_i = CrossfadeActive() ? CrossfadeNextIndex() : -1;
-  if (scaled_gen_ == mask_gen_counter_ && scaled_buf_w_ == w &&
-      scaled_buf_h_ == h && scaled_facing_ == facing_ &&
-      scaled_frame_i_ == frame_i_ && scaled_next_i_ == next_i &&
-      !scaled_cel_.empty()) {
-    return true;
+  if (next_i >= 0 && next_i != frame_i_) {
+    if (!GetScaledCelPtr(next_i, w, h)) {
+      return false;
+    }
   }
-  std::vector<BYTE> cur;
-  if (!EnsureScaledCel(frame_i_, w, h, &cur)) {
-    return false;
-  }
-  std::vector<BYTE> nxt;
-  if (next_i >= 0 && next_i != frame_i_ &&
-      !EnsureScaledCel(next_i, w, h, &nxt)) {
-    return false;
-  }
-  scaled_cel_ = std::move(cur);
-  scaled_cel_next_ = std::move(nxt);
-  scaled_frame_i_ = frame_i_;
-  scaled_next_i_ = next_i;
-  scaled_buf_w_ = w;
-  scaled_buf_h_ = h;
-  scaled_facing_ = facing_;
-  scaled_gen_ = mask_gen_counter_;
   return true;
 }
 
@@ -3551,16 +3653,15 @@ int PetWindow::WantedTickMs() const {
   if (IsBalancedGameModeSuspended()) {
     return 1000;
   }
-  // v2: 16ms (60fps) while anything is actually animating — cel playback,
-  // a pose transition, live bob/breathing, or hearts. The continuous layers
-  // (crossfade, breathing steps, transitions) are only smooth if the tick
-  // samples them at 60Hz; Present itself is gated in Tick, so a 16ms tick
-  // does not mean a 60Hz ULW upload when nothing visibly changed.
-  const bool animating = trans_active_ || frames_pargb_.size() > 1 ||
-                         PoseNeedsLivePaint(character_, pose_) ||
-                         !hearts_.empty();
-  if (animating) {
+  // 60Hz (16ms) only for high-rate motion (physics fall, pose dissolve,
+  // crossfade, or heart particles); regular 15fps cel loops and butterfly
+  // overlays run smoothly at 30Hz (33ms), halving idle timer wakeups and ULW.
+  if (falling_ || trans_active_ || CrossfadeActive() || !hearts_.empty()) {
     return 16;
+  }
+  if (frames_pargb_.size() > 1 || PoseNeedsLivePaint(character_, pose_) ||
+      OverlayActive()) {
+    return 33;
   }
   // Static single-cel pose: nothing moves between events, keep it cheap.
   return 250;
@@ -3670,6 +3771,9 @@ void PetWindow::Tick() {
   AdvanceFrames(elapsed, now, &frame_changed);
   FinishEnterSeq(now);
   StepPhysics(elapsed);
+  // Progressively pre-decode 1 upcoming cel per tick so the pack warms up
+  // smoothly in the background without ever hitching the UI thread.
+  PredecodeNextCels(1);
 
   if (chrome_dirty_) {
     PlacePages();
@@ -3703,7 +3807,8 @@ void PetWindow::Tick() {
       const PetMotion motion =
           ComputePetMotion(character_, pose_, anim_time_s_);
       const int bob_y = static_cast<int>(std::lround(motion.bob));
-      const int breath_q = BreathScaleQ(character_, pose_, anim_time_s_);
+      const int breath_q = BreathScaleQ(character_, pose_, anim_time_s_,
+                                        frames_pargb_.size() >= 12);
       if (present_content_valid_ && present_frame_i_ == frame_i_ &&
           present_facing_ == facing_ && present_bob_y_ == bob_y &&
           present_breath_q_ == breath_q &&
@@ -3894,10 +3999,12 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         RebaseFloor();
         if (pos_y_ < static_cast<float>(base_y_ - 4)) {
           StartThrow(0.f, 80.f);
-        } else if (!pose_before_drag_.empty() && HasPose(pose_before_drag_.c_str())) {
+        } else if (!pose_before_drag_.empty() &&
+                   pose_before_drag_ != L"enter" &&
+                   HasPose(pose_before_drag_.c_str())) {
           SetPose(pose_before_drag_.c_str());
         } else if (HasPose(L"idle")) {
-          SetPose(L"idle");
+          ScheduleIdle(GetTickCount());
         }
         pose_before_drag_.clear();
         EndDragFloat();
@@ -3962,6 +4069,7 @@ void PetWindow::Paint(HDC hdc) {
   if (!frames_pargb_.empty()) {
     const int idx =
         (std::min)(frame_i_, static_cast<int>(frames_pargb_.size()) - 1);
+    EnsureDecodedCel(static_cast<size_t>(idx));
     const auto& cel = frames_pargb_[static_cast<size_t>(idx)];
     if (static_cast<int>(cel.size()) >= bw * bh * 4) {
       pargb = cel.data();
@@ -3981,7 +4089,9 @@ void PetWindow::Paint(HDC hdc) {
   // pays a GDI+ draw per Present (rate-limited to 100ms for sleep), so the
   // scale adds no new per-frame cost class.
   const int breath_q =
-      dragging_ ? 1000 : BreathScaleQ(character_, pose_, anim_time_s_);
+      dragging_ ? 1000
+                : BreathScaleQ(character_, pose_, anim_time_s_,
+                               frames_pargb_.size() >= 12);
   present_breath_q_ = breath_q;
   const int dcw =
       (std::max)(1, static_cast<int>(std::lround(cw * breath_q / 1000.0)));
@@ -4186,8 +4296,7 @@ bool PetWindow::LoadPropPargb(const wchar_t* name, std::vector<BYTE>* out,
       }
       const int w = static_cast<int>(src.GetWidth());
       const int h = static_cast<int>(src.GetHeight());
-      std::vector<BYTE> alpha;
-      if (ExtractPargb(src, w, h, out, &alpha)) {
+      if (ExtractPargb(src, w, h, out, nullptr)) {
         *pw = w;
         *ph = h;
         return true;
@@ -4378,7 +4487,8 @@ void PetWindow::PresentMoveOnly() {
   if (w != present_buf_w_ || h != present_buf_h_ ||
       frame_i_ != present_frame_i_ || facing_ != present_facing_ ||
       CrossfadeActive() || PoseTransFrac() > 0.f || OverlayActive() ||
-      BreathScaleQ(character_, pose_, anim_time_s_) != present_breath_q_) {
+      BreathScaleQ(character_, pose_, anim_time_s_,
+                   frames_pargb_.size() >= 12) != present_breath_q_) {
     Present();
     return;
   }
@@ -4473,13 +4583,21 @@ void PetWindow::Present() {
     // buffer; EnsureScaledCels caches per size step, so the GDI+ resize
     // runs only when the step changes (a few times per breath cycle).
     const int breath_q =
-        dragging_ ? 1000 : BreathScaleQ(character_, pose_, anim_time_s_);
+        dragging_ ? 1000
+                  : BreathScaleQ(character_, pose_, anim_time_s_,
+                                 frames_pargb_.size() >= 12);
     present_breath_q_ = breath_q;
     const int dw =
         (std::max)(1, static_cast<int>(std::lround(w * breath_q / 1000.0)));
     const int dh =
         (std::max)(1, static_cast<int>(std::lround(h * breath_q / 1000.0)));
     if (!frames_pargb_.empty() && EnsureScaledCels(dw, dh)) {
+      const std::vector<BYTE>* cur_cel = GetScaledCelPtr(frame_i_, dw, dh);
+      const int next_i = CrossfadeActive() ? CrossfadeNextIndex() : -1;
+      const std::vector<BYTE>* next_cel =
+          (next_i >= 0 && next_i != frame_i_)
+              ? GetScaledCelPtr(next_i, dw, dh)
+              : nullptr;
       // v2 layer C: pose transition dissolves the captured outgoing cel
       // into the current cel with a smoothstep ease (150ms window).
       bool use_trans = false;
@@ -4494,7 +4612,7 @@ void PetWindow::Present() {
       }
       const float frac = use_trans ? 0.f : CrossfadeFrac();
       const int f255 = static_cast<int>(std::lround(frac * 255.f));
-      const bool blend = f255 > 0 && !scaled_cel_next_.empty();
+      const bool blend = f255 > 0 && next_cel && !next_cel->empty();
       const int dstride = dw * 4;
       const int x_off = (w - dw) / 2;
       const int y_off = h - dh;  // bottom-anchored (feet stay planted)
@@ -4518,7 +4636,7 @@ void PetWindow::Present() {
           continue;
         }
         BYTE* out = dst + static_cast<size_t>(dy) * stride + dx0 * 4;
-        const BYTE* a_row = scaled_cel_.data() +
+        const BYTE* a_row = cur_cel->data() +
                             static_cast<size_t>(y) * dstride + sx0 * 4;
         if (use_trans) {
           const BYTE* b_row = trans_scaled_.data() +
@@ -4530,7 +4648,7 @@ void PetWindow::Present() {
         } else if (!blend) {
           std::memcpy(out, a_row, static_cast<size_t>(copy_bytes));
         } else {
-          const BYTE* b_row = scaled_cel_next_.data() +
+          const BYTE* b_row = next_cel->data() +
                               static_cast<size_t>(y) * dstride + sx0 * 4;
           for (int i = 0; i < copy_bytes; ++i) {
             out[i] = static_cast<BYTE>(

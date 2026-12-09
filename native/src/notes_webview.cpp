@@ -1133,6 +1133,11 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       render_done_token_ = token;
     }
   } else if (type == L"dirty") {
+    const unsigned tok =
+        static_cast<unsigned>(JsonDoubleField(json, L"token", 0.0));
+    if (render_token_ != 0 && tok != render_token_) {
+      return;
+    }
     // setMarkdown / PullMarkdown / post-Save Toast churn — ignore so a
     // freshly saved or seeded note does not stick on the unsaved disc.
     if (SetHandshakeActive() || pulling_md_ ||
@@ -1146,6 +1151,12 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       on_changed();
     }
   } else if (type == L"md" || type == L"changed") {
+    const unsigned tok =
+        static_cast<unsigned>(JsonDoubleField(json, L"token", 0.0));
+    if (render_token_ != 0 && tok != render_token_) {
+      // Stale body from a previous tab — never clobber the active note's cache.
+      return;
+    }
     if (pulling_md_ || SetHandshakeActive()) {
       // Pull owns pending_md_; SetMarkdown owns it until contentReady — a late
       // debounce must not MarkDirty after Ctrl+S (glyph stuck on disc).
@@ -1448,6 +1459,19 @@ void NotesWebView::SetCachedMarkdown(const std::wstring& md,
     pending_base_ = base_dir;
     SetAssetBaseDir(base_dir);
   }
+}
+
+void NotesWebView::BeginDocumentSwitch(const std::wstring& md,
+                                       const std::wstring& base_dir) {
+  ++render_token_;
+  pending_md_ = md;
+  if (!base_dir.empty()) {
+    pending_base_ = base_dir;
+    SetAssetBaseDir(base_dir);
+  }
+  applying_set_ = true;
+  applying_set_deadline_ = GetTickCount64() + 5000;
+  content_ready_ = false;
 }
 
 void NotesWebView::SetMarkdown(const std::wstring& md,
@@ -1774,27 +1798,43 @@ std::wstring JsonUnquote(const std::wstring& s) {
 std::wstring NotesWebView::PullMarkdown(
     DWORD timeout_ms, const std::wstring& expected_first_line) {
   auto* web = static_cast<ICoreWebView2*>(webview_);
-  if (!web || !ready_) {
+  if (!web || !ready_ || SetHandshakeActive()) {
+    // WebView is not ready or is still applying a new document: its live DOM
+    // may still belong to the previous tab, so return the authoritative host cache.
     return pending_md_;
   }
   const std::wstring cache_before = pending_md_;
+  const unsigned expected_token = render_token_;
   got_md_ = false;
   pulling_md_ = true;
   const unsigned seq = ++pull_seq_;
   const auto alive = alive_;
-  // ExecuteScript alone — dual get+postMessage doubled IPC on every Save/tab.
+  // Token-tagged pull: verify the returned markdown belongs to expected_token
+  // so a previous tab's DOM can never be saved under the current note's id/path.
   web->ExecuteScript(
-      L"(function(){try{return (window.__desknoteWysiwygGet"
-      L"?window.__desknoteWysiwygGet():'');}catch(e){return '';}})()",
+      L"(function(){try{if(window.__desknoteWysiwygGetTokenized){"
+      L"return JSON.stringify(window.__desknoteWysiwygGetTokenized());}"
+      L"return (window.__desknoteWysiwygGet?window.__desknoteWysiwygGet():'');"
+      L"}catch(e){return '';}})()",
       Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-          [this, alive, seq](HRESULT hr, LPCWSTR result_json) -> HRESULT {
+          [this, alive, seq, expected_token](HRESULT hr,
+                                             LPCWSTR result_json) -> HRESULT {
             if (!alive || !*alive || seq != pull_seq_) {
               return S_OK;
             }
             if (SUCCEEDED(hr) && result_json) {
               const std::wstring raw(result_json);
               if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
-                pending_md_ = JsonUnquote(raw);
+                const std::wstring unq = JsonUnquote(raw);
+                if (!unq.empty() && unq.front() == L'{') {
+                  const unsigned tok = static_cast<unsigned>(
+                      JsonDoubleField(unq, L"token", 0.0));
+                  if (expected_token == 0 || tok == expected_token) {
+                    pending_md_ = JsonStringField(unq, L"md");
+                  }
+                } else if (expected_token == 0) {
+                  pending_md_ = unq;
+                }
               }
             }
             got_md_ = true;

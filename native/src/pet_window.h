@@ -87,7 +87,10 @@ class PetWindow {
   void EnsureFlippedPargbCel(size_t idx);
   // Display-size PARGB cels, scaled (GDI+ bicubic) + premultiplied + mirrored
   // once per (cel, size, facing, pose gen) and cached; Present only blends.
+  bool EnsureDecodedCel(size_t idx);
+  void PredecodeNextCels(int budget);
   bool EnsureScaledCel(int idx, int w, int h, std::vector<BYTE>* out);
+  const std::vector<BYTE>* GetScaledCelPtr(int idx, int w, int h);
   bool EnsureScaledCels(int w, int h);
   bool EnsureTransCel(int w, int h);
   float PoseTransFrac() const;
@@ -234,11 +237,15 @@ class PetWindow {
   int mask_index_ = -1;
   int mask_gen_ = -1;
   int mask_gen_counter_ = 0;
-  std::vector<std::vector<BYTE>> frames_alpha_;
   // Full BGRA PARGB cels (HBITMAP round-trips drop alpha → ULW blank pet).
   std::vector<std::vector<BYTE>> frames_pargb_;
   // Horizontal mirrors of frames_pargb_ (lazy); avoids GDI+ flip every Paint.
   std::vector<std::vector<BYTE>> frames_pargb_flip_;
+  // Source file paths for lazy/progressive per-cel decoding (avoids main-thread
+  // hitch when switching into a 30–66 cel pose for the first time).
+  std::vector<std::wstring> active_pose_files_;
+  size_t decoded_cel_count_ = 0;
+  size_t predecode_cursor_ = 0;
   std::vector<BYTE> sprite_alpha_;
   std::vector<BYTE> sprite_pargb_;
   std::vector<BYTE> sprite_pargb_flip_;
@@ -263,7 +270,6 @@ class PetWindow {
   // pose-pack reloads invalidate the whole table.
   struct PoseCelCacheEntry {
     std::vector<std::vector<BYTE>> pargb;
-    std::vector<std::vector<BYTE>> alpha;
     std::vector<std::vector<BYTE>> flip;
     int sprite_w = 0;
     int sprite_h = 0;
@@ -273,7 +279,7 @@ class PetWindow {
   std::list<std::wstring> pose_cache_lru_;  // front = most recently used
   std::unordered_map<std::wstring, PoseCelCacheEntry> pose_cache_;
   size_t pose_cache_bytes_ = 0;
-  static constexpr size_t kPoseCacheBudgetBytes = 64ull * 1024 * 1024;
+  static constexpr size_t kPoseCacheBudgetBytes = 96ull * 1024 * 1024;
   // Physics
   float vel_x_ = 0.f;
   float vel_y_ = 0.f;
@@ -301,11 +307,8 @@ class PetWindow {
   int present_frame_i_ = -1;
   int present_facing_ = 0;
   float present_anim_time_s_ = -1.f;
-  // Scaled-cel cache slots (current cel + crossfade target).
-  std::vector<BYTE> scaled_cel_;
-  std::vector<BYTE> scaled_cel_next_;
-  int scaled_frame_i_ = -2;
-  int scaled_next_i_ = -2;
+  // Scaled-cel cache per cel index for current (size, facing, pose gen).
+  std::vector<std::vector<BYTE>> scaled_cels_;
   int scaled_buf_w_ = 0;
   int scaled_buf_h_ = 0;
   int scaled_facing_ = 0;

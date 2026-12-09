@@ -1695,7 +1695,7 @@
       scheduleChangePost();
       return;
     }
-    post({ type: "changed", md: latestMd });
+    post({ type: "changed", md: latestMd, token: latestSetToken });
   };
 
   function refreshLatestMd() {
@@ -1705,17 +1705,19 @@
 
   function scheduleChangePost() {
     if (changePostTimer) return;
+    var scheduledToken = latestSetToken;
     var wait = Math.max(CHANGE_POST_MS, ignoreDirtyPostsUntil - Date.now() + 20);
     changePostTimer = setTimeout(function () {
       changePostTimer = null;
+      if (scheduledToken !== latestSetToken) return;
       if (mdDirty) refreshLatestMd();
-      post({ type: "changed", md: latestMd });
+      post({ type: "changed", md: latestMd, token: latestSetToken });
     }, wait);
   }
 
   function signalDirty() {
     if (Date.now() < ignoreDirtyPostsUntil) return;
-    post({ type: "dirty" });
+    post({ type: "dirty", token: latestSetToken });
   }
 
   function clearPendingDirtyPosts() {
@@ -2063,6 +2065,12 @@
     }
     mdDirty = false;
     return latestMd;
+  };
+
+  // Token-tagged pull for host PullMarkdown(): lets C++ verify the returned
+  // body belongs to the active render_token_ and reject stale tab bodies.
+  window.__desknoteWysiwygGetTokenized = function () {
+    return { token: latestSetToken, md: window.__desknoteWysiwygGet() };
   };
 
   window.__desknoteSetEditorFont = function (face, pt) {
@@ -3066,7 +3074,7 @@
         // Host saved — drop pending dirty posts so the tab check can stick.
         clearPendingDirtyPosts();
       } else if (msg.type === "get") {
-        post({ type: "md", md: window.__desknoteWysiwygGet() });
+        post({ type: "md", md: window.__desknoteWysiwygGet(), token: latestSetToken });
       } else if (msg.type === "uploadedImage") {
         if (msg.baseUrl) {
           assetBaseUrl = String(msg.baseUrl);
