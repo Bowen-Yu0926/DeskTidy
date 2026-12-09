@@ -680,7 +680,7 @@ int TrackIconShellMenu(HWND owner, POINT screen, bool include_unpin) {
     AppendMenuW(menu, MF_STRING, 3, L"取消钉选");
   }
   // Avoid SetForegroundWindow(owner): desktop-band overlays (fence/dock) would
-  // climb over APPWINDOWs. TrackPopupMenu still needs a message hwnd.
+  // rise over APPWINDOWs. TrackPopupMenu still needs a message hwnd.
   int cmd = 0;
   {
     ScopedDesktopPopupMenuGuard menu_guard(owner);

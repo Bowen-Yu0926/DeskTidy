@@ -1307,10 +1307,6 @@ bool App::Init(HINSTANCE instance) {
       prefs_.search_include_open_folders = value;
     } else if (id == L"search_include_hidden") {
       prefs_.search_include_hidden = value;
-    } else if (id == L"pet_auto_wander") {
-      pet_.SetAutoWander(value);
-      PushExtensionSettings();
-      return;
     } else if (id == L"pet_show_bubbles") {
       pet_.SetShowPageBubbles(value);
       SyncPageChrome();
@@ -1414,31 +1410,6 @@ bool App::Init(HINSTANCE instance) {
       pet_.SetSizeScale(static_cast<float>(_wtof(value.c_str())));
     } else if (id == L"pet_character") {
       pet_.ApplyCharacter(value);
-    } else if (id == L"pet_actions") {
-      // value: "hoodie:wait,sleep" or "voyage:wait"
-      const size_t colon = value.find(L':');
-      if (colon != std::wstring::npos) {
-        const std::wstring cid = value.substr(0, colon);
-        const std::wstring rest = value.substr(colon + 1);
-        std::vector<std::string> acts;
-        size_t start = 0;
-        while (start <= rest.size()) {
-          size_t comma = rest.find(L',', start);
-          if (comma == std::wstring::npos) {
-            comma = rest.size();
-          }
-          std::wstring part = rest.substr(start, comma - start);
-          if (!part.empty()) {
-            acts.push_back(NarrowUtf8(part));
-          }
-          if (comma >= rest.size()) {
-            break;
-          }
-          start = comma + 1;
-        }
-        pet_.SetEnabledActions(cid, acts);
-        PushExtensionSettings();
-      }
     } else if (id == L"dock_edge") {
       prefs_.dock_edge = _wtoi(value.c_str());
       if (prefs_.dock_edge < 0 || prefs_.dock_edge > 2) {
@@ -1638,7 +1609,6 @@ bool App::Init(HINSTANCE instance) {
   });
   pet_.SetOnPage([this](int page) { SetPage(page); });
   pet_.SetOnCreateFence([this](int page) { CreateFenceOnPage(page); });
-  pet_.SetOnHide([this]() { SetPetVisible(false); });
   auto activate_float_tool = [this](const std::wstring& id) {
     if (id == L"record") {
       if (!prefs_.record_enabled && !IsScreenRecording()) {
@@ -4034,19 +4004,10 @@ void App::PushExtensionSettings() {
   ext.search_max_results = prefs_.search_max_results;
   ext.search_max_depth = prefs_.search_max_depth;
   ext.search_threads = prefs_.search_threads;
-  ext.pet_auto_wander = pet_.AutoWander();
   ext.pet_show_bubbles = pet_.ShowPageBubbles();
   ext.pet_size_scale = pet_.SizeScale();
   ext.pet_character = pet_.Character();
   ext.pet_characters = pet_.Characters();
-  ext.pet_actions.clear();
-  for (const auto& cid : pet_.Characters()) {
-    std::vector<std::wstring> acts;
-    for (const auto& a : pet_.EnabledActions(cid)) {
-      acts.push_back(WidenUtf8(a));
-    }
-    ext.pet_actions[cid] = std::move(acts);
-  }
   ext.dock_edge = prefs_.dock_edge;
   ext.dock_opacity = prefs_.dock_opacity;
   ext.dock_items = prefs_.dock_items;

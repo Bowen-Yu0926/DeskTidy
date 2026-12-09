@@ -958,9 +958,7 @@ void MigratePythonPrefs(const std::string& json) {
   // Pet: Python desktop_pet → pet.json (native PetWindow::PersistPrefs shape).
   const std::string pet = FindNestedObject(json, "desktop_pet");
   if (!pet.empty()) {
-    bool auto_wander = true;
     bool show_bubbles = true;
-    FindBool(pet, "auto_wander", &auto_wander);
     FindBool(pet, "show_page_bubbles", &show_bubbles);
     double scale = 1.0;
     FindFloat(pet, "size_scale", &scale);
@@ -1023,8 +1021,7 @@ void MigratePythonPrefs(const std::string& json) {
       return out;
     };
     std::ostringstream out;
-    out << "{\n  \"character\":\"" << esc_json(character) << "\",\n  \"pose\":\"idle\","
-        << "\n  \"auto_wander\": " << (auto_wander ? "true" : "false")
+    out << "{\n  \"character\":\"" << esc_json(character) << "\",\n  \"pose\":\"idle\"
         << ",\n  \"show_page_bubbles\": " << (show_bubbles ? "true" : "false")
         << ",\n  \"size_scale\": " << scale
         << ",\n  \"pos_x\": 0,\n  \"pos_y\": 0"

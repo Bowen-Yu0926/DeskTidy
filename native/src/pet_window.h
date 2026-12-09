@@ -1,13 +1,14 @@
 #pragma once
 
 #include "ole_drag.h"
-#include "pet_ledges.h"
 
 #include <Windows.h>
 
 #include <functional>
+#include <list>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // Desktop-band pet with optional character/pose packs and light physics.
@@ -16,7 +17,6 @@ class PetWindow {
   // Return true when paths were recycled (OLE may advertise MOVE).
   using TrashFn = std::function<bool(const std::vector<std::wstring>&)>;
   using PageFn = std::function<void(int)>;
-  using VoidFn = std::function<void()>;
 
   bool Create(HINSTANCE instance);
   void Destroy();
@@ -31,16 +31,12 @@ class PetWindow {
   // Re-upload ULW after SoftSeat/Raise (same cure as FenceWindow::RefreshLayer).
   void RefreshLayer();
   void Tick();
-  // P2-24: 33ms when active/hovered, 100ms when idle pose and pointer away.
+  // 33ms (~30fps) whenever visible; 1000ms only when hidden / game-suspended.
   int WantedTickMs() const;
-  void StartClimb();
-  // TTL-cached EnumWindows ledge scan (~1 Hz).
-  const std::vector<WindowLedge>& CachedWindowLedges();
   void SetOnTrash(TrashFn fn) { on_trash_ = std::move(fn); }
   void SetOnPage(PageFn fn) { on_page_ = std::move(fn); }
   // Right-click page chip → create fence on that page (Python create_fence_requested).
   void SetOnCreateFence(PageFn fn) { on_create_fence_ = std::move(fn); }
-  void SetOnHide(VoidFn fn) { on_hide_ = std::move(fn); }
   // Push sprite below overlapping fence bottoms (P1-17).
   void NudgeClearOfFenceBottoms(const std::vector<RECT>& fence_screen_rects);
   // Float-bar tools hosted on the pet (Python: pages + tools on pet).
@@ -59,8 +55,6 @@ class PetWindow {
     on_folder_ = std::move(fn);
   }
   // Settings parity with Python desktop_pet.
-  void SetAutoWander(bool on);
-  bool AutoWander() const { return auto_wander_; }
   void SetShowPageBubbles(bool on);
   bool ShowPageBubbles() const { return show_page_bubbles_; }
   void SetSizeScale(float scale);
@@ -68,15 +62,6 @@ class PetWindow {
   const std::wstring& Character() const { return character_; }
   const std::vector<std::wstring>& Characters() const { return character_ids_; }
   void ApplyCharacter(const std::wstring& id) { SetCharacter(id); }
-  // Per-character optional ⋯ actions (Python pet_enabled_actions). pet/fall always on.
-  bool ActionEnabled(const std::wstring& character, const std::string& action) const;
-  std::vector<std::string> EnabledActions(const std::wstring& character) const;
-  void SetEnabledActions(const std::wstring& character,
-                         const std::vector<std::string>& actions);
-  // Settings toggles only (excludes always-on pet/fall).
-  std::vector<std::pair<std::string, std::wstring>> SettingsActionOptions(
-      const std::wstring& character) const;
-
  private:
   struct ChromeItem {
     enum class Kind { Page, Folder, Tool };
@@ -100,6 +85,16 @@ class PetWindow {
   void ReleaseFlipBuffer();
   // Mirror frames_pargb_[idx] into frames_pargb_flip_ (lazy, once per cel).
   void EnsureFlippedPargbCel(size_t idx);
+  // Display-size PARGB cels, scaled (GDI+ bicubic) + premultiplied + mirrored
+  // once per (cel, size, facing, pose gen) and cached; Present only blends.
+  bool EnsureScaledCel(int idx, int w, int h, std::vector<BYTE>* out);
+  bool EnsureScaledCels(int w, int h);
+  bool EnsureTransCel(int w, int h);
+  float PoseTransFrac() const;
+  void ReleaseScaledCels();
+  int CrossfadeNextIndex() const;
+  float CrossfadeFrac() const;
+  bool CrossfadeActive() const;
   // Rebuild + apply the sprite-shaped hit region (cached per frame).
   void ApplyHitRegion(const std::vector<BYTE>& alpha, int bw, int bh, int cw,
                       int ch);
@@ -111,6 +106,11 @@ class PetWindow {
   void SetCharacter(const std::wstring& character);
   void SetPose(const std::wstring& pose);
   void ClearFrames();
+  // Decoded-cel cache (see pose_cache_ below).
+  void StorePoseCache();
+  bool RestorePoseCache(const std::wstring& pose);
+  void EvictPoseCache();
+  void InvalidatePoseCache();
   // P1/P3/P4/P5/P6 helpers
   bool HasPose(const std::wstring& pose) const;
   int FrameIntervalMs(const std::wstring& pose) const;
@@ -123,9 +123,20 @@ class PetWindow {
   // Bubble-to-head gap so the pointer tip never sits on hair.
   int PageHeadClearancePx(int pet_h) const;
   void ApplyScaledWindowSize();
-  void EnterHappy(DWORD now);
+  void EnterPet(DWORD now);
   void EnterSleep(DWORD now);
   void EnterWait(DWORD now);
+  // v3 batch2: "enter" pose = one-shot transition into the character's rest
+  // pose (hoodie/voyage → wait, xianjian → sleep); exit replays it reversed.
+  bool BeginRestEnter(const std::wstring& target, DWORD now, DWORD rest_ms);
+  void ExitRest(DWORD now);
+  void FinishEnterSeq(DWORD now);
+  // v3 overlay props (butterfly / paper plane / paper ball / trash sparkles),
+  // stamped into the Present DIB in premultiplied space, above the pet cel.
+  void StampOverlayProps(BYTE* bits, int w, int h);
+  bool LoadPropPargb(const wchar_t* name, std::vector<BYTE>* out, int* pw,
+                     int* ph);
+  bool OverlayActive() const;
   void ScheduleIdle(DWORD now);
   void ChooseNextAfterIdle(DWORD now);
   void RunAi(DWORD now);
@@ -145,7 +156,6 @@ class PetWindow {
   void ShowContextMenu(POINT screen);
   void StartFall();
   void StartThrow(float vx, float vy);
-  void StartWalk();
   void PushDragSample(POINT screen);
   void CreateBuoy(HINSTANCE instance);
   void CreatePages(HINSTANCE instance);
@@ -165,13 +175,17 @@ class PetWindow {
   void PaintPages(HDC hdc);
   void PersistPrefs();
   void LoadPrefs();
-  void EnsureDefaultActions(const std::wstring& character);
   std::vector<int> VisibleMenuIndices() const;
   static std::vector<std::wstring> PetAssetRoots();
 
   HWND hwnd_ = nullptr;
-  // P2-22: continuous anim clock for breath/sway/FX (ticks forward every Tick).
-  int anim_tick_ = 0;
+  // Real-time anim clock for breath/sway/FX: seconds accumulated from QPC
+  // deltas in Tick (not a per-tick counter, so cadence changes can't drift it).
+  float anim_time_s_ = 0.f;
+  LONGLONG anim_qpc_last_ = 0;
+  // Continuous cel position (cel units, fractional): frame_i_ = floor of it,
+  // the fraction drives the premultiplied crossfade to the next cel.
+  float frame_pos_ = 0.f;
   int base_y_ = 0;
   bool dragging_ = false;
   // Pose at drag start — restore after gentle drop (sleep keeps tree).
@@ -190,7 +204,6 @@ class PetWindow {
   TrashFn on_trash_;
   PageFn on_page_;
   PageFn on_create_fence_;
-  VoidFn on_hide_;
   std::function<void(const std::wstring&)> on_tool_;
   std::function<void(const std::wstring&)> on_folder_;
   HWND menu_ = nullptr;
@@ -205,12 +218,8 @@ class PetWindow {
   bool tool_minutes_ = false;
   bool tool_calculator_ = false;
   bool tool_todo_ = false;
-  bool auto_wander_ = true;
-  bool follow_cursor_ = false;
   bool show_page_bubbles_ = true;
   float size_scale_ = 1.f;
-  // character id → enabled action ids (pet/wait/sleep/fall).
-  std::map<std::wstring, std::vector<std::string>> enabled_actions_;
   HBITMAP sprite_ = nullptr;
   int sprite_w_ = 0;
   // Base (idle) sprite height captured at load, kept stable across poses so the
@@ -242,32 +251,41 @@ class PetWindow {
   std::vector<std::wstring> character_ids_;
   std::vector<std::wstring> pose_names_;
   std::vector<std::vector<std::wstring>> pose_files_;
+  // Decoded-cel cache: SetPose used to re-decode the whole PNG pack on
+  // every switch (36-66 GDI+ decodes + scales) — a one-shot hitch exactly
+  // on latency-sensitive entries (click→pet, grab→hold). The cache keeps
+  // the decoded PARGB cels + alpha masks + any lazily built flips per
+  // (character, pose). The displayed pose is never in the cache: it is
+  // moved out on restore and stored back when it becomes the outgoing
+  // pose, so memory is never double-counted. LRU by total bytes with a
+  // ~64MB budget; hot poses (idle/wait/pet/enter/sleep) are evicted last,
+  // transient packs (hold/fall/trash) go first. Character switch and
+  // pose-pack reloads invalidate the whole table.
+  struct PoseCelCacheEntry {
+    std::vector<std::vector<BYTE>> pargb;
+    std::vector<std::vector<BYTE>> alpha;
+    std::vector<std::vector<BYTE>> flip;
+    int sprite_w = 0;
+    int sprite_h = 0;
+    size_t bytes = 0;
+    std::list<std::wstring>::iterator lru_it;
+  };
+  std::list<std::wstring> pose_cache_lru_;  // front = most recently used
+  std::unordered_map<std::wstring, PoseCelCacheEntry> pose_cache_;
+  size_t pose_cache_bytes_ = 0;
+  static constexpr size_t kPoseCacheBudgetBytes = 64ull * 1024 * 1024;
   // Physics
   float vel_x_ = 0.f;
   float vel_y_ = 0.f;
   float pos_x_ = 0.f;
   float pos_y_ = 0.f;
   bool falling_ = false;
-  bool walking_ = false;
-  bool climbing_ = false;
-  bool on_ledge_ = false;
-  int ledge_left_ = 0;
-  int ledge_right_ = 0;
-  int ledge_top_ = 0;
-  HWND ledge_hwnd_ = nullptr;
-  int climb_cooldown_ = 0;
-  // Cached window-ledge scan (ListWindowLedges → EnumWindows, ~1Hz). TTL-cache
-  // so climb probing reuses the last scan instead of re-enumerating every tick.
-  std::vector<WindowLedge> ledge_cache_;
-  ULONGLONG ledge_cache_ms_ = 0;
-  int walk_dir_ = 1;
   // 1 = face right (default art), -1 = face left (mirrored) — P1-14.
   int facing_ = 1;
   HWND buoy_ = nullptr;
   HWND pages_ = nullptr;
   // ---- P1/P3/P4/P5/P6 additions ----
   DWORD last_tick_ms_ = 0;
-  DWORD anim_accum_ms_ = 0;
   DWORD last_soft_present_ms_ = 0;
   bool present_dirty_ = false;
   bool chrome_dirty_ = false;
@@ -282,8 +300,31 @@ class PetWindow {
   bool present_content_valid_ = false;
   int present_frame_i_ = -1;
   int present_facing_ = 0;
-  int present_anim_tick_ = -1;
+  float present_anim_time_s_ = -1.f;
+  // Scaled-cel cache slots (current cel + crossfade target).
+  std::vector<BYTE> scaled_cel_;
+  std::vector<BYTE> scaled_cel_next_;
+  int scaled_frame_i_ = -2;
+  int scaled_next_i_ = -2;
+  int scaled_buf_w_ = 0;
+  int scaled_buf_h_ = 0;
+  int scaled_facing_ = 0;
+  int scaled_gen_ = -1;
   int present_bob_y_ = 0x7fffffff;
+  // Pose transition (v2 layer C): copy of the outgoing pose's display cel
+  // (premultiplied, display size, facing applied) dissolved into the new
+  // pose over ~150ms in Present — visual layer only, state logic untouched.
+  std::vector<BYTE> trans_src_pargb_;
+  int trans_src_w_ = 0;
+  int trans_src_h_ = 0;
+  float trans_start_s_ = 0.f;
+  bool trans_active_ = false;
+  std::vector<BYTE> trans_scaled_;
+  int trans_scaled_w_ = 0;
+  int trans_scaled_h_ = 0;
+  // Quantized breathing scale (per-mille, 0.5% steps) used by the last
+  // Present; Tick/MoveOnly compare against it to skip redundant uploads.
+  int present_breath_q_ = 1000;
   HCURSOR drag_size_cursor_ = nullptr;
   // Left-facing flip cache (dst DIB held selected in flip_dc_).
   HDC flip_dc_ = nullptr;
@@ -300,8 +341,6 @@ class PetWindow {
   float mood_ = 50.f;
   DWORD last_interact_ms_ = 0;
   DWORD state_until_ms_ = 0;
-  bool happy_active_ = false;
-  int rest_flip_ = 0;
   bool post_trash_wait_ = false;
   bool cursor_was_near_ = false;
   struct Heart {
@@ -310,6 +349,32 @@ class PetWindow {
     DWORD born = 0;
   };
   std::vector<Heart> hearts_;
+  // ---- v3 batch2/3 overlay + transition state ----
+  std::vector<BYTE> prop_butterfly_;
+  std::vector<BYTE> prop_plane_;
+  std::vector<BYTE> prop_ball_;
+  int prop_butterfly_w_ = 0;
+  int prop_butterfly_h_ = 0;
+  int prop_plane_w_ = 0;
+  int prop_plane_h_ = 0;
+  int prop_ball_w_ = 0;
+  int prop_ball_h_ = 0;
+  bool prop_tried_ = false;
+  // Butterfly envelope (0..1 fly-in/out) and continuous Lissajous phase —
+  // the phase never resets, so entering/leaving wait can't pop the sprite.
+  float bfly_env_ = 0.f;
+  float bfly_phase_ = 0.f;
+  float bfly_dodge_ = 0.f;
+  // anim_time_s_ when the current trash pose started (prop flight timing).
+  float trash_prop_start_s_ = -1.f;
+  // v3 trash packs: when the character's throw/slash lands in playback
+  // time (per character, set in the drop handler); the prop flight /
+  // sparkle burst launches then, not at pose start.
+  float trash_launch_s_ = 0.55f;
+  // Enter-sequence state (see BeginRestEnter).
+  std::wstring enter_target_;
+  bool enter_reverse_ = false;
+  bool enter_done_ = false;
   // Position persistence / DPI (P2/P6)
   bool has_saved_pos_ = false;
   int current_dpi_ = 0;

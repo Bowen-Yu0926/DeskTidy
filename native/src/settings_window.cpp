@@ -770,8 +770,6 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += flag(ext_.search_include_hidden);
   json += L",\"search_threads\":";
   json += std::to_wstring(ext_.search_threads);
-  json += L",\"pet_auto_wander\":";
-  json += flag(ext_.pet_auto_wander);
   json += L",\"pet_show_bubbles\":";
   json += flag(ext_.pet_show_bubbles);
   json += L",\"pet_size_scale\":";
@@ -800,29 +798,7 @@ std::wstring SettingsWindow::BuildStateJson() const {
     json += JsonEscape(ext_.pet_characters[i]);
     json += L'"';
   }
-  json += L"],\"pet_actions\":{";
-  {
-    bool first_char = true;
-    for (const auto& kv : ext_.pet_actions) {
-      if (!first_char) {
-        json += L',';
-      }
-      first_char = false;
-      json += L'"';
-      json += JsonEscape(kv.first);
-      json += L"\":[";
-      for (size_t i = 0; i < kv.second.size(); ++i) {
-        if (i) {
-          json += L',';
-        }
-        json += L'"';
-        json += JsonEscape(kv.second[i]);
-        json += L'"';
-      }
-      json += L']';
-    }
-  }
-  json += L"},\"dock_edge\":";
+  json += L"],\"dock_edge\":";
   json += std::to_wstring(ext_.dock_edge);
   json += L",\"dock_opacity\":";
   json += std::to_wstring(ext_.dock_opacity);
@@ -1583,8 +1559,6 @@ bool SettingsWindow::ApplyExtToggleLocal(const std::wstring& id, bool value) {
     ext_.search_include_open_folders = value;
   } else if (id == L"search_include_hidden") {
     ext_.search_include_hidden = value;
-  } else if (id == L"pet_auto_wander") {
-    ext_.pet_auto_wander = value;
   } else if (id == L"pet_show_bubbles") {
     ext_.pet_show_bubbles = value;
   } else if (id == L"check_update_on_startup") {

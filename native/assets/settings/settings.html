@@ -983,7 +983,7 @@
       <div class="card">
         <h3>桌面宠物</h3>
         <p class="hint">启用后宠物会出现在桌面；隐藏后可点下方「显示到桌面」找回。</p>
-        <p class="hint">选中形象后，在卡片右侧勾选互动动作；桌面点「⋯」或点宠物使用。</p>
+        <p class="hint">点击卡片即可切换形象；桌面点宠物即可互动。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" id="pet3" /> 启用桌面宠物</label>
           <label class="toggle"><input type="checkbox" id="ext_pet_bubbles" /> 在宠物上显示浮标栏（分页 / 文件夹 / 录屏等；开启后隐藏右侧浮标栏）</label>
@@ -1414,9 +1414,8 @@
     search_threads: 2,
     exclude_patterns: [],
     category_fence_map: '', filename_rules: '',
-    pet_auto_wander: true, pet_show_bubbles: true, pet_size_scale: 1,
+    pet_show_bubbles: true, pet_size_scale: 1,
     pet_character: 'hoodie', pet_characters: ['hoodie', 'voyage', 'xianjian'],
-    pet_actions: {},
     dock_edge: 0, dock_opacity: 85, dock_items: [],
     check_update_on_startup: true,
     desktop_right_click_menu: true,
@@ -2794,46 +2793,18 @@
   const PET_META = {
     hoodie: {
       name: '卫衣少年',
-      blurb: '卫衣少年：摸摸、玩手机 / 睡觉（等待时轮流）、跌落；拖拽揪领，松开跌落',
-      actions: [{ id: 'wait', label: '玩手机' }, { id: 'sleep', label: '睡觉' }]
+      blurb: '卫衣少年：摸摸、玩手机 / 睡觉（等待时轮流）、跌落；拖拽揪领，松开跌落'
     },
 
     voyage: {
       name: '出海少女',
-      blurb: '出海少女：救生衣草帽造型；摸摸、等待（刷手机）、跌落；拖拽拎起',
-      actions: [{ id: 'wait', label: '刷手机' }]
+      blurb: '出海少女：救生衣草帽造型；摸摸、等待（刷手机）、跌落；拖拽拎起'
     },
     xianjian: {
       name: '白衣剑仙',
-      blurb: '白衣剑仙：摸摸（颔首浅笑、衣袂轻扬）、倚树打盹、失足踉跄；拖拽拎起，松开从容落地',
-      actions: [{ id: 'sleep', label: '倚树打盹' }]
+      blurb: '白衣剑仙：摸摸（颔首浅笑、衣袂轻扬）、倚树打盹、失足踉跄；拖拽拎起，松开从容落地'
     }
   };
-  function petEnabledSet(charId) {
-    const map = state.pet_actions && typeof state.pet_actions === 'object'
-      ? state.pet_actions : {};
-    const raw = Array.isArray(map[charId]) ? map[charId] : null;
-    if (raw && raw.length) {
-      const set = new Set(raw.map(String));
-      if (charId === 'xianjian') set.delete('wait');
-      return set;
-    }
-    if (charId === 'xianjian') return new Set(['pet', 'sleep', 'fall']);
-    return (charId === 'hoodie')
-      ? new Set(['pet', 'wait', 'sleep', 'fall'])
-      : new Set(['pet', 'wait', 'fall']);
-  }
-  function postPetActions(charId) {
-    const set = petEnabledSet(charId);
-    set.add('pet');
-    set.add('fall');
-    const order = ['pet', 'wait', 'sleep', 'fall'];
-    const list = order.filter((a) => set.has(a) && !(charId === 'voyage' && a === 'sleep') &&
-      !(charId === 'xianjian' && a === 'wait'));
-    if (!state.pet_actions || typeof state.pet_actions !== 'object') state.pet_actions = {};
-    state.pet_actions[charId] = list;
-    post({ type: 'field', id: 'pet_actions', value: charId + ':' + list.join(',') });
-  }
   function renderPetChars() {
     const grid = document.getElementById('pet-char-grid');
     const hidden = document.getElementById('ext_pet_character');
@@ -2846,24 +2817,13 @@
     if (hidden) hidden.value = cur;
     grid.innerHTML = '';
     chars.forEach((id) => {
-      const meta = PET_META[id] || { name: id, blurb: '桌面小伙伴', actions: [] };
+      const meta = PET_META[id] || { name: id, blurb: '桌面小伙伴' };
       const card = document.createElement('div');
       card.className = 'pet-char-card' + (id === cur ? ' on' : '');
       const src = '../pets/' + encodeURIComponent(id) + '_idle.png';
-      const enabled = petEnabledSet(id);
-      const actHtml = (meta.actions || []).map((a) =>
-        '<label class="pc-act-row" data-stop="1">' +
-          '<input type="checkbox" data-act-id="' + escHtml(a.id) + '"' +
-            (enabled.has(a.id) ? ' checked' : '') + ' />' +
-          '<span>' + escHtml(a.label) + '</span></label>'
-      ).join('');
       card.innerHTML =
         '<div class="pc-top">' +
           '<img class="pc-preview" alt="" src="' + src + '" />' +
-          '<div class="pc-actions">' +
-            '<div class="pc-act-hint">可选动作<br/>（取消勾选即从「⋯」隐藏）</div>' +
-            actHtml +
-          '</div>' +
         '</div>' +
         '<div class="pc-title">' + escHtml(meta.name) + '</div>' +
         '<div class="pc-blurb">' + escHtml(meta.blurb) + '</div>';
@@ -2871,17 +2831,6 @@
       if (img) {
         img.addEventListener('error', () => { img.style.display = 'none'; });
       }
-      card.querySelectorAll('input[data-act-id]').forEach((cb) => {
-        cb.addEventListener('click', (e) => e.stopPropagation());
-        cb.addEventListener('change', () => {
-          const set = petEnabledSet(id);
-          if (cb.checked) set.add(cb.getAttribute('data-act-id'));
-          else set.delete(cb.getAttribute('data-act-id'));
-          if (!state.pet_actions || typeof state.pet_actions !== 'object') state.pet_actions = {};
-          state.pet_actions[id] = Array.from(set);
-          postPetActions(id);
-        });
-      });
       card.addEventListener('click', (e) => {
         if (e.target && e.target.closest && e.target.closest('[data-stop]')) return;
         state.pet_character = id;
@@ -2935,7 +2884,7 @@
     const copyNum = (k) => { if (typeof msg[k] === 'number') state[k] = msg[k]; };
     ['minutes_on_bar','notepad_enabled','elevate_hotkey_helper','record_on_bar','calculator_on_bar',
      'todos_on_bar','search_desktop','search_documents',
-     'search_downloads','search_all_drives','pet_auto_wander','pet_show_bubbles',
+     'search_downloads','search_all_drives','pet_show_bubbles',
      'check_update_on_startup',
      'desktop_right_click_menu','close_to_tray','show_fences',
      'double_click_hide','enable_public_desktop','show_page_indicator',
@@ -2957,7 +2906,6 @@
      'glass_radius_override','glass_opacity_pct','glass_specular_pct'].forEach(copyNum);
     if (typeof msg.pet_size_scale === 'number') state.pet_size_scale = msg.pet_size_scale;
     if (Array.isArray(msg.pet_characters)) state.pet_characters = msg.pet_characters;
-    if (msg.pet_actions && typeof msg.pet_actions === 'object') state.pet_actions = msg.pet_actions;
     if (Array.isArray(msg.themes)) state.themes = msg.themes;
     if (Array.isArray(msg.ui_themes)) state.ui_themes = msg.ui_themes;
     if (Array.isArray(msg.fence_cards)) {

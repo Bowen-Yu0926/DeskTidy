@@ -83,3 +83,6 @@ server/d1/seed.sql
 
 # Editor build toolchain (native/tools) — reinstall with npm install
 native/tools/node_modules/
+
+# Pet v3 raw generation masters (kept local, frames are committed)
+native/tools/pet_anim_v3/videos/

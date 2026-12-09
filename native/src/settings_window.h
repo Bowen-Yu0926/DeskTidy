@@ -89,13 +89,10 @@ class SettingsWindow {
     bool search_include_open_folders = true;
     bool search_include_hidden = false;
     int search_threads = 2;
-    bool pet_auto_wander = true;
     bool pet_show_bubbles = true;
     float pet_size_scale = 1.f;
     std::wstring pet_character = L"hoodie";
     std::vector<std::wstring> pet_characters;
-    // character → enabled action ids (pet/wait/sleep/fall).
-    std::map<std::wstring, std::vector<std::wstring>> pet_actions;
     int dock_edge = 0;
     int dock_opacity = 85;
     // U1 dock.items — independent dock item paths (Python dock.items).
