@@ -8,7 +8,12 @@
 struct FenceStylePreset {
   const char* id;
   const wchar_t* name;
-  COLORREF background;
+  COLORREF background;  // gradient bottom stop (the panel's resting colour)
+  COLORREF bg_top;      // gradient top stop — explicit since the 2026-12
+                        // material upgrade (mockup2): the renderer used to
+                        // guess it by lightening `background`, which flattened
+                        // the deep presets. Top is lighter / airier, bottom
+                        // deeper; alpha also ramps +14 → −10 across the pair.
   COLORREF accent;
   COLORREF title;   // title + caption ink
   BYTE alpha;       // panel fill alpha 0-255 (wallpaper shows through)
@@ -16,6 +21,13 @@ struct FenceStylePreset {
   int specular;     // specular highlight strength, percent (100 = neutral).
                     // Baked into the preset: the former global glass-tuning
                     // sliders were retired, presets are the only truth.
+  DWORD plate;      // icon-cell backing plate, ARGB (alpha = plate strength).
+                    // Light presets: translucent white (order/readability);
+                    // dark presets: a whisper of tinted white. Painted under
+                    // every icon cell in both grid and list densities.
+  DWORD shadow;     // drop-shadow colour, ARGB (alpha = peak shadow alpha).
+                    // Carries the preset's colour temperature — e.g. 暮金
+                    // casts a warm-brown shadow, a black one would dirty it.
   bool light;       // light panel → dark ink / darker border
 };
 

@@ -524,7 +524,10 @@ class FenceWindow {
   std::string id_;
   std::wstring title_;
   std::string style_id_ = "navy";
-  COLORREF bg_ = RGB(42, 46, 53);
+  COLORREF bg_ = RGB(42, 46, 53);       // gradient bottom stop (preset)
+  COLORREF bg_top_ = RGB(58, 64, 74);   // gradient top stop (preset bg_top)
+  DWORD plate_ = 0x1AFFFFFF;            // icon-cell plate ARGB (preset)
+  DWORD shadow_ = 0x6B05070C;           // drop-shadow ARGB, alpha = peak
   COLORREF accent_ = RGB(76, 141, 255);
   COLORREF title_color_ = RGB(255, 255, 255);
   COLORREF caption_color_ = RGB(255, 255, 255);
@@ -753,6 +756,7 @@ class FenceWindow {
   int panel_chrome_w_ = 0;
   int panel_chrome_h_ = 0;
   COLORREF panel_chrome_bg_ = 0;
+  COLORREF panel_chrome_bg_top_ = 0;
   COLORREF panel_chrome_accent_ = 0;
   BYTE panel_chrome_alpha_ = 0;
   bool panel_chrome_light_ = false;
@@ -767,14 +771,16 @@ class FenceWindow {
   void* shadow_bits_ = nullptr;
   int shadow_buf_w_ = 0;
   int shadow_buf_h_ = 0;
-  // Render key: fence size / effective radius / blur radius / light-dark
-  // the bitmap was built for. A mismatch is the only thing that triggers a
-  // re-render.
+  // Render key: fence size / effective radius / blur radius / light-dark /
+  // shadow ARGB the bitmap was built for. A mismatch is the only thing that
+  // triggers a re-render (shadow_ in the key: switching presets at the same
+  // size must not keep the old preset's shadow colour).
   int shadow_key_w_ = -1;
   int shadow_key_h_ = -1;
   int shadow_key_radius_ = -1;
   int shadow_key_blur_ = -1;
   bool shadow_key_light_ = false;
+  DWORD shadow_key_shadow_ = 0;
   BYTE shadow_blit_alpha_ = 0;  // last SourceConstantAlpha used on the shadow
   bool shadow_shown_ = false;
   // Last ULW-presented window rect + source point into the bitmap. The
