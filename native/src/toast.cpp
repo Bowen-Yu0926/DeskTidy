@@ -31,6 +31,8 @@ int g_hh = 38;
 int g_dpi = 96;
 int g_rgn_ww = 0;
 int g_rgn_hh = 0;
+int g_last_x = 0x7fffffff;
+int g_last_y = 0x7fffffff;
 
 int ToastScale(int v) { return MulDiv(v, g_dpi, 96); }
 
@@ -68,18 +70,20 @@ int MeasureToastWidth(HDC hdc, const std::wstring& text) {
   DeleteObject(font);
   if (g_speech) {
     // Comic bubble hugs the text: short lines stay a small bubble instead
-    // of being stretched into the 280px system bar.
+    // of being stretched into the 280px system bar, with a minimum floor so
+    // the rounded corners and tail never crowd/invert.
     const int need = (m.right - m.left) + ToastScale(28) + SpeechMargin() * 2;
-    return (std::min)(need, ToastScale(540));
+    return (std::max)(ToastScale(64), (std::min)(need, ToastScale(540)));
   }
   const int need = (m.right - m.left) + ToastScale(36);
   return (std::max)(ToastScale(280), (std::min)(need, ToastScale(540)));
 }
 
-void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
+bool PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
   if (!hwnd) {
-    return;
+    return false;
   }
+  const int prev_tail = g_tail_x;
   const int ww = g_ww;
   const int hh = g_hh;
   int x = 0;
@@ -114,7 +118,7 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
       // the pet (pet at the very top), drop the tail (g_tail_x = -2).
       const int cx = (ar.left + ar.right) / 2;
       const int lo = SpeechMargin() + ToastScale(20);
-      const int hi = ww - SpeechMargin() - ToastScale(20);
+      const int hi = (std::max)(lo, ww - SpeechMargin() - ToastScale(20));
       g_tail_x = (std::max)(lo, (std::min)(cx - x, hi));
       if (y + hh / 2 > (ar.top + ar.bottom) / 2) {
         g_tail_x = -2;
@@ -144,7 +148,11 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
       g_anim_alpha = false;
     }
   }
-  SetWindowPos(hwnd, nullptr, x, y, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+  if (x != g_last_x || y != g_last_y) {
+    SetWindowPos(hwnd, nullptr, x, y, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+    g_last_x = x;
+    g_last_y = y;
+  }
   if (g_speech) {
     if (ww != g_rgn_ww || hh != g_rgn_hh || g_tail_x != g_rgn_tail) {
       const int mx = SpeechMargin();
@@ -152,6 +160,22 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
       const int rad = ToastScale(14);
       HRGN body = CreateRoundRectRgn(mx, my, ww - mx + 1,
                                      my + SpeechBodyH() + 1, rad, rad);
+      // Include the 1px/2px drop shadow offset so the soft shadow isn't clipped.
+      HRGN shadow = CreateRoundRectRgn(
+          mx + ToastScale(1), my + ToastScale(2),
+          ww - mx + ToastScale(1) + 1, my + SpeechBodyH() + ToastScale(2) + 1,
+          rad, rad);
+      HRGN rgn = body;
+      if (shadow) {
+        HRGN uni = CreateRectRgn(0, 0, 0, 0);
+        if (uni && CombineRgn(uni, rgn, shadow, RGN_OR)) {
+          DeleteObject(rgn);
+          rgn = uni;
+        } else if (uni) {
+          DeleteObject(uni);
+        }
+        DeleteObject(shadow);
+      }
       HRGN tail = nullptr;
       if (g_tail_x >= 0) {
         const POINT pts[3] = {
@@ -160,11 +184,10 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
             {g_tail_x, my + SpeechBodyH() + SpeechTailH()}};
         tail = CreatePolygonRgn(pts, 3, WINDING);
       }
-      HRGN rgn = body;
       if (tail) {
         HRGN uni = CreateRectRgn(0, 0, 0, 0);
-        if (uni && CombineRgn(uni, body, tail, RGN_OR)) {
-          DeleteObject(body);
+        if (uni && CombineRgn(uni, rgn, tail, RGN_OR)) {
+          DeleteObject(rgn);
           rgn = uni;
         } else {
           if (uni) DeleteObject(uni);
@@ -178,7 +201,7 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
       g_rgn_hh = hh;
       g_rgn_tail = g_tail_x;
     }
-    return;
+    return g_tail_x != prev_tail;
   }
   if (ww != g_rgn_ww || hh != g_rgn_hh) {
     const int rad = ToastScale(16);
@@ -189,6 +212,7 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
     g_rgn_ww = ww;
     g_rgn_hh = hh;
   }
+  return false;
 }
 
 void ArmDismissTimer(HWND hwnd, UINT ms) {
@@ -249,10 +273,11 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         HGDIOBJ null_pen = GetStockObject(NULL_PEN);
         HBRUSH sh_br = CreateSolidBrush(RGB(197, 203, 213));
         HGDIOBJ old = SelectObject(hdc, sh_br);
-        SelectObject(hdc, null_pen);
+        HGDIOBJ old_sh_pen = SelectObject(hdc, null_pen);
         RoundRect(hdc, body.left + ToastScale(1), body.top + ToastScale(2),
                   body.right + ToastScale(1), body.bottom + ToastScale(2),
                   rad, rad);
+        SelectObject(hdc, old_sh_pen);
         SelectObject(hdc, old);
         DeleteObject(sh_br);
 
@@ -347,19 +372,24 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
           g_timer = 0;
         }
         DestroyWindow(hwnd);
-      } else if (wparam == 2 && g_follow && IsWindow(g_follow)) {
-        PlaceToastWindow(hwnd, g_follow, g_clear_above);
-        if (g_speech) {
-          // Tail follows the pet and the pop-in animates through here.
-          InvalidateRect(hwnd, nullptr, FALSE);
+      } else if (wparam == 2) {
+        if (g_follow && IsWindow(g_follow)) {
+          const bool tail_changed =
+              PlaceToastWindow(hwnd, g_follow, g_clear_above);
+          if (g_speech && tail_changed) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+          }
+          // Keep speech in the desktop band while following the pet — owner-only
+          // popups float in the app Z-order and cover browsers (market: Fences /
+          // Rainmeter OnDesktop chrome stays under APPWINDOWs).
+          if (!IsAttachedToDesktop(hwnd)) {
+            AttachOverlayToDesktop(hwnd, true);
+          }
+          RaiseOverlayInDesktopBand(hwnd);
+        } else if (g_speech && g_anim_alpha) {
+          SetLayeredWindowAttributes(hwnd, 0, 235, LWA_ALPHA);
+          g_anim_alpha = false;
         }
-        // Keep speech in the desktop band while following the pet — owner-only
-        // popups float in the app Z-order and cover browsers (market: Fences /
-        // Rainmeter OnDesktop chrome stays under APPWINDOWs).
-        if (!IsAttachedToDesktop(hwnd)) {
-          AttachOverlayToDesktop(hwnd, true);
-        }
-        RaiseOverlayInDesktopBand(hwnd);
       }
       return 0;
     case WM_DESTROY:
@@ -376,6 +406,8 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         g_anim_alpha = false;
         g_rgn_ww = 0;
         g_rgn_hh = 0;
+        g_last_x = 0x7fffffff;
+        g_last_y = 0x7fffffff;
       }
       return 0;
     default:
@@ -397,6 +429,8 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     g_rgn_ww = 0;
     g_rgn_hh = 0;
     g_rgn_tail = -1;
+    g_last_x = 0x7fffffff;
+    g_last_y = 0x7fffffff;
     if (g_timer) {
       KillTimer(old, g_timer);
       g_timer = 0;
@@ -443,7 +477,8 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     return;
   }
   PlaceToastWindow(g_hwnd, g_follow, g_clear_above);
-  SetLayeredWindowAttributes(g_hwnd, 0, g_speech ? 110 : 235, LWA_ALPHA);
+  SetLayeredWindowAttributes(g_hwnd, 0, (g_speech && g_follow) ? 110 : 235,
+                             LWA_ALPHA);
   if (g_follow) {
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     AttachOverlayToDesktop(g_hwnd, true);

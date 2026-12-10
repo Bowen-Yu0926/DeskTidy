@@ -4381,7 +4381,11 @@ static void StampPargbRegion(BYTE* bits, int W, int H, const BYTE* src, int sw,
       if (flip) {
         sxo = src_w - 1 - sxo;
       }
-      const BYTE* s = srow + static_cast<size_t>(src_x + sxo) * 4;
+      const int sx = src_x + sxo;
+      if (sx < 0 || sx >= sw) {
+        continue;
+      }
+      const BYTE* s = srow + static_cast<size_t>(sx) * 4;
       const int ea = s[3] * alpha_mul / 255;
       if (ea <= 0) {
         continue;
