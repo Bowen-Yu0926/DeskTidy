@@ -12,6 +12,7 @@ constexpr int kVaultKeyLen = 32;
 constexpr int kVaultNonceLen = 12;
 constexpr int kVaultTagLen = 16;
 constexpr int kVaultKdfIterations = 600000;
+constexpr int kVaultMinPbkdf2Iterations = 100000;
 // Python vault_crypto.DEFAULT_ARGON2_*
 constexpr int kVaultArgon2MemoryKiB = 65536;
 constexpr int kVaultArgon2Parallelism = 2;
@@ -47,5 +48,8 @@ std::string VaultBytesToHex(const std::vector<BYTE>& b);
 std::vector<BYTE> VaultHexToBytes(const std::string& hex);
 std::string VaultBytesToB64(const std::vector<BYTE>& b);
 std::vector<BYTE> VaultB64ToBytes(const std::string& b64);
+// 清除进程内 AES-GCM 静态密钥缓存并销毁 CNG 密钥句柄（退出登录/切号时调用）。
+void VaultCryptoClearKeyCache();
+
 // Decode a salt string that may be base64 (Python / server) or legacy hex.
 std::vector<BYTE> VaultDecodeSalt(const std::string& s);

@@ -126,6 +126,13 @@
   }
   .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
   .btn:disabled { opacity: .6; cursor: not-allowed; }
+  .adv {
+    margin-top: 6px; margin-bottom: 4px;
+    font-size: 12px; color: var(--muted);
+  }
+  .adv summary { cursor: pointer; user-select: none; color: var(--muted); }
+  .adv summary:hover { color: var(--text); }
+  .adv .field { margin-top: 8px; margin-bottom: 0; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -163,6 +170,13 @@
       <label for="inp-pass2">确认密码</label>
       <input id="inp-pass2" type="password" autocomplete="new-password" placeholder="请再次输入密码" />
     </div>
+
+    <details class="adv" id="adv-box">
+      <summary>高级：同步服务器地址（支持自建 HTTPS）</summary>
+      <div class="field">
+        <input id="inp-api" type="text" placeholder="https://your-server.example/api/" />
+      </div>
+    </details>
 
     <div class="actions">
       <button class="link-btn hidden" id="btn-local" type="button">仅使用本机模式</button>
@@ -209,6 +223,7 @@
     $('unlock-pill').classList.toggle('hidden', !isUnlock);
     $('f-login').classList.toggle('hidden', isUnlock);
     $('f-pass2').classList.toggle('hidden', !isReg);
+    $('adv-box').classList.toggle('hidden', isUnlock);
     $('btn-local').classList.toggle('hidden', !isUnlock);
     $('title').textContent = isUnlock ? '解锁桌面验证器' : '验证器云同步账号';
     $('sub').textContent = isUnlock
@@ -276,8 +291,9 @@
         return;
       }
     }
+    const api_base = $('inp-api').value.trim();
     setBusy(true);
-    post({ type: 'action', id: mode, login, password: pass });
+    post({ type: 'action', id: mode, login, password: pass, api_base });
   };
 
   $('btn-submit').addEventListener('click', submit);
@@ -293,6 +309,7 @@
     }
     if (!msg) return;
     if (msg.type === 'state') {
+      if (typeof msg.api_base === 'string') $('inp-api').value = msg.api_base;
       applyMode(msg.mode || 'login', msg.login || '');
     } else if (msg.type === 'error') {
       setBusy(false);

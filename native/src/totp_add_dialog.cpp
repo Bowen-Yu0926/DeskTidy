@@ -699,6 +699,8 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       json += start_unlock ? L"unlock" : L"login";
       json += L"\",\"login\":\"";
       json += MistJsonEscape(cur_login);
+      json += L"\",\"api_base\":\"";
+      json += MistJsonEscape(VaultHttpGetApiBase());
       json += L"\"}";
       return json;
     };
@@ -717,12 +719,29 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
 
       std::wstring login = MistJsonStringField(json, L"login");
       std::wstring pass = MistJsonStringField(json, L"password");
+      std::wstring api_base = MistJsonStringField(json, L"api_base");
 
       auto clear_pass = [&]() {
         if (!pass.empty()) {
           SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
           pass.clear();
         }
+      };
+
+      auto apply_api_base = [&]() -> bool {
+        if (api_base.empty()) return true;
+        const bool ok_scheme =
+            api_base.rfind(L"https://", 0) == 0 ||
+            api_base.rfind(L"http://localhost", 0) == 0 ||
+            api_base.rfind(L"http://127.0.0.1", 0) == 0;
+        if (!ok_scheme) {
+          MistWebDialogPostJson(
+              &dlg,
+              L"{\"type\":\"error\",\"message\":\"同步服务器地址必须使用 https://（仅本地调试允许 localhost）。\"}");
+          return false;
+        }
+        VaultHttpSetApiBase(api_base);
+        return true;
       };
 
       if (id == L"unlock") {
@@ -739,6 +758,10 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       }
 
       if (id == L"login") {
+        if (!apply_api_base()) {
+          clear_pass();
+          return false;
+        }
         VaultLoginError err = VaultLoginError::None;
         if (VaultHttpLoginEx(login, pass, &err)) {
           clear_pass();
@@ -748,7 +771,7 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         clear_pass();
         const wchar_t* msg =
             (err == VaultLoginError::Network)
-                ? L"无法连接到同步服务器，请检查网络后重试。"
+                ? L"无法连接到同步服务器，请检查网络或服务器地址。"
                 : L"账号或密码不正确，请重试。";
         MistWebDialogPostJson(
             &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") + msg +
@@ -757,12 +780,23 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       }
 
       if (id == L"register") {
+        if (!apply_api_base()) {
+          clear_pass();
+          return false;
+        }
         std::wstring err_msg;
         if (VaultHttpRegister(login, pass, login, &err_msg)) {
-          VaultHttpUnlock(pass);
+          VaultLoginError login_err = VaultLoginError::None;
+          const bool logged = VaultHttpLoginEx(login, pass, &login_err);
           clear_pass();
-          succeeded = true;
-          return true;
+          if (logged) {
+            succeeded = true;
+            return true;
+          }
+          MistWebDialogPostJson(
+              &dlg,
+              L"{\"type\":\"error\",\"message\":\"注册成功，但自动登录失败，请切换到登录页重试。\"}");
+          return false;
         }
         clear_pass();
         const std::wstring msg =
@@ -780,7 +814,7 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
 
     MistWebDialogRun(&dlg,
                      start_unlock ? L"解锁桌面验证器" : L"验证器云同步账号",
-                     412, start_unlock ? 320 : 410);
+                     412, start_unlock ? 320 : 456);
     if (mist_ui_ok) {
       return succeeded;
     }

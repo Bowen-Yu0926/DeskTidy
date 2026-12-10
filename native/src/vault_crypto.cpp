@@ -66,6 +66,10 @@ struct AuthInfo {
   ULONG dwFlags;
 };
 
+std::mutex g_gcm_key_mutex;
+BCRYPT_KEY_HANDLE g_gcm_hkey = nullptr;
+std::vector<BYTE> g_gcm_cached_key;
+
 bool GcmCrypt(bool encrypt, const std::vector<BYTE>& key,
               const BYTE* nonce, ULONG nonce_len, const BYTE* in, ULONG in_len,
               BYTE* tag, ULONG tag_len, std::vector<BYTE>* out) {
@@ -91,26 +95,25 @@ bool GcmCrypt(bool encrypt, const std::vector<BYTE>& key,
     return false;
   }
 
-  // Process-wide key-handle cache keyed by the last-used key bytes. The same
-  // derived key encrypts/decrypts every field in a batch, so rebuilding the
-  // handle only when the key actually changes keeps results identical while
-  // removing per-field BCryptGenerateSymmetricKey.
-  static BCRYPT_KEY_HANDLE hkey = nullptr;
-  static std::vector<BYTE> cached_key;
-  static std::mutex key_mutex;
-  std::lock_guard<std::mutex> lock(key_mutex);
-  if (hkey == nullptr || cached_key != key) {
-    if (hkey) {
-      BCryptDestroyKey(hkey);
+  // Process-wide key-handle cache keyed by the last-used key bytes. Cleared on
+  // logout/account switch via VaultCryptoClearKeyCache().
+  std::lock_guard<std::mutex> lock(g_gcm_key_mutex);
+  if (g_gcm_hkey == nullptr || g_gcm_cached_key != key) {
+    if (g_gcm_hkey) {
+      BCryptDestroyKey(g_gcm_hkey);
+      g_gcm_hkey = nullptr;
     }
-    hkey = nullptr;
-    cached_key = key;
+    if (!g_gcm_cached_key.empty()) {
+      SecureZeroMemory(g_gcm_cached_key.data(), g_gcm_cached_key.size());
+      g_gcm_cached_key.clear();
+    }
     if (BCryptGenerateSymmetricKey(
-            alg, &hkey, nullptr, 0, const_cast<PUCHAR>(key.data()),
+            alg, &g_gcm_hkey, nullptr, 0, const_cast<PUCHAR>(key.data()),
             static_cast<ULONG>(key.size()), 0) != 0) {
-      hkey = nullptr;
+      g_gcm_hkey = nullptr;
       return false;
     }
+    g_gcm_cached_key = key;
   }
   AuthInfo info{};
   info.cbSize = sizeof(info);
@@ -124,13 +127,13 @@ bool GcmCrypt(bool encrypt, const std::vector<BYTE>& key,
   ULONG out_len = 0;
   NTSTATUS st = 0;
   if (encrypt) {
-    st = BCryptEncrypt(hkey, const_cast<PUCHAR>(in), in_len, &info, nullptr, 0,
-                       out->data(), static_cast<ULONG>(out->size()), &out_len,
-                       0);
+    st = BCryptEncrypt(g_gcm_hkey, const_cast<PUCHAR>(in), in_len, &info,
+                       nullptr, 0, out->data(),
+                       static_cast<ULONG>(out->size()), &out_len, 0);
   } else {
-    st = BCryptDecrypt(hkey, const_cast<PUCHAR>(in), in_len, &info, nullptr, 0,
-                       out->data(), static_cast<ULONG>(out->size()), &out_len,
-                       0);
+    st = BCryptDecrypt(g_gcm_hkey, const_cast<PUCHAR>(in), in_len, &info,
+                       nullptr, 0, out->data(),
+                       static_cast<ULONG>(out->size()), &out_len, 0);
   }
   if (st != 0) {
     out->clear();
@@ -209,7 +212,13 @@ bool VaultDeriveKeyForAlgo(const std::wstring& master_password,
   if (!key_out || salt.empty()) {
     return false;
   }
-  const std::string pw = Narrow(master_password);
+  std::string pw = Narrow(master_password);
+  auto wipe_pw = [&]() {
+    if (!pw.empty()) {
+      SecureZeroMemory(pw.data(), pw.size());
+      pw.clear();
+    }
+  };
   key_out->assign(kVaultKeyLen, 0);
 
   std::wstring a = algo;
@@ -219,20 +228,27 @@ bool VaultDeriveKeyForAlgo(const std::wstring& master_password,
     }
   }
   if (a.empty() || a == L"pbkdf2") {
-    if (iterations < 1) {
+    if (iterations <= 0) {
       iterations = kVaultKdfIterations;
+    } else if (iterations < kVaultMinPbkdf2Iterations) {
+      // 拒绝异常偏低的 PBKDF2 迭代次数，防止降级削弱派生强度。
+      wipe_pw();
+      key_out->clear();
+      return false;
     }
     BCRYPT_ALG_HANDLE alg = nullptr;
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr,
                                     BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0) {
+      wipe_pw();
       return false;
     }
     const NTSTATUS st = BCryptDeriveKeyPBKDF2(
-        alg, reinterpret_cast<PUCHAR>(const_cast<char*>(pw.data())),
+        alg, reinterpret_cast<PUCHAR>(pw.data()),
         static_cast<ULONG>(pw.size()), const_cast<PUCHAR>(salt.data()),
         static_cast<ULONG>(salt.size()), static_cast<ULONG>(iterations),
         key_out->data(), kVaultKeyLen, 0);
     BCryptCloseAlgorithmProvider(alg, 0);
+    wipe_pw();
     return st == 0;
   }
   if (a == L"argon2id") {
@@ -242,9 +258,23 @@ bool VaultDeriveKeyForAlgo(const std::wstring& master_password,
         static_cast<uint32_t>(kVaultArgon2MemoryKiB),
         static_cast<uint32_t>(kVaultArgon2Parallelism), pw.data(), pw.size(),
         salt.data(), salt.size(), key_out->data(), kVaultKeyLen);
+    wipe_pw();
     return rc == ARGON2_OK;
   }
+  wipe_pw();
   return false;
+}
+
+void VaultCryptoClearKeyCache() {
+  std::lock_guard<std::mutex> lock(g_gcm_key_mutex);
+  if (g_gcm_hkey) {
+    BCryptDestroyKey(g_gcm_hkey);
+    g_gcm_hkey = nullptr;
+  }
+  if (!g_gcm_cached_key.empty()) {
+    SecureZeroMemory(g_gcm_cached_key.data(), g_gcm_cached_key.size());
+    g_gcm_cached_key.clear();
+  }
 }
 
 std::wstring VaultEncryptField(const std::wstring& plain,
@@ -252,17 +282,21 @@ std::wstring VaultEncryptField(const std::wstring& plain,
   if (key.size() != kVaultKeyLen) {
     return {};
   }
-  const std::string utf8 = Narrow(plain);
+  std::string utf8 = Narrow(plain);
   BYTE nonce[kVaultNonceLen] = {};
   if (BCryptGenRandom(nullptr, nonce, kVaultNonceLen,
                       BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    if (!utf8.empty()) SecureZeroMemory(utf8.data(), utf8.size());
     return {};
   }
   BYTE tag[kVaultTagLen] = {};
   std::vector<BYTE> cipher;
-  if (!GcmCrypt(true, key, nonce, kVaultNonceLen,
-                reinterpret_cast<const BYTE*>(utf8.data()),
-                static_cast<ULONG>(utf8.size()), tag, kVaultTagLen, &cipher)) {
+  const bool ok = GcmCrypt(true, key, nonce, kVaultNonceLen,
+                           reinterpret_cast<const BYTE*>(utf8.data()),
+                           static_cast<ULONG>(utf8.size()), tag, kVaultTagLen,
+                           &cipher);
+  if (!utf8.empty()) SecureZeroMemory(utf8.data(), utf8.size());
+  if (!ok) {
     return {};
   }
   std::vector<BYTE> packed;
@@ -300,7 +334,10 @@ std::wstring VaultDecryptField(const std::wstring& token,
     return {};
   }
   if (ok) *ok = true;
-  return Widen(std::string(reinterpret_cast<char*>(plain.data()), plain.size()));
+  std::wstring res =
+      Widen(std::string(reinterpret_cast<char*>(plain.data()), plain.size()));
+  if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
+  return res;
 }
 
 std::wstring VaultMakeKeyCheck(const std::vector<BYTE>& key) {

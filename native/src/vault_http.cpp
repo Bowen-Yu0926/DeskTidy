@@ -7,6 +7,7 @@
 
 #include <Windows.h>
 #include <bcrypt.h>
+#include <dpapi.h>
 #include <winhttp.h>
 
 #include <atomic>
@@ -24,6 +25,7 @@
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "crypt32.lib")
 
 namespace {
 
@@ -477,6 +479,60 @@ std::atomic<uint64_t> g_session_gen{1};
 std::mutex g_session_clear_cb_mu;
 std::function<void()> g_session_clear_cb;
 
+constexpr char kTokenDpapiPrefix[] = "dpapi:";
+
+std::string ProtectTokenForDisk(const std::wstring& token) {
+  if (token.empty()) return "";
+  std::string utf8 = NarrowUtf8(token);
+  DATA_BLOB in_blob{};
+  in_blob.pbData = reinterpret_cast<BYTE*>(utf8.data());
+  in_blob.cbData = static_cast<DWORD>(utf8.size());
+  DATA_BLOB out_blob{};
+  const BOOL ok = CryptProtectData(&in_blob, L"DeskTidySessionToken", nullptr,
+                                   nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
+                                   &out_blob);
+  SecureZeroMemory(utf8.data(), utf8.size());
+  if (!ok) {
+    return "";
+  }
+  std::vector<BYTE> cipher(out_blob.pbData, out_blob.pbData + out_blob.cbData);
+  LocalFree(out_blob.pbData);
+  return std::string(kTokenDpapiPrefix) + VaultBytesToB64(cipher);
+}
+
+std::wstring UnprotectTokenFromDisk(const std::string& raw) {
+  if (raw.empty()) return L"";
+  if (raw.rfind(kTokenDpapiPrefix, 0) != 0) {
+    // 向下兼容旧版明文 token，下一次保存会话时将自动升级为 DPAPI 密文。
+    return WidenUtf8(raw);
+  }
+  std::vector<BYTE> cipher =
+      VaultB64ToBytes(raw.substr(sizeof(kTokenDpapiPrefix) - 1));
+  if (cipher.empty()) return L"";
+  DATA_BLOB in_blob{};
+  in_blob.pbData = cipher.data();
+  in_blob.cbData = static_cast<DWORD>(cipher.size());
+  DATA_BLOB out_blob{};
+  if (!CryptUnprotectData(&in_blob, nullptr, nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
+    return L"";
+  }
+  std::string plain(reinterpret_cast<const char*>(out_blob.pbData),
+                    out_blob.cbData);
+  SecureZeroMemory(out_blob.pbData, out_blob.cbData);
+  LocalFree(out_blob.pbData);
+  std::wstring out = WidenUtf8(plain);
+  if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
+  return out;
+}
+
+bool IsAllowedApiUrl(const UrlParts& parts) {
+  if (parts.https) return true;
+  // 仅允许本地环回调试使用明文 HTTP，远程地址一律强制 HTTPS。
+  return _wcsicmp(parts.host.c_str(), L"localhost") == 0 ||
+         parts.host == L"127.0.0.1" || parts.host == L"::1";
+}
+
 Session LoadSession() {
   std::lock_guard<std::mutex> lock(g_session_mutex);
   Session s;
@@ -495,7 +551,7 @@ Session LoadSession() {
     s.login = WidenUtf8(login);
   }
   if (FindStringField(json, "token", &token)) {
-    s.token = WidenUtf8(token);
+    s.token = UnprotectTokenFromDisk(token);
   }
   if (FindStringField(json, "kdf_salt", &salt)) {
     s.kdf_salt = WidenUtf8(salt);
@@ -515,11 +571,16 @@ Session LoadSession() {
 
 bool SaveSession(const Session& s) {
   std::lock_guard<std::mutex> lock(g_session_mutex);
+  const std::string disk_token =
+      s.token.empty() ? std::string() : ProtectTokenForDisk(s.token);
+  if (!s.token.empty() && disk_token.empty()) {
+    return false;  // DPAPI 不可用时拒绝明文落盘 Bearer Token
+  }
   std::ostringstream out;
   out << "{\n  \"api_base\": \""
       << EscapeJson(NarrowUtf8(NormalizeBase(s.api_base))) << "\",\n"
       << "  \"login\": \"" << EscapeJson(NarrowUtf8(s.login)) << "\",\n"
-      << "  \"token\": \"" << EscapeJson(NarrowUtf8(s.token)) << "\"";
+      << "  \"token\": \"" << EscapeJson(disk_token) << "\"";
   if (!s.kdf_salt.empty()) {
     out << ",\n  \"kdf_salt\": \"" << EscapeJson(NarrowUtf8(s.kdf_salt)) << "\"";
   }
@@ -710,7 +771,7 @@ class VaultClient {
       return false;
     }
     UrlParts parts;
-    if (!CrackUrl(url, &parts)) {
+    if (!CrackUrl(url, &parts) || !IsAllowedApiUrl(parts)) {
       return false;
     }
     HINTERNET conn =
@@ -726,6 +787,10 @@ class VaultClient {
       WinHttpCloseHandle(conn);
       return false;
     }
+    // API 请求禁止自动跟随 30x 重定向，防止降级到 HTTP 或跨站泄露 Authorization/Token 头。
+    DWORD redir_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redir_policy,
+                     sizeof(redir_policy));
     // 站点防护（byethost/ifastnet 的 openresty 层）把"不带 Accept-Encoding
     // 的请求"视为脚本流量：即使携带解出的 __test cookie 也持续下发挑战页，
     // 所有 vault 请求因此全部失败。启用 WinHTTP 自动压缩后，WinHTTP 会
@@ -1080,9 +1145,11 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   std::ostringstream body;
   body << "{\"login\":\"" << EscapeJson(NarrowUtf8(login)) << "\","
        << "\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\"}";
-  const std::string payload = body.str();
+  std::string payload = body.str();
   HttpResponse resp;
-  if (!client.Request(L"POST", L"auth/login", &payload, false, &resp)) {
+  const bool req_ok = client.Request(L"POST", L"auth/login", &payload, false, &resp);
+  if (!payload.empty()) SecureZeroMemory(payload.data(), payload.size());
+  if (!req_ok) {
     if (err) {
       *err = VaultLoginError::Network;  // could not reach / parse the server
     }
@@ -1158,9 +1225,12 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
        << "\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\","
        << "\"display_name\":\"" << EscapeJson(NarrowUtf8(display_name))
        << "\"}";
-  const std::string payload = body.str();
+  std::string payload = body.str();
   HttpResponse resp;
-  if (!client.Request(L"POST", L"auth/register", &payload, false, &resp)) {
+  const bool req_ok =
+      client.Request(L"POST", L"auth/register", &payload, false, &resp);
+  if (!payload.empty()) SecureZeroMemory(payload.data(), payload.size());
+  if (!req_ok) {
     if (error_msg) {
       *error_msg = L"无法连接服务器";
     }
@@ -1569,8 +1639,15 @@ void VaultHttpSetMasterKey(const std::vector<BYTE>& key) {
 }
 
 void VaultHttpClearMasterKey() {
-  std::lock_guard<std::mutex> lk(g_master_mutex);
-  g_master_key.clear();
+  {
+    std::lock_guard<std::mutex> lk(g_master_mutex);
+    if (!g_master_key.empty()) {
+      SecureZeroMemory(g_master_key.data(), g_master_key.size());
+      g_master_key.clear();
+    }
+  }
+  // 同步销毁进程内 AES-GCM 静态密钥句柄与密钥缓存，退出登录不留内存副本。
+  VaultCryptoClearKeyCache();
 }
 
 bool VaultHttpHasMasterKey() {
