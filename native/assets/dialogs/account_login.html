@@ -117,7 +117,6 @@
 
   /* Register extra field */
   #field-display { display: none; }
-  body.register #field-display { display: block; }
 </style>
 </head>
 <body class="login">
@@ -127,7 +126,7 @@
 
     <div class="tabs">
       <button class="tab active" id="tab-login" type="button">登录</button>
-      <button class="tab" id="tab-register" type="button">注册</button>
+      <!-- 注册入口已关闭：账号需联系站长手动创建 -->
     </div>
 
     <div id="error-box"></div>
@@ -157,21 +156,19 @@
     try { chrome.webview.postMessage(JSON.stringify(msg)); } catch(e) {}
   }
 
-  let mode = 'login'; // 'login' | 'register'
+  let mode = 'login';  // 注册已关闭，只保留登录
   let busy = false;
 
+  // 注册入口已关闭：只保留登录模式，账号由站长在服务端创建。
   function setMode(m) {
-    mode = m;
-    document.body.className = m;
-    document.getElementById('tab-login').classList.toggle('active', m === 'login');
-    document.getElementById('tab-register').classList.toggle('active', m === 'register');
-    document.getElementById('submit-label').textContent = m === 'login' ? '登录' : '注册';
-    document.getElementById('inp-pass').autocomplete = m === 'login' ? 'current-password' : 'new-password';
+    mode = 'login';
+    document.body.className = 'login';
+    const tabLogin = document.getElementById('tab-login');
+    if (tabLogin) tabLogin.classList.add('active');
+    document.getElementById('submit-label').textContent = '登录';
+    document.getElementById('inp-pass').autocomplete = 'current-password';
     clearError();
-    // Focus username or display
-    setTimeout(() => {
-      (m === 'register' ? document.getElementById('inp-display') : document.getElementById('inp-login')).focus();
-    }, 30);
+    setTimeout(() => document.getElementById('inp-login').focus(), 30);
   }
 
   function showError(msg) {
@@ -210,20 +207,9 @@
       return;
     }
 
-    if (mode === 'login') {
-      setBusy(true);
-      post({ type: 'action', id: 'login', login, pass });
-    } else {
-      const display = document.getElementById('inp-display').value.trim();
-      if (!display) {
-        document.getElementById('inp-display').classList.add('error');
-        document.getElementById('inp-display').focus();
-        showError('请输入昵称。');
-        return;
-      }
-      setBusy(true);
-      post({ type: 'action', id: 'register', login, pass, display });
-    }
+    // 注册已关闭：只走登录。
+    setBusy(true);
+    post({ type: 'action', id: 'login', login, pass });
   }
 
   // Handle host replies
@@ -251,8 +237,7 @@
     }
   };
 
-  document.getElementById('tab-login').onclick    = () => { if (!busy) setMode('login'); };
-  document.getElementById('tab-register').onclick = () => { if (!busy) setMode('register'); };
+  document.getElementById('tab-login').onclick = () => { if (!busy) setMode('login'); };
   document.getElementById('close').onclick = () => post({ type:'action', id:'cancel' });
   document.getElementById('submit').onclick = submit;
 

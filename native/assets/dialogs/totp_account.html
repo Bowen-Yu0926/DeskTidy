@@ -145,7 +145,7 @@
 
     <div class="tabs" id="tabs">
       <button class="tab active" data-tab="login">登录</button>
-      <button class="tab" data-tab="register">注册</button>
+      <!-- 注册入口已关闭：账号需联系站长手动创建 -->
     </div>
 
     <div class="account-pill hidden" id="unlock-pill">
@@ -192,7 +192,7 @@
     try { window.chrome.webview.postMessage(JSON.stringify(obj)); } catch (e) {}
   };
   const $ = (id) => document.getElementById(id);
-  let mode = 'login'; // 'login' | 'register' | 'unlock'
+  let mode = 'login';  // 注册已关闭，只剩 login / unlock
   let busy = false;
 
   const setError = (msg) => {
@@ -207,9 +207,9 @@
     $('btn-submit').disabled = on;
     $('btn-cancel').disabled = on;
     if (on) {
-      $('btn-submit').textContent = mode === 'unlock' ? '解锁中…' : (mode === 'register' ? '注册中…' : '登录中…');
+      $('btn-submit').textContent = mode === 'unlock' ? '解锁中…' : '登录中…';
     } else {
-      $('btn-submit').textContent = mode === 'unlock' ? '解锁' : (mode === 'register' ? '注册并登录' : '登录');
+      $('btn-submit').textContent = mode === 'unlock' ? '解锁' : '登录';
     }
   };
 
@@ -218,11 +218,11 @@
     setError('');
     setBusy(false);
     const isUnlock = mode === 'unlock';
-    const isReg = mode === 'register';
     $('tabs').classList.toggle('hidden', isUnlock);
     $('unlock-pill').classList.toggle('hidden', !isUnlock);
     $('f-login').classList.toggle('hidden', isUnlock);
-    $('f-pass2').classList.toggle('hidden', !isReg);
+    // 注册入口已关闭，确认密码框恒隐藏。
+    $('f-pass2').classList.add('hidden');
     $('adv-box').classList.toggle('hidden', isUnlock);
     $('btn-local').classList.toggle('hidden', !isUnlock);
     $('title').textContent = isUnlock ? '解锁桌面验证器' : '验证器云同步账号';
@@ -278,18 +278,6 @@
       setError('请输入密码。');
       $('inp-pass').focus();
       return;
-    }
-    if (mode === 'register') {
-      if (pass.length < 6) {
-        setError('密码长度至少为 6 位。');
-        $('inp-pass').focus();
-        return;
-      }
-      if (pass !== $('inp-pass2').value) {
-        setError('两次输入的密码不一致。');
-        $('inp-pass2').focus();
-        return;
-      }
     }
     const api_base = $('inp-api').value.trim();
     setBusy(true);

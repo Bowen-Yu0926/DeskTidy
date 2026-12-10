@@ -928,31 +928,12 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       }
 
       if (id == L"register") {
-        if (!apply_api_base()) {
-          clear_pass();
-          return false;
-        }
-        std::wstring err_msg;
-        if (VaultHttpRegister(login, pass, login, &err_msg)) {
-          VaultLoginError login_err = VaultLoginError::None;
-          const bool logged = VaultHttpLoginEx(login, pass, &login_err);
-          clear_pass();
-          if (logged) {
-            succeeded = true;
-            return true;
-          }
-          MistWebDialogPostJson(
-              &dlg,
-              L"{\"type\":\"error\",\"message\":\"注册成功，但自动登录失败，请切换到登录页重试。\"}");
-          return false;
-        }
+        // 注册入口已在 UI 关闭：账号由站长在服务端手动创建。
+        // 保留这个分支只为给越界调用一个明确答复，而不是静默失败。
         clear_pass();
-        const std::wstring msg =
-            err_msg.empty() ? L"注册失败：账号可能已被占用或网络异常。"
-                            : err_msg;
         MistWebDialogPostJson(
-            &dlg, L"{\"type\":\"error\",\"message\":\"" + MistJsonEscape(msg) +
-                      L"\"}");
+            &dlg,
+            L"{\"type\":\"error\",\"message\":\"注册已关闭，请联系站长开通账号。\"}");
         return false;
       }
 

@@ -10409,8 +10409,18 @@ bool NotesWindow::ShowAccountLoginDialog() {
     }
     if (id == L"cancel") return true;
 
-    if (id == L"login" || id == L"register") {
-      const bool is_register = (id == L"register");
+    if (id == L"register") {
+      // 注册入口已在 UI 关闭：账号由站长在服务端手动创建。
+      // 保留明确答复，避免越界调用得到模糊的失败提示。
+      MistWebDialogPostJson(
+          &dlg,
+          L"{\"type\":\"result\",\"ok\":false,"
+          L"\"error\":\"注册已关闭，请联系站长开通账号。\"}");
+      return false;
+    }
+    if (id == L"login") {
+      // 注册已关闭，此分支只处理登录。
+      const bool is_register = false;
       const std::wstring login = MistJsonStringField(json, L"login");
       const std::wstring pass = MistJsonStringField(json, L"pass");
       const std::wstring display = MistJsonStringField(json, L"display");
