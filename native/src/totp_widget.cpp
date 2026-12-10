@@ -364,12 +364,14 @@ bool TotpWidget::AddEntry(const totp::OtpauthEntry& entry,
 }
 
 int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
-                           const std::vector<BYTE>& master_key) {
+                           const std::vector<BYTE>& master_key,
+                           int* degraded_out) {
   if (entries.empty()) return 0;
 
   const bool cloud = !master_key.empty() && VaultHttpLoggedIn();
   int ok = 0;
-  bool any_local = false;
+  int degraded = 0;   // 云端失败降级到本地的条数（用于提示用户）
+  std::vector<VaultHttpTotp> local_fallback;
 
   // sort_order 用单调递增基准，而不是每次 entries_.size()。
   //
@@ -397,19 +399,22 @@ int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
         continue;   // 云端成功后由循环末尾统一 Reload 拉回列表
       }
       LogLine(L"%s", L"TOTP: 云端保存失败，降级存本地");
+      ++degraded;
     }
 
     // 未登录或云端失败：写本地，保证数据不丢
     entries_.push_back(item);
     ++ok;
-    any_local = true;
+    local_fallback.push_back(item);
   }
 
+  if (degraded_out) *degraded_out = degraded;
   if (ok == 0) return 0;
 
-  // 本地条目需要立即落盘；云端条目由 Reload 覆盖为服务端返回的完整列表
-  if (any_local) {
-    SaveLocal();
+  // 降级条目用 AppendLocal 落盘：读写合并，不覆盖磁盘上已有的本地验证器。
+  // 绝不能在这里用 SaveLocal()——那是全量覆盖语义，删除场景专用。
+  if (!local_fallback.empty()) {
+    AppendLocal(local_fallback);
   }
 
   ClampScrollOffset();
@@ -417,9 +422,17 @@ int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
   Present();
 
   // 只在最后刷新一次。逐条 Reload 会让 N 条导入变成 N 次 GET。
+  //
+  // Reload 成功会用云端列表重建 entries_，降级到本地的条目不在其中，
+  // 因此把降级条目暂存起来，Reload 之后补回内存并重新落盘——否则这些
+  // 条目会从界面消失，用户以为导入失败。
   if (cloud) {
     Reload(master_key);
+    // Reload 是异步的，界面稍后才会拿到云端列表。这里不在这里补回，
+    // 而是依赖 OnRemoteLoaded 的合并逻辑（它已经会把 id == 0 的本地条目
+    // 保留在 entries_ 里）。local_fallback 只用于写盘，到此已用完。
   }
+
   return ok;
 }
 
@@ -506,72 +519,100 @@ void TotpWidget::LoadLocal() {
   }
 }
 
+// 把内存中的本地条目（id == 0）落盘。
+//
+// 全量覆盖语义：磁盘内容完全以 entries_ 为准。
+// 删除、重命名、排序都必须走这个函数，否则删掉的条目会在下次合并时复活。
 void TotpWidget::SaveLocal() {
-  const std::wstring path = LocalDataPath();
-  if (path.empty()) return;
+  WriteLocalFile(CollectLocalFromMemory());
+}
 
-  // 先把内存中的本地条目收集起来（id == 0 表示未上云）。
-  std::vector<totp::OtpauthEntry> merged;
+// 仅用于「云端上传失败、降级写本地」的场景。
+//
+// 此时 entries_ 里可能只有云端条目，磁盘上却已有用户此前存的本地验证器，
+// 直接覆盖会丢失。所以先读出磁盘内容，与要追加的条目合并去重后再写。
+// 注意：这个函数不能用于删除，否则被删条目会从磁盘读回来。
+void TotpWidget::AppendLocal(const std::vector<totp::OtpauthEntry>& extra) {
+  std::vector<totp::OtpauthEntry> merged = ReadLocalFile();
   auto key_of = [](const totp::OtpauthEntry& e) {
     return e.title + L"\n" + e.issuer + L"\n" +
            std::wstring(e.secret.begin(), e.secret.end());
   };
   std::set<std::wstring> seen;
+  for (const auto& e : merged) seen.insert(key_of(e));
+  for (const auto& e : extra) {
+    if (seen.insert(key_of(e)).second) merged.push_back(e);
+  }
+  WriteLocalFile(merged);
+}
 
+// ── 本地文件的读写基元 ────────────────────────────────────────────────────
+
+std::vector<totp::OtpauthEntry> TotpWidget::CollectLocalFromMemory() const {
+  std::vector<totp::OtpauthEntry> out;
+  std::set<std::wstring> seen;
+  auto key_of = [](const totp::OtpauthEntry& e) {
+    return e.title + L"\n" + e.issuer + L"\n" +
+           std::wstring(e.secret.begin(), e.secret.end());
+  };
   for (const auto& item : entries_) {
-    if (item.id > 0) continue;  // 云端条目不写本地
+    if (item.id > 0) continue;   // 云端条目不写本地
     totp::OtpauthEntry e;
     e.title = item.title;
     e.issuer = item.issuer;
     e.secret = item.secret;
     e.params = item.params;
-    auto k = key_of(e);
-    if (seen.insert(k).second) merged.push_back(std::move(e));
+    if (seen.insert(key_of(e)).second) out.push_back(std::move(e));
   }
+  return out;
+}
 
-  // 再读盘上已有条目合并进来。
-  //
-  // entries_ 在多条路径下会被云端结果重建（例如 Reload 成功后只剩云端条目），
-  // 如果只写 entries_ 里的本地条目，磁盘上原有的本地验证器会被整体覆盖丢失。
-  {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, path.c_str(), L"rb") == 0 && f) {
-      // 文件是 DPAPI 加密的 base64，这里走与 LoadLocal 相同的解密路径
-      std::string raw;
-      char buf[4096];
-      size_t n;
-      while ((n = fread(buf, 1, sizeof(buf), f)) > 0) raw.append(buf, n);
-      fclose(f);
-      // 与 LoadLocal 一致：优先按 DPAPI 前缀解密，兼容旧版明文格式
-      std::string plain;
-      bool decrypted = false;
-      if (raw.rfind(kDpapiPrefix, 0) == 0) {
-        decrypted = UnprotectLocalBytes(raw.substr(sizeof(kDpapiPrefix) - 1), &plain);
-      } else {
-        plain = raw;
-        decrypted = true;
-      }
-      if (decrypted) {
-        size_t pos = 0;
-        while (pos < plain.size()) {
-          size_t nl = plain.find('\n', pos);
-          if (nl == std::string::npos) nl = plain.size();
-          std::string line = plain.substr(pos, nl - pos);
-          pos = nl + 1;
-          if (line.empty()) continue;
-          totp::OtpauthEntry e;
-          if (totp::ParseOtpauthUri(line, &e)) {
-            auto k = key_of(e);
-            if (seen.insert(k).second) merged.push_back(std::move(e));
-          }
-        }
-        SecureZeroMemory(plain.data(), plain.size());
-      }
-    }
+std::vector<totp::OtpauthEntry> TotpWidget::ReadLocalFile() const {
+  std::vector<totp::OtpauthEntry> out;
+  const std::wstring path = LocalDataPath();
+  if (path.empty()) return out;
+
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return out;
+
+  std::string raw;
+  char buf[4096];
+  size_t n = 0;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) raw.append(buf, n);
+  fclose(f);
+
+  // 与 LoadLocal 一致：优先按 DPAPI 前缀解密，兼容旧版明文格式
+  std::string plain;
+  bool ok = false;
+  if (raw.rfind(kDpapiPrefix, 0) == 0) {
+    ok = UnprotectLocalBytes(raw.substr(sizeof(kDpapiPrefix) - 1), &plain);
+  } else {
+    plain = raw;
+    ok = true;
   }
+  if (!ok) return out;
+
+  size_t pos = 0;
+  while (pos < plain.size()) {
+    size_t nl = plain.find('\n', pos);
+    if (nl == std::string::npos) nl = plain.size();
+    std::string line = plain.substr(pos, nl - pos);
+    pos = nl + 1;
+    if (line.empty()) continue;
+    totp::OtpauthEntry e;
+    if (totp::ParseOtpauthUri(line, &e)) out.push_back(std::move(e));
+  }
+  SecureZeroMemory(plain.data(), plain.size());
+  return out;
+}
+
+void TotpWidget::WriteLocalFile(
+    const std::vector<totp::OtpauthEntry>& items) const {
+  const std::wstring path = LocalDataPath();
+  if (path.empty()) return;
 
   std::string plain;
-  for (const auto& e : merged) {
+  for (const auto& e : items) {
     plain += totp::BuildOtpauthUri(e);
     plain.push_back('\n');
   }
@@ -587,10 +628,15 @@ void TotpWidget::SaveLocal() {
   }
 
   FILE* f = nullptr;
-  if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
+  if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) {
+    LogLine(L"%s", L"TOTP: 本地文件写入失败");
+    if (!encoded.empty()) SecureZeroMemory(encoded.data(), encoded.size());
+    return;
+  }
   if (!encoded.empty()) {
     fwrite(encoded.data(), 1, encoded.size(), f);
     fputc('\n', f);
+    SecureZeroMemory(encoded.data(), encoded.size());
   }
   fclose(f);
 }

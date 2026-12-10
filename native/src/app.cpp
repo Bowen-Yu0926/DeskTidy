@@ -10255,7 +10255,8 @@ void App::OpenTotpAddDialog() {
   }
 
   std::vector<BYTE> key = EnsureTotpMasterKey();
-  const int saved = totp_widget_.AddEntries(entries, key);
+  int degraded = 0;
+  const int saved = totp_widget_.AddEntries(entries, key, &degraded);
   const int failed = static_cast<int>(entries.size()) - saved;
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
@@ -10266,12 +10267,18 @@ void App::OpenTotpAddDialog() {
                 L"添加验证器", MB_ICONWARNING | MB_OK);
     return;
   }
-  if (failed > 0) {
-    MessageBoxW(nullptr,
-                (L"已添加 " + std::to_wstring(saved) + L" 个，失败 " +
-                 std::to_wstring(failed) + L" 个。")
-                    .c_str(),
-                L"添加验证器", MB_ICONINFORMATION | MB_OK);
+  if (failed > 0 || degraded > 0) {
+    std::wstring msg = L"已添加 " + std::to_wstring(saved) + L" 个";
+    if (degraded > 0) {
+      msg += L"（其中 " + std::to_wstring(degraded) +
+             L" 个因云端同步失败已存本地，重启后仍可用）";
+    }
+    if (failed > 0) {
+      msg += L"，失败 " + std::to_wstring(failed) + L" 个";
+    }
+    msg += L"。";
+    MessageBoxW(nullptr, msg.c_str(), L"添加验证器",
+                MB_ICONINFORMATION | MB_OK);
   }
 
   // 添加成功后立即显示面板，让用户看到结果

@@ -52,9 +52,12 @@ class TotpWidget {
                 const std::vector<BYTE>& master_key);
 
   // 批量追加。已登录时逐条上传，全部完成后只刷新一次列表
-  //（逐条 AddEntry 会变成 N 次 POST + N 次 GET）。返回成功写入的条数。
+  //（逐条 AddEntry 会变成 N 次 POST + N 次 GET）。
+  // 返回成功写入的条数（含降级到本地的）。
+  // degraded 非空时写入「云端失败、降级存本地」的条数，供调用方提示用户。
   int AddEntries(const std::vector<totp::OtpauthEntry>& entries,
-                 const std::vector<BYTE>& master_key);
+                 const std::vector<BYTE>& master_key,
+                 int* degraded = nullptr);
 
   // 删除指定下标。
   bool RemoveAt(size_t index);
@@ -96,7 +99,15 @@ class TotpWidget {
   void OnRemoteLoaded(uint64_t gen);
 
   void LoadLocal();
+  // 全量覆盖写：磁盘内容以 entries_ 中的本地条目为准（删除必须用这个）。
   void SaveLocal();
+  // 追加合并写：仅用于云端失败降级，避免覆盖磁盘上已有的本地条目。
+  void AppendLocal(const std::vector<totp::OtpauthEntry>& extra);
+
+  // 文件读写基元
+  std::vector<totp::OtpauthEntry> CollectLocalFromMemory() const;
+  std::vector<totp::OtpauthEntry> ReadLocalFile() const;
+  void WriteLocalFile(const std::vector<totp::OtpauthEntry>& items) const;
 
   HWND hwnd_ = nullptr;
   bool want_visible_ = false;
