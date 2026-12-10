@@ -2158,6 +2158,7 @@ bool App::Init(HINSTANCE instance) {
   if (prefs_.check_update_on_startup && message_hwnd_) {
     update_timer_ = SetTimer(message_hwnd_, kTimerUpdate, 4000, nullptr);
   }
+  boot_lap("Init done");
   return true;
 }
 
@@ -6784,10 +6785,7 @@ bool App::TransferPins(const std::wstring& src, const std::wstring& dst,
   BumpPinsEpoch();
   SavePins(pins_);
   PersistLayouts();
-  boot_lap("before final RefreshDesktopIcons");
   RefreshDesktopIcons();
-  boot_lap("final RefreshDesktopIcons");
-  boot_lap("Init done");
   return true;
 }
 
