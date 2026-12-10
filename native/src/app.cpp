@@ -10255,15 +10255,8 @@ void App::OpenTotpAddDialog() {
   }
 
   std::vector<BYTE> key = EnsureTotpMasterKey();
-  int saved = 0;
-  int failed = 0;
-  for (const auto& e : entries) {
-    if (totp_widget_.AddEntry(e, key)) {
-      ++saved;
-    } else {
-      ++failed;
-    }
-  }
+  const int saved = totp_widget_.AddEntries(entries, key);
+  const int failed = static_cast<int>(entries.size()) - saved;
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
   }

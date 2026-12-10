@@ -51,6 +51,11 @@ class TotpWidget {
   bool AddEntry(const totp::OtpauthEntry& entry,
                 const std::vector<BYTE>& master_key);
 
+  // 批量追加。已登录时逐条上传，全部完成后只刷新一次列表
+  //（逐条 AddEntry 会变成 N 次 POST + N 次 GET）。返回成功写入的条数。
+  int AddEntries(const std::vector<totp::OtpauthEntry>& entries,
+                 const std::vector<BYTE>& master_key);
+
   // 删除指定下标。
   bool RemoveAt(size_t index);
 

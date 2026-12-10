@@ -252,10 +252,19 @@ bool VaultDeriveKeyForAlgo(const std::wstring& master_password,
     return st == 0;
   }
   if (a == L"argon2id") {
-    // Match Python vault_crypto.derive_key(algo="argon2id") defaults.
+    // 必须使用调用方传入的 timeCost，而不是硬编码常量。
+    //
+    // 服务端在 vault_users.kdf_iterations 里下发 timeCost（见 star-nav 的
+    // generateVaultKdfParams）。如果这里写死 kVaultArgon2TimeCost，一旦服务端
+    // 调整参数，所有用户派生出的主密钥都会变，云端密文将永久无法解开。
+    //
+    // memory / parallelism 暂未随参数下发，沿用常量；将来若要一并下发，
+    // 需同时扩展 Session 与 kdf 参数字段。
+    const uint32_t time_cost =
+        iterations > 0 ? static_cast<uint32_t>(iterations)
+                       : static_cast<uint32_t>(kVaultArgon2TimeCost);
     const int rc = argon2id_hash_raw(
-        static_cast<uint32_t>(kVaultArgon2TimeCost),
-        static_cast<uint32_t>(kVaultArgon2MemoryKiB),
+        time_cost, static_cast<uint32_t>(kVaultArgon2MemoryKiB),
         static_cast<uint32_t>(kVaultArgon2Parallelism), pw.data(), pw.size(),
         salt.data(), salt.size(), key_out->data(), kVaultKeyLen);
     wipe_pw();

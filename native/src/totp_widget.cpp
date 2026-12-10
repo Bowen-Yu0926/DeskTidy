@@ -339,36 +339,58 @@ void TotpWidget::OnRemoteLoaded(uint64_t gen) {
 
 bool TotpWidget::AddEntry(const totp::OtpauthEntry& entry,
                           const std::vector<BYTE>& master_key) {
-  if (entry.secret.empty()) return false;
+  return AddEntries({entry}, master_key) > 0;
+}
 
-  VaultHttpTotp item;
-  item.title = entry.title;
-  item.issuer = entry.issuer;
-  item.secret = entry.secret;
-  item.params = entry.params;
-  item.sort_order = static_cast<int>(entries_.size());
+int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
+                           const std::vector<BYTE>& master_key) {
+  if (entries.empty()) return 0;
 
-  // 已登录且已解锁：同步云端；失败回退本地避免丢数据
-  if (!master_key.empty() && VaultHttpLoggedIn()) {
-    int new_id = 0;
-    if (VaultHttpTotpCreate(item, master_key, &new_id)) {
-      // 立即乐观插入并异步刷新服务端分配的 id
-      entries_.push_back(item);
-      ClampScrollOffset();
-      UpdateSizeForContent();
-      Present();
-      Reload(master_key);
-      return true;
+  const bool cloud = !master_key.empty() && VaultHttpLoggedIn();
+  int ok = 0;
+  bool any_local = false;
+
+  for (const auto& entry : entries) {
+    if (entry.secret.empty()) continue;
+
+    VaultHttpTotp item;
+    item.title = entry.title;
+    item.issuer = entry.issuer;
+    item.secret = entry.secret;
+    item.params = entry.params;
+    item.sort_order = static_cast<int>(entries_.size());
+
+    if (cloud) {
+      int new_id = 0;
+      if (VaultHttpTotpCreate(item, master_key, &new_id)) {
+        ++ok;
+        continue;   // 云端成功后由循环末尾统一 Reload 拉回列表
+      }
+      LogLine(L"%s", L"TOTP: 云端保存失败，降级存本地");
     }
-    LogLine(L"%s", L"TOTP: 云端保存失败，仅存本地");
+
+    // 未登录或云端失败：写本地，保证数据不丢
+    entries_.push_back(item);
+    ++ok;
+    any_local = true;
   }
 
-  entries_.push_back(item);
-  SaveLocal();
+  if (ok == 0) return 0;
+
+  // 本地条目需要立即落盘；云端条目由 Reload 覆盖为服务端返回的完整列表
+  if (any_local) {
+    SaveLocal();
+  }
+
   ClampScrollOffset();
   UpdateSizeForContent();
   Present();
-  return true;
+
+  // 只在最后刷新一次。逐条 Reload 会让 N 条导入变成 N 次 GET。
+  if (cloud) {
+    Reload(master_key);
+  }
+  return ok;
 }
 
 bool TotpWidget::RemoveAt(size_t index) {

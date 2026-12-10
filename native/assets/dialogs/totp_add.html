@@ -162,6 +162,12 @@
   .pending-row {
     display: flex; align-items: center; gap: 8px;
     padding: 3px 0; font-size: 12px; color: var(--text);
+    cursor: pointer; user-select: none;
+  }
+  .pending-row:hover { color: var(--primary); }
+  .pending-pick {
+    flex: 0 0 auto; width: 13px; height: 13px;
+    accent-color: var(--primary); cursor: pointer; margin: 0;
   }
   .pending-idx {
     flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
@@ -385,13 +391,25 @@
     box.className = 'show';
     const rows = pendingItems.map((it, i) => {
       const name = it.issuer ? `${it.issuer} · ${it.title}` : it.title;
-      return `<div class="pending-row">
+      const checked = it.selected === false ? '' : 'checked';
+      return `<label class="pending-row">
+        <input type="checkbox" class="pending-pick" data-idx="${i}" ${checked} />
         <span class="pending-idx">${i + 1}</span>
         <span class="pending-name">${escapeHtml(name || '未命名')}</span>
-      </div>`;
+      </label>`;
     }).join('');
+    const n = pendingItems.filter(it => it.selected !== false).length;
     box.innerHTML =
-      `<div class="pending-head">将导入 ${pendingItems.length} 个账号</div>` + rows;
+      `<div class="pending-head">将导入 ${n} / ${pendingItems.length} 个账号</div>` + rows;
+
+    // 勾选状态回写到 pendingItems，并刷新计数
+    box.querySelectorAll('.pending-pick').forEach(cb => {
+      cb.addEventListener('change', (e) => {
+        const idx = parseInt(cb.dataset.idx, 10);
+        if (pendingItems[idx]) pendingItems[idx].selected = cb.checked;
+        renderPending();
+      });
+    });
   };
 
   const escapeHtml = (s) => String(s).replace(/[&<>"']/g,
@@ -518,10 +536,11 @@
         setScanStatus('二维码已识别，但不是验证器二维码（既非 otpauth 也非 GA 迁移格式）', 'err');
         return;
       }
-      pendingItems = [uriToItem(uri)];
-      renderPending();
-      setScanStatus('识别成功', 'ok');
+      // 单条扫码不走 pendingItems：直接回填表单，让用户在提交前可以
+      // 自由修改链接或名称。pendingItems 只用于「一图多账号」的批量场景。
+      clearPending();
       fillFromUri(uri);
+      setScanStatus('识别成功，已填入下方表单', 'ok');
     } catch (e) {
       setScanStatus(e && e.message ? e.message : '识别失败', 'err');
     }
@@ -597,8 +616,15 @@
     setError('');
 
     // 批量导入优先（扫码得到多个账号时）
-    if (pendingItems.length > 1) {
-      post({ type: 'action', id: 'ok', items: pendingItems });
+    if (pendingItems.length) {
+      const picked = pendingItems
+        .filter(it => it.selected !== false)
+        .map(it => ({ uri: it.uri, title: it.title, issuer: it.issuer }));
+      if (!picked.length) {
+        setError('请至少勾选一个要导入的账号。');
+        return;
+      }
+      post({ type: 'action', id: 'ok', items: picked });
       return;
     }
 
@@ -606,16 +632,6 @@
     const title = $('inp-title').value.trim();
     const issuer = $('inp-issuer').value.trim();
     const secret = $('inp-secret').value.trim();
-
-    // 单条扫码结果也走 items，保证 C++ 侧只有一条代码路径
-    if (pendingItems.length === 1 && !secret) {
-      const it = pendingItems[0];
-      post({
-        type: 'action', id: 'ok',
-        items: [{ uri: it.uri, title: title || it.title, issuer: issuer || it.issuer }],
-      });
-      return;
-    }
 
     if (!uri && !secret) {
       setError('请上传二维码图片、粘贴 otpauth:// 链接，或填写名称与 Base32 密钥。');
