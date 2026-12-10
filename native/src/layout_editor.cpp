@@ -32,7 +32,6 @@ int g_edit_page = 0;
 std::vector<int> g_sel;                  // selected fence indices (into fences)
 int g_drag = -1;                         // primary drag fence index
 int g_resize = -1;
-bool g_opacity_drag = false;
 bool g_grid_on = false;
 bool g_snap_on = true;
 std::vector<std::pair<int, POINT>> g_drag_origins;
@@ -43,7 +42,6 @@ HWND g_hwnd = nullptr;
 
 RECT g_footer_btns[7]{};
 RECT g_toggle_btns[3]{};
-RECT g_opacity_slider{};
 RECT g_new_page_tab{};
 std::vector<RECT> g_page_tabs;
 std::vector<RECT> g_style_chips;
@@ -152,7 +150,9 @@ void LayoutChrome(HWND hwnd) {
   g_new_page_tab = {tx, ty, tx + 24, ty + th};
   ReleaseDC(hwnd, hdc);
 
-  // Upper footer row: style chips + opacity slider + toggles.
+  // Upper footer row: style chips + toggles.
+  // (The per-fence opacity slider was retired: fence appearance is fully
+  // preset-driven, so the editor no longer writes FenceLayout.opacity.)
   const int cy = rc.bottom - 96;
   const int chh = 26;
   g_style_chips.clear();
@@ -162,8 +162,7 @@ void LayoutChrome(HWND hwnd) {
     g_style_chips.push_back({cx, cy, cx + 46, cy + chh});
     cx += 46 + 6;
   }
-  g_opacity_slider = {cx + 8, cy, cx + 8 + 150, cy + chh};
-  cx = g_opacity_slider.right + 12;
+  cx += 12;
   g_toggle_btns[0] = {cx, cy, cx + 72, cy + chh};
   cx += 72 + 6;
   g_toggle_btns[1] = {cx, cy, cx + 48, cy + chh};
@@ -357,42 +356,6 @@ void CycleSelectedStyle() {
     }
   }
   f.style_id = styles[cur]->id;
-}
-
-int SelectedOpacity() {
-  if (!g_state) {
-    return 255;
-  }
-  const int idx = PrimarySelected();
-  if (idx < 0 || idx >= static_cast<int>(g_state->fences.size())) {
-    return 255;
-  }
-  const auto& f = g_state->fences[static_cast<size_t>(idx)];
-  if (f.opacity >= 0) {
-    return f.opacity;
-  }
-  const auto* st = FenceStyleById(f.style_id);
-  return st ? st->alpha : 255;
-}
-
-void SetSelectedOpacity(int v) {
-  if (!g_state) {
-    return;
-  }
-  v = (std::max)(0, (std::min)(255, v));
-  for (int idx : g_sel) {
-    if (idx >= 0 && idx < static_cast<int>(g_state->fences.size())) {
-      g_state->fences[static_cast<size_t>(idx)].opacity = v;
-    }
-  }
-}
-
-void SetOpacityFromX(int x) {
-  const int span =
-      (std::max)(1, static_cast<int>(g_opacity_slider.right -
-                                     g_opacity_slider.left));
-  const int v = (x - g_opacity_slider.left) * 255 / span;
-  SetSelectedOpacity(v);
 }
 
 void ToggleVisible() {
@@ -937,30 +900,6 @@ void PaintEditor(HWND hwnd, HDC hdc) {
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
 
-  // Opacity slider.
-  {
-    const RECT& r = g_opacity_slider;
-    const int v = SelectedOpacity();
-    HBRUSH track = CreateSolidBrush(RGB(0xD9, 0xE1, 0xE8));
-    const RECT trackr{r.left, r.top + 11, r.right, r.top + 15};
-    FillRect(hdc, &trackr, track);
-    DeleteObject(track);
-    HBRUSH fill = CreateSolidBrush(RGB(0x4F, 0x7E, 0xC4));
-    const int fx = r.left + (r.right - r.left) * v / 255;
-    const RECT fillr{r.left, r.top + 11, fx, r.top + 15};
-    FillRect(hdc, &fillr, fill);
-    DeleteObject(fill);
-    HBRUSH knob = CreateSolidBrush(RGB(0x22, 0x30, 0x3E));
-    HGDIOBJ old_knob = SelectObject(hdc, knob);
-    Ellipse(hdc, fx - 5, r.top + 8, fx + 5, r.top + 18);
-    SelectObject(hdc, old_knob);
-    DeleteObject(knob);
-    SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
-    RECT tr{r.left, r.top - 2, r.right, r.top + 8};
-    const std::wstring lbl = L"透明度 " + std::to_wstring(v);
-    DrawTextW(hdc, lbl.c_str(), -1, &tr, DT_CENTER | DT_TOP | DT_SINGLELINE);
-  }
-
   // Toggle buttons.
   const wchar_t* toggle_labels[3] = {L"显示/隐藏", L"网格", L"吸附"};
   const bool toggle_on[3] = {HasSelection(), g_grid_on, g_snap_on};
@@ -1035,13 +974,6 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       const int chip = HitStyleChip(pt);
       if (chip >= 0 && HasSelection()) {
         ApplyStyleToSelection(chip);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (PtInRect(&g_opacity_slider, pt) && HasSelection()) {
-        SetOpacityFromX(pt.x);
-        g_opacity_drag = true;
-        SetCapture(hwnd);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
       }
@@ -1132,11 +1064,6 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_MOUSEMOVE: {
       if ((wparam & MK_LBUTTON) && g_state) {
-        if (g_opacity_drag) {
-          SetOpacityFromX(GET_X_LPARAM(lparam));
-          InvalidateRect(hwnd, nullptr, FALSE);
-          return 0;
-        }
         const RECT canvas = CanvasRect(hwnd);
         const RECT work = VirtualScreenRect();
         const int cw =
@@ -1182,7 +1109,6 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_LBUTTONUP: {
       g_drag = -1;
       g_resize = -1;
-      g_opacity_drag = false;
       g_drag_origins.clear();
       ReleaseCapture();
       return 0;
@@ -1240,7 +1166,6 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
   g_ok = false;
   g_drag = -1;
   g_resize = -1;
-  g_opacity_drag = false;
   g_grid_on = false;
   g_snap_on = true;
   g_sel.clear();
