@@ -16,6 +16,7 @@
 #include "screen_record.h"
 #include "toast.h"
 #include "totp_add_dialog.h"
+#include "vault_http.h"
 #include "minutes.h"
 #include "native_cleanup.h"
 #include "page_folders.h"
@@ -10116,9 +10117,31 @@ void App::ToggleTotpWidget() {
     return;
   }
 
-  // 显示前刷新一次：已解锁则走云端，否则读本地明文条目。
-  // 主密钥只在进程内存里，锁定/登出后为空，此时 TOTP 仍可用本地数据。
-  totp_widget_.Reload(VaultHttpGetMasterKey());
+  // 方案 C：能自动就自动，不能就弹窗。
+  //
+  // 登录时 VaultHttpLoginEx 已经用明文密码派生过主密钥；但「记住登录」
+  // 直接进程序的场景没有密码，此时主密钥为空，云端验证码无法解密。
+  // 这里补一次交互式解锁，只在确实需要且确实未解锁时打扰用户。
+  std::vector<BYTE> key = VaultHttpGetMasterKey();
+
+  if (key.empty() && VaultHttpLoggedIn()) {
+    std::wstring password;
+    if (TotpAddDialog::AskPassword(message_hwnd_, instance_, &password)) {
+      if (VaultHttpUnlock(password)) {
+        key = VaultHttpGetMasterKey();
+      } else {
+        MessageBoxW(message_hwnd_,
+                    L"密码不正确，或该账号尚未启用金库加密。\n"
+                    L"验证器将只显示本机保存的条目。",
+                    L"解锁失败", MB_ICONWARNING | MB_OK);
+      }
+      SecureZeroMemory(password.data(),
+                       password.size() * sizeof(wchar_t));
+      password.clear();
+    }
+  }
+
+  totp_widget_.Reload(key);
   totp_widget_.Show();
 }
 

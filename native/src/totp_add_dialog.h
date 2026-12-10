@@ -22,6 +22,11 @@ class TotpAddDialog {
   // 同步打开模态对话框。返回 true 时 entry 已填充。
   static bool Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* entry);
 
+  // 「输入账号密码解锁验证器」对话框。
+  // 返回 true 时 *password 已填充（调用方用完应立即清零）。
+  static bool AskPassword(HWND owner, HINSTANCE instance,
+                          std::wstring* password);
+
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);

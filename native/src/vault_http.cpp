@@ -1121,7 +1121,17 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   if (FindStringField(resp.body, "kdf_algo", &algo)) {
     s.kdf_algo = WidenUtf8(algo);
   }
-  return SaveSession(s);
+
+  const bool saved = SaveSession(s);
+
+  // 登录成功后立即派生主密钥（方案 C 的「能自动就自动」分支）。
+  //
+  // 这里拿到的是明文密码，是唯一能零成本解锁的时机。派生失败不视为登录失败：
+  // 服务端可能尚未下发 kdf 参数（老账号），此时退化为「打开验证器时弹窗解锁」。
+  if (saved) {
+    VaultHttpUnlock(password);
+  }
+  return saved;
 }
 
 bool VaultHttpLogin(const std::wstring& login, const std::wstring& password) {
@@ -1564,6 +1574,41 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
     return {};
   }
   return g_master_key;
+}
+
+bool VaultHttpUnlock(const std::wstring& password) {
+  if (password.empty()) {
+    return false;
+  }
+
+  // 派生参数来自会话文件（登录时从服务端响应写入）。
+  // 跨设备登录同一账号会拿到相同的 salt/iterations/algo，从而派生出相同密钥。
+  std::wstring salt_b64, key_check, algo;
+  int iterations = 0;
+  if (!VaultHttpGetKdfParams(&salt_b64, &iterations, &key_check, &algo)) {
+    return false;
+  }
+
+  const std::vector<BYTE> salt = VaultDecodeSalt(NarrowUtf8(salt_b64));
+  if (salt.empty()) {
+    return false;
+  }
+
+  std::vector<BYTE> key;
+  if (!VaultDeriveKeyForAlgo(password, salt, iterations, algo, &key)) {
+    return false;
+  }
+  if (key.size() != kVaultKeyLen) {
+    return false;
+  }
+
+  // 有 key_check 就校验，防止密码错误时把错误密钥写进内存
+  if (!key_check.empty() && !VaultVerifyKeyCheck(key_check, key)) {
+    return false;
+  }
+
+  VaultHttpSetMasterKey(key);
+  return true;
 }
 
 bool VaultHttpPushLocalMirror(const std::vector<VaultHttpCredential>& entries) {

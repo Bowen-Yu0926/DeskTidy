@@ -353,3 +353,188 @@ LRESULT TotpAddDialog::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
+
+// ============================================================================
+// 解锁对话框：输入账号密码以派生主密钥
+// ============================================================================
+
+namespace {
+
+constexpr wchar_t kUnlockClass[] = L"DeskTidyTotpUnlockDlg";
+constexpr int kIdPass = 2001;
+constexpr int kIdUnlockOk = 2002;
+constexpr int kIdUnlockCancel = 2003;
+
+struct UnlockCtx {
+  HWND hwnd = nullptr;
+  HWND edit = nullptr;
+  HWND ok = nullptr;
+  HWND cancel = nullptr;
+  bool done = false;
+  bool ok_result = false;
+  std::wstring password;
+  HFONT font = nullptr;
+  int dpi = 96;
+};
+
+LRESULT CALLBACK UnlockProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  UnlockCtx* ctx =
+      reinterpret_cast<UnlockCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+
+  switch (msg) {
+    case WM_COMMAND: {
+      if (!ctx) break;
+      const int id = LOWORD(wparam);
+      if (id == kIdUnlockOk) {
+        const int len = GetWindowTextLengthW(ctx->edit);
+        std::wstring text(len + 1, L'\0');
+        GetWindowTextW(ctx->edit, text.data(), len + 1);
+        text.resize(len);
+        if (text.empty()) {
+          MessageBoxW(hwnd, L"请输入账号密码。", L"解锁验证器",
+                      MB_ICONWARNING | MB_OK);
+          SetFocus(ctx->edit);
+          return 0;
+        }
+        ctx->password = std::move(text);
+        ctx->ok_result = true;
+        ctx->done = true;
+        return 0;
+      }
+      if (id == kIdUnlockCancel) {
+        ctx->ok_result = false;
+        ctx->done = true;
+        return 0;
+      }
+      break;
+    }
+
+    case WM_KEYDOWN:
+      if (!ctx) break;
+      if (wparam == VK_ESCAPE) {
+        ctx->ok_result = false;
+        ctx->done = true;
+        return 0;
+      }
+      break;
+
+    case WM_CLOSE:
+      if (ctx) {
+        ctx->ok_result = false;
+        ctx->done = true;
+      }
+      return 0;
+
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+}  // namespace
+
+bool TotpAddDialog::AskPassword(HWND owner, HINSTANCE instance,
+                                std::wstring* password) {
+  if (!password) return false;
+
+  static bool registered = false;
+  if (!registered) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = UnlockProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = kUnlockClass;
+    RegisterClassExW(&wc);
+    registered = true;
+  }
+
+  UnlockCtx ctx;
+  HDC screen = GetDC(nullptr);
+  ctx.dpi = screen ? GetDeviceCaps(screen, LOGPIXELSX) : 96;
+  if (screen) ReleaseDC(nullptr, screen);
+  if (ctx.dpi < 96) ctx.dpi = 96;
+
+  auto sc = [&ctx](int px) { return MulDiv(px, ctx.dpi, 96); };
+
+  const int w = sc(380);
+  const int h = sc(180);
+
+  RECT owner_rc{};
+  if (owner && GetWindowRect(owner, &owner_rc)) {
+    // ok
+  } else {
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &owner_rc, 0);
+  }
+  const int x = owner_rc.left + ((owner_rc.right - owner_rc.left) - w) / 2;
+  const int y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - h) / 2;
+
+  ctx.hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kUnlockClass,
+                             L"解锁验证器", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                             x, y, w, h, owner, nullptr, instance, nullptr);
+  if (!ctx.hwnd) return false;
+
+  SetWindowLongPtrW(ctx.hwnd, GWLP_USERDATA,
+                    reinterpret_cast<LONG_PTR>(&ctx));
+
+  LOGFONTW lf{};
+  lf.lfHeight = -MulDiv(9, ctx.dpi, 72);
+  lf.lfCharSet = DEFAULT_CHARSET;
+  wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
+  ctx.font = CreateFontIndirectW(&lf);
+
+  const int margin = sc(16);
+
+  HWND label = CreateWindowExW(
+      0, L"STATIC",
+      L"验证码已加密存储。请输入账号密码以解密（本机不会保存密码）。",
+      WS_CHILD | WS_VISIBLE | SS_LEFT, margin, margin, w - margin * 2, sc(40),
+      ctx.hwnd, nullptr, nullptr, nullptr);
+
+  ctx.edit = CreateWindowExW(
+      WS_EX_CLIENTEDGE, L"EDIT", L"",
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, margin,
+      margin + sc(46), w - margin * 2, sc(28), ctx.hwnd,
+      reinterpret_cast<HMENU>(kIdPass), nullptr, nullptr);
+
+  ctx.cancel = CreateWindowExW(
+      0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+      w - margin - sc(80) * 2 - sc(8), h - margin - sc(30) - sc(30), sc(80),
+      sc(30), ctx.hwnd, reinterpret_cast<HMENU>(kIdUnlockCancel), nullptr,
+      nullptr);
+
+  ctx.ok = CreateWindowExW(
+      0, L"BUTTON", L"解锁", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                BS_DEFPUSHBUTTON,
+      w - margin - sc(80), h - margin - sc(30) - sc(30), sc(80), sc(30),
+      ctx.hwnd, reinterpret_cast<HMENU>(kIdUnlockOk), nullptr, nullptr);
+
+  for (HWND c : {label, ctx.edit, ctx.ok, ctx.cancel}) {
+    SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(ctx.font), TRUE);
+  }
+
+  SetFocus(ctx.edit);
+  EnableWindow(owner, FALSE);
+  ShowWindow(ctx.hwnd, SW_SHOW);
+  UpdateWindow(ctx.hwnd);
+
+  MSG msg{};
+  while (!ctx.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    if (!IsDialogMessageW(ctx.hwnd, &msg)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+  }
+
+  EnableWindow(owner, TRUE);
+  SetForegroundWindow(owner);
+
+  if (ctx.font) DeleteObject(ctx.font);
+  DestroyWindow(ctx.hwnd);
+
+  if (ctx.ok_result) {
+    *password = std::move(ctx.password);
+  }
+  return ctx.ok_result;
+}

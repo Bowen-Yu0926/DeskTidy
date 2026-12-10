@@ -85,6 +85,16 @@ bool VaultHttpHasMasterKey();
 // 取一份主密钥副本。未解锁时返回空 vector。
 // 供 TOTP 等需要自行解密云端字段的模块使用（vault_http 内部不代理解密）。
 std::vector<BYTE> VaultHttpGetMasterKey();
+
+// 用账号密码派生主密钥并驻留内存（零知识模式的前提）。
+//
+// 调用时机：登录成功后、或用户重新输入密码解锁时。
+// 派生参数（salt / iterations / algo）取自登录响应，跨设备一致，
+// 因此同一账号在任何设备上派生出的主密钥都相同 —— 这是云端数据可解密的基础。
+//
+// 若服务端返回了 key_check，会校验派生结果；不匹配说明密码错误或参数异常。
+// 返回 false 时不会污染已有的主密钥状态。
+bool VaultHttpUnlock(const std::wstring& password);
 // Server KDF params adopted at login (or persisted locally when first set).
 bool VaultHttpGetKdfParams(std::wstring* salt_b64, int* iterations,
                            std::wstring* key_check, std::wstring* algo);
