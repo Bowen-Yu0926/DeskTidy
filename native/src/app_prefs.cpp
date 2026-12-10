@@ -416,6 +416,11 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
     }
   }
   {
+    const std::string mode = ParseStringField(json, "page_display_mode");
+    // 只接受两个明确取值，其余（含旧配置缺字段）一律回默认 pet。
+    prefs.page_display_mode = (mode == "edge") ? "edge" : "pet";
+  }
+  {
     const std::string bar_style = ParseStringField(json, "page_bar_style");
     if (!bar_style.empty()) {
       prefs.page_bar_style = bar_style;
@@ -571,6 +576,8 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << (prefs.show_page_indicator ? "true" : "false")
       << ",\n  \"page_chrome_style\": \""
       << EscapeJson(prefs.page_chrome_style) << "\""
+      << ",\n  \"page_display_mode\": \""
+      << EscapeJson(prefs.page_display_mode) << "\""
       << ",\n  \"page_bar_style\": \""
       << EscapeJson(prefs.page_bar_style) << "\""
        << ",\n  \"exclude_patterns\": [";

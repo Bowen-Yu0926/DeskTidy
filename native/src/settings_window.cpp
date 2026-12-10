@@ -870,6 +870,9 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += L",\"page_chrome_style\":\"";
   json += JsonEscape(WidenUtf8(
       ext_.page_chrome_style == "tabs" ? "tabs" : "float"));
+  json += L"\",\"page_display_mode\":\"";
+  json += JsonEscape(WidenUtf8(
+      ext_.page_display_mode == "edge" ? "edge" : "pet"));
   json += L"\",\"page_bar_style\":\"";
   json += JsonEscape(WidenUtf8(ext_.page_bar_style));
   json += L"\",\"lang\":\"";

@@ -2399,8 +2399,13 @@ void PetWindow::SetFolders(const std::vector<FolderChip>& folders) {
 }
 
 void PetWindow::SetShowPageBubbles(bool on) {
+  if (show_page_bubbles_ == on) return;
   show_page_bubbles_ = on;
   PersistPrefs();
+  // chrome_ 是气泡内容的缓存：关掉时 RebuildChromeItems 会清空它，
+  // 打开时重新生成。不重建的话，关闭后旧 chip 仍在 chrome_ 里，
+  // PlacePages 会继续把它们画出来——这正是「页签和气泡同时出现」的成因。
+  RebuildChromeItems();
   if (pages_) {
     PlacePages();
   }
@@ -2677,6 +2682,13 @@ void PetWindow::ActivateChrome(int index) {
 
 void PetWindow::PlacePages() {
   if (!pages_ || !hwnd_) {
+    return;
+  }
+  // 分页由右侧页签栏接管时，宠物气泡必须真正隐藏。
+  // 上层 app.cpp 已按 page_display_mode 决定是否把 pet_hosts 算作接管方，
+  // 这里再兜一层：只要本窗口还在被调用，开关关闭就不能显示任何东西。
+  if (!show_page_bubbles_) {
+    ShowWindow(pages_, SW_HIDE);
     return;
   }
   // Pet hidden ⇒ chrome bubbles must disappear (Python mutual exclusion).

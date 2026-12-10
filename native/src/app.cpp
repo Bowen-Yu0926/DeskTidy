@@ -1328,11 +1328,9 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"search_include_hidden") {
       prefs_.search_include_hidden = value;
     } else if (id == L"pet_show_bubbles") {
-      // 气泡已改为固定行为（宠物出现即接管分页），前端无对应控件。
-      // 与 show_page_indicator / clock_widget_enabled 同款处理：
-      // 收到旧配置时强制回正，避免历史值把行为改回去。
-      pet_.SetShowPageBubbles(true);
-      SyncPageChrome();
+      // 已由 page_display_mode 取代：这里只做一次归一，
+      // 旧布尔值不再决定行为。
+      ApplyPageDisplayMode();
     } else if (id == L"check_update_on_startup") {
       prefs_.check_update_on_startup = value;
     } else if (id == L"auto_snapshot_on_change") {
@@ -1363,14 +1361,10 @@ bool App::Init(HINSTANCE instance) {
       prefs_.clock_widget_enabled = false;
       clock_widget_.SetVisible(false);
     } else if (id == L"totp_widget_enabled") {
+      // 启用后只在右侧页签里出现入口，不自动弹出面板——
+      // 由用户点页签打开。关闭时立即收起已有面板。
       prefs_.totp_widget_enabled = value;
-      if (value) {
-        if (!icons_visible_intent_) {
-          // 不能在设置页 WebView2 WebMessageReceived 内同步弹 MistWebDialog，
-          // 统一投递到 message_hwnd_ 异步开启/按需解锁。
-          PostMessageW(message_hwnd_, kMsgTotpShowUnlock, 0, 0);
-        }
-      } else {
+      if (!value) {
         totp_widget_.Hide();
       }
     } else if (id == L"dynamic_island_enabled") {
@@ -1479,6 +1473,12 @@ bool App::Init(HINSTANCE instance) {
       PushHotkeyState();
       PushExtensionSettings();
       return;
+    } else if (id == L"page_display_mode") {
+      // 分页切换器由谁显示：pet=宠物气泡，edge=右侧页签栏。
+      const std::string mode = NarrowUtf8(value);
+      prefs_.page_display_mode = (mode == "edge") ? "edge" : "pet";
+      SaveAppPrefs(prefs_);
+      ApplyPageDisplayMode();
     } else if (id == L"page_chrome_style") {
       const std::string style = NarrowUtf8(value);
       prefs_.page_chrome_style =
@@ -2024,7 +2024,7 @@ bool App::Init(HINSTANCE instance) {
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   }
   // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
-  dynamic_island_.SetVisible(!(pet_visible_ && pet_.ShowPageBubbles()));
+  dynamic_island_.SetVisible(!PetHostsPageChrome());
   pet_.SetVisible(pet_visible_);
   public_host_.SetVisible(public_visible_);
   RebuildDockItems();
@@ -3032,6 +3032,44 @@ bool App::PinClipboardImage() {
 }
 
 void App::ShowHotkeys() { ShowHotkeyHelp(settings_.Hwnd()); }
+
+void App::ApplyPageDisplayMode() {
+  // 宠物气泡与右侧页签栏二选一：
+  //   pet  —— 宠物接管分页，右侧栏让位
+  //   edge —— 宠物不接管，右侧栏常驻
+  // 两个窗口都由 SyncPageChrome / Place* 系列按 PetHostsPageChrome() 决定显隐，
+  // 这里改完开关后同步一次即可。
+  const bool pet_mode = prefs_.page_display_mode == "pet";
+  if (pet_.Hwnd()) {
+    pet_.SetShowPageBubbles(pet_mode);
+  }
+  SyncPageChrome();
+  if (pet_mode) {
+    // 切回宠物：让气泡按当前分页立刻重排
+    pet_.SetPages(page_names_, current_page_);
+  }
+  // 右侧栏：pet_hosts 变了，统一走一次可见性刷新
+  ApplyPageVisibility();
+}
+
+bool App::ShowEdgePageBar(bool pet_hosts) const {
+  // 右侧页签栏该不该显示。集中一处，避免五个调用点各写一遍后不一致。
+  //
+  // 两种情况必须显示：
+  //   1) 宠物没接管分页
+  //   2) 身份验证器已启用——它的入口只存在于右侧栏，
+  //      宠物气泡的 SetToolFlags 没有 totp 位，此时若隐藏右侧栏，
+  //      验证器就等于没有入口。
+  if (icons_visible_intent_) return false;
+  if (!prefs_.show_page_indicator) return false;
+  return !pet_hosts || prefs_.totp_widget_enabled;
+}
+
+bool App::PetHostsPageChrome() const {
+  // 选「右侧页签」时，宠物无论是否可见都不接管分页。
+  if (prefs_.page_display_mode != "pet") return false;
+  return pet_visible_ && pet_.ShowPageBubbles();
+}
 
 void App::DispatchSettingsCommand(const std::wstring& id) {
   const HWND owner = settings_.Hwnd();
@@ -4132,6 +4170,7 @@ void App::PushExtensionSettings() {
   ext.totp_account_unlocked = VaultHttpHasMasterKey();
   ext.dynamic_island_enabled = prefs_.dynamic_island_enabled;
   ext.page_chrome_style = prefs_.page_chrome_style == "tabs" ? "tabs" : "float";
+  ext.page_display_mode = prefs_.page_display_mode == "edge" ? "edge" : "pet";
   ext.lang = CurrentLang() ? CurrentLang() : "zh";
   ext.app_version = NativeDisplayVersion();
   ext.theme_id = prefs_.theme_id;
@@ -4919,7 +4958,7 @@ void App::ShowOrganizedDesktopView() {
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   }
   // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
-  dynamic_island_.SetVisible(!(pet_visible_ && pet_.ShowPageBubbles()));
+  dynamic_island_.SetVisible(!PetHostsPageChrome());
   pet_.SetVisible(pet_visible_);
   SyncPageChrome();
   RefreshDesktopIcons();
@@ -5169,9 +5208,8 @@ void App::SeatAllFencesUnderApps() {
       pet_.RefreshLayer();
     }
   }
-  const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
-                             prefs_.show_page_indicator;
+  const bool pet_hosts = PetHostsPageChrome();
+  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
   if (show_page_bar && page_bar_.Hwnd()) {
     if (seat(page_bar_.Hwnd()) && IsWindowVisible(page_bar_.Hwnd()) &&
         !IsIconic(page_bar_.Hwnd())) {
@@ -5558,15 +5596,12 @@ void App::SyncPageChrome() {
   // show_page_indicator gates the right-edge bar (not pet bubbles).
   pet_.SetPages(page_names_, current_page_);
   public_host_.SetPageNames(page_names_);
-  const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
+  const bool pet_hosts = PetHostsPageChrome();
   // 分页指示器与灵动岛是两个独立组件，不再互斥。
-  // 旧逻辑要求「灵动岛关闭」才显示右侧分页栏，但灵动岛已改为系统默认
-  // 常驻，这个条件会导致分页栏永远不出现。
-  // 唯一该隐藏的情况是宠物气泡接管了分页切换（pet_hosts）。
-  const bool edge_ok = !icons_visible_intent_ && prefs_.show_page_indicator;
-  if (pet_hosts) {
+  // 显隐规则统一在 ShowEdgePageBar 里（含验证器必须走右侧栏的特例）。
+  if (!ShowEdgePageBar(pet_hosts)) {
     page_bar_.Hide();
-  } else if (edge_ok) {
+  } else {
     // 走到这里必然是 !pet_hosts，即宠物不可见或未接管分页。
     page_bar_.SetPageNames(page_names_);
     page_bar_.SetPageLocks(page_locked_);
@@ -5581,8 +5616,6 @@ void App::SyncPageChrome() {
     page_bar_.SetPage(current_page_);
     page_bar_.Show();
     page_bar_.AttachToDesktopLayer();
-  } else {
-    page_bar_.Hide();
   }
   dynamic_island_.SetPages(page_names_, current_page_);
   {
@@ -7951,9 +7984,8 @@ void App::ApplyPageVisibility() {
       fence->HideTransient();
     }
   }
-  const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
-                             prefs_.show_page_indicator;
+  const bool pet_hosts = PetHostsPageChrome();
+  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
   if (show_page_bar) {
     page_bar_.SetPage(current_page_);
     page_bar_.Show();
@@ -7968,8 +8000,7 @@ void App::ApplyPageVisibility() {
   // 时钟挂件功能已移除，永不显示。
   clock_widget_.SetVisible(false);
   // 灵动岛为系统默认组件：始终显示，仅当宠物接管分页时让位。
-  dynamic_island_.SetVisible(!icons_visible_intent_ &&
-                             !(pet_visible_ && pet_.ShowPageBubbles()));
+  dynamic_island_.SetVisible(!icons_visible_intent_ && !PetHostsPageChrome());
   if (!icons_visible_intent_ && dock_visible_ && dock_.HasItems() &&
       (!dock_.Hwnd() || !IsWindowVisible(dock_.Hwnd()))) {
     dock_.Show();
@@ -7996,9 +8027,9 @@ void App::SetPage(int page) {
   if (page > max_page) {
     page = max_page;
   }
-  const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
+  const bool pet_hosts = PetHostsPageChrome();
   // 分页指示器与灵动岛解耦：只受宠物气泡接管影响。
-  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
   if (page == current_page_) {
     if (show_page_bar) {
       page_bar_.SetPage(current_page_);
@@ -8440,9 +8471,9 @@ bool App::DesktopChromeHealthy() const {
       !mapped_attached(pet_.PagesHwnd())) {
     return false;
   }
-  const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
+  const bool pet_hosts = PetHostsPageChrome();
   // 分页指示器与灵动岛解耦：只受宠物气泡接管影响。
-  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
+  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
   if (show_page_bar && page_bar_.Hwnd() &&
       !mapped_attached(page_bar_.Hwnd())) {
     return false;
@@ -8658,9 +8689,8 @@ void App::RestoreDesktopChrome() {
       pet_.RefreshLayer();
     }
   }
-  const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
-                             prefs_.show_page_indicator;
+  const bool pet_hosts = PetHostsPageChrome();
+  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
   if (show_page_bar && page_bar_.Hwnd()) {
     const bool need_present = reattach(page_bar_.Hwnd());
     if (need_present && IsWindowVisible(page_bar_.Hwnd()) &&

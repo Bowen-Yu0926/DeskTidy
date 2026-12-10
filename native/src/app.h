@@ -218,6 +218,14 @@ class App {
   std::shared_ptr<AdminAliveFlag> admin_alive_ =
       std::make_shared<AdminAliveFlag>();
 
+  // 宠物是否接管分页切换（显示头顶气泡、右侧页签栏让位）。
+  // 由 prefs_.page_display_mode 决定，且要求宠物确实可见。
+  // 集中成一处，避免「气泡和页签同时出现」这类判断散落各处后不一致。
+  bool PetHostsPageChrome() const;
+  void ApplyPageDisplayMode();
+  // 右侧页签栏是否应显示（含「验证器启用时必须显示」这条特例）。
+  bool ShowEdgePageBar(bool pet_hosts) const;
+
   void AdminListUsers();
   void AdminCreateUser(const std::wstring& payload);
   void AdminResetPassword(const std::wstring& payload);

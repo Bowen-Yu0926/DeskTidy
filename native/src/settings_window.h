@@ -121,6 +121,7 @@ class SettingsWindow {
     bool is_admin = false;   // 仅用于显示「账号管理」入口
     bool dynamic_island_enabled = true;
     std::string page_chrome_style = "float";  // float | tabs
+    std::string page_display_mode = "pet";    // pet | edge
     std::string page_bar_style = "navy";
     std::string lang = "zh";
     std::wstring app_version = L"0.0.0";

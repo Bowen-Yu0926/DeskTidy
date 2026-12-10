@@ -1009,6 +1009,13 @@
             <button class="btn" data-act="collapse_all" title="一键折叠/展开当前页所有分区">折叠/展开全部</button>
             <span class="fence-date" id="fence-date"></span>
             <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
+              <span class="hint" style="margin:0">分页显示</span>
+              <select id="ext_page_display_mode" title="分页切换器显示在宠物头顶，还是屏幕右侧">
+                <option value="pet">宠物气泡</option>
+                <option value="edge">右侧页签</option>
+              </select>
+            </label>
+            <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
               <span class="hint" style="margin:0">样式</span>
               <select id="ext_page_chrome_style">
                 <option value="float">浮窗卡片</option>
@@ -1121,26 +1128,18 @@
     <section class="panel" id="page-extensions">
       <div class="page-header">
         <h1 class="page-title" data-i18n="title_extensions">扩展功能</h1>
-        <p class="page-sub" data-i18n="sub_extensions">灵动岛、时钟挂件、纪要、壁纸与录屏</p>
+        <p class="page-sub" data-i18n="sub_extensions">身份验证器、纪要、壁纸与录屏</p>
       </div>
       <div class="ext-grid">
-      <div class="card ext-card">
-        <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">岛</div>
-          <h3>右侧灵动岛与时钟挂件</h3>
-          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
-        </div>
-        <p class="hint">右侧灵动岛为系统默认组件，始终显示（仅当宠物挂件出现时自动隐藏）。收起时为右侧纤薄胶囊，悬停展开时间、全部分页与快捷工具，支持上下拖动。</p>
-      </div>
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">钥</div>
           <h3>身份验证器（TOTP）</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">桌面两步验证（2FA）悬浮卡片，兼容 Google Authenticator / GitHub / Cloudflare。点击行即可复制验证码，默认本机加密保存；云同步账号与 DeskNote 完全独立。</p>
+        <p class="hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在右侧页签里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 完全独立。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> 显示桌面身份验证器悬浮卡片（右键卡片可刷新、隐藏或删除）</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> 启用身份验证器</label>
         </div>
         <p class="hint" id="totp_account_status" style="margin-top:8px;margin-bottom:0">云同步账号：未登录（仅本机加密保存）</p>
         <div class="field-row" style="margin-top:10px;gap:8px">
@@ -1592,6 +1591,7 @@
     ui_theme: 'obsidian', ui_themes: [],
     fence_cards: [], snapshots: [], snap_selected: -1,
     show_page_indicator: true,
+    page_display_mode: 'pet',
     page_chrome_style: 'float',
     // Defaults mirror hotkey_store.cpp — always paint a list even before host push.
     hotkeys: [
@@ -2540,6 +2540,7 @@
     }
     setVal('ext_page_chrome_style', state.page_chrome_style === 'tabs' ? 'tabs' : 'float');
     setVal('ext_page_bar_style', state.page_bar_style || 'navy');
+    setVal('ext_page_display_mode', state.page_display_mode === 'edge' ? 'edge' : 'pet');
     const themeSel = document.getElementById('ext_ui_theme');
     if (themeSel) {
       const themes = Array.isArray(state.ui_themes) && state.ui_themes.length
@@ -3243,7 +3244,7 @@
      'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled'].forEach(copyBool);
     ['minutes_folder','notepad_folder','wallpaper_folder','record_dir','record_mic',
      'minutes_folder_default','notepad_folder_default','record_dir_default',
-     'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','lang','app_version','totp_account_login'].forEach(copyStr);
+     'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','page_display_mode','lang','app_version','totp_account_login'].forEach(copyStr);
     if (Array.isArray(msg.record_mics)) state.record_mics = msg.record_mics;
     if (Array.isArray(msg.page_folders)) state.page_folders = msg.page_folders;
     if (Array.isArray(msg.whitelist)) state.whitelist = msg.whitelist;
@@ -3499,6 +3500,7 @@
   }
   bindField('ext_page_chrome_style', 'page_chrome_style');
   bindField('ext_page_bar_style', 'page_bar_style');
+  bindField('ext_page_display_mode', 'page_display_mode');
 
   function whitelistAddTyped() {
     const el = document.getElementById('whitelist-edit');
