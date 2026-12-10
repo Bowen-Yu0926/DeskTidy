@@ -80,6 +80,58 @@ JOBS = {
     "jiaojiao_fall":  ("media-generation-jiaojiao-fall-0-*.mp4",  "jiaojiao_fall",  (563, 427), 4.4, (0.8, 0.8), "oneshot", 1, False),
     "jiaojiao_wait":  ("media-generation-jiaojiao-wait-0-*.mp4",  "jiaojiao_wait",  (331, 403), 2.2, (2.4, 2.4), "loop"),
     "jiaojiao_trash": ("media-generation-jiaojiao-trash-0-*.mp4", "jiaojiao_trash", (310, 395), 2.82, (2.8, 5.93), "oneshot"),
+    # Batch 9 (1/3): blackcat （墨墨）, 5th character. Built OUTSIDE the
+    # plain JOBS pipeline by ~/petv3_work/blackcat_build.py (+ fix_enter /
+    # fix_hold) with anchored scale S=0.3950 (idle median -> 365px) and
+    # compact union canvases — tuples below are headline records only.
+    # idle cels come from the PET video's ending (115..144): the idle
+    # video frames too tight (feet/tail clipped). enter cels rescaled
+    # x1.277 (source framing 22% smaller). See BATCH9.md and
+    # ~/petv3_work/segments_blackcat.json. Do NOT rerun via process().
+    # blackcat_trash built in the BATCH9 follow-up round by
+    # ~/petv3_work/blackcat_trash_build.py (spliced 15fps segment,
+    # paw-flick release at cel 34 = the 2.04s runtime ball-launch
+    # anchor in pet_window.cpp; cels >= 35 largest_only so the
+    # runtime prop_ball owns the flight).
+    "blackcat_idle":  ("media-generation-blackcat-pet-0-*.mp4",   "blackcat_idle",  (218, 393), 2.0, (7.67, 7.67), "loop"),
+    "blackcat_enter": ("media-generation-blackcat-enter-0-*.mp4", "blackcat_enter", (335, 492), 1.73, (1.2, 1.2), "oneshot"),
+    "blackcat_pet":   ("media-generation-blackcat-pet-0-*.mp4",   "blackcat_pet",   (279, 388), 3.2, (0.0, 0.0), "oneshot"),
+    "blackcat_hold":  ("media-generation-blackcat-hold-0-*.mp4",  "blackcat_hold",  (260, 475), 2.4, (5.6, 5.6), "loop", 1, False),
+    "blackcat_fall":  ("media-generation-blackcat-fall-0-*.mp4",  "blackcat_fall",  (279, 453), 4.4, (0.53, 0.53), "oneshot", 1, False),
+    "blackcat_wait":  ("media-generation-blackcat-wait-0-*.mp4",  "blackcat_wait",  (279, 410), 2.2, (7.47, 7.47), "loop"),
+    "blackcat_trash": ("media-generation-blackcat-trash-0-*.mp4", "blackcat_trash", (279, 403), 2.82, (0.0, 7.0), "oneshot"),
+    # Batch 9 (2/3): philosopher （老哲）, 6th character. Built OUTSIDE
+    # the plain JOBS pipeline by ~/petv3_work/philosopher_build.py with
+    # anchored scale S=0.3275 (idle median 1114.5px -> 365px) and compact
+    # union canvases — tuples below are headline records only. idle cels
+    # come from the PET video's ending (115..144 beard-stroke settle; 6
+    # videos made 7 packs). trash paper-ball release at cel 38 = the
+    # 2.28s runtime anchor in pet_window.cpp; cels > 38 largest_only so
+    # the runtime prop_ball owns the flight. See BATCH9.md and
+    # ~/petv3_work/segments_philosopher.json. Do NOT rerun via process().
+    "philosopher_idle":  ("media-generation-philosopher-pet-0-*.mp4",   "philosopher_idle",  (190, 392), 2.0, (7.67, 7.67), "loop"),
+    "philosopher_enter": ("media-generation-philosopher-enter-0-*.mp4", "philosopher_enter", (239, 394), 1.73, (1.2, 1.2), "oneshot"),
+    "philosopher_pet":   ("media-generation-philosopher-pet-0-*.mp4",   "philosopher_pet",   (247, 412), 3.2, (0.0, 0.0), "oneshot"),
+    "philosopher_hold":  ("media-generation-philosopher-hold-0-*.mp4",  "philosopher_hold",  (240, 422), 2.4, (5.6, 5.6), "loop", 1, False),
+    "philosopher_fall":  ("media-generation-philosopher-fall-0-*.mp4",  "philosopher_fall",  (255, 432), 4.4, (0.53, 0.53), "oneshot", 1, False),
+    "philosopher_wait":  ("media-generation-philosopher-wait-0-*.mp4",  "philosopher_wait",  (192, 388), 2.2, (7.47, 7.47), "loop"),
+    "philosopher_trash": ("media-generation-philosopher-trash-0-*.mp4", "philosopher_trash", (255, 390), 2.82, (0.0, 7.0), "oneshot"),
+    # Batch 9 (3/3): mech （大铁， green mech), 7th character. Built OUTSIDE
+    # the plain JOBS pipeline by ~/petv3_work/mech_build.py (+ mech_fix.py)
+    # with hybrid u2net+key matting and per-pose scale = 365 / standing-ref
+    # height, compact union canvases — tuples below are headline records
+    # only. idle cels come from the ENTER video's tail (82..111 eye-glow
+    # breathing; 6 videos made 7 packs). trash paper-ball release at cel 32
+    # = the 1.92s runtime anchor in pet_window.cpp; cels > 32 largest_only
+    # so the runtime prop_ball owns the flight. See BATCH9.md and
+    # ~/petv3_work/segments_mech.json. Do NOT rerun via process().
+    "mech_idle":  ("media-generation-mech-enter-0-*.mp4", "mech_idle",  (296, 392), 2.0, (7.67, 7.67), "loop"),
+    "mech_enter": ("media-generation-mech-enter-0-*.mp4", "mech_enter", (316, 399), 1.73, (1.2, 1.2), "oneshot"),
+    "mech_pet":   ("media-generation-mech-pet-0-*.mp4",   "mech_pet",   (306, 394), 3.2, (0.0, 0.0), "oneshot"),
+    "mech_hold":  ("media-generation-mech-hold-0-*.mp4",  "mech_hold",  (305, 393), 2.4, (5.6, 5.6), "loop", 1, False),
+    "mech_fall":  ("media-generation-mech-fall-0-*.mp4",  "mech_fall",  (308, 406), 4.4, (0.53, 0.53), "oneshot", 1, False),
+    "mech_wait":  ("media-generation-mech-wait-0-*.mp4",  "mech_wait",  (270, 393), 2.2, (7.47, 7.47), "loop"),
+    "mech_trash": ("media-generation-mech-trash-0-*.mp4", "mech_trash", (304, 391), 2.82, (0.0, 7.0), "oneshot"),
     "hoodie_trash":   ("media-generation-hoodie-trash-0-*.mp4",   "hoodie_trash",   (960, 752), 6.33, (1.95, 2.1), "oneshot", 2, True),
     "voyage_trash":   ("media-generation-voyage-trash-0-*.mp4",   "voyage_trash",   (430, 347), 5.66, (0.62, 0.75), "oneshot", 2, True),
     "xianjian_trash": ("media-generation-xianjian-trash-0-*.mp4", "xianjian_trash", (396, 376), 5.67, (0.95, 1.1), "oneshot", 2, False),
