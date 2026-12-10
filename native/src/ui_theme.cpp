@@ -95,44 +95,32 @@ const Palette& PaletteFor(const std::string& id) {
 }  // namespace
 
 const std::vector<UiThemeOption>& AllUiThemes() {
+  // 界面主题简化为深色 / 浅色两套。
+  //
+  // PaletteFor() 里其余几套配色仍保留：老用户 prefs 里可能存着 navy /
+  // aurora 等旧 id，NormalizeUiTheme 会把它们归一到这两套之一，
+  // 保证升级后界面不会因为找不到配色而变空白。
   static const std::vector<UiThemeOption> kThemes = {
-      {"obsidian", L"曜石黑（360经典黑曜暗晶）"},
-      {"navy", L"深海蓝（360经典海蓝磨砂）"},
-      {"mica", L"云母白（360经典清新透白）"},
-      {"aurora", L"极光绿（360清新翡翠薄荷）"},
-      {"sunset", L"落霞金（360暖阳轻奢琥珀）"},
-      {"midnight", L"幻夜紫（360神秘暗夜紫晶）"},
-      {"liquid_glass", L"液态玻璃（晶莹通透超清毛玻璃）"},
+      {"obsidian", L"深色"},
+      {"mica", L"浅色"},
   };
   return kThemes;
 }
 
 std::string NormalizeUiTheme(const std::string& id) {
-  if (id == "graphite" || id == "dark" || id == "black") {
+  // 界面主题只剩两套，其余全部归一到最接近的一套。
+  // 深色系（曜石/深海/幻夜/液态玻璃）→ obsidian
+  // 浅色系（云母/极光/落霞）→ mica
+  if (id == "obsidian" || id == "graphite" || id == "dark" || id == "black" ||
+      id == "navy" || id == "sky" || id == "cyberpunk" ||
+      id == "midnight" || id == "lavender" || id == "purple" ||
+      id == "liquid_glass" || id == "glass" || id == "liquid") {
     return "obsidian";
   }
-  if (id == "sky" || id == "cyberpunk") {
-    return "navy";
-  }
-  if (id == "mist" || id == "light" || id == "white") {
+  if (id == "mica" || id == "mist" || id == "light" || id == "white" ||
+      id == "aurora" || id == "mint" || id == "matcha" ||
+      id == "sunset" || id == "peach" || id == "latte") {
     return "mica";
-  }
-  if (id == "mint" || id == "matcha") {
-    return "aurora";
-  }
-  if (id == "peach" || id == "latte") {
-    return "sunset";
-  }
-  if (id == "lavender" || id == "purple") {
-    return "midnight";
-  }
-  if (id == "liquid_glass" || id == "glass" || id == "liquid") {
-    return "liquid_glass";
-  }
-  for (const auto& t : AllUiThemes()) {
-    if (id == t.id) {
-      return id;
-    }
   }
   return "obsidian";
 }

@@ -1345,7 +1345,9 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"enable_public_desktop") {
       SetPublicVisible(value);
     } else if (id == L"show_page_indicator") {
-      prefs_.show_page_indicator = value;
+      // 分页指示器已改为系统默认常驻（仅宠物气泡接管时隐藏），
+      // 设置页不再提供开关，这里忽略外部请求。
+      prefs_.show_page_indicator = true;
     } else if (id == L"balanced_game_mode") {
       prefs_.balanced_game_mode = value;
       SetBalancedGameModeEnabled(value);
@@ -4269,11 +4271,16 @@ void App::SetFenceStyleAt(int index, const std::wstring& style_id) {
 void App::SetAllFenceStyle(const std::wstring& style_id) {
   const std::string id = NormalizeFenceStyleId(NarrowUtf8(style_id));
   prefs_.theme_id = id;
+  // 分页栏样式跟随分区样式主题：切换全局分区样式时一并更新，不再单独配置。
+  prefs_.page_bar_style = id;
   SaveAppPrefs(prefs_);
   for (auto& fence : fences_) {
     if (fence) {
       fence->SetStyleId(id);
     }
+  }
+  if (const auto* opt = FenceStyleById(id)) {
+    page_bar_.ApplyStyle(opt->background, opt->accent, opt->title, id);
   }
   PersistLayouts();
   PushExtensionSettings();
@@ -5129,8 +5136,7 @@ void App::SeatAllFencesUnderApps() {
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
   const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
-                             prefs_.show_page_indicator &&
-                             !prefs_.dynamic_island_enabled;
+                             prefs_.show_page_indicator;
   if (show_page_bar && page_bar_.Hwnd()) {
     if (seat(page_bar_.Hwnd()) && IsWindowVisible(page_bar_.Hwnd()) &&
         !IsIconic(page_bar_.Hwnd())) {
@@ -5518,8 +5524,11 @@ void App::SyncPageChrome() {
   pet_.SetPages(page_names_, current_page_);
   public_host_.SetPageNames(page_names_);
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool edge_ok = !icons_visible_intent_ && prefs_.show_page_indicator &&
-                       !prefs_.dynamic_island_enabled;
+  // 分页指示器与灵动岛是两个独立组件，不再互斥。
+  // 旧逻辑要求「灵动岛关闭」才显示右侧分页栏，但灵动岛已改为系统默认
+  // 常驻，这个条件会导致分页栏永远不出现。
+  // 唯一该隐藏的情况是宠物气泡接管了分页切换（pet_hosts）。
+  const bool edge_ok = !icons_visible_intent_ && prefs_.show_page_indicator;
   if (pet_hosts) {
     page_bar_.Hide();
   } else if (edge_ok) {
@@ -7912,8 +7921,7 @@ void App::ApplyPageVisibility() {
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
   const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
-                             prefs_.show_page_indicator &&
-                             !prefs_.dynamic_island_enabled;
+                             prefs_.show_page_indicator;
   if (show_page_bar) {
     page_bar_.SetPage(current_page_);
     page_bar_.Show();
@@ -7957,8 +7965,8 @@ void App::SetPage(int page) {
     page = max_page;
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar =
-      !pet_hosts && prefs_.show_page_indicator && !prefs_.dynamic_island_enabled;
+  // 分页指示器与灵动岛解耦：只受宠物气泡接管影响。
+  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
   if (page == current_page_) {
     if (show_page_bar) {
       page_bar_.SetPage(current_page_);
@@ -8401,8 +8409,8 @@ bool App::DesktopChromeHealthy() const {
     return false;
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
-  const bool show_page_bar =
-      !pet_hosts && prefs_.show_page_indicator && !prefs_.dynamic_island_enabled;
+  // 分页指示器与灵动岛解耦：只受宠物气泡接管影响。
+  const bool show_page_bar = !pet_hosts && prefs_.show_page_indicator;
   if (show_page_bar && page_bar_.Hwnd() &&
       !mapped_attached(page_bar_.Hwnd())) {
     return false;
@@ -8620,8 +8628,7 @@ void App::RestoreDesktopChrome() {
   }
   const bool pet_hosts = pet_visible_ && pet_.ShowPageBubbles();
   const bool show_page_bar = !icons_visible_intent_ && !pet_hosts &&
-                             prefs_.show_page_indicator &&
-                             !prefs_.dynamic_island_enabled;
+                             prefs_.show_page_indicator;
   if (show_page_bar && page_bar_.Hwnd()) {
     const bool need_present = reattach(page_bar_.Hwnd());
     if (need_present && IsWindowVisible(page_bar_.Hwnd()) &&

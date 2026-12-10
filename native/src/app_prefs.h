@@ -25,7 +25,7 @@ struct AppPrefs {
   // Fence style preset (Python fence_style_preset). Legacy JSON key: theme_id.
   std::string theme_id = "navy";
   // Settings UI theme (Python theme): mist / graphite / sky / mint / lavender / peach.
-  std::string ui_theme = "mist";
+  std::string ui_theme = "mica";   // 界面主题：obsidian(深) / mica(浅)
   // Extensions page (Python float-bar / feature toggles).
   bool minutes_on_bar = true;
   // U1: real enable/disable of each tool (Python meeting_minutes.enabled /

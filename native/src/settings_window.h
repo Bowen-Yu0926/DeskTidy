@@ -125,7 +125,7 @@ class SettingsWindow {
     std::wstring app_version = L"0.0.0";
     // Fence style preset (legacy field name theme_id in JSON).
     std::string theme_id = "navy";
-    std::string ui_theme = "mist";
+    std::string ui_theme = "mica";   // 界面主题：obsidian(深) / mica(浅)
     struct ThemeOption {
       std::string id;
       std::wstring name;

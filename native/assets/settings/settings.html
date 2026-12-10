@@ -977,7 +977,6 @@
           <div class="head-right">
             <button class="btn" data-act="collapse_all" title="一键折叠/展开当前页所有分区">折叠/展开全部</button>
             <span class="fence-date" id="fence-date"></span>
-            <label class="toggle"><input type="checkbox" id="ext_page_indicator" /> 显示页码指示器</label>
             <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
               <span class="hint" style="margin:0">样式</span>
               <select id="ext_page_chrome_style">
@@ -1015,6 +1014,16 @@
             <div id="fence-cards" class="fence-grid"></div>
           </div>
         </div>
+      </div>
+
+      <!-- 分页栏文件夹：原在「扩展功能」页，与分页同属一个概念，归并至此 -->
+      <div class="card">
+        <h3>分页栏文件夹</h3>
+        <p class="hint">显示在右侧分页栏下方。双击打开文件夹；右键打开所在位置。</p>
+        <div class="row" style="margin-top:0">
+          <button class="btn primary" data-act="folders">添加文件夹</button>
+        </div>
+        <div id="page-folders-list" class="page-folders-list"></div>
       </div>
     </section>
 
@@ -1275,17 +1284,6 @@
         </div>
       </div>
 
-      <div class="card ext-card">
-        <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">夹</div>
-          <h3>分页栏文件夹</h3>
-        </div>
-        <p class="hint">显示在右侧分页栏下方。双击打开文件夹；右键打开所在位置。</p>
-        <div class="row" style="margin-top:0">
-          <button class="btn primary" data-act="folders">添加文件夹</button>
-        </div>
-        <div id="page-folders-list" class="page-folders-list"></div>
-      </div>
       </div>
 
     </section>
@@ -1493,9 +1491,9 @@
   // Built-in fallback labels for the 全局外观主题 dropdown, mirroring
   // ui_theme.cpp AllUiThemes(). Used only until the backend state arrives (or
   // if it never does) so the control never renders a raw internal id.
+  // 界面主题只剩深色 / 浅色两套（后端 AllUiThemes 同步简化）。
   const UI_THEME_NAMES = {
-    obsidian: '曜石黑', navy: '深海蓝', mica: '云母白',
-    aurora: '极光绿', sunset: '落霞金', midnight: '幻夜紫', liquid_glass: '液态玻璃'
+    obsidian: '深色', mica: '浅色'
   };
 
   const state = {
@@ -2460,7 +2458,6 @@
     set('ext_show_fences', state.show_fences);
     set('ext_dblclick_hide', state.double_click_hide);
     set('ext_public_desktop', state.enable_public_desktop);
-    set('ext_page_indicator', state.show_page_indicator);
     set('ext_balanced_game_mode', state.balanced_game_mode !== false);
     set('ext_totp_widget_card', !!state.totp_widget_enabled);
     const totpStatus = document.getElementById('totp_account_status');
@@ -3247,7 +3244,6 @@
     ext_show_fences: 'show_fences',
     ext_dblclick_hide: 'double_click_hide',
     ext_public_desktop: 'enable_public_desktop',
-    ext_page_indicator: 'show_page_indicator',
     ext_balanced_game_mode: 'balanced_game_mode',
     ext_totp_widget_card: 'totp_widget_enabled',
   };
