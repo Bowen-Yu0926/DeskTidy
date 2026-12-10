@@ -14,8 +14,11 @@
     --text: #22303E;
     --muted: #5C7185;
     --accent: #4F7EC4;
-    --danger: #FF3B30;
-    --danger-bg: rgba(255,59,48,0.12);
+    --accent-soft: rgba(79,126,196,0.18);
+    --border-hover: #C3CFDA;
+    --border-strong: #C3CFDA;
+    --danger: #D83931;
+    --danger-bg: rgba(216,57,49,0.12);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -39,14 +42,14 @@
     border-bottom: 1px solid var(--border);
   }
   #heading {
-    font-weight: 700; font-size: 11pt; flex: 1; color: var(--text);
+    font-weight: 700; font-size: 15px; flex: 1; color: var(--text);
     background: transparent;
   }
   #count {
     color: var(--muted); font-size: 11px; background: transparent;
   }
   #hide {
-    width: 24px; height: 24px; border: 0; border-radius: 50%;
+    width: 28px; height: 28px; border: 0; border-radius: 50%;
     background: transparent; color: var(--muted); font-size: 16px;
     font-weight: 700; cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
   }
@@ -76,7 +79,7 @@
   }
   .row .del:hover { background: var(--danger-bg); color: var(--danger); }
   #empty {
-    color: var(--muted); text-align: center; padding: 28px 8px; font-size: 13px;
+    color: var(--muted); text-align: center; padding: 28px 16px; font-size: 13px;
   }
   #add {
     border: 0; border-top: 1px solid var(--border);
@@ -87,6 +90,32 @@
     cursor: pointer; text-align: left; width: 100%;
   }
   #add:hover { background: var(--hover); }
+
+  /* Batch-3 component spec: one focus ring (2px accent, 2px offset).
+     Inline row text inputs keep their borderless editing look. */
+  button:focus-visible, input[type=checkbox]:focus-visible {
+    outline: 2px solid var(--accent, #4F7EC4);
+    outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme is pinned inline by applyTheme from the app
+     theme (card luminance), never left to follow the OS. */
+  :root { color-scheme: light; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
 </style>
 </head>
 <body>
@@ -139,6 +168,23 @@
     if (t.text) root.setProperty('--text', t.text);
     if (t.muted) root.setProperty('--muted', t.muted);
     if (t.accent) root.setProperty('--accent', t.accent);
+    // Batch-5 tokens (selection / scrollbar thumb): the host theme object
+    // carries no border-hover, so derive dark-safe values from the card.
+    let dark = false;
+    if (t.card) {
+      const m = String(t.card).match(/^#([0-9a-f]{6})$/i);
+      if (m) {
+        const n = parseInt(m[1], 16);
+        const lum = 0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
+        dark = lum < 128;
+        root.colorScheme = dark ? 'dark' : 'light';
+      }
+    }
+    if (t.accent_soft) root.setProperty('--accent-soft', t.accent_soft);
+    else if (t.accent) root.setProperty('--accent-soft', hexToRgba(t.accent, 0.16));
+    const borderHover = t.border_hover || (dark ? '#39434F' : '#C3CFDA');
+    root.setProperty('--border-hover', borderHover);
+    root.setProperty('--border-strong', borderHover);
   }
   function render() {
     const list = document.getElementById('list');

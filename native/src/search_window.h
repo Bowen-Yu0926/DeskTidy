@@ -20,6 +20,8 @@ class SearchWindow {
   void Destroy();
   void Show();
   void Hide();
+  // Push current UI theme vars to the overlay page (light/dark follow).
+  void ApplyUiTheme(const std::string& ui_theme);
   HWND Hwnd() const { return hwnd_; }
   struct Options {
     bool desktop = true;
@@ -64,6 +66,12 @@ class SearchWindow {
   LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
   bool CreateWebView();
   void DestroyWebView();
+  // Host brushes + WebView2 DefaultBackgroundColor follow the UI theme
+  // (dark first frame must not flash the old hardcoded light fill).
+  void ApplyHostTheme();
+  // (Re)register the document-created theme pre-inject script when the
+  // theme changed since the last registration.
+  void RefreshThemePreInject();
   void ResizeWebView();
   void NavigateHome();
   void PushState(const std::wstring& status = {});
@@ -85,6 +93,8 @@ class SearchWindow {
   void* webview_ = nullptr;
   int64_t msg_token_ = 0;
   int64_t nav_token_ = 0;
+  std::wstring theme_script_id_;
+  std::string theme_script_theme_;
   int pending_ctx_index_ = -1;
   POINT pending_ctx_pt_{};
   bool web_available_ = false;

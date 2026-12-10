@@ -25,13 +25,13 @@
     width: 100%; max-width: 440px; position: relative;
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     padding: 18px 18px 14px;
-    box-shadow: 0 18px 40px rgba(31,46,61,0.12);
+    box-shadow: var(--shadow-lg, 0 18px 40px rgba(31,46,61,0.12));
+    animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   #close {
     position: absolute; top: 10px; right: 12px; width: 28px; height: 28px;
-    border: none; background: transparent; color: var(--muted); font-size: 18px;
-    border-radius: 8px; cursor: pointer; line-height: 1;
-  }
+    border: none; background: transparent; color: var(--muted); font-size: 16px;
+    border-radius: 8px; cursor: pointer; line-height: 1; transition: all 140ms ease; }
   #close:hover { background: var(--accent-soft); color: var(--accent); }
   #title { margin: 0 28px 6px 0; font-size: 16px; font-weight: 600; }
   #hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.45; }
@@ -44,24 +44,62 @@
     display: flex; align-items: center; gap: 6px; margin-bottom: 14px;
   }
   #val {
-    flex: 1; min-width: 0; height: 36px; padding: 0 12px;
-    border: 1px solid var(--border); border-radius: 6px; font: inherit;
+    flex: 1; min-width: 0; height: 34px; padding: 0 12px;
+    border: 1px solid var(--border); border-radius: 10px; font: inherit;
+    transition: all 140ms ease;
   }
-  #val:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  #val:focus { border-color: var(--accent); }
   #ext {
     flex: 0 0 auto; color: var(--muted); font-size: 12px; font-weight: 700;
     padding-right: 2px;
   }
   .foot { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
   .btn {
-    border: 1px solid var(--border); background: #fff; border-radius: 6px;
-    padding: 8px 16px; font: inherit; font-weight: 400; cursor: pointer;
+    border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 8px; height: 34px;
+    padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer;
+    transition: all 140ms ease;
   }
-  .btn:hover { background: #EDF1F4; border-color: #C3CFDA; }
+  .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn.primary:hover { background: var(--primary-hover); color: #fff; }
-  .btn.danger-ghost { color: var(--danger); border-color: #F5C6C2; }
+  .btn.danger-ghost { color: var(--danger); border-color: var(--danger-soft, #FDECEC); }
   .btn.danger-ghost:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+
+  @keyframes mistIn {
+    from { opacity: 0; transform: translateY(8px) scale(0.96); }
+    to { opacity: 1; transform: none; }
+  }
+
+  /* Batch-3 component spec: one focus ring for every interactive element. */
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  textarea:focus-visible, a:focus-visible, summary:focus-visible,
+  .item:focus-visible, #scan-zone:focus-visible {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+  .chip:focus-within {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme lets UA chrome (scrollbars, form controls)
+     follow the injected theme; applyUiTheme pins it inline on push. */
+  :root { color-scheme: light dark; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
 </style>
 </head>
 <body>
@@ -140,6 +178,21 @@
     });
   } catch (e) {}
   post({ type: 'action', id: 'ready' });
+</script>
+<script>
+  // Host pushes {type:"ui_theme",theme,vars} (ui_theme.cpp UiThemePushScript);
+  // vars land on :root, overriding the light defaults above.
+  window.applyUiTheme = function (m) {
+    try {
+      var vars = (m && m.vars) || {};
+      for (var k in vars) {
+        document.documentElement.style.setProperty('--' + k, vars[k]);
+      }
+      var dark = !!(m && m.theme === 'obsidian');
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      if (document.body) document.body.classList.toggle('theme-dark', dark);
+    } catch (e) {}
+  };
 </script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 #include "notes_webview.h"
 
 #include "paths_util.h"
+#include "ui_theme.h"
 
 #include <objbase.h>
 #include <Shellapi.h>
@@ -1037,6 +1038,8 @@ void NotesWebView::PushLibraryData() {
       pending_library_json_.empty()
           ? L"{\"logged_in\":false,\"online\":[],\"local\":[]}"
           : pending_library_json_;
+  // Library face follows the UI theme like the other mist pages.
+  web->ExecuteScript(UiThemePushScript().c_str(), nullptr);
   std::wstring script =
       L"(function(){try{var m=" + payload +
       L";if(typeof window.applyState==='function'){window.applyState(m);}"

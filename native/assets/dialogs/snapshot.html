@@ -19,20 +19,21 @@
   #wrap { height: 100%; display: flex; flex-direction: column; padding: 14px 16px 12px; }
   .title { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
   .panel {
-    flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1.15fr; gap: 12px;
+    flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px;
+    animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .col {
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-    padding: 12px; display: flex; flex-direction: column; min-height: 0;
+    padding: 12px; display: flex; flex-direction: column; min-height: 0; min-width: 0;
   }
   .col h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
   #list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
   .item {
     padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px;
-    background: var(--row); cursor: pointer; font-weight: 700;
+    background: var(--row); cursor: pointer; transition: all 140ms ease; font-weight: 700;
   }
-  .item:hover { background: #EDF1F4; }
-  .item.sel { background: var(--accent-soft); border-color: var(--accent); color: #22303E; }
+  .item:hover { background: var(--hover, #EDF1F4); }
+  .item.sel { background: var(--accent-soft); border-color: var(--accent); color: var(--text, #22303E); }
   #preview {
     flex: 1; overflow: auto; white-space: pre-wrap; font-family: Consolas, "Cascadia Mono", monospace;
     font-size: 12px; color: var(--muted); background: var(--row); border: 1px solid var(--border);
@@ -40,14 +41,54 @@
   }
   .foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   .btn {
-    border: 1px solid var(--border); background: #fff; border-radius: 6px;
-    padding: 8px 14px; font: inherit; font-weight: 400; cursor: pointer;
+    border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 8px; height: 34px;
+    padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer;
+    transition: all 140ms ease;
   }
-  .btn:hover { background: #EDF1F4; border-color: #C3CFDA; }
+  .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn.primary:hover { background: var(--primary-hover); }
-  .btn.danger { color: var(--danger); border-color: #F5C6C2; }
-  #empty { color: var(--muted); text-align: center; padding: 36px 8px; }
+  .btn.danger { color: var(--danger); border-color: var(--danger-soft, #FDECEC); }
+  #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
+  @media (max-width: 560px) {
+    .panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  }
+
+  @keyframes mistIn {
+    from { opacity: 0; transform: translateY(8px) scale(0.96); }
+    to { opacity: 1; transform: none; }
+  }
+
+  /* Batch-3 component spec: one focus ring for every interactive element. */
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  textarea:focus-visible, a:focus-visible, summary:focus-visible,
+  .item:focus-visible, #scan-zone:focus-visible {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+  .chip:focus-within {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme lets UA chrome (scrollbars, form controls)
+     follow the injected theme; applyUiTheme pins it inline on push. */
+  :root { color-scheme: light dark; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
 </style>
 </head>
 <body>
@@ -89,7 +130,7 @@
       return;
     }
     list.innerHTML = items.map((it, i) =>
-      `<div class="item${i===sel?' sel':''}" data-i="${i}">${esc(it.name)}</div>`).join('');
+      `<div class="item${i===sel?' sel':''}" data-i="${i}" tabindex="0" role="button">${esc(it.name)}</div>`).join('');
     list.querySelectorAll('.item').forEach(el => {
       el.onclick = () => {
         sel = +el.dataset.i;
@@ -131,6 +172,33 @@
     });
   } catch (e) {}
   post({ type: 'action', id: 'ready' });
+</script>
+<script>
+  // Host pushes {type:"ui_theme",theme,vars} (ui_theme.cpp UiThemePushScript);
+  // vars land on :root, overriding the light defaults above.
+  window.applyUiTheme = function (m) {
+    try {
+      var vars = (m && m.vars) || {};
+      for (var k in vars) {
+        document.documentElement.style.setProperty('--' + k, vars[k]);
+      }
+      var dark = !!(m && m.theme === 'obsidian');
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      if (document.body) document.body.classList.toggle('theme-dark', dark);
+    } catch (e) {}
+  };
+</script>
+<script>
+  // Keyboard activation for tabindex="0" rows: Enter/Space -> click.
+  // Native controls keep their own activation; Space must not scroll.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const t = e.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('tabindex')) return;
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(t.tagName) || t.isContentEditable) return;
+    e.preventDefault();
+    t.click();
+  });
 </script>
 </body>
 </html>

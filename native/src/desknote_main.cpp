@@ -255,7 +255,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
   {
     AppPrefs prefs = LoadAppPrefs();
-    // DeskNote 作为独立笔记视窗，保持独立素雅浅色高对比度，不与全局主题联动
+    // DeskNote 跟随 DeskTidy 当前 UI 主题（深/浅），与 settings/todo 同源。
+    SetCurrentUiTheme(prefs.ui_theme);
+    notes.ApplyUiTheme(prefs.ui_theme);
   }
 
   if (cmd.paths.empty()) {

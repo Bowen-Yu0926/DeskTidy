@@ -6,6 +6,7 @@
 #include "mist_webview.h"
 #include "paths_util.h"
 #include "shell_context_menu.h"
+#include "ui_theme.h"
 #include "tool_paths.h"
 
 #include <ShlObj.h>
@@ -477,6 +478,29 @@ std::vector<std::wstring> FdSearchRoots(
   return hits;
 }
 
+// Theme-following host brushes, cached per theme id. The old brushes are
+// deleted only on the UI thread between obtaining the new pair and the
+// caller's SetClassLongPtrW, so no erase can observe a dangling brush.
+HBRUSH SearchThemeBrush(bool content) {
+  static HBRUSH window_brush = nullptr;
+  static HBRUSH content_brush = nullptr;
+  static std::string cached_theme;
+  if (cached_theme != CurrentUiTheme()) {
+    cached_theme = CurrentUiTheme();
+    if (window_brush) {
+      DeleteObject(window_brush);
+    }
+    if (content_brush) {
+      DeleteObject(content_brush);
+    }
+    const UiThemeRgb w = CurrentUiThemeWindowRgb();
+    const UiThemeRgb c = CurrentUiThemeContentRgb();
+    window_brush = CreateSolidBrush(RGB(w.r, w.g, w.b));
+    content_brush = CreateSolidBrush(RGB(c.r, c.g, c.b));
+  }
+  return content ? content_brush : window_brush;
+}
+
 }  // namespace
 
 std::vector<std::wstring> SearchWindow::EnumFixedDriveLetters() {
@@ -508,7 +532,7 @@ bool SearchWindow::Create(HINSTANCE instance) {
     wc.lpfnWndProc = SearchWindow::WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
+    wc.hbrBackground = SearchThemeBrush(false);
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
     registered = true;
@@ -540,7 +564,7 @@ bool SearchWindow::CreateWebView() {
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xF3, 0xF6, 0xF8));
+    wc.hbrBackground = SearchThemeBrush(true);
     wc.lpszClassName = kHostClass;
     RegisterClassExW(&wc);
     host_reg = true;
@@ -603,6 +627,8 @@ bool SearchWindow::CreateWebView() {
                       }
                       webview_ = web;
                       web_available_ = true;
+                      ApplyHostTheme();
+                      RefreshThemePreInject();
                       ResizeWebView();
                       controller->put_IsVisible(TRUE);
                       EventRegistrationToken msg_tok{};
@@ -642,6 +668,7 @@ bool SearchWindow::CreateWebView() {
                                     }
                                     if (ok) {
                                       web_ready_ = true;
+                                      ApplyUiTheme(CurrentUiTheme());
                                       PushState();
                                     }
                                     return S_OK;
@@ -669,6 +696,8 @@ bool SearchWindow::CreateWebView() {
 
 void SearchWindow::DestroyWebView() {
   web_init_in_flight_ = false;
+  theme_script_id_.clear();
+  theme_script_theme_.clear();
   if (webview_) {
     auto* web = static_cast<ICoreWebView2*>(webview_);
     if (msg_token_ != 0) {
@@ -780,6 +809,72 @@ void SearchWindow::NotifyAllDrivesPref() {
   if (on_all_drives_) {
     on_all_drives_(options_.all_drives);
   }
+}
+
+void SearchWindow::ApplyHostTheme() {
+  if (hwnd_) {
+    SetClassLongPtrW(hwnd_, GCLP_HBRBACKGROUND,
+                     reinterpret_cast<LONG_PTR>(SearchThemeBrush(false)));
+  }
+  if (host_) {
+    SetClassLongPtrW(host_, GCLP_HBRBACKGROUND,
+                     reinterpret_cast<LONG_PTR>(SearchThemeBrush(true)));
+  }
+  if (controller_) {
+    Microsoft::WRL::ComPtr<ICoreWebView2Controller2> c2;
+    if (SUCCEEDED(static_cast<ICoreWebView2Controller*>(controller_)
+                      ->QueryInterface(IID_PPV_ARGS(&c2))) &&
+        c2) {
+      const UiThemeRgb rgb = CurrentUiThemeContentRgb();
+      COREWEBVIEW2_COLOR bg{};
+      bg.A = 255;
+      bg.R = rgb.r;
+      bg.G = rgb.g;
+      bg.B = rgb.b;
+      c2->put_DefaultBackgroundColor(bg);
+    }
+  }
+  if (hwnd_ && IsWindowVisible(hwnd_)) {
+    InvalidateRect(hwnd_, nullptr, TRUE);
+  }
+}
+
+void SearchWindow::RefreshThemePreInject() {
+  if (!webview_) {
+    return;
+  }
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!theme_script_id_.empty() &&
+      theme_script_theme_ == CurrentUiTheme()) {
+    return;  // already registered for this theme
+  }
+  if (!theme_script_id_.empty()) {
+    web->RemoveScriptToExecuteOnDocumentCreated(theme_script_id_.c_str());
+    theme_script_id_.clear();
+  }
+  theme_script_theme_ = CurrentUiTheme();
+  const auto state = shared_state_;
+  web->AddScriptToExecuteOnDocumentCreated(
+      UiThemeDocumentCreatedScript().c_str(),
+      Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+          [this, state](HRESULT result, LPCWSTR id) -> HRESULT {
+            if (state && state->alive.load() && SUCCEEDED(result) && id) {
+              theme_script_id_ = id;
+            }
+            return S_OK;
+          })
+          .Get());
+}
+
+void SearchWindow::ApplyUiTheme(const std::string& ui_theme) {
+  SetCurrentUiTheme(ui_theme);
+  ApplyHostTheme();
+  RefreshThemePreInject();
+  if (!webview_ || !web_ready_) {
+    return;
+  }
+  static_cast<ICoreWebView2*>(webview_)
+      ->ExecuteScript(UiThemePushScript().c_str(), nullptr);
 }
 
 void SearchWindow::PushProgress(int pct, const std::wstring& status,
@@ -1107,6 +1202,7 @@ void SearchWindow::Show() {
   if (!web_available_) {
     CreateWebView();
   }
+  ApplyHostTheme();
   // Permission to scan all drives comes from Options/all_drives (SetOptions).
   // Do not clear a preselected drive set here — doing so silently downgraded
   // the persistent "search all drives" setting to user-folder-only scanning.

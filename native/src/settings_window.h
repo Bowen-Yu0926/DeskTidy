@@ -65,7 +65,6 @@ class SettingsWindow {
     int record_quality = 2;
     std::wstring minutes_folder;
     std::wstring notepad_folder;
-    std::wstring wallpaper_folder;
     std::wstring record_dir;
     std::wstring record_mic;
     std::vector<std::wstring> record_mics;
@@ -276,7 +275,7 @@ class SettingsWindow {
   // Optional: recompute pins for every desktop item ("重新整理").
   void SetOnOrganizeReassign(VoidFn fn) { on_org_reassign_ = std::move(fn); }
   void SetExtraHandlers(VoidFn on_snap_save, VoidFn on_snap_manage,
-                        VoidFn on_minutes, VoidFn on_wallpaper,
+                        VoidFn on_minutes,
                         VoidFn on_layout, VoidFn on_notes, VoidFn on_theme,
                         VoidFn on_hotkeys, VoidFn on_hotkey_help);
   // Any action id not handled above (todos, search, shot, …).
@@ -338,7 +337,6 @@ class SettingsWindow {
   VoidFn on_snap_save_;
   VoidFn on_snap_manage_;
   VoidFn on_minutes_;
-  VoidFn on_wallpaper_;
   VoidFn on_layout_;
   VoidFn on_notes_;
   VoidFn on_theme_;

@@ -168,7 +168,7 @@ std::wstring BuildState(Ctx* ctx) {
 }
 
 bool BrowseAddFolder(HWND owner, Ctx* ctx) {
-  // Prefer the shared picker (same as wallpaper / record dir).
+  // Prefer the shared picker (same as record dir).
   const std::wstring path = BrowseFolderDialog(owner, L"选择文件夹");
   if (path.empty()) {
     return false;

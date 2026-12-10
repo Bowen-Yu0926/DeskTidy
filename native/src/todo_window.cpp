@@ -743,11 +743,11 @@ void TodoWindow::PushState() {
   std::wstring json = L"{\"type\":\"state\",\"title\":\"待办\",\"theme\":{";
   json += L"\"card\":\"" + MistJsonEscape(hex("card", L"#FFFFFF")) + L"\",";
   json += L"\"accent_soft\":\"" +
-          MistJsonEscape(hex("accent-soft", L"#E0E7FF")) + L"\",";
-  json += L"\"border\":\"" + MistJsonEscape(hex("border", L"#C9D2DE")) + L"\",";
-  json += L"\"text\":\"" + MistJsonEscape(hex("text", L"#1A2332")) + L"\",";
-  json += L"\"muted\":\"" + MistJsonEscape(hex("muted", L"#64748B")) + L"\",";
-  json += L"\"accent\":\"" + MistJsonEscape(hex("accent", L"#1D4ED8")) + L"\"";
+          MistJsonEscape(hex("accent-soft", L"#E7EEF7")) + L"\",";
+  json += L"\"border\":\"" + MistJsonEscape(hex("border", L"#D9E1E8")) + L"\",";
+  json += L"\"text\":\"" + MistJsonEscape(hex("text", L"#22303E")) + L"\",";
+  json += L"\"muted\":\"" + MistJsonEscape(hex("muted", L"#5C7185")) + L"\",";
+  json += L"\"accent\":\"" + MistJsonEscape(hex("accent", L"#4F7EC4")) + L"\"";
   json += L"},\"items\":[";
   for (size_t i = 0; i < items_.size(); ++i) {
     if (i) {

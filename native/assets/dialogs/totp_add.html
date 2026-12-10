@@ -11,7 +11,7 @@
     --border-hover: #C3CFDA;
     --text: #22303E;
     --muted: #5C7185;
-    --faint: #8494A3;
+    --faint: #607386;
     --hover: #EDF1F4;
     --primary: #4F7EC4;
     --primary-hover: #3D68AC;
@@ -47,10 +47,10 @@
   }
   #close {
     position: absolute; top: 12px; right: 12px;
-    width: 26px; height: 26px; border: none;
+    width: 28px; height: 28px; border: none;
     background: transparent; color: var(--faint); font-size: 16px;
-    border-radius: 6px; cursor: pointer; line-height: 1;
-    transition: all 120ms;
+    border-radius: 8px; cursor: pointer; line-height: 1;
+    transition: all 140ms ease;
   }
   #close:hover { background: var(--hover); color: var(--text); }
   .head-title {
@@ -73,18 +73,15 @@
   }
   .field input {
     width: 100%; height: 34px; padding: 0 10px;
-    border: 1px solid var(--border-hover); border-radius: 6px;
-    font: inherit; color: var(--text); background: #fff;
-    transition: all 120ms; user-select: text;
+    border: 1px solid var(--border-hover); border-radius: 10px;
+    font: inherit; color: var(--text); background: var(--card, #fff);
+    transition: all 140ms ease; user-select: text;
   }
   .field input.mono {
     font-family: "Cascadia Mono", "Consolas", monospace;
     letter-spacing: .5px;
   }
-  .field input:focus {
-    outline: none; border-color: var(--primary);
-    box-shadow: 0 0 0 2px rgba(31,107,255,.15);
-  }
+  .field input:focus { border-color: var(--primary); }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   #error-box {
     display: none; margin-bottom: 12px;
@@ -98,10 +95,10 @@
     gap: 8px; margin-top: 16px;
   }
   .btn {
-    height: 34px; padding: 0 16px; border-radius: 6px;
-    font: inherit; font-weight: 500; cursor: pointer;
-    border: 1px solid var(--border-hover); background: #fff; color: var(--text);
-    transition: all 120ms;
+    height: 34px; padding: 0 14px; border-radius: 8px;
+    font: inherit; font-weight: 600; cursor: pointer;
+    border: 1px solid var(--border-hover); background: var(--card, #fff); color: var(--text);
+    transition: all 140ms ease;
   }
   .btn:hover { background: var(--hover); }
   .btn.primary {
@@ -114,39 +111,39 @@
     display: flex; align-items: center; gap: 10px;
     margin: 0 0 4px; padding: 12px;
     border: 1px dashed var(--border-hover); border-radius: 8px;
-    background: #F3F6F8; cursor: pointer;
-    transition: all 120ms;
+    background: var(--bg, #F3F6F8); cursor: pointer;
+    transition: all 140ms ease;
   }
-  #scan-zone:hover { border-color: var(--primary); background: #E7EEF7; }
+  #scan-zone:hover { border-color: var(--primary); background: var(--accent-soft, #E7EEF7); }
   #scan-zone.dragover {
-    border-color: var(--primary); background: #E7EEF7;
-    box-shadow: 0 0 0 2px rgba(31,107,255,.12);
+    border-color: var(--primary); background: var(--accent-soft, #E7EEF7);
+    box-shadow: 0 0 0 2px rgba(79,126,196,.12);
   }
   #scan-zone .scan-icon {
     flex: 0 0 auto; width: 34px; height: 34px;
     display: flex; align-items: center; justify-content: center;
-    border-radius: 8px; background: #E7EEF7; color: var(--primary);
+    border-radius: 8px; background: var(--accent-soft, #E7EEF7); color: var(--primary-hover, #3D68AC);
     font-size: 17px;
   }
   #scan-zone .scan-text { flex: 1 1 auto; min-width: 0; }
   #scan-zone .scan-title {
-    font-size: 12.5px; font-weight: 500; color: var(--text);
+    font-size: 13px; font-weight: 500; color: var(--text);
   }
   #scan-zone .scan-hint {
     margin-top: 2px; font-size: 11px; color: var(--faint);
   }
   #scan-zone .scan-btn {
     flex: 0 0 auto; height: 28px; padding: 0 12px;
-    border: 1px solid var(--border-hover); border-radius: 6px;
-    background: #fff; color: var(--text); font: inherit; font-size: 12px;
-    cursor: pointer; transition: all 120ms;
+    border: 1px solid var(--border-hover); border-radius: 8px;
+    background: var(--card, #fff); color: var(--text); font: inherit; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: all 140ms ease;
   }
   #scan-zone .scan-btn:hover { background: var(--hover); }
   #scan-status {
-    display: none; margin: 6px 0 0; font-size: 11.5px; line-height: 1.5;
+    display: none; margin: 6px 0 0; font-size: 12px; line-height: 1.5;
   }
   #scan-status.show { display: block; }
-  #scan-status.ok { color: #1E8E3E; }
+  #scan-status.ok { color: var(--success, #1F7A4D); }
   #scan-status.err { color: var(--danger); }
   #file-input { display: none; }
 
@@ -154,11 +151,11 @@
   #pending-box {
     display: none; margin: 8px 0 0; padding: 8px 10px;
     border: 1px solid var(--border); border-radius: 8px;
-    background: #EDF1F4; max-height: 132px; overflow-y: auto;
+    background: var(--hover, #EDF1F4); max-height: 132px; overflow-y: auto;
   }
   #pending-box.show { display: block; }
   .pending-head {
-    font-size: 11.5px; font-weight: 600; color: var(--muted);
+    font-size: 12px; font-weight: 600; color: var(--muted);
     margin-bottom: 6px;
   }
   .pending-row {
@@ -173,13 +170,44 @@
   }
   .pending-idx {
     flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
-    background: #DCE9F5; color: var(--primary);
+    background: var(--accent-soft, #E7EEF7); color: var(--primary-hover, #3D68AC);
     font-size: 10px; font-weight: 600;
     display: flex; align-items: center; justify-content: center;
   }
   .pending-name {
     flex: 1 1 auto; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* Batch-3 component spec: one focus ring for every interactive element. */
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  textarea:focus-visible, a:focus-visible, summary:focus-visible,
+  .item:focus-visible, #scan-zone:focus-visible {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+  .chip:focus-within {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme lets UA chrome (scrollbars, form controls)
+     follow the injected theme; applyUiTheme pins it inline on push. */
+  :root { color-scheme: light dark; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
   }
 </style>
 </head>
@@ -192,13 +220,13 @@
 
     <div id="error-box"></div>
 
-    <div id="scan-zone" title="上传或拖入二维码图片">
+    <div id="scan-zone" tabindex="0" role="button" title="上传或拖入二维码图片">
       <div class="scan-icon">⌗</div>
       <div class="scan-text">
         <div class="scan-title">从二维码图片导入</div>
         <div class="scan-hint">支持截图、导出的二维码 PNG/JPG，可拖入</div>
       </div>
-      <button class="scan-btn" id="btn-pick" type="button">选择图片</button>
+      <button class="scan-btn" id="btn-pick" type="button" tabindex="-1">选择图片</button>
     </div>
     <div id="scan-status"></div>
     <div id="pending-box"></div>
@@ -714,7 +742,13 @@
   $('btn-ok').addEventListener('click', submit);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') post({ type: 'action', id: 'cancel' });
-    else if (e.key === 'Enter') submit();
+    else if (e.key === 'Enter') {
+      // Enter on the scan zone picks an image (delegated click below);
+      // Enter on a button is its native activation. Neither submits.
+      const t = e.target;
+      if (t && t.closest && (t.closest('#scan-zone') || t.tagName === 'BUTTON')) return;
+      submit();
+    }
   });
 
   window.chrome.webview.addEventListener('message', (ev) => {
@@ -732,6 +766,33 @@
 
   post({ type: 'action', id: 'ready' });
 })();
+</script>
+<script>
+  // Host pushes {type:"ui_theme",theme,vars} (ui_theme.cpp UiThemePushScript);
+  // vars land on :root, overriding the light defaults above.
+  window.applyUiTheme = function (m) {
+    try {
+      var vars = (m && m.vars) || {};
+      for (var k in vars) {
+        document.documentElement.style.setProperty('--' + k, vars[k]);
+      }
+      var dark = !!(m && m.theme === 'obsidian');
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      if (document.body) document.body.classList.toggle('theme-dark', dark);
+    } catch (e) {}
+  };
+</script>
+<script>
+  // Keyboard activation for tabindex="0" rows: Enter/Space -> click.
+  // Native controls keep their own activation; Space must not scroll.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const t = e.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('tabindex')) return;
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(t.tagName) || t.isContentEditable) return;
+    e.preventDefault();
+    t.click();
+  });
 </script>
 </body>
 </html>

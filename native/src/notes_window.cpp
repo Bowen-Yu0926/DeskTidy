@@ -1578,8 +1578,9 @@ bool NotesWindow::Create(HINSTANCE instance) {
     }
   };
   {
-    // DeskNote 保持经典清晰素雅界面，不与系统/全局深色主题联动
-    const std::wstring theme = L"light";
+    // 跟随 DeskTidy UI 主题；ApplyUiTheme() 在 Create 后会再推一次校准。
+    const std::wstring theme =
+        ui_theme_ == "obsidian" ? L"dark" : L"light";
     web_.SetTheme(theme);
     preview_web_.SetTheme(theme);
   }
@@ -2034,6 +2035,7 @@ void NotesWindow::ApplyChrome() {
 
 void NotesWindow::ApplyUiTheme(const std::string& ui_theme) {
   ui_theme_ = NormalizeUiTheme(ui_theme);
+  SetCurrentUiTheme(ui_theme_);
   const auto vars = UiThemeCssVars(ui_theme_);
   auto pick = [&](const char* key, COLORREF fallback) -> COLORREF {
     const auto it = vars.find(key);
@@ -2042,18 +2044,30 @@ void NotesWindow::ApplyUiTheme(const std::string& ui_theme) {
     }
     return ColorFromCssHex(it->second);
   };
-  // DeskNote: white writing stage + cool gray file rail.
-  content_bg_ = RGB(255, 255, 255);
-  card_bg_ = RGB(255, 255, 255);
-  rail_bg_ = RGB(243, 246, 248);
-  border_color_ = RGB(220, 227, 233);
-  // DeskNote 保证在白底上始终为深黑清晰字色
-  text_color_ = RGB(34, 48, 62);
-  muted_color_ = RGB(92, 113, 133);
+  // DeskNote follows the DeskTidy UI theme (user decision 2026-12-10):
+  // mica keeps the classic white writing stage + cool gray file rail;
+  // obsidian switches native chrome to the palette tones.
+  if (ui_theme_ == "obsidian") {
+    content_bg_ = pick("content", RGB(22, 26, 32));
+    card_bg_ = pick("card", RGB(26, 31, 38));
+    rail_bg_ = pick("sidebar", RGB(12, 15, 18));
+    border_color_ = pick("border", RGB(38, 45, 55));
+    text_color_ = pick("text", RGB(238, 242, 247));
+    muted_color_ = pick("muted", RGB(154, 167, 181));
+  } else {
+    content_bg_ = RGB(255, 255, 255);
+    card_bg_ = RGB(255, 255, 255);
+    rail_bg_ = RGB(243, 246, 248);
+    border_color_ = RGB(220, 227, 233);
+    text_color_ = RGB(34, 48, 62);
+    muted_color_ = RGB(92, 113, 133);
+  }
   ApplyChrome();
-  // P2: preview/WYSIWYG follow the product theme (not only OS light/dark).
-  // All shipped UI themes use light content panes → "light" chrome.
-  const std::wstring web_theme = L"light";
+  // Preview/WYSIWYG follow the product theme: obsidian activates the
+  // body.theme-dark sections already shipped in wysiwyg/viewer pages.
+  const std::wstring web_theme =
+      ui_theme_ == "obsidian" ? L"dark" : L"light";
+  online_notes_.ApplyUiTheme(ui_theme_);
   web_.SetTheme(web_theme);
   preview_web_.SetTheme(web_theme);
   if (preview_ && PathLooksMarkdown()) {
@@ -7677,9 +7691,10 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
     ShellExecuteW(nullptr, L"open", dst_file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     return true;
   } else if (is_pdf) {
+    // Light-for-print on every path; guard restores + re-pushes preview.
+    PdfExportThemeGuard pdf_theme_guard(*this);
     if (!preview_web_.Available()) {
       preview_web_.SetKind(NotesWebView::Kind::kViewer);
-      preview_web_.SetTheme(L"light");
       if (!preview_web_.Create(hwnd_)) {
         MistAlert(hwnd_, L"导出失败", L"无法启动 PDF 导出（WebView2 不可用）。", MistMsgTone::Warn);
         return false;
@@ -8710,6 +8725,23 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
   ShellExecuteW(nullptr, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+NotesWindow::PdfExportThemeGuard::PdfExportThemeGuard(NotesWindow& owner)
+    : owner_(owner), saved_theme_(owner.preview_web_.Theme()) {
+  // Unconditional: an already-open dark preview must print light too,
+  // not only a freshly created export-only preview.
+  owner_.preview_web_.SetTheme(L"light");
+}
+
+NotesWindow::PdfExportThemeGuard::~PdfExportThemeGuard() {
+  owner_.preview_web_.SetTheme(saved_theme_);
+  // The export SetPreview() clobbered the visible preview's content and
+  // theme; re-push the current note so it repaints restored. Hidden
+  // temp previews need nothing (next open re-pushes anyway).
+  if (owner_.preview_ && owner_.PathLooksMarkdown()) {
+    owner_.SchedulePreviewRefresh();
+  }
+}
+
 void NotesWindow::ExportPdf(const std::wstring& target_path) {
   const std::wstring note_path = target_path.empty() ? path_ : target_path;
   if (note_path.empty()) {
@@ -8751,9 +8783,10 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
     return;
   }
 
+  // Light-for-print on every path; guard restores + re-pushes preview.
+  PdfExportThemeGuard pdf_theme_guard(*this);
   if (!preview_web_.Available()) {
     preview_web_.SetKind(NotesWebView::Kind::kViewer);
-    preview_web_.SetTheme(L"light");
     if (!preview_web_.Create(hwnd_)) {
       MistAlert(hwnd_, L"导出 PDF", L"无法启动 PDF 导出（WebView2 不可用）。",
                 MistMsgTone::Warn);
@@ -15366,9 +15399,16 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
                          static_cast<float>(sr.top),
                          static_cast<float>(sr.right - sr.left),
                          static_cast<float>(sr.bottom - sr.top), 8.f);
-          Gdiplus::SolidBrush plate(Gdiplus::Color(255, 255, 255, 255));
+          // Plate follows the theme card tone — hardcoded white left
+          // near-white dark-theme text on a white field (white-on-white).
+          Gdiplus::SolidBrush plate(Gdiplus::Color(
+              255, GetRValue(card_bg_), GetGValue(card_bg_),
+              GetBValue(card_bg_)));
           gg.FillPath(&plate, &path);
-          Gdiplus::Pen edge(Gdiplus::Color(255, 217, 225, 232), 1.f);
+          Gdiplus::Pen edge(Gdiplus::Color(255, GetRValue(border_color_),
+                                           GetGValue(border_color_),
+                                           GetBValue(border_color_)),
+                            1.f);
           gg.DrawPath(&edge, &path);
         }
       }
@@ -15392,7 +15432,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       HWND ctl = reinterpret_cast<HWND>(lparam);
       if (ctl == sidebar_search_) {
         SetTextColor(hdc, text_color_);
-        SetBkColor(hdc, RGB(255, 255, 255));
+        SetBkColor(hdc, card_bg_);
         return reinterpret_cast<LRESULT>(card_brush_ ? card_brush_ : bg_brush_);
       }
       if (ctl == title_edit_) {

@@ -20,7 +20,7 @@
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
-    background: #F3F6F8; color: var(--text); font-size: 13px;
+    background: var(--bg, #F3F6F8); color: var(--text); font-size: 13px;
     overflow: hidden; user-select: none;
   }
   #wrap { height: 100%; display: flex; flex-direction: column; position: relative; }
@@ -29,40 +29,40 @@
   }
   .sec {
     padding: 8px 6px 4px; font-size: 11px; font-weight: 700;
-    color: #4F7EC4; letter-spacing: 0.04em;
+    color: var(--accent-hover, #3D68AC); letter-spacing: 0.04em;
   }
-  .sec.local { color: #5C7185; }
+  .sec.local { color: var(--muted, #5C7185); }
   .hint {
     color: var(--muted); font-size: 12px; padding: 8px 6px 12px; line-height: 1.45;
   }
   .hint a {
-    color: var(--accent); text-decoration: none; font-weight: 600; cursor: pointer;
+    color: var(--accent-hover, #3D68AC); text-decoration: none; font-weight: 600; cursor: pointer;
   }
-  #empty { color: var(--muted); text-align: center; padding: 28px 10px; }
+  #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
   .row {
     position: relative;
-    background: linear-gradient(90deg, #E7EEF7 0 4px, var(--card) 4px);
-    border: 1px solid #C3CFDA; border-radius: 12px;
+    background: linear-gradient(90deg, var(--accent-soft, #E7EEF7) 0 4px, var(--card) 4px);
+    border: 1px solid var(--border-hover, #C3CFDA); border-radius: 12px;
     padding: 10px 58px 10px 12px; margin-bottom: 8px; cursor: pointer;
     box-shadow: var(--shadow-sm);
-    transition: box-shadow 0.15s ease, border-color 0.15s ease;
+    transition: box-shadow 140ms ease, border-color 140ms ease;
   }
   .row.local {
-    background: linear-gradient(90deg, #D9E1E8 0 4px, var(--card) 4px);
-    border-color: #D9E1E8;
+    background: linear-gradient(90deg, var(--border, #D9E1E8) 0 4px, var(--card) 4px);
+    border-color: var(--border, #D9E1E8);
   }
   .row:hover {
-    background: linear-gradient(90deg, #A9C3E8 0 4px, var(--row-hover) 4px);
+    background: linear-gradient(90deg, var(--accent-border, #A9C3E8) 0 4px, var(--row-hover) 4px);
     border-color: var(--accent);
     box-shadow: var(--shadow-md);
   }
   .row.local:hover {
-    background: linear-gradient(90deg, #8494A3 0 4px, var(--row-hover) 4px);
-    border-color: #5C7185;
+    background: linear-gradient(90deg, var(--faint, #607386) 0 4px, var(--row-hover) 4px);
+    border-color: var(--muted, #5C7185);
   }
   .row.on {
     border-color: var(--accent);
-    background: linear-gradient(90deg, #4F7EC4 0 4px, var(--accent-soft) 4px);
+    background: linear-gradient(90deg, var(--accent, #4F7EC4) 0 4px, var(--accent-soft) 4px);
   }
   .match-hl {
     background-color: #ffe066;
@@ -92,13 +92,13 @@
     width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
     background: var(--accent); color: #fff; cursor: pointer;
     box-shadow: 0 1px 2px rgba(79, 126, 196, 0.35);
-    transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+    transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
   }
   .cloud-icon svg {
     width: 14px; height: 14px; display: block;
   }
   .row.local .cloud-icon {
-    background: transparent; color: #8494A3;
+    background: transparent; color: var(--faint, #607386);
     box-shadow: none; opacity: 0.5;
     border: 1px solid rgba(132, 148, 163, 0.45);
   }
@@ -112,7 +112,7 @@
   .row.local .cloud-icon:hover {
     color: var(--accent) !important;
     border-color: var(--accent) !important;
-    background: rgba(79, 126, 196, 0.10) !important;
+    background: var(--accent-soft, rgba(231, 238, 247, 0.55)) !important;
     opacity: 1 !important;
   }
   /* Left bar makes the state readable without hovering or reading the badge. */
@@ -131,26 +131,28 @@
   .row.dragging .cloud-icon, .row.dragging .more { pointer-events: none; }
   .more {
     position: absolute; top: 6px; right: 4px;
-    width: 26px; height: 26px; border: 0; border-radius: 6px;
+    width: 28px; height: 28px; border: 0; border-radius: 8px;
     background: transparent; color: var(--muted); font-size: 16px; line-height: 1;
     cursor: pointer; letter-spacing: 1px;
+    transition: all 140ms ease;
   }
-  .more:hover { background: rgba(31, 46, 61, 0.06); color: var(--text); }
+  .more:hover { background: var(--hover, rgba(31, 46, 61, 0.06)); color: var(--text); }
   #menu-backdrop {
     display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0;
     z-index: 18; background: transparent;
   }
   #menu {
     display: none; position: fixed; z-index: 20; min-width: 148px;
-    background: #fff; border: 1px solid var(--border); border-radius: 12px;
-    box-shadow: 0 8px 24px rgba(31, 46, 61, 0.12), 0 0 0 1px rgba(31, 46, 61, 0.04); padding: 4px;
+    background: var(--card, #fff); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(31, 46, 61, 0.12)); padding: 4px;
   }
   #menu button {
     display: block; width: 100%; text-align: left; border: 0; background: transparent;
-    font: inherit; padding: 8px 10px; border-radius: 6px; cursor: pointer; color: var(--text);
+    font: inherit; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--text);
+    transition: all 140ms ease;
   }
   #menu button:hover { background: var(--accent-soft); }
-  #menu button.danger { color: #D83931; }
+  #menu button.danger { color: var(--danger, #D83931); }
   #menu button.danger:hover { background: rgba(216, 57, 49, 0.07); }
   #menu .menu-title {
     padding: 6px 10px 2px; font-size: 11px; font-weight: 700; color: var(--muted);
@@ -160,6 +162,37 @@
   }
   #menu .sep {
     height: 1px; background: var(--border); margin: 4px 6px;
+  }
+
+  /* Batch-3 component spec: one focus ring (2px accent, 2px offset). */
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  a:focus-visible, [tabindex]:focus-visible, .item:focus-visible,
+  .row:focus-visible {
+    outline: 2px solid var(--accent, #4F7EC4);
+    outline-offset: 2px;
+  }
+  .chip:focus-within {
+    outline: 2px solid var(--accent, #4F7EC4);
+    outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme lets UA chrome (scrollbars, form controls)
+     follow the injected theme; applyUiTheme pins it inline on push. */
+  :root { color-scheme: light dark; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
   }
 </style>
 </head>
@@ -390,7 +423,7 @@
     const titleHtml = highlightMatches(it.title || '未命名', state.query);
     const metaHtml = highlightMatches(rawMeta, state.query);
 
-    return '<div class="' + cls + on + '" ' + data + ' draggable="true">'
+    return '<div class="' + cls + on + '" ' + data + ' draggable="true" tabindex="0">'
       + cloudBadge
       + more
       + '<div class="row-title"><span class="row-title-text">' + titleHtml + '</span></div>'
@@ -744,6 +777,33 @@
   };
   window.__lib = state;
   post({ type: 'ready' });
+</script>
+<script>
+  // Host pushes {type:"ui_theme",theme,vars} (ui_theme.cpp UiThemePushScript);
+  // vars land on :root, overriding the light defaults above.
+  window.applyUiTheme = function (m) {
+    try {
+      var vars = (m && m.vars) || {};
+      for (var k in vars) {
+        document.documentElement.style.setProperty('--' + k, vars[k]);
+      }
+      var dark = !!(m && m.theme === 'obsidian');
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      if (document.body) document.body.classList.toggle('theme-dark', dark);
+    } catch (e) {}
+  };
+</script>
+<script>
+  // Keyboard activation for tabindex="0" rows: Enter/Space -> click.
+  // Native controls keep their own activation; Space must not scroll.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const t = e.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('tabindex')) return;
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(t.tagName) || t.isContentEditable) return;
+    e.preventDefault();
+    t.click();
+  });
 </script>
 </body>
 </html>

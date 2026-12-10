@@ -1186,7 +1186,6 @@ bool App::Init(HINSTANCE instance) {
       [this]() { SaveLayoutSnapshot(); },
       [this]() { RestoreLayoutSnapshot(); },
       [this]() { OpenMinutes(); },
-      [this]() { PickAndSetWallpaper(settings_.Hwnd()); },
       [this]() { OpenLayoutEditor(); }, [this]() { OpenNotes(); },
       [this]() { CycleTheme(); }, [this]() { EditHotkeys(); },
       [this]() { ShowHotkeys(); });
@@ -1386,8 +1385,6 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"notepad_folder") {
       prefs_.notepad_folder = value;
       SaveAppPrefs(prefs_);
-    } else if (id == L"wallpaper_folder") {
-      SetWallpaperLibraryFolder(value);
     } else if (id == L"record_dir") {
       prefs_.record_output_dir = value;
       SaveAppPrefs(prefs_);
@@ -1861,6 +1858,7 @@ bool App::Init(HINSTANCE instance) {
   SaveAppPrefs(prefs_);
   SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
   // 玻璃微调三字段（glass_*）已整合进预设：prefs 照常解析，加载后忽略。
+  SetCurrentUiTheme(prefs_.ui_theme);
   todos_.ApplyUiTheme(prefs_.ui_theme);
   const bool light_ui = (prefs_.ui_theme == "mica");
   clock_widget_.SetLightTheme(light_ui);
@@ -3382,11 +3380,9 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       SaveAppPrefs(prefs_);
       PushExtensionSettings();
     }
-  } else if (id == L"wallpaper_browse") {
-    BrowseWallpaperLibrary(owner);
-    PushExtensionSettings();
-  } else if (id == L"wallpaper_random") {
-    RandomWallpaperFromLibrary(owner);
+  // Retired bridge ids (wallpaper feature removed 2026-12-10): wallpaper,
+  // wallpaper_browse, wallpaper_random, wallpaper_folder fall through
+  // unhandled; stock wallpaper.json / wallpapers cache are ignored.
   } else if (id == L"record_browse") {
     BrowseRecordOutputDir(owner);
     prefs_ = LoadAppPrefs();
@@ -4108,7 +4104,6 @@ void App::PushExtensionSettings() {
   ext.record_quality = prefs_.record_quality;
   ext.minutes_folder = MinutesFolderOverride();
   ext.notepad_folder = prefs_.notepad_folder;
-  ext.wallpaper_folder = WallpaperLibraryFolder();
   ext.record_dir = prefs_.record_output_dir;
   const auto audio_mics = ListAudioCaptureDevices();
   std::wstring norm_mic = NormalizeRecordMic(prefs_.record_mic);
@@ -5925,8 +5920,10 @@ void App::ApplyUiThemeId(const std::string& ui_theme) {
   const std::string id = NormalizeUiTheme(ui_theme);
   prefs_.ui_theme = id;
   SaveAppPrefs(prefs_);
+  SetCurrentUiTheme(id);
   settings_.ApplyUiThemeVars(UiThemeCssVars(id));
   todos_.ApplyUiTheme(id);
+  search_.ApplyUiTheme(id);
   const bool light_ui = (id == "mica");
   clock_widget_.SetLightTheme(light_ui);
   totp_widget_.SetLightTheme(light_ui);

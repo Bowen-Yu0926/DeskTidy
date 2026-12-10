@@ -6,6 +6,7 @@
 #include "notes_library.h"
 #include "paths_util.h"
 #include "prompt_text.h"
+#include "ui_theme.h"
 #include "vault_http.h"
 
 #include <fstream>
@@ -455,6 +456,29 @@ std::wstring PromptPassword(HWND owner, const wchar_t* title,
   return ctx.ok ? ctx.value : L"";
 }
 
+// Theme-following host brushes, cached per theme id (same pattern as
+// search_window.cpp; deletion happens on the UI thread between obtaining
+// the new pair and the caller's SetClassLongPtrW).
+HBRUSH OnlineThemeBrush(bool content) {
+  static HBRUSH window_brush = nullptr;
+  static HBRUSH content_brush = nullptr;
+  static std::string cached_theme;
+  if (cached_theme != CurrentUiTheme()) {
+    cached_theme = CurrentUiTheme();
+    if (window_brush) {
+      DeleteObject(window_brush);
+    }
+    if (content_brush) {
+      DeleteObject(content_brush);
+    }
+    const UiThemeRgb w = CurrentUiThemeWindowRgb();
+    const UiThemeRgb c = CurrentUiThemeContentRgb();
+    window_brush = CreateSolidBrush(RGB(w.r, w.g, w.b));
+    content_brush = CreateSolidBrush(RGB(c.r, c.g, c.b));
+  }
+  return content ? content_brush : window_brush;
+}
+
 }  // namespace
 
 OnlineNotesWindow::~OnlineNotesWindow() {
@@ -472,13 +496,12 @@ bool OnlineNotesWindow::Create(HINSTANCE instance) {
   }
   static bool win_registered = false;
   if (!win_registered) {
-    static HBRUSH bg_brush = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = OnlineNotesWindow::WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = bg_brush;
+    wc.hbrBackground = OnlineThemeBrush(false);
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
     win_registered = true;
@@ -513,6 +536,7 @@ void OnlineNotesWindow::Show() {
   if (!web_available_) {
     CreateWebView();
   }
+  ApplyHostTheme();
   ShowWindow(hwnd_, SW_SHOW);
   SetForegroundWindow(hwnd_);
   if (VaultHttpLoggedIn()) {
@@ -572,7 +596,7 @@ bool OnlineNotesWindow::CreateWebView() {
     wc.lpfnWndProc = OnlineNotesWindow::HostProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xF3, 0xF6, 0xF8));
+    wc.hbrBackground = OnlineThemeBrush(true);
     wc.lpszClassName = kHostClass;
     RegisterClassExW(&wc);
     registered = true;
@@ -651,6 +675,8 @@ bool OnlineNotesWindow::CreateWebView() {
                       }
                       webview_ = web;
                       web_available_ = true;
+                      ApplyHostTheme();
+                      RefreshThemePreInject();
                       ResizeWebView();
                       controller->put_IsVisible(TRUE);
                       web->add_WebMessageReceived(
@@ -711,6 +737,8 @@ bool OnlineNotesWindow::CreateWebView() {
 
 void OnlineNotesWindow::DestroyWebView() {
   web_init_in_flight_ = false;
+  theme_script_id_.clear();
+  theme_script_theme_.clear();
   if (alive_) {
     *alive_ = false;
   }
@@ -760,7 +788,74 @@ void OnlineNotesWindow::NavigateHome() {
 
 void OnlineNotesWindow::OnWebReady() {
   web_ready_ = true;
+  ApplyUiTheme(CurrentUiTheme());
   PushState();
+}
+
+void OnlineNotesWindow::ApplyHostTheme() {
+  if (hwnd_) {
+    SetClassLongPtrW(hwnd_, GCLP_HBRBACKGROUND,
+                     reinterpret_cast<LONG_PTR>(OnlineThemeBrush(false)));
+  }
+  if (host_) {
+    SetClassLongPtrW(host_, GCLP_HBRBACKGROUND,
+                     reinterpret_cast<LONG_PTR>(OnlineThemeBrush(true)));
+  }
+  if (controller_) {
+    Microsoft::WRL::ComPtr<ICoreWebView2Controller2> c2;
+    if (SUCCEEDED(static_cast<ICoreWebView2Controller*>(controller_)
+                      ->QueryInterface(IID_PPV_ARGS(&c2))) &&
+        c2) {
+      const UiThemeRgb rgb = CurrentUiThemeContentRgb();
+      COREWEBVIEW2_COLOR bg{};
+      bg.A = 255;
+      bg.R = rgb.r;
+      bg.G = rgb.g;
+      bg.B = rgb.b;
+      c2->put_DefaultBackgroundColor(bg);
+    }
+  }
+  if (hwnd_ && IsWindowVisible(hwnd_)) {
+    InvalidateRect(hwnd_, nullptr, TRUE);
+  }
+}
+
+void OnlineNotesWindow::RefreshThemePreInject() {
+  if (!webview_) {
+    return;
+  }
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!theme_script_id_.empty() &&
+      theme_script_theme_ == CurrentUiTheme()) {
+    return;  // already registered for this theme
+  }
+  if (!theme_script_id_.empty()) {
+    web->RemoveScriptToExecuteOnDocumentCreated(theme_script_id_.c_str());
+    theme_script_id_.clear();
+  }
+  theme_script_theme_ = CurrentUiTheme();
+  const auto alive = alive_;
+  web->AddScriptToExecuteOnDocumentCreated(
+      UiThemeDocumentCreatedScript().c_str(),
+      Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+          [this, alive](HRESULT result, LPCWSTR id) -> HRESULT {
+            if (alive && *alive && SUCCEEDED(result) && id) {
+              theme_script_id_ = id;
+            }
+            return S_OK;
+          })
+          .Get());
+}
+
+void OnlineNotesWindow::ApplyUiTheme(const std::string& ui_theme) {
+  SetCurrentUiTheme(ui_theme);
+  ApplyHostTheme();
+  RefreshThemePreInject();
+  if (!webview_ || !web_ready_) {
+    return;
+  }
+  static_cast<ICoreWebView2*>(webview_)
+      ->ExecuteScript(UiThemePushScript().c_str(), nullptr);
 }
 
 void OnlineNotesWindow::PushState() {

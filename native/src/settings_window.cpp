@@ -712,8 +712,6 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += JsonEscape(ext_.minutes_folder);
   json += L"\",\"notepad_folder\":\"";
   json += JsonEscape(ext_.notepad_folder);
-  json += L"\",\"wallpaper_folder\":\"";
-  json += JsonEscape(ext_.wallpaper_folder);
   json += L"\",\"record_dir\":\"";
   json += JsonEscape(ext_.record_dir);
   json += L"\",\"record_mic\":\"";
@@ -1384,8 +1382,6 @@ void SettingsWindow::DispatchAction(const std::wstring& json) {
                 std::to_wstring(JsonIntField(json, L"index", 0)));
   } else if (id == L"minutes" && on_minutes_) {
     on_minutes_();
-  } else if (id == L"wallpaper" && on_wallpaper_) {
-    on_wallpaper_();
   } else if (id == L"layout" && on_layout_) {
     on_layout_();
   } else if (id == L"notes" && on_notes_) {
@@ -1726,12 +1722,11 @@ void SettingsWindow::SetHandlers(VoidFn on_add, IndexFn on_remove, VoidFn on_sea
 
 void SettingsWindow::SetExtraHandlers(
     VoidFn on_snap_save, VoidFn on_snap_manage,
-    VoidFn on_minutes, VoidFn on_wallpaper, VoidFn on_layout, VoidFn on_notes,
+    VoidFn on_minutes, VoidFn on_layout, VoidFn on_notes,
     VoidFn on_theme, VoidFn on_hotkeys, VoidFn on_hotkey_help) {
   on_snap_save_ = std::move(on_snap_save);
   on_snap_manage_ = std::move(on_snap_manage);
   on_minutes_ = std::move(on_minutes);
-  on_wallpaper_ = std::move(on_wallpaper);
   on_layout_ = std::move(on_layout);
   on_notes_ = std::move(on_notes);
   on_theme_ = std::move(on_theme);

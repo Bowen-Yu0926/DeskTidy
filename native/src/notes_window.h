@@ -43,6 +43,20 @@ class NotesWindow {
   bool ConfirmCloseAll();
 
  private:
+  // RAII guard for PDF export: forces the preview WebView to the light
+  // theme for printing (dark preview printed dark-on-dark / wasted ink)
+  // and restores the previous theme on every exit path, re-pushing the
+  // visible preview so it repaints in the restored theme. Defined in
+  // notes_window.cpp next to ExportPdf.
+  struct PdfExportThemeGuard {
+    explicit PdfExportThemeGuard(NotesWindow& owner);
+    ~PdfExportThemeGuard();
+    PdfExportThemeGuard(const PdfExportThemeGuard&) = delete;
+    PdfExportThemeGuard& operator=(const PdfExportThemeGuard&) = delete;
+    NotesWindow& owner_;
+    std::wstring saved_theme_;
+  };
+
   struct TabState {
     bool wysiwyg = false;
     bool wrap = true;  // Per-tab word wrap (Python page.wrap).

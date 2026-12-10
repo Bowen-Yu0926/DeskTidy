@@ -27,6 +27,8 @@ class OnlineNotesWindow {
   HWND Hwnd() const { return hwnd_; }
   void PlaceBeside(HWND anchor);
   // Focus / create-then-focus a remote note (used by DeskNote「转在线」).
+  // Push current UI theme vars to the panel page (light/dark follow).
+  void ApplyUiTheme(const std::string& ui_theme);
   void ShowNoteId(int id);
   // Open panel and create a blank online note (login if needed).
   void ShowAndCreateNew();
@@ -37,6 +39,12 @@ class OnlineNotesWindow {
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   bool CreateWebView();
   void DestroyWebView();
+  // Host brushes + WebView2 DefaultBackgroundColor follow the UI theme
+  // (dark first frame must not flash the old hardcoded light fill).
+  void ApplyHostTheme();
+  // (Re)register the document-created theme pre-inject script when the
+  // theme changed since the last registration.
+  void RefreshThemePreInject();
   void ResizeWebView();
   void NavigateHome();
   void OnWebReady();
@@ -60,6 +68,8 @@ class OnlineNotesWindow {
   bool web_init_in_flight_ = false;
   bool web_ready_ = false;
   bool modal_busy_ = false;
+  std::wstring theme_script_id_;
+  std::string theme_script_theme_;
   bool dragging_ = false;
   POINT drag_last_{};
   VoidFn on_hide_;

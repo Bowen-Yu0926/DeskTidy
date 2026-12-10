@@ -11,7 +11,7 @@
     --border-hover: #C3CFDA;
     --text: #22303E;
     --muted: #5C7185;
-    --faint: #8494A3;
+    --faint: #607386;
     --hover: #EDF1F4;
     --primary: #4F7EC4;
     --primary-hover: #3D68AC;
@@ -44,10 +44,10 @@
   }
   #close {
     position: absolute; top: 10px; right: 10px;
-    width: 24px; height: 24px; border: none;
+    width: 28px; height: 28px; border: none;
     background: transparent; color: var(--faint); font-size: 16px;
-    border-radius: 4px; cursor: pointer; line-height: 1;
-    transition: all 120ms;
+    border-radius: 8px; cursor: pointer; line-height: 1;
+    transition: all 140ms ease;
   }
   #close:hover { background: var(--hover); color: var(--text); }
 
@@ -60,7 +60,7 @@
     flex: 1; padding: 8px 0; font-size: 13px; font-weight: 500;
     color: var(--muted); background: none; border: none;
     border-bottom: 2px solid transparent; margin-bottom: -1px;
-    cursor: pointer; transition: all 120ms;
+    cursor: pointer; transition: all 140ms ease;
   }
   .tab.active { color: var(--primary); border-bottom-color: var(--primary); }
   .tab:hover:not(.active) { color: var(--text); }
@@ -73,16 +73,13 @@
   }
   .field input {
     width: 100%; height: 34px; padding: 0 10px;
-    border: 1px solid var(--border-hover); border-radius: 4px;
-    font: inherit; color: var(--text); background: #fff;
-    transition: all 120ms;
+    border: 1px solid var(--border-hover); border-radius: 10px;
+    font: inherit; color: var(--text); background: var(--card, #fff);
+    transition: all 140ms ease;
   }
-  .field input:focus {
-    outline: none; border-color: var(--primary);
-    box-shadow: 0 0 0 2px rgba(31,107,255,.15);
-  }
+  .field input:focus { border-color: var(--primary); }
   .field input.error { border-color: var(--danger); }
-  .field input.error:focus { box-shadow: 0 0 0 2px rgba(216,57,49,.15); }
+  .field input.error:focus { border-color: var(--danger); }
 
   /* Error banner */
   #error-box {
@@ -96,9 +93,9 @@
   /* Submit */
   #submit {
     width: 100%; height: 34px; margin-top: 4px;
-    background: var(--primary); border: none; border-radius: 4px;
-    color: #fff; font: inherit; font-size: 13px; font-weight: 500;
-    cursor: pointer; transition: all 120ms;
+    background: var(--primary); border: none; border-radius: 8px;
+    color: #fff; font: inherit; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: all 140ms ease;
     display: flex; align-items: center; justify-content: center; gap: 6px;
   }
   #submit:hover { background: var(--primary-hover); }
@@ -117,6 +114,39 @@
 
   /* Register extra field */
   #field-display { display: none; }
+
+  /* Batch-3 component spec: one focus ring for every interactive element. */
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  textarea:focus-visible, a:focus-visible, summary:focus-visible,
+  .item:focus-visible, #scan-zone:focus-visible {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+  .chip:focus-within {
+    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+    outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme lets UA chrome (scrollbars, form controls)
+     follow the injected theme; applyUiTheme pins it inline on push. */
+  :root { color-scheme: light dark; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
+    /* Loading spinner is functional feedback, not decoration: keep it. */
+    .spin { animation: spin 0.7s linear infinite !important; }
+  }
 </style>
 </head>
 <body class="login">
@@ -280,6 +310,21 @@
 
   post({ type: 'action', id: 'ready' });
   setTimeout(() => document.getElementById('inp-login').focus(), 80);
+</script>
+<script>
+  // Host pushes {type:"ui_theme",theme,vars} (ui_theme.cpp UiThemePushScript);
+  // vars land on :root, overriding the light defaults above.
+  window.applyUiTheme = function (m) {
+    try {
+      var vars = (m && m.vars) || {};
+      for (var k in vars) {
+        document.documentElement.style.setProperty('--' + k, vars[k]);
+      }
+      var dark = !!(m && m.theme === 'obsidian');
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      if (document.body) document.body.classList.toggle('theme-dark', dark);
+    } catch (e) {}
+  };
 </script>
 </body>
 </html>

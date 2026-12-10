@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="../md_preview/vendor/toastui-editor.min.css" />
 <style>
   :root {
+    --bg: #F3F6F8;
     --card: #FFFFFF;
     --border: rgba(15, 23, 42, 0.10);
     --text: #22303E;
@@ -15,7 +16,8 @@
     --accent-soft: #E7EEF7;
     --row-hover: rgba(231, 238, 247, 0.5);
     --primary: #4F7EC4;
-    --danger: #E5484D;
+    --danger: #D83931;
+    --danger-soft: #FDECEC;
     --shadow-sm: 0 1px 2px rgba(31, 46, 61, 0.04), 0 1px 3px rgba(31, 46, 61, 0.06);
     --shadow-md: 0 4px 12px rgba(31, 46, 61, 0.08), 0 2px 4px rgba(31, 46, 61, 0.06);
   }
@@ -28,84 +30,266 @@
   }
   #card {
     height: 100%; display: flex; flex-direction: column;
-    background: rgba(255, 255, 255, 0.94);
+    background: var(--card, rgba(255, 255, 255, 0.94));
     border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
   }
   #title-bar {
     display: flex; align-items: center; gap: 8px;
     padding: 8px 8px 8px 12px;
-    background: rgba(255, 255, 255, 0.9);
+    background: var(--card, rgba(255, 255, 255, 0.9));
     border-bottom: 1px solid var(--border); cursor: move;
   }
   #title { font-size: 14px; font-weight: 700; }
   #user { color: var(--muted); font-size: 11px; }
   #hide {
-    margin-left: auto; width: 28px; height: 28px; border: 0; border-radius: 6px;
-    background: transparent; color: var(--muted); font-size: 18px; cursor: pointer;
+    margin-left: auto; width: 28px; height: 28px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer;
+    transition: all 140ms ease;
   }
-  #hide:hover { background: rgba(231, 238, 247, 0.6); color: var(--text); }
+  #hide:hover { background: var(--accent-soft, rgba(231, 238, 247, 0.6)); color: var(--text); }
   .toolbar {
     display: flex; gap: 4px; align-items: center; padding: 8px 10px 4px;
   }
   .toolbar input {
-    flex: 1; min-width: 0; height: 30px; padding: 4px 8px;
-    border: 1px solid var(--border); border-radius: 6px; font: inherit; outline: none;
+    flex: 1; min-width: 0; height: 34px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 10px; font: inherit;
+    background: var(--card); color: var(--text);
+    transition: all 140ms ease;
   }
+  .toolbar input:focus { border-color: var(--accent); }
   .tbtn {
     border: 0; background: transparent; color: var(--muted);
-    font: inherit; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+    font: inherit; font-weight: 600; height: 34px; padding: 0 8px; border-radius: 8px; cursor: pointer;
+    transition: all 140ms ease;
   }
-  .tbtn:hover { background: rgba(231, 238, 247, 0.6); color: var(--text); }
+  .tbtn:hover { background: var(--accent-soft, rgba(231, 238, 247, 0.6)); color: var(--text); }
   .chip {
-    border: 1px solid var(--accent); background: rgba(231, 238, 247, 0.55);
-    color: var(--accent); font: inherit; font-weight: 600;
-    padding: 4px 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--accent-soft, rgba(231, 238, 247, 0.55));
+    color: var(--accent-hover, #3D68AC); font: inherit; font-weight: 600;
+    height: 34px; padding: 0 14px; border-radius: 999px; cursor: pointer;
+    transition: all 140ms ease;
   }
-  .chip:hover { background: rgba(79, 126, 196, 0.16); color: var(--text); }
+  .chip:hover { background: var(--accent-soft, rgba(231, 238, 247, 0.55)); color: var(--accent-hover, #3D68AC); }
   .chip.danger { border-color: var(--danger); color: var(--danger); background: transparent; }
   #body {
     flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border);
   }
   #side {
-    width: 220px; flex: 0 0 220px; border-right: 1px solid var(--border);
-    overflow: auto; background: #F3F6F8;
+    flex: 0 1 220px; min-width: 160px; border-right: 1px solid var(--border);
+    overflow: auto; background: var(--bg, #F3F6F8);
   }
   #list { padding: 6px; }
-  #empty { color: var(--muted); text-align: center; padding: 28px 10px; }
+  #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
   #side-label {
     padding: 8px 10px 2px; font-size: 11px; font-weight: 700;
-    color: #4F7EC4; letter-spacing: 0.04em;
+    color: var(--accent-hover, #3D68AC); letter-spacing: 0.04em;
   }
   .row {
-    background: linear-gradient(90deg, #E7EEF7 0 4px, var(--card) 4px);
-    border: 1px solid #C3CFDA; border-radius: 12px;
+    background: linear-gradient(90deg, var(--accent-soft, #E7EEF7) 0 4px, var(--card) 4px);
+    border: 1px solid var(--border-hover, #C3CFDA); border-radius: 12px;
     padding: 10px 10px 10px 12px; margin-bottom: 8px; cursor: pointer;
     box-shadow: var(--shadow-sm);
-    transition: box-shadow 0.15s ease, border-color 0.15s ease;
+    transition: box-shadow 140ms ease, border-color 140ms ease;
   }
-  .row:hover { background: linear-gradient(90deg, #A9C3E8 0 4px, var(--row-hover) 4px); border-color: var(--accent); box-shadow: var(--shadow-md); }
-  .row.on { border-color: var(--accent); background: linear-gradient(90deg, #4F7EC4 0 4px, var(--accent-soft) 4px); }
+  .row:hover { background: linear-gradient(90deg, var(--accent-border, #A9C3E8) 0 4px, var(--row-hover) 4px); border-color: var(--accent); box-shadow: var(--shadow-md); }
+  .row.on { border-color: var(--accent); background: linear-gradient(90deg, var(--accent, #4F7EC4) 0 4px, var(--accent-soft) 4px); }
   .row-title {
     font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     display: flex; align-items: center; gap: 6px;
   }
   .badge-cloud {
-    flex: 0 0 auto; font-size: 10px; font-weight: 700; color: #4F7EC4;
-    background: #E7EEF7; border: 1px solid #A9C3E8; border-radius: 999px;
-    padding: 0 6px; line-height: 16px;
+    flex: 0 0 auto; font-size: 11px; font-weight: 700; color: var(--accent-hover, #3D68AC);
+    background: var(--accent-soft, #E7EEF7); border: 1px solid var(--accent-border, #A9C3E8); border-radius: 999px;
+    padding: 2px 8px; line-height: 1.4;
   }
   .row-meta { color: var(--muted); font-size: 11px; margin-top: 4px; }
   #main {
-    flex: 1; min-width: 0; display: flex; flex-direction: column; background: #fff;
+    flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--card, #fff);
   }
   #note-title {
     margin: 8px 10px 0; height: 34px; padding: 0 10px;
-    border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 15px; font-weight: 600;
+    border: 1px solid var(--border); border-radius: 10px; font: inherit; font-size: 15px; font-weight: 600;
+    transition: all 140ms ease;
+    background: var(--card); color: var(--text);
   }
   #editor-host { flex: 1; min-height: 0; margin: 8px 10px 4px; }
   #editor-host .toastui-editor-defaultUI { height: 100% !important; border-radius: 8px; }
+  body.theme-dark #editor-host .toastui-editor-defaultUI { border-color: var(--border); background: var(--card); }
+  body.theme-dark #editor-host .toastui-editor-toolbar { background: var(--bg); border-bottom-color: var(--border); }
+  body.theme-dark #editor-host .toastui-editor-ww-container,
+  body.theme-dark #editor-host .toastui-editor-md-container { background: var(--card); color: var(--text); }
+  body.theme-dark #editor-host .ProseMirror { color: var(--text); }
+  /* ToastUI vendor surfaces are light-only; cover them in dark with the
+     family tokens (host-injected obsidian values via applyUiTheme). */
+  body.theme-dark #editor-host .toastui-editor-defaultUI-toolbar {
+    background: var(--bg); border-bottom-color: var(--border);
+  }
+  body.theme-dark #editor-host .toastui-editor-defaultUI-toolbar button { border-color: transparent; }
+  body.theme-dark #editor-host .toastui-editor-defaultUI-toolbar button:not(:disabled):hover {
+    background: var(--row-hover, var(--hover)); border-color: var(--border);
+  }
+  body.theme-dark #editor-host .toastui-editor-defaultUI-toolbar .scroll-sync { color: var(--muted); }
+  body.theme-dark #editor-host .toastui-editor-defaultUI-toolbar .scroll-sync.active:before { color: var(--accent); }
+  /* Toolbar/context-menu sprite icons are dark glyphs: invert for dark. */
+  body.theme-dark #editor-host .toastui-editor-toolbar-icons { filter: invert(0.85); }
+  body.theme-dark #editor-host .toastui-editor-toolbar-divider { background: var(--border); }
+  body.theme-dark #editor-host .toastui-editor-dropdown-toolbar {
+    background: var(--card); border-color: var(--border);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  body.theme-dark #editor-host .toastui-editor-md-tab-container {
+    background: var(--bg); border-bottom-color: var(--border);
+  }
+  body.theme-dark #editor-host .toastui-editor-md-tab-container .tab-item {
+    background: var(--card-sub, var(--bg)); border-color: var(--border); color: var(--muted);
+  }
+  body.theme-dark #editor-host .toastui-editor-md-tab-container .tab-item.active {
+    background: var(--card); border-bottom-color: var(--card); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-mode-switch {
+    background: var(--bg); border-top-color: var(--border);
+  }
+  body.theme-dark #editor-host .toastui-editor-mode-switch .tab-item {
+    background: var(--card-sub, var(--bg)); border-color: var(--border); color: var(--muted);
+  }
+  body.theme-dark #editor-host .toastui-editor-mode-switch .tab-item.active {
+    background: var(--card); border-top-color: var(--card); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup {
+    background: var(--card); border-color: var(--border); color: var(--text);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-body label { color: var(--muted); }
+  body.theme-dark #editor-host .toastui-editor-popup-body input[type=text] {
+    background: var(--bg); border-color: var(--border); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-body input[type=text]:focus {
+    border-color: var(--accent); outline-color: var(--accent);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-body input[type=text].disabled {
+    background: var(--card-sub, var(--bg)); border-color: var(--border); color: var(--muted);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-add-image .toastui-editor-tabs .tab-item {
+    border-bottom-color: var(--border); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-add-image .toastui-editor-tabs .tab-item:hover {
+    border-bottom-color: var(--border-hover, var(--border));
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-add-image .toastui-editor-tabs .tab-item.active {
+    border-bottom-color: var(--accent); color: var(--accent);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-add-table .toastui-editor-table-cell {
+    background: var(--card); border-color: var(--border);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-add-table .toastui-editor-table-cell.header {
+    background: var(--bg);
+  }
+  body.theme-dark #editor-host .toastui-editor-popup-add-heading ul li:hover {
+    background: var(--accent-soft);
+  }
+  body.theme-dark #editor-host .toastui-editor-defaultUI .toastui-editor-close-button,
+  body.theme-dark #editor-host .toastui-editor-popup-add-image .toastui-editor-file-select-button {
+    background: var(--card-sub, var(--bg)); border-color: var(--border); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-defaultUI .toastui-editor-ok-button {
+    background: var(--primary, var(--accent)); color: #fff;
+  }
+  body.theme-dark #editor-host .toastui-editor-context-menu {
+    background: var(--card); border-color: var(--border); color: var(--text);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  body.theme-dark #editor-host .toastui-editor-context-menu .menu-group { border-bottom-color: var(--border); }
+  body.theme-dark #editor-host .toastui-editor-context-menu .menu-item:hover { background: var(--accent-soft); }
+  body.theme-dark #editor-host .toastui-editor-ww-code-block-language {
+    background: var(--card); border-color: var(--border); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-md-code-block-line-background,
+  body.theme-dark #editor-host .toastui-editor-md-custom-block-line-background {
+    background-color: var(--bg);
+  }
+  body.theme-dark #editor-host .toastui-editor-md-delimiter,
+  body.theme-dark #editor-host .toastui-editor-md-block-quote,
+  body.theme-dark #editor-host .toastui-editor-md-link,
+  body.theme-dark #editor-host .toastui-editor-md-table,
+  body.theme-dark #editor-host .toastui-editor-md-thematic-break { color: var(--muted); }
+  body.theme-dark #editor-host .toastui-editor-md-meta,
+  body.theme-dark #editor-host .toastui-editor-md-html { color: var(--muted); }
+  body.theme-dark #editor-host .toastui-editor-md-code { background-color: var(--accent-soft); }
+  body.theme-dark #editor-host .toastui-editor-contents p,
+  body.theme-dark #editor-host .toastui-editor-contents h1,
+  body.theme-dark #editor-host .toastui-editor-contents h2,
+  body.theme-dark #editor-host .toastui-editor-contents h3,
+  body.theme-dark #editor-host .toastui-editor-contents h4,
+  body.theme-dark #editor-host .toastui-editor-contents h5,
+  body.theme-dark #editor-host .toastui-editor-contents h6 { color: var(--text); }
+  body.theme-dark #editor-host .toastui-editor-contents h1 { border-bottom-color: var(--border); }
+  body.theme-dark #editor-host .toastui-editor-contents a { color: var(--accent); }
+  body.theme-dark #editor-host .toastui-editor-contents blockquote {
+    border-left-color: var(--border); color: var(--muted);
+  }
+  body.theme-dark #editor-host .toastui-editor-contents blockquote ol,
+  body.theme-dark #editor-host .toastui-editor-contents blockquote p,
+  body.theme-dark #editor-host .toastui-editor-contents blockquote ul { color: var(--muted); }
+  body.theme-dark #editor-host .toastui-editor-contents hr { border-top-color: var(--border); }
+  body.theme-dark #editor-host .toastui-editor-contents pre { background-color: var(--bg); color: var(--text); }
+  body.theme-dark #editor-host .toastui-editor-contents code {
+    background-color: var(--accent-soft); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-contents table { border-color: var(--border); color: var(--text); }
+  body.theme-dark #editor-host .toastui-editor-contents table td,
+  body.theme-dark #editor-host .toastui-editor-contents table th { border-color: var(--border); }
+  body.theme-dark #editor-host .toastui-editor-contents table th {
+    background-color: var(--bg); color: var(--text);
+  }
+  body.theme-dark #editor-host .toastui-editor-contents th p { color: var(--text); }
+  body.theme-dark #editor-host .toastui-editor-contents td.toastui-editor-cell-selected {
+    background-color: var(--accent-soft);
+  }
+  body.theme-dark #editor-host .toastui-editor-contents th.toastui-editor-cell-selected {
+    background-color: var(--border-hover, var(--border));
+  }
   #status {
     padding: 4px 12px 10px; color: var(--muted); font-size: 12px;
+  }
+
+  @media (max-width: 720px) {
+    #side { flex-basis: 180px; min-width: 140px; }
+    .toolbar { flex-wrap: wrap; }
+    .chip { padding: 0 10px; }
+  }
+  @media (max-width: 560px) {
+    #side { flex-basis: 148px; min-width: 124px; }
+  }
+
+  /* Batch-3 component spec: one focus ring (2px accent, 2px offset). */
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  a:focus-visible, [tabindex]:focus-visible, .item:focus-visible,
+  .row:focus-visible {
+    outline: 2px solid var(--accent, #4F7EC4);
+    outline-offset: 2px;
+  }
+  .chip:focus-within {
+    outline: 2px solid var(--accent, #4F7EC4);
+    outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme lets UA chrome (scrollbars, form controls)
+     follow the injected theme; applyUiTheme pins it inline on push. */
+  :root { color-scheme: light dark; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
   }
 </style>
 </head>
@@ -183,7 +367,7 @@
     }
     box.innerHTML = items.map((it) => {
       const on = Number(it.id) === Number(state.current_id) ? ' on' : '';
-      return '<div class="row' + on + '" data-id="' + esc(it.id) + '">'
+      return '<div class="row' + on + '" data-id="' + esc(it.id) + '" tabindex="0" role="button">'
         + '<div class="row-title"><span class="badge-cloud">云</span><span>'
         + esc(it.title || '未命名') + '</span></div>'
         + '<div class="row-meta">' + esc(it.updated_at || '') + '</div></div>';
@@ -304,6 +488,33 @@
   window.addEventListener('mouseup', endDrag);
   window.addEventListener('blur', endDrag);
   post({ type: 'ready' });
+</script>
+<script>
+  // Host pushes {type:"ui_theme",theme,vars} (ui_theme.cpp UiThemePushScript);
+  // vars land on :root, overriding the light defaults above.
+  window.applyUiTheme = function (m) {
+    try {
+      var vars = (m && m.vars) || {};
+      for (var k in vars) {
+        document.documentElement.style.setProperty('--' + k, vars[k]);
+      }
+      var dark = !!(m && m.theme === 'obsidian');
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      if (document.body) document.body.classList.toggle('theme-dark', dark);
+    } catch (e) {}
+  };
+</script>
+<script>
+  // Keyboard activation for tabindex="0" rows: Enter/Space -> click.
+  // Native controls keep their own activation; Space must not scroll.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const t = e.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('tabindex')) return;
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(t.tagName) || t.isContentEditable) return;
+    e.preventDefault();
+    t.click();
+  });
 </script>
 </body>
 </html>

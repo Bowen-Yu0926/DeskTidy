@@ -13,9 +13,9 @@
     --sidebar: #F8FAFB;
     --sidebar-text: #22303E;
     --sidebar-muted: #71808F;
-    --sidebar-hover: rgba(79, 126, 196, 0.08);
-    --sidebar-active: rgba(79, 126, 196, 0.13);
-    --sidebar-line: rgba(34, 48, 62, 0.09);
+    --sidebar-hover: rgba(79, 126, 196, 0.12);
+    --sidebar-active: rgba(79, 126, 196, 0.18);
+    --sidebar-line: rgba(79, 126, 196, 0.18);
     --content: #F3F6F8;
     --card: #FFFFFF;
     --card-sub: #EDF1F4;
@@ -28,10 +28,18 @@
     --primary: #4F7EC4;
     --primary-hover: #3D68AC;
     --danger: #D83931;
+    --danger-soft: #FDECEC;
+    --danger-hover: #B92B24;
+    --success: #1F7A4D;
+    --success-soft: #E6F2EA;
     --inlay: #4F7EC4;
-    --nav-active: #4F7EC4;
+    --nav-active: #3D68AC;
+    --faint: #607386;
+    --border-hover: #C3CFDA;
+    --hover: #EDF1F4;
     --shadow-sm: 0 1px 2px rgba(31, 46, 61, 0.05), 0 2px 6px rgba(31, 46, 61, 0.05);
     --shadow-md: 0 6px 18px rgba(31, 46, 61, 0.09), 0 2px 6px rgba(31, 46, 61, 0.05);
+    --shadow-lg: 0 18px 48px rgba(31, 46, 61, 0.22);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -67,10 +75,10 @@
   }
   .dev-badge {
     display: inline-block;
-    padding: 1px 6px;
-    border-radius: 5px;
-    font-size: 10px;
-    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
     letter-spacing: 0.6px;
     line-height: 1.4;
     color: #fff;
@@ -105,26 +113,28 @@
   /* ── 账号管理表格 ── */
   .admin-row {
     display: grid;
-    grid-template-columns: 56px 1.2fr 1fr 100px 180px;
+    grid-template-columns: 56px minmax(0, 1.2fr) minmax(0, 1fr) 88px minmax(148px, 180px);
     gap: 10px; align-items: center;
-    padding: 8px 4px; border-bottom: 1px solid var(--border, #E5E6EB);
+    padding: 8px 10px; border-bottom: 1px solid var(--border);
     font-size: 13px;
   }
   .admin-row:last-child { border-bottom: none; }
   .admin-head {
-    font-size: 11.5px; font-weight: 600; color: var(--faint, #8F959E);
-    border-bottom: 1px solid var(--border, #E5E6EB);
+    font-size: 12px; font-weight: 600; color: var(--faint);
+    border-bottom: 1px solid var(--border);
   }
+  .admin-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .admin-row > .admin-ops { overflow: visible; }
   .admin-login { font-family: "Cascadia Mono", Consolas, monospace; }
   .admin-badge {
-    display: inline-block; padding: 1px 8px; border-radius: 999px;
-    background: rgba(79,126,196,.14); color: var(--primary, #4F7EC4);
-    font-size: 11.5px; font-weight: 600; width: fit-content;
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent-hover, #3D68AC);
+    font-size: 11px; font-weight: 700; width: fit-content;
   }
   .admin-ops { display: flex; gap: 6px; }
-  .admin-ops .btn { height: 26px; padding: 0 10px; font-size: 12px; }
-  @media (max-width: 720px) {
-    .admin-row { grid-template-columns: 44px 1fr 1fr 76px; }
+  .admin-ops .btn { height: 28px; min-height: 28px; padding: 0 12px; font-size: 12px; }
+  @media (max-width: 900px) {
+    .admin-row { grid-template-columns: 44px minmax(0, 1.2fr) minmax(0, 1fr) 76px; }
     .admin-row > span:last-child { grid-column: 1 / -1; }
     .admin-head > span:last-child { display: none; }
   }
@@ -139,46 +149,49 @@
   .toc-overlay.on { display: flex; }
   .toc-panel {
     width: min(720px, 100%); max-height: min(80vh, 640px);
-    background: var(--card, #fff); border-radius: 16px;
-    border: 1px solid var(--border, #E5E6EB);
-    box-shadow: 0 24px 64px rgba(15,23,42,.28);
+    background: var(--card); border-radius: 16px;
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
     display: flex; flex-direction: column; overflow: hidden;
   }
   .toc-head {
     display: flex; align-items: center; gap: 12px;
-    padding: 16px 20px; border-bottom: 1px solid var(--border, #E5E6EB);
+    padding: 16px 20px; border-bottom: 1px solid var(--border);
   }
   .toc-head h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
   .toc-search {
-    flex: 1; height: 32px; padding: 0 10px;
-    border: 1px solid var(--border-hover, #D0D3D9); border-radius: 8px;
+    flex: 1; height: 34px; padding: 0 10px;
+    border: 1px solid var(--border-hover); border-radius: 10px;
     font: inherit; font-size: 13px;
+    color: var(--text); background-color: var(--card-sub);
   }
   .toc-close {
-    border: 0; background: transparent; cursor: pointer; font-size: 18px;
-    color: var(--muted); padding: 2px 8px; border-radius: 6px;
+    width: 28px; height: 28px; flex-shrink: 0;
+    border: 0; background: transparent; cursor: pointer; font-size: 16px; line-height: 1;
+    color: var(--muted); padding: 0; border-radius: 8px;
+    transition: all 140ms ease;
   }
-  .toc-close:hover { background: var(--hover, #F2F3F5); }
+  .toc-close:hover { background: var(--hover); }
   .toc-body { overflow-y: auto; padding: 12px 20px 20px; }
   .toc-section { margin-top: 14px; }
   .toc-section:first-child { margin-top: 4px; }
   .toc-page {
-    font-size: 11.5px; font-weight: 600; letter-spacing: .3px;
-    color: var(--faint, #8F959E); margin-bottom: 6px; text-transform: none;
+    font-size: 12px; font-weight: 600; letter-spacing: .3px;
+    color: var(--faint); margin-bottom: 6px; text-transform: none;
   }
   .toc-items { display: flex; flex-wrap: wrap; gap: 6px; }
   .toc-item {
-    border: 1px solid var(--border, #E5E6EB); background: #fff;
-    padding: 6px 12px; border-radius: 8px; cursor: pointer;
-    font: inherit; font-size: 12.5px; color: var(--text);
-    transition: all 110ms;
+    border: 1px solid var(--border); background: var(--card);
+    height: 28px; padding: 0 12px; border-radius: 8px; cursor: pointer;
+    font: inherit; font-size: 13px; color: var(--text);
+    transition: all 140ms;
   }
   .toc-item:hover {
-    border-color: var(--primary, #1F6BFF);
-    background: rgba(31,107,255,.06);
-    color: var(--primary, #1F6BFF);
+    border-color: var(--primary);
+    background: var(--accent-soft);
+    color: var(--accent-hover);
   }
-  .toc-empty { padding: 20px 0; text-align: center; color: var(--faint); font-size: 13px; }
+  .toc-empty { padding: 28px 16px; text-align: center; color: var(--faint); font-size: 13px; }
 
   .nav.active svg {
     stroke: var(--nav-active);
@@ -201,7 +214,8 @@
   .help-btn {
     border: 0; background: transparent; text-align: left;
     color: var(--sidebar-muted); font: inherit; font-size: 13px;
-    padding: 8px 10px; border-radius: 8px; cursor: pointer;
+    margin: 0 2px; padding: 8px 12px; border-radius: 10px; cursor: pointer;
+    transition: all 140ms ease;
   }
   .help-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-text); }
 
@@ -228,7 +242,7 @@
     margin-bottom: 14px;
     overflow: visible;
     box-shadow: var(--shadow-sm);
-    transition: box-shadow 0.16s ease, border-color 0.16s ease;
+    transition: box-shadow 140ms ease, border-color 140ms ease;
   }
   .card:hover { box-shadow: var(--shadow-md); }
   .card h3 {
@@ -247,7 +261,7 @@
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
   .list {
     border: 1px solid var(--border); border-radius: 12px;
-    max-height: 200px; overflow: auto; background: #fff;
+    max-height: 200px; overflow: auto; background: var(--card);
   }
   .item {
     padding: 8px 10px; border-bottom: 1px solid var(--border);
@@ -259,7 +273,7 @@
     background: var(--accent-soft); color: var(--nav-active); font-weight: 700;
   }
   label.field { display: flex; flex-direction: column; gap: 4px; color: var(--text); font-size: 13px; }
-  input[type="text"], select {
+  input[type="text"], input[type="password"], select {
     min-width: 160px; height: 34px; padding: 0 10px;
     border: 1px solid var(--border); border-radius: 10px;
     font: inherit; color: var(--text) !important; background-color: var(--card-sub) !important;
@@ -278,12 +292,12 @@
     background-color: var(--card) !important;
     color: var(--text) !important;
   }
-  input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  input:focus, select:focus { border-color: var(--accent); }
   button.btn {
     min-height: 34px; padding: 7px 16px; border-radius: 999px;
     border: 1px solid var(--border); background: var(--card-sub);
     color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
-    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, transform 140ms ease;
   }
   button.btn:hover {
     background: var(--accent-soft); border-color: var(--accent); color: var(--accent-hover);
@@ -299,9 +313,9 @@
     box-shadow: 0 4px 12px rgba(79, 126, 196, 0.32);
   }
   button.btn.danger {
-    color: var(--danger); border-color: rgba(255, 59, 48, 0.28); background: rgba(255, 59, 48, 0.05);
+    color: var(--danger); border-color: rgba(216, 57, 49, 0.28); background: var(--danger-soft);
   }
-  button.btn.danger:hover { background: rgba(255, 59, 48, 0.12); border-color: var(--danger); }
+  button.btn.danger:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--danger-hover); }
   .toggles { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
   .toggle {
     display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;
@@ -316,12 +330,12 @@
   .toggle input {
     appearance: none; width: 36px; height: 20px; flex-shrink: 0;
     border-radius: 999px; background: #CBD5E1; border: 0; position: relative;
-    cursor: pointer; transition: background 0.15s;
+    cursor: pointer; transition: background 140ms;
   }
   .toggle input::after {
     content: ""; position: absolute; top: 2px; left: 2px;
     width: 16px; height: 16px; border-radius: 50%; background: #fff;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.18); transition: transform 0.15s;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18); transition: transform 140ms;
   }
   .toggle input:checked { background: var(--accent); box-shadow: 0 0 10px rgba(79, 126, 196, 0.45); }
   .toggle input:checked::after { transform: translateX(16px); }
@@ -339,15 +353,15 @@
     border-radius: 12px; padding: 10px 14px;
     box-shadow: var(--shadow-sm);
   }
-  .kpi .value { font-size: 22px; font-weight: 800; color: var(--text); line-height: 1.1; }
+  .kpi .value { font-size: 22px; font-weight: 700; color: var(--text); line-height: 1.1; }
   .kpi .label { color: var(--muted); font-size: 12px; margin-top: 2px; }
   .page-header-row {
     display: flex; align-items: flex-start; gap: 10px; margin-bottom: 18px;
   }
   .page-header-row .page-header { margin-bottom: 0; flex: 1; }
   .page-badge {
-    margin-top: 4px; padding: 4px 10px; border-radius: 999px;
-    background: var(--accent-soft); color: var(--nav-active); font-size: 12px; font-weight: 700;
+    margin-top: 4px; padding: 2px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--nav-active); font-size: 11px; font-weight: 700;
     white-space: nowrap;
   }
   .card-head {
@@ -367,17 +381,17 @@
     width: 260px; flex-shrink: 0; border: 1px solid var(--border); border-radius: 12px;
     background: var(--card-sub); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
   }
-  .org-preview-panel .panel-title { margin: 0; font-size: 14px; font-weight: 800; }
+  .org-preview-panel .panel-title { margin: 0; font-size: 14px; font-weight: 700; }
   .org-preview-panel .hint { margin: 0; }
   .org-preview-panel .summary { font-size: 12px; color: var(--text); line-height: 1.45; }
   .org-preview-panel .section {
-    margin: 4px 0 0; font-size: 12px; font-weight: 800; color: var(--muted);
+    margin: 4px 0 0; font-size: 12px; font-weight: 700; color: var(--muted);
   }
   .org-preview-panel .pins {
     flex: 1; overflow: auto; margin: 0; padding: 0; list-style: none; max-height: 220px;
   }
   .org-preview-panel .pins li {
-    padding: 6px 8px; border-radius: 8px; font-size: 12px; color: var(--text);
+    padding: 8px 10px; border-radius: 8px; font-size: 12px; color: var(--text);
     border-bottom: 1px solid var(--border);
   }
   .org-preview-panel .pins li:nth-child(even) { background: var(--card); }
@@ -390,7 +404,7 @@
     padding: 8px 10px; border-bottom: 1px solid var(--border);
   }
   .files-table td {
-    padding: 10px; border-bottom: 1px solid var(--border); color: var(--text);
+    padding: 8px 10px; border-bottom: 1px solid var(--border); color: var(--text);
   }
   .files-table tr:nth-child(even) td { background: var(--card-sub); }
   .files-table tr:hover td { background: var(--accent-soft); }
@@ -400,16 +414,18 @@
   }
   .files-empty-state {
     display: none; flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; padding: 48px 28px; min-height: 220px;
+    text-align: center; padding: 28px 16px; min-height: 220px;
   }
   .files-empty-state.on { display: flex; }
   .files-empty-kicker {
-    color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: 2px;
+    color: var(--accent-hover); font-size: 11px; font-weight: 700; letter-spacing: 2px;
   }
-  .files-empty-title { font-size: 16px; font-weight: 800; margin: 8px 0 4px; }
+  .files-empty-title { font-size: 16px; font-weight: 700; margin: 8px 0 4px; }
   .files-empty-body { color: var(--muted); font-size: 12px; max-width: 280px; line-height: 1.45; }
   .files-status-hint { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   @media (max-width: 900px) {
+    .main { padding: 16px 16px 24px; }
+    .pet-char-card .pc-preview { width: 84px; height: 115px; }
     .org-split { flex-direction: column; }
     .org-preview-panel { width: auto; }
   }
@@ -421,12 +437,14 @@
   .field-row > span.label {
     min-width: 88px; color: var(--text); font-size: 13px; flex-shrink: 0; font-weight: 600;
   }
-  .field-row input[type="text"], .field-row select {
+  .field-row input[type="text"], .field-row input[type="password"], .field-row select {
     flex: 1; min-width: 160px;
   }
   .field-row input[type="number"] {
     width: 72px; height: 34px; padding: 0 10px;
     border: 1px solid var(--border); border-radius: 10px; font: inherit;
+    color: var(--text) !important; background-color: var(--card-sub) !important;
+    box-sizing: border-box;
   }
   .hk-list { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
   .hk-row {
@@ -437,15 +455,15 @@
   .hk-row .hk-label { flex: 1; min-width: 120px; font-weight: 600; color: var(--text); }
   .hk-row .hk-chord {
     min-width: 150px; text-align: center; font-family: Consolas, "Cascadia Mono", monospace;
-    color: var(--accent); font-weight: 700; font-size: 12px;
+    color: var(--accent-hover); font-weight: 700; font-size: 12px;
     border: 1px dashed var(--border); border-radius: 8px; padding: 6px 8px;
-    background: #fff; cursor: text; outline: none;
+    background: var(--card); cursor: text; outline: none;
   }
   .hk-row .hk-chord:focus {
     border-color: var(--accent); background: var(--accent-soft);
   }
   .hk-row .hk-chord.listening { border-style: solid; color: var(--danger); }
-  .hk-row .btn { min-height: 30px; padding: 4px 12px; }
+  .hk-row .btn { min-height: 28px; height: 28px; padding: 0 12px; }
   .subtabs {
     display: flex; gap: 4px; margin-bottom: 20px; flex-wrap: wrap;
     background: var(--card-sub); border: 1px solid var(--border);
@@ -454,11 +472,11 @@
   }
   .subtabs button {
     border: 0; background: transparent; color: var(--muted);
-    border-radius: 8px; padding: 6px 16px; font: inherit; cursor: pointer;
-    font-weight: 500; font-size: 13px; transition: background .15s, color .15s;
+    border-radius: 8px; height: 28px; padding: 0 16px; font: inherit; cursor: pointer;
+    font-weight: 500; font-size: 13px; transition: background 140ms, color 140ms;
     white-space: nowrap;
   }
-  .subtabs button:hover { background: rgba(79,126,196,0.07); color: var(--text); }
+  .subtabs button:hover { background: var(--accent-soft); color: var(--text); }
   .subtabs button.on {
     background: var(--card); color: var(--nav-active); font-weight: 600;
     box-shadow: var(--shadow-sm);
@@ -472,9 +490,9 @@
     gap: 12px; margin-top: 8px;
   }
   .pet-char-card {
-    border: 1px solid var(--border); border-radius: 18px; padding: 12px 10px;
-    background: rgba(255,255,255,0.96); cursor: pointer; text-align: center;
-    transition: background .12s, border-color .12s;
+    border: 1px solid var(--border); border-radius: 16px; padding: 12px 10px;
+    background: var(--card); cursor: pointer; text-align: center;
+    transition: background 140ms, border-color 140ms;
   }
   .pet-char-card:hover { background: var(--accent-soft); }
   .pet-char-card.on {
@@ -507,23 +525,26 @@
     display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   }
   .fence-date {
-    font-size: 12px; font-weight: 700; color: var(--muted);
-    padding: 4px 10px; border-radius: 999px; background: var(--card-sub); border: 1px solid var(--border);
+    font-size: 11px; font-weight: 700; color: var(--muted);
+    padding: 2px 8px; border-radius: 999px; background: var(--card-sub); border: 1px solid var(--border);
   }
   .global-style-row {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
     padding: 10px 12px; margin: 2px 0 12px;
     border: 1px solid var(--border); border-radius: 12px; background: var(--card-sub);
   }
-  .global-style-label { font-size: 13px; font-weight: 800; color: var(--text); }
+  .global-style-label { font-size: 13px; font-weight: 700; color: var(--text); }
   .global-style-row .ft-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .global-style-row .ft-chip {
     width: 32px; height: 24px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.22);
-    cursor: pointer; padding: 0; transition: transform 0.15s ease, box-shadow 0.15s ease;
+    cursor: pointer; padding: 0; transition: transform 140ms ease, box-shadow 140ms ease;
     box-shadow: 0 1px 3px rgba(0,0,0,0.3);
   }
   .global-style-row .ft-chip:hover { transform: translateY(-2px); box-shadow: 0 4px 10px rgba(0,0,0,0.35); }
-  .global-style-row .ft-chip.on { outline: 2px solid #FFFFFF; outline-offset: 2px; box-shadow: 0 0 10px var(--accent); }
+  .global-style-row .ft-chip.on {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+    box-shadow: 0 0 0 1px #FFFFFF, 0 2px 6px rgba(0, 0, 0, 0.25);
+  }
   .global-style-row .hint { margin: 0; }
   .fence-columns {
     display: flex; gap: 12px; flex: 1; min-height: 320px; align-items: stretch;
@@ -554,7 +575,7 @@
   .page-swatch {
     width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
     background: linear-gradient(135deg, #A9C3E8, #4F7EC4);
-    color: #fff; font-size: 12px; font-weight: 800;
+    color: #fff; font-size: 12px; font-weight: 700;
     display: flex; align-items: center; justify-content: center;
   }
   .page-row .pr-body { flex: 1; min-width: 0; }
@@ -588,10 +609,11 @@
     gap: 10px; align-content: flex-start; padding: 2px;
   }
   .fence-tile {
-    width: auto; min-width: 0; min-height: 200px; border: 1px solid var(--border); border-radius: 14px;
+    width: auto; min-width: 0; min-height: 200px; border: 1px solid var(--border); border-radius: 16px;
     background: var(--card); padding: 10px; cursor: pointer; display: flex; flex-direction: column; gap: 8px;
     box-sizing: border-box;
   }
+  .fence-tile:hover { border-color: var(--accent); }
   .fence-tile.sel { box-shadow: 0 0 0 2px var(--accent) inset; background: var(--card-sub); }
   .fence-tile.hidden-fence { opacity: 0.55; }
   .fence-tile .ft-preview {
@@ -613,24 +635,27 @@
   .fence-tile .ft-labels {
     display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted);
   }
-  .fence-tile .ft-labels select {
-    font-size: 11px; padding: 1px 4px; border-radius: 6px;
-    border: 1px solid var(--border); background: var(--card); color: var(--text);
-  }
-  .fence-tile .ft-labels .icon-btn { width: 22px; height: 22px; }
   .fence-tile .ft-more {
     display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted);
   }
-  .fence-tile .ft-more select {
-    font-size: 11px; padding: 1px 4px; border-radius: 6px;
-    border: 1px solid var(--border); background: var(--card); color: var(--text);
+  /* Small card selects: override the global select rule (min-width:160px,
+     height:34px) that leaked in, and keep the global chevron image —
+     the old `background:` shorthand here reset it to none. */
+  .fence-tile .ft-labels select, .fence-tile .ft-more select {
+    flex: 1; min-width: 0; height: 24px;
+    font-size: 11px; padding: 0 20px 0 8px; border-radius: 8px;
+    border: 1px solid var(--border); color: var(--text);
+    background-position: right 6px center;
   }
-  .fence-tile .ft-more .icon-btn { width: 22px; height: 22px; }
+  .fence-tile .ft-labels > span, .fence-tile .ft-more > span { flex-shrink: 0; }
+  .fence-tile .ft-labels .icon-btn, .fence-tile .ft-more .icon-btn {
+    width: 24px; height: 24px; flex-shrink: 0;
+  }
   .fence-tile .ft-foot {
     display: flex; align-items: center; gap: 6px; margin-top: auto;
   }
   .fence-tile .ft-title {
-    flex: 1; min-width: 0; font-weight: 800; font-size: 13px; color: var(--text);
+    flex: 1; min-width: 0; font-weight: 700; font-size: 13px; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .fence-tile .ft-kinds {
@@ -645,7 +670,7 @@
   .fence-dlg-mask.on { display: flex; }
   .fence-dlg {
     width: min(420px, 100%); background: var(--card); border-radius: 16px;
-    border: 1px solid var(--border); box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+    border: 1px solid var(--border); box-shadow: var(--shadow-lg);
     padding: 18px 20px 16px;
   }
   .fence-dlg h3 { margin: 0 0 6px; font-size: 16px; }
@@ -659,7 +684,7 @@
   }
   .fence-dlg .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
   .fence-add-tile {
-    width: auto; min-width: 0; min-height: 200px; border: 1px dashed var(--border); border-radius: 14px;
+    width: auto; min-width: 0; min-height: 200px; border: 1px dashed var(--border); border-radius: 16px;
     background: var(--card-sub); display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 8px; cursor: pointer; color: var(--muted); box-sizing: border-box;
   }
@@ -690,13 +715,13 @@
   .snap-tile.sel { box-shadow: 0 0 0 2px var(--accent) inset; background: var(--accent-soft); }
   .snap-tile .st-thumb {
     height: 118px; border-radius: 10px; border: 1px solid var(--border);
-    background: #E7EDF2; position: relative; overflow: hidden;
+    background: var(--card-sub); position: relative; overflow: hidden;
   }
   /* Shared schematic chrome — cards AND enlarged preview modal. */
   .st-thumb .st-desk {
     position: absolute; inset: 8px; border-radius: 6px;
-    background: linear-gradient(160deg, #DEE7EF 0%, #C9D6E2 100%);
-    border: 1px solid #B4C3D2; overflow: hidden;
+    background: linear-gradient(160deg, var(--hover) 0%, var(--card-sub) 100%);
+    border: 1px solid var(--border-hover); overflow: hidden;
   }
   .st-thumb .st-fence {
     position: absolute; border-radius: 4px; border: 1.5px solid;
@@ -738,7 +763,7 @@
   .snap-preview-overlay.show { display: flex; }
   .snap-preview-card {
     background: var(--card); color: var(--text); border-radius: 16px; border: 1px solid var(--border);
-    box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+    box-shadow: var(--shadow-lg);
     width: min(720px, 100%); max-height: 90vh; overflow: auto; padding: 16px 18px 18px;
     position: relative;
   }
@@ -748,15 +773,16 @@
   }
   .snap-preview-card .snap-preview-head h3 { margin: 0; font-size: 16px; flex: 1; min-width: 0; }
   .snap-preview-card .snap-preview-x {
-    flex-shrink: 0; width: 32px; height: 32px; border-radius: 8px;
-    border: 1px solid var(--border); background: #fff; color: var(--ink-soft, #3a4a60);
-    font-size: 18px; line-height: 1; cursor: pointer; padding: 0;
+    flex-shrink: 0; width: 28px; height: 28px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--card); color: var(--muted);
+    font-size: 16px; line-height: 1; cursor: pointer; padding: 0;
+    transition: all 140ms ease;
   }
   .snap-preview-card .snap-preview-x:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   .snap-preview-card .hint { margin: 0 0 12px; }
   .snap-preview-card .st-thumb {
     height: min(400px, 56vh); border-radius: 12px; border: 1px solid var(--border);
-    background: #E7EDF2; position: relative; overflow: hidden; margin-bottom: 14px;
+    background: var(--card-sub); position: relative; overflow: hidden; margin-bottom: 14px;
   }
   /* desk 尺寸由 JS 按内容/桌面比例 letterbox，避免扁长分区被竖向拉高 */
   .snap-preview-card .st-thumb .st-desk {
@@ -768,26 +794,26 @@
   .snap-preview-pages[hidden] { display: none !important; }
   .snap-preview-pages button {
     border: 1px solid var(--border); background: var(--card-sub); color: var(--text); border-radius: 999px;
-    padding: 6px 12px; font: inherit; font-size: 12px; font-weight: 700;
-    color: var(--ink-soft, #3a4a60); cursor: pointer;
-    min-height: 30px;
+    padding: 0 12px; font: inherit; font-size: 12px; font-weight: 700;
+    cursor: pointer;
+    min-height: 28px; height: 28px;
   }
   .snap-preview-pages button:hover {
     border-color: var(--accent); color: var(--accent);
   }
   .snap-preview-pages button.on {
-    background: var(--accent); border-color: var(--accent); color: #fff;
+    background: var(--primary); border-color: var(--primary); color: #fff;
   }
   .snap-preview-card .row { justify-content: flex-end; }
   .snap-tile .st-title {
-    font-weight: 800; font-size: 13px; color: var(--text);
+    font-weight: 700; font-size: 13px; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .snap-tile .st-meta { font-size: 11px; color: var(--muted); line-height: 1.35; min-height: 2.6em; }
   .snap-tile .st-acts { display: flex; gap: 6px; flex-wrap: wrap; }
-  .snap-tile .st-acts .btn { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+  .snap-tile .st-acts .btn { min-height: 28px; height: 28px; padding: 0 12px; font-size: 12px; }
   .snap-empty {
-    width: 100%; text-align: center; color: var(--muted); padding: 48px 16px;
+    width: 100%; text-align: center; color: var(--muted); padding: 28px 16px;
     font-size: 13px; line-height: 1.5;
   }
   .page-folders-list {
@@ -806,27 +832,35 @@
   }
   .pf-empty {
     text-align: center; color: var(--muted); font-size: 12px;
-    padding: 18px 8px; border: 1px dashed var(--border); border-radius: 10px;
+    padding: 28px 16px; border: 1px dashed var(--border); border-radius: 12px;
   }
+  /* !important mirrors the global input rule it must beat, so the ext
+     chord matches the settings-page div chord (.hk-row .hk-chord). */
   #page-extensions .hk-chord {
     flex: 1; min-width: 120px; text-align: center;
     font-family: Consolas, "Cascadia Mono", monospace;
-    color: var(--accent); font-weight: 700; font-size: 12px;
+    color: var(--accent-hover) !important; font-weight: 700; font-size: 12px;
     border: 1px dashed var(--border); border-radius: 8px; padding: 6px 8px;
-    background: #fff;
+    background-color: var(--card) !important;
+  }
+  #page-extensions .hk-chord:focus {
+    border-color: var(--accent); background-color: var(--accent-soft) !important;
+  }
+  #page-extensions .hk-chord.listening {
+    border-style: solid; color: var(--danger) !important;
   }
   .wl-list {
     border: 1px solid var(--border); border-radius: 12px; background: var(--card);
     min-height: 140px; max-height: 260px; overflow: auto; margin-top: 8px;
   }
   .wl-item {
-    padding: 8px 12px; border-bottom: 1px solid var(--border); cursor: pointer;
+    padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer;
     font-size: 13px; color: var(--text);
   }
   .wl-item:last-child { border-bottom: 0; }
-  .wl-item:hover { background: var(--card-sub); }
+  .wl-item:hover { background: var(--accent-soft); }
   .wl-item.sel { background: var(--accent-soft); color: var(--nav-active); font-weight: 700; }
-  .wl-empty { padding: 28px 12px; text-align: center; color: var(--muted); font-size: 12px; }
+  .wl-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12px; }
   #page-extensions .card .row { margin-top: 10px; }
   #page-extensions .card .toggles + .field-row { margin-top: 10px; }
   /* Extensions page: card grid. Colours come only from the family tokens
@@ -838,8 +872,8 @@
   }
   .ext-grid .card { margin-bottom: 0; }
   .ext-card {
-    border-radius: 14px;
-    transition: box-shadow 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+    border-radius: 16px;
+    transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease;
   }
   .ext-card:hover { transform: translateY(-2px); }
   .ext-card-head { display: flex; align-items: center; gap: 10px; }
@@ -858,7 +892,7 @@
     font-size: 17px; font-weight: 700; line-height: 1;
   }
   .ext-badge {
-    flex-shrink: 0; padding: 2px 9px; border-radius: 999px;
+    flex-shrink: 0; padding: 2px 8px; border-radius: 999px;
     font-size: 11px; font-weight: 700; line-height: 1.5;
     background: var(--card-sub); color: var(--muted); border: 1px solid var(--border);
   }
@@ -869,6 +903,43 @@
   .ext-card:has(.ext-state-src:checked) .ext-badge .on { display: inline; }
   .ext-card:has(.ext-state-src:checked) .ext-badge .off { display: none; }
   #page-organize .card > .row { margin-top: 0; }
+
+  /* Batch-3 component spec: one focus ring (2px accent, 2px offset).
+     Text inputs also match :focus-visible on mouse click in Chromium, so
+     the click state keeps the border-colour change above plus this ring;
+     buttons/selects only ring for keyboard focus. */
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  textarea:focus-visible, a:focus-visible, [tabindex]:focus-visible,
+  .wl-item:focus-visible, .page-row:focus-visible,
+  .page-add-row:focus-visible, .pet-char-card:focus-visible,
+  .fence-tile:focus-visible, .fence-add-tile:focus-visible,
+  .snap-tile:focus-visible {
+    outline: 2px solid var(--accent, #4F7EC4);
+    outline-offset: 2px;
+  }
+  .toggle input:focus-visible { outline-offset: 2px; }
+  .global-style-row .ft-chip:focus-visible {
+    outline: 2px solid var(--accent, #4F7EC4); outline-offset: 2px;
+  }
+
+  /* Batch-5 family details: selection, thin token scrollbars, reduced
+     motion. color-scheme lets UA chrome (scrollbars, form controls)
+     follow the injected theme; applyUiTheme pins it inline on push. */
+  :root { color-scheme: light dark; }
+  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition: none !important; animation: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
 </style>
 </head>
 <body>
@@ -888,7 +959,7 @@
               <stop offset="100%" stop-color="#4F7EC4" stop-opacity="0.55"/>
             </linearGradient>
             <linearGradient id="bm2" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#93C5FD"/>
+              <stop offset="0%" stop-color="#8FB0E3"/>
               <stop offset="100%" stop-color="#4F7EC4"/>
             </linearGradient>
           </defs>
@@ -1032,6 +1103,7 @@
                 <option value="sunset">暮金</option>
                 <option value="slate">静谧灰</option>
                 <option value="liquid_glass">琉璃</option>
+                <option value="cream">奶油</option>
                 <option value="chameleon">跟随壁纸</option>
               </select>
             </label>
@@ -1128,7 +1200,7 @@
     <section class="panel" id="page-extensions">
       <div class="page-header">
         <h1 class="page-title" data-i18n="title_extensions">扩展功能</h1>
-        <p class="page-sub" data-i18n="sub_extensions">身份验证器、纪要、壁纸与录屏</p>
+        <p class="page-sub" data-i18n="sub_extensions">身份验证器、纪要与录屏</p>
       </div>
       <div class="ext-grid">
       <div class="card ext-card">
@@ -1180,23 +1252,6 @@
           <span class="label">默认文件夹</span>
           <input type="text" id="ext_notepad_folder" placeholder="留空 = 安装目录\笔记" />
           <button class="btn" data-act="notepad_browse">浏览…</button>
-        </div>
-      </div>
-
-      <div class="card ext-card">
-        <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">图</div>
-          <h3>桌面壁纸</h3>
-        </div>
-        <p class="hint">未配置时不会改动系统壁纸。配置壁纸库后，可在此更换或从库中随机更换。支持 JPG / PNG / BMP。</p>
-        <div class="field-row">
-          <span class="label">壁纸库文件夹</span>
-          <input type="text" id="ext_wallpaper_folder" placeholder="可选：存放壁纸图片的文件夹…" />
-          <button class="btn" data-act="wallpaper_browse">浏览…</button>
-        </div>
-        <div class="row">
-          <button class="btn primary" data-act="wallpaper">更换壁纸…</button>
-          <button class="btn" data-act="wallpaper_random">从库随机更换</button>
         </div>
       </div>
 
@@ -1342,7 +1397,7 @@
             <button class="btn" data-act="updates" title="联网查询 GitHub Releases 是否有新版本">检查更新</button>
             <button class="btn" data-act="export_log" title="导出完整运行日志与环境信息到文件，便于反馈问题">导出系统日志</button>
             <span class="hint" id="settings-app-ver" style="margin:0">当前版本 …</span>
-            <span class="hint" id="settings-update-status" style="margin:0; color:#38bdf8;" aria-live="polite"></span>
+            <span class="hint" id="settings-update-status" style="margin:0; color:var(--accent-hover);" aria-live="polite"></span>
           </div>
           <p class="hint">控制开机自启与托盘驻留行为。也可随时点「检查更新」手动查询。</p>
           <div class="group">桌面行为</div>
@@ -1537,16 +1592,17 @@
   // alpha 与 C++ FenceStylePreset::alpha 精确对齐：卡片预览的不透明度直接
   // 取预设值（单分区不透明度微调已下线，预设即唯一真相）。
   const STYLE_COLORS = {
-    obsidian: { bg: '#111419', chip: 'linear-gradient(135deg, #1A1F26 0%, #111419 100%)', accent: '#7AA2F7', text: '#EEF2F7', name: '曜石', alpha: 179 },
-    navy:     { bg: '#0A1A28', chip: 'linear-gradient(135deg, #102638 0%, #0A1A28 100%)', accent: '#38BDF8', text: '#EAF4FF', name: '深海', alpha: 179 },
-    mica:     { bg: '#F3F6F8', chip: 'linear-gradient(135deg, #FAFCFE 0%, #F3F6F8 100%)', accent: '#4F7EC4', text: '#22303E', name: '雾白', alpha: 158 },
-    celadon:  { bg: '#D6E9E0', chip: 'linear-gradient(135deg, #E9F4EF 0%, #D6E9E0 100%)', accent: '#0E7C6B', text: '#14382F', name: '青瓷', alpha: 148 },
-    sunset:   { bg: '#1D1510', chip: 'linear-gradient(135deg, #2B2018 0%, #1D1510 100%)', accent: '#E8A33D', text: '#FDF3E3', name: '暮金', alpha: 179 },
-    slate:    { bg: '#202834', chip: 'linear-gradient(135deg, #3A4658 0%, #202834 100%)', accent: '#94A3B8', text: '#F8FAFC', name: '静谧灰', alpha: 160 },
+    obsidian: { bg: '#0D1015', chip: 'linear-gradient(135deg, #232A35 0%, #0D1015 100%)', accent: '#82ACF9', text: '#EEF2F7', name: '曜石', alpha: 172 },
+    navy:     { bg: '#071422', chip: 'linear-gradient(135deg, #14334D 0%, #071422 100%)', accent: '#45C8F5', text: '#EAF4FF', name: '深海', alpha: 172 },
+    mica:     { bg: '#EDF2F6', chip: 'linear-gradient(135deg, #FFFFFF 0%, #EDF2F6 100%)', accent: '#4A7CC2', text: '#22303E', name: '雾白', alpha: 166 },
+    celadon:  { bg: '#CBE3D7', chip: 'linear-gradient(135deg, #EFF7F2 0%, #CBE3D7 100%)', accent: '#0C7563', text: '#14382F', name: '青瓷', alpha: 158 },
+    sunset:   { bg: '#170F0A', chip: 'linear-gradient(135deg, #38271A 0%, #170F0A 100%)', accent: '#F0AC45', text: '#FDF3E3', name: '暮金', alpha: 174 },
+    slate:    { bg: '#232E3D', chip: 'linear-gradient(135deg, #39465A 0%, #232E3D 100%)', accent: '#A8BCD4', text: '#F8FAFC', name: '静谧灰', alpha: 166 },
     // Chameleon: colours are derived from the wallpaper at paint time, so the
     // chip is a neutral preview and the label explains the behaviour.
-    liquid_glass: { bg: '#FFFFFF', chip: 'linear-gradient(135deg, rgba(255,255,255,0.95) 0%, rgba(214,231,242,0.75) 55%, rgba(61,126,166,0.35) 100%)', accent: '#3D7EA6', text: '#1D2B38', name: '琉璃', alpha: 41 },
-    chameleon:{ bg: '#2A3646', chip: 'conic-gradient(from 210deg, #2563EB, #10B981, #F59E0B, #EC4899, #8B5CF6, #2563EB)', accent: '#94A3B8', text: '#FFFFFF', name: '跟随壁纸', alpha: 150 }
+    liquid_glass: { bg: '#FFFFFF', chip: 'linear-gradient(135deg, rgba(255,255,255,0.95) 0%, rgba(214,231,242,0.75) 55%, rgba(61,126,166,0.35) 100%)', accent: '#35749E', text: '#1D2B38', name: '琉璃', alpha: 52 },
+    cream: { bg:'#F7EBD9', chip:'linear-gradient(135deg,#FFFBF2 0%,#F7EBD9 100%)', accent:'#C07A3E', text:'#43331F', name:'奶油', alpha:168 },
+    chameleon:{ bg: '#2A3646', chip: 'conic-gradient(from 210deg, #2563EB, #10B981, #F59E0B, #EC4899, #8B5CF6, #2563EB)', accent: '#94A3B8', text: '#FFFFFF', name: '跟随壁纸', alpha: 162 }
   };
 
   // Built-in fallback labels for the 全局外观主题 dropdown, mirroring
@@ -1567,7 +1623,7 @@
     minutes_enabled: false, calculator_enabled: false, todos_enabled: false,
     record_enabled: false,
     screenshot_max_pins: 3, minutes_folder: '', notepad_folder: '',
-    wallpaper_folder: '', record_dir: '', record_mic: '', record_quality: 2,
+    record_dir: '', record_mic: '', record_quality: 2,
     page_folders: [], whitelist: [], whitelist_selected: -1,
     search_desktop: true, search_documents: true, search_downloads: true,
     search_all_drives: false,
@@ -1627,7 +1683,7 @@
       title_fences: '桌面分区', sub_fences: '分页与分区外观',
       title_snapshot: '布局快照', sub_snapshot: '保存并复用布局',
       title_pet: '桌面宠物', sub_pet: '形象、互动与桌面显示',
-      title_extensions: '扩展功能', sub_extensions: '纪要、壁纸、录屏与文件夹',
+      title_extensions: '扩展功能', sub_extensions: '纪要、录屏与文件夹',
       ext_badge_on: '已启用', ext_badge_off: '未启用',
       title_settings: '设置', sub_settings: '主题、快捷键与应用行为'
     },
@@ -1639,7 +1695,7 @@
       title_fences: 'Desktop fences', sub_fences: 'Pages and fence chrome',
       title_snapshot: 'Layout snapshots', sub_snapshot: 'Save and restore layouts',
       title_pet: 'Desktop pet', sub_pet: 'Character, actions, and display',
-      title_extensions: 'Extensions', sub_extensions: 'Notes, wallpaper, record…',
+      title_extensions: 'Extensions', sub_extensions: 'Notes, recording, folders…',
       ext_badge_on: 'Enabled', ext_badge_off: 'Disabled',
       title_settings: 'Settings', sub_settings: 'Theme, hotkeys, and behavior'
     }
@@ -1696,9 +1752,55 @@
     // Legacy list removed — page/fence UI uses renderPageList + renderFenceCards.
   }
 
+  // Keyboard activation for tabindex="0" rows/cards: Enter/Space -> click.
+  // Native controls keep their own activation; the hotkey chord captures
+  // the key as a binding instead; Space must not scroll the page.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const t = e.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute('tabindex')) return;
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(t.tagName) || t.isContentEditable) return;
+    if (t.classList && t.classList.contains('hk-chord')) return;
+    e.preventDefault();
+    t.click();
+  });
+
+  // List re-renders rebuild their DOM (innerHTML = ''), which drops focus
+  // to <body>. Capture the focused row's stable data-fk key (plus which
+  // inner control had focus) before rebuilding and restore it after;
+  // if that row is gone, fall back to the first focusable row in the box.
+  function captureFocusKey(box) {
+    const a = document.activeElement;
+    if (!a || !box || !box.contains(a)) return null;
+    const host = a.closest ? a.closest('[data-fk]') : null;
+    if (!host || !box.contains(host)) return null;
+    let inner = null;
+    if (a !== host) {
+      for (const attr of a.attributes || []) {
+        if (attr.name.indexOf('data-') === 0) { inner = '[' + attr.name + ']'; break; }
+      }
+      if (!inner && typeof a.className === 'string' && a.className.trim()) {
+        inner = '.' + a.className.trim().split(/\s+/)[0];
+      }
+    }
+    return { fk: host.dataset.fk, inner };
+  }
+  function restoreFocusKey(box, saved) {
+    if (!box || !saved) return;
+    let host = null;
+    box.querySelectorAll('[data-fk]').forEach((el) => {
+      if (!host && el.dataset.fk === saved.fk) host = el;
+    });
+    if (!host) host = box.querySelector('[tabindex]');
+    if (!host) return;
+    const target = (saved.inner && host.querySelector(saved.inner)) || host;
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  }
+
   function renderPageList() {
     const box = document.getElementById('page-list');
     if (!box) return;
+    const fk = captureFocusKey(box);
     const pages = Array.isArray(state.pages) ? state.pages : [];
     if (!pages.length) state.selected_page = 0;
     else if (state.selected_page >= pages.length) {
@@ -1712,6 +1814,8 @@
     box.innerHTML = '';
     pages.forEach((name, i) => {
       const row = document.createElement('div');
+      row.tabIndex = 0;
+      row.dataset.fk = 'page:' + i;
       row.className = 'page-row' + (i === state.selected_page ? ' sel' : '');
       const sw = (name || '页').trim().charAt(0) || '页';
       const count = fenceCountOnPage(i);
@@ -1766,6 +1870,9 @@
       box.appendChild(row);
     });
     const add = document.createElement('div');
+    add.tabIndex = 0;
+    add.dataset.fk = 'page-add';
+    add.setAttribute('role', 'button');
     add.className = 'page-add-row';
     add.innerHTML = '<span>+</span><span>新建分页</span>';
     add.title = '新建分页';
@@ -1780,6 +1887,7 @@
       hint.textContent = '分页「' + pageName +
         '」— 左选分页；分区样式由预设决定（上方色块统一套用，或在分区右键菜单里切换）；右侧「+」新建分区';
     }
+    restoreFocusKey(box, fk);
   }
 
   const ICO = {
@@ -1851,6 +1959,7 @@
   function renderFenceCards() {
     const box = document.getElementById('fence-cards');
     if (!box) return;
+    const fk = captureFocusKey(box);
     const pageIdx = state.selected_page || 0;
     const cards = allFenceCards().filter((c) => fenceOnPage(c, pageIdx));
     box.innerHTML = '';
@@ -1867,6 +1976,8 @@
       const alpha = Math.min(1, (Number(baseColors.alpha) || 179) / 255);
       const isSystem = !!c.system;
       const isVisible = c.visible !== false;
+      el.tabIndex = 0;
+      el.dataset.fk = 'fence:' + i;
       el.className = 'fence-tile' + (i === state.selected ? ' sel' : '') +
         (isVisible ? '' : ' hidden-fence');
       el.innerHTML =
@@ -2020,17 +2131,22 @@
       box.appendChild(el);
     });
     const add = document.createElement('div');
+    add.tabIndex = 0;
+    add.dataset.fk = 'fence-add';
+    add.setAttribute('role', 'button');
     add.className = 'fence-add-tile';
     add.innerHTML = '<div class="plus">+</div><div class="label">新建分区</div>';
     add.title = '框选新建分区';
     add.addEventListener('click', () => post({ type: 'action', id: 'add' }));
     box.appendChild(add);
     renderGlobalStyle();
+    restoreFocusKey(box, fk);
   }
 
   function renderGlobalStyle() {
     const box = document.getElementById('global-style-chips');
     if (!box) return;
+    const fk = captureFocusKey(box);
     const styles = Array.isArray(state.themes) && state.themes.length
       ? state.themes
       : Object.keys(STYLE_COLORS).map((id) => ({ id, name: id }));
@@ -2039,7 +2155,7 @@
       const id = t.id || '';
       const col = STYLE_COLORS[id] || STYLE_COLORS.navy;
       return '<button type="button" class="ft-chip' + (id === cur ? ' on' : '') +
-        '" data-style="' + id + '" title="' + (col.name || t.name || id) +
+        '" data-style="' + id + '" data-fk="style:' + id + '" title="' + (col.name || t.name || id) +
         '" style="background:' + (col.chip || col.bg) + '"></button>';
     }).join('');
     box.querySelectorAll('[data-style]').forEach((chip) => {
@@ -2054,6 +2170,7 @@
         renderFenceCards();
       });
     });
+    restoreFocusKey(box, fk);
   }
 
   function appendFencePins(el, _count, large, thumbs) {
@@ -2365,6 +2482,7 @@
   function renderSnapshots() {
     const box = document.getElementById('snap-grid');
     if (!box) return;
+    const fk = captureFocusKey(box);
     const items = Array.isArray(state.snapshots) ? state.snapshots : [];
     const badge = document.getElementById('snap-count-badge');
     if (badge) badge.textContent = String(items.length);
@@ -2378,6 +2496,8 @@
     }
     items.forEach((it, i) => {
       const el = document.createElement('div');
+      el.tabIndex = 0;
+      el.dataset.fk = 'snap:' + i;
       el.className = 'snap-tile' + (i === state.snap_selected ? ' sel' : '');
       el.innerHTML =
         '<div class="st-thumb"></div>' +
@@ -2423,6 +2543,7 @@
       }
       box.appendChild(el);
     });
+    restoreFocusKey(box, fk);
   }
 
   function escHtml(s) {
@@ -2455,7 +2576,6 @@
     setVal('ext_shot_max', state.screenshot_max_pins);
     setVal('ext_minutes_folder', state.minutes_folder);
     setVal('ext_notepad_folder', state.notepad_folder);
-    setVal('ext_wallpaper_folder', state.wallpaper_folder);
     setVal('ext_record_dir', state.record_dir);
     {
       const micSel = document.getElementById('ext_record_mic');
@@ -2481,12 +2601,6 @@
     setVal('ext_record_quality', state.record_quality != null ? state.record_quality : 2);
     renderExtHotkeys();
     renderPageFolders();
-    set('ext_search_desktop', state.search_desktop);
-    set('ext_search_documents', state.search_documents);
-    set('ext_search_downloads', state.search_downloads);
-    set('ext_search_all', state.search_all_drives);
-    setVal('ext_search_max', state.search_max_results);
-    setVal('ext_search_depth', state.search_max_depth);
     set('ext_search_open_folders', state.search_include_open_folders);
     set('ext_search_hidden', state.search_include_hidden);
     setVal('ext_search_threads', state.search_threads);
@@ -2781,6 +2895,7 @@
   function renderWhitelist() {
     const box = document.getElementById('whitelist-list');
     if (!box) return;
+    const fk = captureFocusKey(box);
     const items = Array.isArray(state.whitelist) ? state.whitelist : [];
     if (state.whitelist_selected >= items.length) state.whitelist_selected = -1;
     box.innerHTML = '';
@@ -2793,6 +2908,9 @@
     }
     items.forEach((name, i) => {
       const el = document.createElement('div');
+      el.tabIndex = 0;
+      el.dataset.fk = 'wl:' + i;
+      el.setAttribute('role', 'button');
       el.className = 'wl-item' + (i === state.whitelist_selected ? ' sel' : '');
       el.textContent = name;
       el.addEventListener('click', () => {
@@ -2801,11 +2919,13 @@
       });
       box.appendChild(el);
     });
+    restoreFocusKey(box, fk);
   }
 
   function renderHotkeys() {
     const box = document.getElementById('hotkey-list');
     if (box) {
+      const fk = captureFocusKey(box);
       box.innerHTML = '';
       const rows = (Array.isArray(state.hotkeys) ? state.hotkeys : [])
         .filter((hk) => SETTINGS_HOTKEYS.indexOf(hk.id) >= 0);
@@ -2820,6 +2940,7 @@
         const chord = document.createElement('div');
         chord.className = 'hk-chord';
         chord.tabIndex = 0;
+        chord.dataset.fk = 'hk:' + hk.id;
         chord.textContent = hk.chord || '（未绑定）';
         chord.title = '点击后按下组合键；Delete/Backspace 清空；Esc 取消';
         chord.addEventListener('focus', () => {
@@ -2862,6 +2983,7 @@
         row.appendChild(chord);
         box.appendChild(row);
       });
+      restoreFocusKey(box, fk);
     }
     renderExtHotkeys();
   }
@@ -2951,7 +3073,7 @@
       const prev = card.style.boxShadow;
       const prevT = card.style.transition;
       card.style.transition = 'box-shadow 200ms';
-      card.style.boxShadow = '0 0 0 2px rgba(31,107,255,.45)';
+      card.style.boxShadow = '0 0 0 2px rgba(79,126,196,.45)';
       setTimeout(() => {
         card.style.boxShadow = prev;
         card.style.transition = prevT;
@@ -3015,7 +3137,7 @@
     const el = document.getElementById(elId);
     if (!el) return;
     el.textContent = text || '';
-    el.style.color = isErr ? '#D83931' : '#1E8E3E';
+    el.style.color = isErr ? 'var(--danger)' : 'var(--success, #1F7A4D)';
   };
 
   const renderAdminUsers = (rows) => {
@@ -3031,10 +3153,10 @@
       const role = u.is_admin ? '管理员' : '普通用户';
       const roleCls = u.is_admin ? 'admin-badge' : '';
       return '<div class="admin-row">' +
-        '<span>' + esc(u.id) + '</span>' +
-        '<span class="admin-login">' + esc(u.login) + '</span>' +
-        '<span>' + esc(u.display_name || '—') + '</span>' +
-        '<span class="' + roleCls + '">' + role + '</span>' +
+        '<span title="' + esc(u.id) + '">' + esc(u.id) + '</span>' +
+        '<span class="admin-login" title="' + esc(u.login) + '">' + esc(u.login) + '</span>' +
+        '<span title="' + esc(u.display_name || '—') + '">' + esc(u.display_name || '—') + '</span>' +
+        '<span class="' + roleCls + '" title="' + role + '">' + role + '</span>' +
         '<span class="admin-ops">' +
           '<button class="btn" type="button" data-admin-reset="' + esc(u.id) + '">重置密码</button>' +
           '<button class="btn danger" type="button" data-admin-del="' + esc(u.id) + '">删除</button>' +
@@ -3139,6 +3261,18 @@
     jiaojiao: {
       name: '蕉蕉',
       blurb: '蕉蕉：黄铜护目镜的黄色胶囊小伙伴；摸摸叶子竖起、抱香蕉陶醉、跌落自己爬起来；拖拽拎着叶子呆毛，松开一屁股坐稳'
+    },
+    blackcat: {
+      name: '墨墨',
+      blurb: '墨墨：抱臂傲娇的黑猫，黄眼睛粉耳朵；摸摸嘴硬呼噜、坐着洗脸慢眨眼、跌落四脚稳稳落地装没事；拖拽拎后颈皮，松开划弧线落地'
+    },
+    philosopher: {
+      name: '老哲',
+      blurb: '老哲：卷胡须戴月桂冠的希腊哲学家，蓝披风抱卷轴；摸摸胡须摸乱扶正月桂冠、展开卷轴研读捋须点头、跌坐接住飞起的卷轴；拖拽拎披风领口悬空抱紧卷轴，松开跌坐落地'
+    },
+    mech: {
+      name: '大铁',
+      blurb: '大铁：绿色做旧装甲的魁梧机甲，单颗青色眼灯；摸摸眼灯弯成月牙开心小震、站岗扫描蒸汽阀泄压、重重砸地眼灯转圈再撑起；拖拽拎着圆脑袋悬空蹬腿，松开砸地落地'
     }
   };
   function renderPetChars() {
@@ -3146,15 +3280,19 @@
     const hidden = document.getElementById('ext_pet_character');
     if (!grid) return;
     const chars = (Array.isArray(state.pet_characters) && state.pet_characters.length
-      ? state.pet_characters : ['hoodie', 'voyage', 'xianjian', 'jiaojiao']).filter(id => id !== 'pixehood');
+      ? state.pet_characters : Object.keys(PET_META)).filter(id => id !== 'pixehood');
     let cur = state.pet_character || 'hoodie';
     if (cur === 'pixehood') cur = 'hoodie';
     state.pet_character = cur;
     if (hidden) hidden.value = cur;
+    const fk = captureFocusKey(grid);
     grid.innerHTML = '';
     chars.forEach((id) => {
       const meta = PET_META[id] || { name: id, blurb: '桌面小伙伴' };
       const card = document.createElement('div');
+      card.tabIndex = 0;
+      card.dataset.fk = 'pet:' + id;
+      card.setAttribute('role', 'button');
       card.className = 'pet-char-card' + (id === cur ? ' on' : '');
       const src = '../pets/' + encodeURIComponent(id) + '_idle.png';
       card.innerHTML =
@@ -3176,6 +3314,7 @@
       });
       grid.appendChild(card);
     });
+    restoreFocusKey(grid, fk);
   }
 
   function applyUiTheme(msg) {
@@ -3185,6 +3324,29 @@
     Object.keys(vars).forEach((k) => {
       if (typeof vars[k] === 'string') root.style.setProperty('--' + k, vars[k]);
     });
+    const theme = msg && msg.theme;
+    let dark = null;
+    if (theme === 'obsidian' || theme === 'mica') {
+      dark = theme === 'obsidian';
+    } else if (typeof vars.card === 'string') {
+      const m = vars.card.match(/^#([0-9a-f]{6})$/i);
+      if (m) {
+        const n = parseInt(m[1], 16);
+        const lum = 0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
+        dark = lum < 128;
+      }
+    }
+    if (dark !== null) root.style.colorScheme = dark ? 'dark' : 'light';
+    if (dark) {
+      // Host dark --primary #7AA2F7 under white filled-button text is
+      // only 2.52:1. Deepen the filled-button tones in dark only;
+      // the accent identity colour is untouched.
+      root.style.setProperty('--primary', '#4268B4');        // white text 5.43:1
+      root.style.setProperty('--primary-hover', '#4A6FC0');  // white text 4.85:1
+    } else if (dark === false && typeof vars.primary !== 'string') {
+      root.style.removeProperty('--primary');
+      root.style.removeProperty('--primary-hover');
+    }
   }
   window.applyUiTheme = applyUiTheme;
 
@@ -3242,7 +3404,7 @@
      'minutes_enabled','calculator_enabled','todos_enabled','record_enabled',
      'search_include_open_folders','search_include_hidden',
      'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled'].forEach(copyBool);
-    ['minutes_folder','notepad_folder','wallpaper_folder','record_dir','record_mic',
+    ['minutes_folder','notepad_folder','record_dir','record_mic',
      'minutes_folder_default','notepad_folder_default','record_dir_default',
      'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','page_display_mode','lang','app_version','totp_account_login'].forEach(copyStr);
     if (Array.isArray(msg.record_mics)) state.record_mics = msg.record_mics;
@@ -3423,10 +3585,6 @@
     ext_calc_enabled: 'calculator_enabled',
     ext_todos_bar: 'todos_on_bar',
     ext_todos_enabled: 'todos_enabled',
-    ext_search_desktop: 'search_desktop',
-    ext_search_documents: 'search_documents',
-    ext_search_downloads: 'search_downloads',
-    ext_search_all: 'search_all_drives',
     ext_search_open_folders: 'search_include_open_folders',
     ext_search_hidden: 'search_include_hidden',
     ext_check_update: 'check_update_on_startup',
@@ -3458,13 +3616,10 @@
   }
   bindField('ext_minutes_folder', 'minutes_folder');
   bindField('ext_notepad_folder', 'notepad_folder');
-  bindField('ext_wallpaper_folder', 'wallpaper_folder');
   bindField('ext_record_dir', 'record_dir');
   bindField('ext_record_mic', 'record_mic');
   bindField('ext_shot_max', 'screenshot_max_pins', true);
   bindField('ext_record_quality', 'record_quality', true);
-  bindField('ext_search_max', 'search_max_results', true);
-  bindField('ext_search_depth', 'search_max_depth', true);
   bindField('ext_search_threads', 'search_threads', true);
   bindField('ext_exclude_patterns', 'exclude_patterns');
   bindField('ext_dock_items', 'dock_items');

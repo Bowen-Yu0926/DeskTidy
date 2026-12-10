@@ -2,6 +2,7 @@
 
 #include "display_geom.h"
 #include "paths_util.h"
+#include "ui_theme.h"
 
 #include <dwmapi.h>
 #include <objbase.h>
@@ -199,16 +200,41 @@ void CreateWeb(MistWebDialog* dlg) {
                       dlg->web_available = true;
                       // Frameless mist cards: transparent WebView so the rounded
                       // HTML card is not boxed by an opaque white HWND fill.
-                      if (dlg->frameless) {
+                      // Captioned dialogs: opaque theme content tone, so the
+                      // surface before first paint matches the page (dark
+                      // theme no longer flashes white).
+                      {
                         ComPtr<ICoreWebView2Controller2> c2;
                         if (SUCCEEDED(controller->QueryInterface(
                                 IID_PPV_ARGS(&c2))) &&
                             c2) {
-                          COREWEBVIEW2_COLOR clear{};
-                          clear.A = 0;
-                          c2->put_DefaultBackgroundColor(clear);
+                          COREWEBVIEW2_COLOR bg{};
+                          if (dlg->frameless) {
+                            bg.A = 0;
+                          } else {
+                            const UiThemeRgb rgb =
+                                CurrentUiThemeContentRgb();
+                            bg.A = 255;
+                            bg.R = rgb.r;
+                            bg.G = rgb.g;
+                            bg.B = rgb.b;
+                          }
+                          c2->put_DefaultBackgroundColor(bg);
                         }
                       }
+                      // Pre-inject the theme at document creation: the
+                      // NavigationCompleted push below lands after the
+                      // page's light :root defaults may already have
+                      // painted (dark first-frame white flash). The
+                      // script is self-contained and idempotent with
+                      // that push.
+                      web->AddScriptToExecuteOnDocumentCreated(
+                          UiThemeDocumentCreatedScript().c_str(),
+                          Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                              [](HRESULT, LPCWSTR) -> HRESULT {
+                                return S_OK;
+                              })
+                              .Get());
                       ResizeWeb(dlg);
                       controller->put_IsVisible(TRUE);
                       MistFocusDialog(dlg);
@@ -254,6 +280,14 @@ void CreateWeb(MistWebDialog* dlg) {
                                 if (ok) {
                                   dlg->web_ready = true;
                                   KillTimer(dlg->hwnd, kTimerInitWatchdog);
+                                  // Theme first, so the first state render
+                                  // already uses the current light/dark vars.
+                                  if (dlg->webview) {
+                                    static_cast<ICoreWebView2*>(dlg->webview)
+                                        ->ExecuteScript(
+                                            UiThemePushScript().c_str(),
+                                            nullptr);
+                                  }
                                   MistWebDialogPushState(dlg);
                                   MistFocusDialog(dlg);
                                   // Second pass after HTML applyState focus/select.
@@ -346,12 +380,23 @@ LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         dlg->on_deferred(wparam, lparam);
       }
       return 0;
-    case WM_ERASEBKGND:
+    case WM_ERASEBKGND: {
       // Frameless: skip GDI fill so DWM/WebView transparency shows through.
       if (dlg && dlg->frameless) {
         return 1;
       }
-      break;
+      // Captioned: class brush is null, so paint the theme window tone
+      // ourselves — the dialog is shown before WebView2 exists and must
+      // not flash the default white in dark theme.
+      HDC hdc = reinterpret_cast<HDC>(wparam);
+      RECT rc{};
+      GetClientRect(hwnd, &rc);
+      const UiThemeRgb rgb = CurrentUiThemeWindowRgb();
+      HBRUSH brush = CreateSolidBrush(RGB(rgb.r, rgb.g, rgb.b));
+      FillRect(hdc, &rc, brush);
+      DeleteObject(brush);
+      return 1;
+    }
     case WM_SIZE:
       ResizeWeb(dlg);
       return 0;
