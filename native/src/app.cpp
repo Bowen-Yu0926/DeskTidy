@@ -1322,12 +1322,11 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"search_include_hidden") {
       prefs_.search_include_hidden = value;
     } else if (id == L"pet_show_bubbles") {
-      // 宠物气泡已改为固定行为（宠物出现即接管分页），设置页不再提供开关。
-      // 忽略外部请求并强制开启，避免旧配置把它关掉。
+      // 气泡已改为固定行为（宠物出现即接管分页），前端无对应控件。
+      // 与 show_page_indicator / clock_widget_enabled 同款处理：
+      // 收到旧配置时强制回正，避免历史值把行为改回去。
       pet_.SetShowPageBubbles(true);
       SyncPageChrome();
-      PushExtensionSettings();
-      return;
     } else if (id == L"check_update_on_startup") {
       prefs_.check_update_on_startup = value;
     } else if (id == L"auto_snapshot_on_change") {
@@ -5534,10 +5533,7 @@ void App::SyncPageChrome() {
   if (pet_hosts) {
     page_bar_.Hide();
   } else if (edge_ok) {
-    // Pet off, or pet on with bubbles off ⇒ edge bar owns paging.
-    if (!pet_visible_) {
-      pet_.SetVisible(false);
-    }
+    // 走到这里必然是 !pet_hosts，即宠物不可见或未接管分页。
     page_bar_.SetPageNames(page_names_);
     page_bar_.SetPageLocks(page_locked_);
     std::vector<std::wstring> fence_titles;
