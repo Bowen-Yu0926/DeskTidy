@@ -2616,6 +2616,14 @@ void App::JoinWorkers() {
 }
 
 void App::Shutdown() {
+  // 管理员后台线程：先标记失效，之后它们即便跑完也不会再写状态。
+  // 必须在销毁 message_hwnd_ 之前做——线程会在 IsWindow 检查后 PostMessage，
+  // 窗口没了 PostMessage 本就无害，但标记提前能省掉无谓的写入。
+  if (admin_state_) {
+    std::lock_guard<std::mutex> lk(admin_state_->mu);
+    admin_state_->alive = false;
+  }
+
   // 0) shell notifications before tearing down the message HWND.
   RunShutdownStep("step 0 shell notify", [this]() { StopDesktopShellNotify(); });
 
@@ -9401,11 +9409,11 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       // 后台线程已完成管理员操作，结果在成员变量里，交给设置页回填。
       std::wstring result, err;
       {
-        std::lock_guard<std::mutex> lk(self->admin_mu_);
-        result = self->admin_result_;
-        err = self->admin_error_;
-        self->admin_result_.clear();
-        self->admin_error_.clear();
+        std::lock_guard<std::mutex> lk(self->admin_state_->mu);
+        result = self->admin_state_->result;
+        err = self->admin_state_->error;
+        self->admin_state_->result.clear();
+        self->admin_state_->error.clear();
       }
       const bool ok = (wparam != 0);
       const WPARAM kind = lparam;
@@ -10444,9 +10452,14 @@ void App::OpenTotpAddDialog() {
 // ============================================================================
 // 管理员账号管理
 //
-// 结果通过成员变量 admin_result_ / admin_error_ 暂存，再用固定的
-// PostMessage 唤醒主线程读取。不用 new 传指针——那样必须在对端 delete，
-// 一旦消息被丢弃（窗口已销毁）就泄漏。
+// 结果写进 AdminAsyncState（shared_ptr 持有），再用固定的 PostMessage
+// 唤醒主线程读取。
+//
+// 两个设计点：
+// 1) 不用 new 传指针——那样必须在对端 delete，消息被丢弃就泄漏。
+// 2) 线程捕获 shared_ptr 而不是 this——detach 的线程可能在 App 析构后
+//    才跑完，直接访问 this 的成员就是野指针。App 退出时把 alive 置 false，
+//    线程醒来发现失效就直接返回，连共享状态都不再写。
 // ============================================================================
 
 namespace {
@@ -10489,14 +10502,16 @@ std::vector<std::wstring> SplitByPipe(const std::wstring& s) {
 void App::AdminListUsers() {
   HWND target = message_hwnd_;
   if (!target) return;
-  std::thread([this, target]() {
+  auto state = admin_state_;
+  std::thread([state, target]() {
     std::vector<VaultAdminUser> users;
     std::wstring err;
     const bool ok = VaultHttpAdminListUsers(&users, &err);
     {
-      std::lock_guard<std::mutex> lk(admin_mu_);
-      admin_result_ = ok ? AdminUsersToJson(users) : L"[]";
-      admin_error_ = err;
+      std::lock_guard<std::mutex> lk(state->mu);
+      if (!state->alive) return;   // App 已退出，不写任何东西
+      state->result = ok ? AdminUsersToJson(users) : L"[]";
+      state->error = err;
     }
     if (::IsWindow(target)) {
       PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindList);
@@ -10509,13 +10524,15 @@ void App::AdminCreateUser(const std::wstring& payload) {
   if (parts.size() < 4) return;
   HWND target = message_hwnd_;
   if (!target) return;
-  std::thread([this, target, parts]() {
+  auto state = admin_state_;
+  std::thread([state, target, parts]() {
     std::wstring err;
     const bool ok = VaultHttpAdminCreateUser(
         parts[0], parts[1], parts[2], parts[3] == L"1", &err);
     {
-      std::lock_guard<std::mutex> lk(admin_mu_);
-      admin_error_ = err;
+      std::lock_guard<std::mutex> lk(state->mu);
+      if (!state->alive) return;
+      state->error = err;
     }
     if (::IsWindow(target)) {
       PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindCreate);
@@ -10530,12 +10547,14 @@ void App::AdminResetPassword(const std::wstring& payload) {
   const std::wstring pwd = parts[1];
   HWND target = message_hwnd_;
   if (!target) return;
-  std::thread([this, target, uid, pwd]() {
+  auto state = admin_state_;
+  std::thread([state, target, uid, pwd]() {
     std::wstring err;
     const bool ok = VaultHttpAdminResetPassword(uid, pwd, &err);
     {
-      std::lock_guard<std::mutex> lk(admin_mu_);
-      admin_error_ = err;
+      std::lock_guard<std::mutex> lk(state->mu);
+      if (!state->alive) return;
+      state->error = err;
     }
     if (::IsWindow(target)) {
       PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindReset);
@@ -10547,12 +10566,14 @@ void App::AdminDeleteUser(const std::wstring& payload) {
   const int uid = _wtoi(payload.c_str());
   HWND target = message_hwnd_;
   if (!target) return;
-  std::thread([this, target, uid]() {
+  auto state = admin_state_;
+  std::thread([state, target, uid]() {
     std::wstring err;
     const bool ok = VaultHttpAdminDeleteUser(uid, &err);
     {
-      std::lock_guard<std::mutex> lk(admin_mu_);
-      admin_error_ = err;
+      std::lock_guard<std::mutex> lk(state->mu);
+      if (!state->alive) return;
+      state->error = err;
     }
     if (::IsWindow(target)) {
       PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindDelete);

@@ -191,10 +191,20 @@ class App {
   void ExportSystemLog(HWND owner);
 
   // 管理员账号管理（仅 is_admin 账号可用，服务端二次校验）
-  // 管理员操作的后台结果，由 kMsgAdminDone 唤醒主线程读取
-  std::mutex admin_mu_;
-  std::wstring admin_result_;
-  std::wstring admin_error_;
+  // 管理员操作的后台状态。
+  //
+  // 用 shared_ptr 而非直接成员：后台线程以 detach 方式运行，若直接捕获
+  // this，App 析构后线程仍在访问成员就是野指针。改成共享状态后，
+  // 线程只持有 state 的强引用，App 退出时把 alive 置 false，
+  // 线程即便跑完也只会写进这块独立内存，不会碰已销毁的 App。
+  struct AdminAsyncState {
+    std::mutex mu;
+    bool alive = true;
+    std::wstring result;
+    std::wstring error;
+  };
+  std::shared_ptr<AdminAsyncState> admin_state_ =
+      std::make_shared<AdminAsyncState>();
 
   void AdminListUsers();
   void AdminCreateUser(const std::wstring& payload);
