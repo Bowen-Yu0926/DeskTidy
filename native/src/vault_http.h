@@ -82,6 +82,9 @@ bool VaultHttpPullMergeZk(std::vector<VaultHttpCredential>* entries,
 void VaultHttpSetMasterKey(const std::vector<BYTE>& key);
 void VaultHttpClearMasterKey();
 bool VaultHttpHasMasterKey();
+// 取一份主密钥副本。未解锁时返回空 vector。
+// 供 TOTP 等需要自行解密云端字段的模块使用（vault_http 内部不代理解密）。
+std::vector<BYTE> VaultHttpGetMasterKey();
 // Server KDF params adopted at login (or persisted locally when first set).
 bool VaultHttpGetKdfParams(std::wstring* salt_b64, int* iterations,
                            std::wstring* key_check, std::wstring* algo);

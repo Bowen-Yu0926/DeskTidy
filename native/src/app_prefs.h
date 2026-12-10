@@ -123,6 +123,10 @@ struct AppPrefs {
   bool clock_widget_enabled = false;
   int clock_widget_x = -1;
   int clock_widget_y = -1;
+  // 验证器悬浮卡片（默认隐藏，从托盘菜单打开）
+  bool totp_widget_enabled = false;
+  int totp_widget_x = -1;
+  int totp_widget_y = -1;
   std::wstring countdown_title;
   std::wstring countdown_date;
   // 右侧边缘液态玻璃灵动岛（合并原分页条 + 灵动岛，严格桌面层永不置顶）

@@ -20,6 +20,7 @@
 #include "search_window.h"
 #include "settings_window.h"
 #include "todo_window.h"
+#include "totp_widget.h"
 #include "update_check.h"
 
 #include <Windows.h>
@@ -144,6 +145,9 @@ class App {
   bool TransferPins(const std::wstring& src, const std::wstring& dst,
                     const std::vector<std::wstring>& paths, int at = -1);
   void TogglePeek();
+  // 验证器面板：切换显示 / 打开添加对话框。
+  void ToggleTotpWidget();
+  void OpenTotpAddDialog();
   void EnsureFencesVisible();
   void ToggleFencesVisible();
   // Collapse/expand every collapsible fence on the current page (one action).
@@ -335,6 +339,7 @@ class App {
   DockWindow dock_;
   ClockWidget clock_widget_;
   DynamicIsland dynamic_island_;
+  TotpWidget totp_widget_;
   PetWindow pet_;
   PageBar page_bar_;
   PublicHost public_host_;

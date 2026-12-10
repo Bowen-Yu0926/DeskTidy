@@ -15,6 +15,7 @@
 #include "organize_suppress.h"
 #include "screen_record.h"
 #include "toast.h"
+#include "totp_add_dialog.h"
 #include "minutes.h"
 #include "native_cleanup.h"
 #include "page_folders.h"
@@ -1504,6 +1505,14 @@ bool App::Init(HINSTANCE instance) {
     prefs_.clock_widget_y = y;
     SaveAppPrefs(prefs_);
   });
+
+  totp_widget_.Create(instance);
+  totp_widget_.SetOnMoved([this](int x, int y) {
+    prefs_.totp_widget_x = x;
+    prefs_.totp_widget_y = y;
+    SaveAppPrefs(prefs_);
+  });
+  totp_widget_.SetOnHideRequested([this]() { totp_widget_.Hide(); });
   clock_widget_.SetOnCountdownChanged(
       [this](const std::wstring& title, const std::wstring& date) {
         prefs_.countdown_title = title;
@@ -9689,6 +9698,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           AppendMenuW(ext, MF_STRING, 32, Tr("calculator").c_str());
         }
         AppendMenuW(ext, MF_STRING, 4, Tr("search").c_str());
+        AppendMenuW(ext, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(ext, MF_STRING, 42, L"验证器");
+        AppendMenuW(ext, MF_STRING, 43, L"添加验证器…");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(ext),
                     L"扩展功能");
 
@@ -9754,6 +9766,12 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             break;
           case 32:
             OpenCalculator();
+            break;
+          case 42:
+            self->ToggleTotpWidget();
+            break;
+          case 43:
+            self->OpenTotpAddDialog();
             break;
           case 34:
             ShowAppHelp(self->settings_.Hwnd());
@@ -10081,5 +10099,47 @@ void App::CopyDiagnosticsReport(HWND owner) {
     ShowToast(L"诊断信息已复制到剪贴板");
   } else {
     ShowToast(L"复制诊断信息失败");
+  }
+}
+
+// ============================================================================
+// 验证器面板
+// ============================================================================
+
+void App::ToggleTotpWidget() {
+  if (!totp_widget_.Hwnd()) {
+    return;
+  }
+
+  if (totp_widget_.IsVisible()) {
+    totp_widget_.Hide();
+    return;
+  }
+
+  // 显示前刷新一次：已解锁则走云端，否则读本地明文条目。
+  // 主密钥只在进程内存里，锁定/登出后为空，此时 TOTP 仍可用本地数据。
+  totp_widget_.Reload(VaultHttpGetMasterKey());
+  totp_widget_.Show();
+}
+
+void App::OpenTotpAddDialog() {
+  if (!totp_widget_.Hwnd()) {
+    return;
+  }
+
+  totp::OtpauthEntry entry;
+  if (!TotpAddDialog::Show(message_hwnd_, instance_, &entry)) {
+    return;
+  }
+
+  if (!totp_widget_.AddEntry(entry, VaultHttpGetMasterKey())) {
+    MessageBoxW(message_hwnd_, L"保存失败，请检查网络或稍后重试。",
+                L"添加验证器", MB_ICONWARNING | MB_OK);
+    return;
+  }
+
+  // 添加成功后立即显示面板，让用户看到结果
+  if (!totp_widget_.IsVisible()) {
+    totp_widget_.Show();
   }
 }

@@ -1,0 +1,99 @@
+#pragma once
+
+#include <Windows.h>
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "totp.h"
+#include "vault_totp_http.h"
+
+// 桌面验证器悬浮卡片。
+//
+// 交互模型：
+//   - 常驻桌面层的悬浮卡片（与 ClockWidget 同为 WS_POPUP + 分层绘制）
+//   - 列表展示全部验证器，每行：头像 / 名称 / 6 位码 / 倒计时环
+//   - 点击某行复制验证码
+//   - 每秒刷新验证码与倒计时
+//
+// 数据来源：
+//   - 已登录：从 StarNav 拉取（secret 用主密钥解密）
+//   - 未登录：纯本地，存 %LOCALAPPDATA%\DeskTidyNative\totp_local.json
+class TotpWidget {
+ public:
+  using MovedFn = std::function<void(int x, int y)>;
+  using HideFn = std::function<void()>;
+
+  ~TotpWidget() { Destroy(); }
+
+  bool Create(HINSTANCE instance);
+  void Destroy();
+  void Show();
+  void Hide();
+  void SetVisible(bool on);
+  bool IsVisible() const { return want_visible_; }
+  HWND Hwnd() const { return hwnd_; }
+
+  void SetPosition(int x, int y);
+  void SetLightTheme(bool light);
+
+  // 重新加载数据：已登录走云端，否则读本地。
+  // master_key 为空时只读本地明文条目。
+  void Reload(const std::vector<BYTE>& master_key);
+
+  // 追加一条（会立即持久化并同步云端，若已登录）。
+  bool AddEntry(const totp::OtpauthEntry& entry,
+                const std::vector<BYTE>& master_key);
+
+  // 删除指定下标。
+  bool RemoveAt(size_t index);
+
+  // 当前内存中的条目（供设置页展示/导出）。
+  const std::vector<VaultHttpTotp>& Entries() const { return entries_; }
+
+  void SetOnMoved(MovedFn fn) { on_moved_ = std::move(fn); }
+  void SetOnHideRequested(HideFn fn) { on_hide_ = std::move(fn); }
+
+ private:
+  static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
+  LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
+  void Present();
+  bool EnsureLayerBuffer(int w, int h);
+  void ReleaseLayerBuffer();
+  void Tick();
+  void CopyCodeAt(size_t index);
+  void ShowContextMenu(POINT screen);
+  int S(int px) const;
+  int RowHeight() const;
+  int HeaderHeight() const;
+  int ContentHeight() const;
+  void UpdateSizeForContent();
+  int HitTest(POINT client) const;
+
+  void LoadLocal();
+  void SaveLocal();
+
+  HWND hwnd_ = nullptr;
+  bool want_visible_ = false;
+  bool light_theme_ = true;
+  bool dragging_ = false;
+  POINT drag_offset_{};
+  int saved_x_ = 0;
+  int saved_y_ = 0;
+  bool has_saved_pos_ = false;
+  int dpi_ = 96;
+  int hover_row_ = -1;
+
+  std::vector<VaultHttpTotp> entries_;
+
+  MovedFn on_moved_;
+  HideFn on_hide_;
+
+  HDC layer_dc_ = nullptr;
+  HBITMAP layer_dib_ = nullptr;
+  HGDIOBJ layer_old_ = nullptr;
+  void* layer_bits_ = nullptr;
+  int layer_w_ = 0;
+  int layer_h_ = 0;
+};

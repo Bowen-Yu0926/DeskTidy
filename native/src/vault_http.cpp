@@ -1558,6 +1558,14 @@ bool VaultHttpHasMasterKey() {
   return g_master_key.size() == kVaultKeyLen;
 }
 
+std::vector<BYTE> VaultHttpGetMasterKey() {
+  std::lock_guard<std::mutex> lk(g_master_mutex);
+  if (g_master_key.size() != kVaultKeyLen) {
+    return {};
+  }
+  return g_master_key;
+}
+
 bool VaultHttpPushLocalMirror(const std::vector<VaultHttpCredential>& entries) {
   if (VaultHttpHasMasterKey()) {
     return VaultHttpPushAllZk(entries, MasterKeyCopy());
@@ -1956,4 +1964,88 @@ bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
   out_bytes->resize(resp.body.size());
   memcpy(out_bytes->data(), resp.body.data(), resp.body.size());
   return true;
+}
+
+// ============================================================================
+// TOTP 验证器同步桥接
+//
+// vault_totp_http.cpp 需要复用本文件的会话加载与 HTTP 客户端，但那些符号
+// （Session / VaultClient / RequestRetry / LoadSession）都是本编译单元私有的。
+// 与其把内部结构暴露到公共头文件，不如在这里提供四个薄封装，把 HTTP 细节
+// 留在 vault_http.cpp 内，TOTP 模块只关心 JSON 编解码。
+// ============================================================================
+
+namespace {
+
+// 读取已登录会话。未登录返回 false。
+bool LoadAuthedSession(Session* s) {
+  if (!s) return false;
+  *s = LoadSession();
+  return !s->token.empty();
+}
+
+}  // namespace
+
+bool VaultHttpTotpBridgeList(std::string* body_out) {
+  if (!body_out) return false;
+
+  Session s;
+  if (!LoadAuthedSession(&s)) return false;
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"GET", L"totp", nullptr, true, &resp)) {
+    return false;
+  }
+  if (!JsonOkTrue(resp.body)) {
+    return false;
+  }
+  *body_out = resp.body;
+  return true;
+}
+
+bool VaultHttpTotpBridgeCreate(const std::string& body) {
+  Session s;
+  if (!LoadAuthedSession(&s)) return false;
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"POST", L"totp", &body, true, &resp)) {
+    return false;
+  }
+  return JsonOkTrue(resp.body);
+}
+
+bool VaultHttpTotpBridgeUpdate(int id, const std::string& body) {
+  if (id <= 0) return false;
+
+  Session s;
+  if (!LoadAuthedSession(&s)) return false;
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  const std::wstring path = L"totp/" + std::to_wstring(id);
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"PUT", path, &body, true, &resp)) {
+    return false;
+  }
+  return JsonOkTrue(resp.body);
+}
+
+bool VaultHttpTotpBridgeDelete(int id) {
+  if (id <= 0) return false;
+
+  Session s;
+  if (!LoadAuthedSession(&s)) return false;
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  const std::wstring path = L"totp/" + std::to_wstring(id);
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"DELETE", path, nullptr, true, &resp)) {
+    return false;
+  }
+  return JsonOkTrue(resp.body);
 }

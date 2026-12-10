@@ -467,6 +467,10 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
       ParseBoolField(json, "clock_widget_enabled", false);
   prefs.clock_widget_x = ParseIntField(json, "clock_widget_x", -1);
   prefs.clock_widget_y = ParseIntField(json, "clock_widget_y", -1);
+  prefs.totp_widget_enabled =
+      ParseBoolField(json, "totp_widget_enabled", false);
+  prefs.totp_widget_x = ParseIntField(json, "totp_widget_x", -1);
+  prefs.totp_widget_y = ParseIntField(json, "totp_widget_y", -1);
   prefs.countdown_title = WidenUtf8(ParseStringField(json, "countdown_title"));
   prefs.countdown_date = WidenUtf8(ParseStringField(json, "countdown_date"));
   prefs.dynamic_island_enabled =
@@ -603,6 +607,10 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << (prefs.clock_widget_enabled ? "true" : "false")
       << ",\n  \"clock_widget_x\": " << prefs.clock_widget_x
       << ",\n  \"clock_widget_y\": " << prefs.clock_widget_y
+      << ",\n  \"totp_widget_enabled\": "
+      << (prefs.totp_widget_enabled ? "true" : "false")
+      << ",\n  \"totp_widget_x\": " << prefs.totp_widget_x
+      << ",\n  \"totp_widget_y\": " << prefs.totp_widget_y
       << ",\n  \"countdown_title\": \""
       << EscapeJson(NarrowUtf8(prefs.countdown_title))
       << "\",\n  \"countdown_date\": \""

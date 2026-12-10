@@ -127,6 +127,10 @@ add_executable(deskNote WIN32
   src/display_geom.cpp
   src/vault_http.cpp
   src/vault_crypto.cpp
+  src/vault_totp_http.cpp
+  src/totp.cpp
+  src/totp_widget.cpp
+  src/totp_add_dialog.cpp
   src/online_notes_window.cpp
   src/notes_cloud_sync.cpp
   ${ARGON2_SOURCES}
