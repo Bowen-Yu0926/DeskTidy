@@ -4398,6 +4398,15 @@ void App::OnDesktopBlankDoubleClick() {
 }
 
 void App::OnDesktopBlankLeftDown(LPARAM screen_pt) {
+  // 点击桌面空白处 → 自动收起验证器浮窗（与分区、时钟右键菜单同款习惯）。
+  // 只在浮窗可见时处理，避免无谓的重绘。
+  if (totp_widget_.IsVisible()) {
+    totp_widget_.Hide();
+    prefs_.totp_widget_enabled = false;
+    SaveAppPrefs(prefs_);
+    PushExtensionSettings();
+  }
+
   // Same as Explorer / Fences: click outside a fence drops icon selection
   // and clears keyboard activation (Ctrl+C… stop targeting that fence).
   ClearFenceKeyTarget();
