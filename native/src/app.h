@@ -186,7 +186,8 @@ class App {
   void PushExtensionSettings();
   void PushHotkeyState();
   void ApplyUiLanguage();
-  void CopyDiagnosticsReport(HWND owner);
+  // 导出完整系统日志到用户选择的文件（含环境画像 + 整个 desktidy.log）。
+  void ExportSystemLog(HWND owner);
   void ExportPrefs();
   void ImportPrefs();
   void ApplyLoadedGeneralPrefs();

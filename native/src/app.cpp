@@ -1073,8 +1073,16 @@ bool App::SpawnFence(const FenceLayout& layout) {
 }
 
 bool App::Init(HINSTANCE instance) {
+  // 启动耗时埋点：分段记录，定位开机慢的瓶颈。
+  const ULONGLONG t_boot0 = GetTickCount64();
+  auto boot_lap = [&](const char* stage) {
+    LogLine(L"[boot] %S: %llu ms", stage,
+            static_cast<unsigned long long>(GetTickCount64() - t_boot0));
+  };
+
   instance_ = instance;
   LoadLanguage();
+  boot_lap("LoadLanguage");
   INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
   InitCommonControlsEx(&icc);
 
@@ -1136,6 +1144,7 @@ bool App::Init(HINSTANCE instance) {
   }
   RebuildLlHotkeyVkIndex();
 
+  boot_lap("before settings.Create");
   if (!settings_.Create(instance)) {
     return false;
   }
@@ -1511,6 +1520,7 @@ bool App::Init(HINSTANCE instance) {
     PushExtensionSettings();
   });
 
+  boot_lap("before sub windows");
   todos_.Create(instance);
   search_.Create(instance);
   dock_.Create(instance);
@@ -1698,6 +1708,7 @@ bool App::Init(HINSTANCE instance) {
   page_bar_.SetOnSetStyle([this](const std::string& style_id) {
     SetPageBarStyle(WidenUtf8(style_id));
   });
+  boot_lap("before public_host");
   public_host_.Create(instance);
   dock_.SetOnPathReplaced(
       [this](const std::wstring& from, const std::wstring& to) {
@@ -1864,7 +1875,9 @@ bool App::Init(HINSTANCE instance) {
 
   // (Migration already ran above, before LoadHotkeys/LoadAppPrefs.)
 
+  boot_lap("before LoadAppState");
   const AppState state = LoadAppState();
+  boot_lap("LoadAppState");
   current_page_ = state.current_page;
   page_names_ = state.page_names;
   page_locked_ = state.page_locked;
@@ -2129,11 +2142,13 @@ bool App::Init(HINSTANCE instance) {
   // U6: one-time first-run organize (independent of auto_organize_on_startup).
   // P1-29: startup auto-organize 仍要求 auto_organize_watch——它是"启动时"
   // 这条路的附加保险，与"新文件是否自动套规则"无关。
+  boot_lap("before first_organize check");
   const bool first_organize = !prefs_.first_run_organize_done;
   if (first_organize) {
     OrganizeVirtual(true);
     prefs_.first_run_organize_done = true;
     SaveAppPrefs(prefs_);
+    boot_lap("first_organize done");
   } else if (prefs_.auto_organize_on_startup && prefs_.auto_organize_watch) {
     OrganizeVirtual(true);
   }
@@ -3319,8 +3334,8 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     }
   } else if (id == L"updates") {
     OpenUpdatePage(owner);
-  } else if (id == L"copy_diagnostics") {
-    CopyDiagnosticsReport(owner);
+  } else if (id == L"export_log") {
+    ExportSystemLog(owner);
   } else if (id == L"glass_reset") {
     prefs_.glass_radius_override = 0;
     prefs_.glass_opacity_pct = 0;
@@ -6769,7 +6784,10 @@ bool App::TransferPins(const std::wstring& src, const std::wstring& dst,
   BumpPinsEpoch();
   SavePins(pins_);
   PersistLayouts();
+  boot_lap("before final RefreshDesktopIcons");
   RefreshDesktopIcons();
+  boot_lap("final RefreshDesktopIcons");
+  boot_lap("Init done");
   return true;
 }
 
@@ -10118,63 +10136,129 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-void App::CopyDiagnosticsReport(HWND owner) {
-  std::wostringstream out;
-  out << L"=== DeskTidy 诊断报告 ===\r\n";
-  out << L"版本: " << NativeDisplayVersion()
-      << (IsDevRuntime() ? L" (dev)" : L" (release)") << L"\r\n";
-  out << L"数据目录: " << NativeDataDir()
-      << (IsPortableMode() ? L" [便携模式]" : L" [安装模式]") << L"\r\n";
-  out << L"Shell 状态: raised_desktop=" << (IsRaisedDesktopShell() ? 1 : 0)
-      << L", fullscreen_cover=" << (HasVisibleFullscreenCover() ? 1 : 0)
-      << L", game_mode=" << (prefs_.balanced_game_mode ? 1 : 0) << L"\r\n";
-  const DefViewHost dv = FindDefViewHost();
-  wchar_t host_cls[64]{};
-  if (dv.host) {
-    GetClassNameW(dv.host, host_cls, 64);
+namespace {
+
+// 本地时间 → "YYYY-MM-DD HH:MM:SS"
+std::wstring LogTimestamp(bool for_file) {
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  wchar_t buf[32] = {};
+  if (for_file) {
+    swprintf_s(buf, L"%04u%02u%02u-%02u%02u%02u", st.wYear, st.wMonth, st.wDay,
+               st.wHour, st.wMinute, st.wSecond);
+  } else {
+    swprintf_s(buf, L"%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth,
+               st.wDay, st.wHour, st.wMinute, st.wSecond);
   }
-  out << L"DefView 宿主: " << (host_cls[0] ? host_cls : L"(none)") << L"\r\n";
+  return buf;
+}
+
+// Windows 版本字符串（RtlGetVersion 在 Win10+ 才准确）。失败返回 "unknown"。
+std::wstring WindowsVersionString() {
+  OSVERSIONINFOEXW vi{};
+  vi.dwOSVersionInfoSize = sizeof(vi);
+  using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOEXW*);
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (ntdll) {
+    auto rtl = reinterpret_cast<RtlGetVersionFn>(
+        GetProcAddress(ntdll, "RtlGetVersion"));
+    if (rtl && rtl(&vi) == 0) {
+      wchar_t buf[64] = {};
+      swprintf_s(buf, L"%u.%u.%u", vi.dwMajorVersion, vi.dwMinorVersion,
+                 vi.dwBuildNumber);
+      return buf;
+    }
+  }
+  return L"unknown";
+}
+
+}  // namespace
+
+void App::ExportSystemLog(HWND owner) {
+  // 组装：环境画像（同原诊断报告）+ 完整运行日志
+  std::wostringstream env;
+  env << L"=== DeskTidy 系统日志 ===\r\n";
+  env << L"导出时间: " << LogTimestamp(false) << L"\r\n";
+  env << L"版本: " << NativeDisplayVersion()
+      << (IsDevRuntime() ? L" (dev)" : L" (release)") << L"\r\n";
+  env << L"数据目录: " << NativeDataDir()
+      << (IsPortableMode() ? L" [便携模式]" : L" [安装模式]") << L"\r\n";
+  env << L"系统: Windows " << WindowsVersionString()
+      << L", DPI=" << SystemDpi() << L"\r\n";
+
   const RECT work = PrimaryWorkArea();
-  const int dpi = SystemDpi();
-  out << L"主屏工作区: (" << work.left << L"," << work.top << L")-("
-      << work.right << L"," << work.bottom << L"), DPI=" << dpi << L"\r\n";
-  out << L"分区与页面: pages=" << page_names_.size()
+  env << L"主屏工作区: (" << work.left << L"," << work.top << L")-("
+      << work.right << L"," << work.bottom << L")\r\n";
+
+  env << L"分区与页面: pages=" << page_names_.size()
       << L", current=" << current_page_
       << L", fences=" << fences_.size()
       << L", pins=" << pins_.size() << L"\r\n";
-  out << L"液态玻璃参数: radius=" << prefs_.glass_radius_override
-      << L", opacity=" << prefs_.glass_opacity_pct
-      << L", specular=" << prefs_.glass_specular_pct << L"%\r\n";
-  out << L"挂件: clock=" << (prefs_.clock_widget_enabled ? 1 : 0)
+  env << L"挂件: clock=" << (prefs_.clock_widget_enabled ? 1 : 0)
       << L", island=" << (prefs_.dynamic_island_enabled ? 1 : 0)
       << L", dock=" << (dock_visible_ ? 1 : 0)
       << L", pet=" << (pet_visible_ ? 1 : 0) << L"\r\n";
+  env << L"\r\n--- 完整运行日志 ---\r\n";
 
-  // 附带最近 30 行运行日志（实际日志路径位于 <data>\logs\desktidy.log）
+  // 读整份日志（桌面端日志通常几 MB，一次性读入可接受）
   const std::wstring log_path =
       JoinPath(JoinPath(NativeDataDir(), L"logs"), L"desktidy.log");
-  std::ifstream fin(log_path, std::ios::binary);
-  if (fin) {
-    std::vector<std::string> tail;
-    std::string line;
-    while (std::getline(fin, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      tail.push_back(std::move(line));
-      if (tail.size() > 30) {
-        tail.erase(tail.begin());
-      }
-    }
-    if (!tail.empty()) {
-      out << L"\r\n--- 最近运行日志 (最后 " << tail.size() << L" 行) ---\r\n";
-      for (const auto& l : tail) {
-        out << WidenUtf8(l) << L"\r\n";
-      }
+  std::string log_body;
+  {
+    std::ifstream fin(log_path, std::ios::binary);
+    if (fin) {
+      std::ostringstream ss;
+      ss << fin.rdbuf();
+      log_body = ss.str();
+      if (!log_body.empty() && log_body.back() != '\n') log_body.push_back('\n');
+    } else {
+      log_body = "(日志文件不存在或无法读取)\n";
     }
   }
-  if (ClipboardSetText(owner, out.str())) {
-    ShowToast(L"诊断信息已复制到剪贴板");
+
+  // 让用户选保存位置
+  wchar_t file_buf[MAX_PATH] = {};
+  const std::wstring def_name =
+      L"desktidy-log-" + LogTimestamp(true) + L".txt";
+  wcsncpy_s(file_buf, def_name.c_str(), _TRUNCATE);
+
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = owner;
+  ofn.lpstrFilter = L"文本日志 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0";
+  ofn.lpstrFile = file_buf;
+  ofn.nMaxFile = static_cast<DWORD>(sizeof(file_buf) / sizeof(file_buf[0]));
+  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+  ofn.lpstrDefExt = L"txt";
+  ofn.lpstrTitle = L"导出系统日志";
+  if (!GetSaveFileNameW(&ofn)) {
+    return;   // 用户取消
+  }
+
+  const std::wstring dst = file_buf;
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, dst.c_str(), L"wb") != 0 || !f) {
+    ShowToast(L"导出失败：无法写入文件");
+    return;
+  }
+
+  const std::string head = NarrowUtf8(env.str());
+  bool ok = fwrite(head.data(), 1, head.size(), f) == head.size();
+  if (ok && !log_body.empty()) {
+    ok = fwrite(log_body.data(), 1, log_body.size(), f) == log_body.size();
+  }
+  fclose(f);
+
+  if (ok) {
+    ShowToast(L"系统日志已导出：\n" + dst);
+    // 顺手用资源管理器定位到文件，省得用户去找
+    PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(dst.c_str());
+    if (pidl) {
+      SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+      ILFree(pidl);
+    }
   } else {
-    ShowToast(L"复制诊断信息失败");
+    ShowToast(L"导出失败：写入过程中出错");
   }
 }
 
