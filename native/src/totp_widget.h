@@ -99,10 +99,14 @@ class TotpWidget {
   void OnRemoteLoaded(uint64_t gen);
 
   void LoadLocal();
+  // 确保磁盘上的本地条目已并入 entries_（云端路径不读本地文件，
+  // 冷启动时 entries_ 里可能一条本地条目都没有）。已加载则直接返回。
+  void EnsureLocalLoaded();
   // 全量覆盖写：磁盘内容以 entries_ 中的本地条目为准（删除必须用这个）。
+  // local_loaded_ 为假时拒绝覆写，防止把磁盘上离线条目清空。
   void SaveLocal();
   // 追加合并写：仅用于云端失败降级，避免覆盖磁盘上已有的本地条目。
-  void AppendLocal(const std::vector<totp::OtpauthEntry>& extra);
+  void AppendLocal(const std::vector<VaultHttpTotp>& extra);
 
   // 文件读写基元
   std::vector<totp::OtpauthEntry> CollectLocalFromMemory() const;
@@ -124,6 +128,9 @@ class TotpWidget {
   bool loading_remote_ = false;
 
   std::vector<VaultHttpTotp> entries_;
+  // entries_ 的本地部分是否已与磁盘对齐（LoadLocal 成功读盘，或
+  // EnsureLocalLoaded 已把磁盘条目并入）。为假时 SaveLocal 拒绝全量覆写。
+  bool local_loaded_ = false;
   std::shared_ptr<AsyncLoadState> async_state_ =
       std::make_shared<AsyncLoadState>();
 
