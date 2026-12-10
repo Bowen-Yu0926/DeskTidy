@@ -10,15 +10,18 @@
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Noto+Sans+SC:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style id="shell-chrome">
     :root {
-      --ink: #152033;
-      --ink-soft: #3a4a60;
-      --muted: #6b7c92;
-      --paper: #eef2f7;
-      --line: #d5dee9;
-      --sky: #2a6fdb;
-      --sky-deep: #1e54ad;
-      --wash: #e3ecf9;
+      /* 家族色板兜底：片段注入前（或注入失败时）壳自带完整色板，
+         取值与 desktidy/desknote 片段 :root 一致（--teal 为 desknote
+         青色身份值）；片段注入后同名变量被其 :root 覆盖，无副作用。 */
+      --ink: #22303e;
+      --ink-soft: #46586e;
+      --muted: #5C7185;
+      --paper: #f3f6f8;
+      --line: #dce3e9;
+      --sky: #4f7ec4;
       --teal: #0b6e74;
+      --wash: #e7eef7;
+      --focus: #4f7ec4;
       --toc-w: 168px;
       --max: 1080px;
     }
@@ -28,26 +31,14 @@
       margin: 0;
       color: var(--ink);
       background:
-        radial-gradient(1100px 480px at 0% -5%, #d7e5fb 0%, transparent 55%),
-        radial-gradient(800px 400px at 100% 5%, #e8edf4 0%, transparent 45%),
+        radial-gradient(1100px 480px at 0% -5%, #dce7f3 0%, transparent 55%),
+        radial-gradient(800px 400px at 100% 5%, #e9eef3 0%, transparent 45%),
         var(--paper);
       font-family: "Noto Sans SC", "Segoe UI", sans-serif;
       font-size: 16px;
       line-height: 1.7;
       -webkit-font-smoothing: antialiased;
       transition: background 0.25s ease;
-    }
-    /* DeskNote：冷调纸面氛围（与 desknote.html 独立页对齐） */
-    body[data-product="desknote"] {
-      --ink: #1a2a2e;
-      --ink-soft: #3d5258;
-      --muted: #6a8086;
-      --paper: #eef3f2;
-      --line: #d2e0e0;
-      background:
-        radial-gradient(1000px 420px at 8% -8%, #d5e8e7 0%, transparent 52%),
-        radial-gradient(780px 380px at 100% 0%, #e4eceb 0%, transparent 48%),
-        var(--paper);
     }
     .app-shell {
       width: min(calc(var(--max) + var(--toc-w) + 2.5rem), calc(100% - 2rem));
@@ -94,11 +85,8 @@
       padding: 0.32rem 0.55rem; border-radius: 8px;
       border-left: 2px solid transparent;
     }
-    body[data-product="desktidy"] .side-toc nav a:hover {
+    .side-toc nav a:hover {
       color: var(--sky); background: var(--wash); border-left-color: var(--sky);
-    }
-    body[data-product="desknote"] .side-toc nav a:hover {
-      color: var(--teal); background: #ddeceb; border-left-color: var(--teal);
     }
     .main-col { min-width: 0; padding-top: 0.85rem; padding-right: 7.5rem; }
     .product-tabs {
@@ -140,7 +128,7 @@
     .product-tabs button[aria-selected="true"] {
       color: #fff;
       border-color: transparent;
-      box-shadow: 0 12px 30px rgba(42, 111, 219, 0.22);
+      box-shadow: 0 12px 30px rgba(79, 126, 196, 0.22);
     }
     body[data-product="desktidy"] .product-tabs button[aria-selected="true"] {
       background: var(--sky);
@@ -150,7 +138,7 @@
       box-shadow: 0 12px 30px rgba(11, 110, 116, 0.22);
     }
     .product-tabs button:focus-visible {
-      outline: 3px solid var(--sky);
+      outline: 3px solid var(--focus);
       outline-offset: 2px;
     }
     #content-host {
@@ -159,6 +147,11 @@
     #content-host .wrap {
       width: 100%;
       padding-top: 0;
+      animation: content-fade-in 0.35s ease-out both;
+    }
+    @keyframes content-fade-in {
+      from { opacity: 0; }
+      to { opacity: 1; }
     }
     .boot-msg {
       padding: 2rem 0;
@@ -213,9 +206,6 @@
       opacity: 0.95;
       animation: click-star-fly 700ms ease-out forwards;
     }
-    body[data-product="desknote"] .click-star {
-      background: var(--teal);
-    }
     .click-star:nth-child(odd) {
       width: 5px;
       height: 5px;
@@ -242,6 +232,7 @@
     }
     @media (prefers-reduced-motion: reduce) {
       .click-stars { display: none; }
+      #content-host .wrap { animation: none; }
     }
   </style>
   <style id="product-styles"></style>

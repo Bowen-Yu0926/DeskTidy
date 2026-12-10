@@ -12,7 +12,7 @@
     :root {
       --ink: #22303e;
       --ink-soft: #46586e;
-      --muted: #6e7e90;
+      --muted: #5C7185;
       --paper: #f3f6f8;
       --card: #ffffff;
       --line: #dce3e9;
@@ -41,6 +41,7 @@
     }
     a { color: var(--sky); text-decoration-thickness: 1px; text-underline-offset: 3px; }
     a:hover { color: var(--sky-deep); }
+    :focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; }
     .shell {
       width: min(calc(var(--max) + var(--toc-w) + 2.5rem), calc(100% - 2rem));
       margin-inline: auto;
@@ -92,6 +93,11 @@
       padding: 2.8rem 0 3.4rem;
       display: grid; grid-template-columns: 1.05fr 0.95fr;
       gap: 2.2rem; align-items: center;
+      animation: hero-in 0.7s ease-out both;
+    }
+    @keyframes hero-in {
+      from { opacity: 0; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
     }
     .eyebrow {
       display: inline-block;
@@ -176,6 +182,11 @@
       min-height: 280px;
       position: relative;
       overflow: hidden;
+      animation: stage-in 0.85s ease-out 0.12s both;
+    }
+    @keyframes stage-in {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
     }
     .fence-stage::before {
       content: "";
@@ -344,6 +355,16 @@
       line-height: 1.55;
     }
 
+    /* 手册未注入时的占位段：卡片容器弱化呈现（注入后占位段被章节替换，此规则不再命中） */
+    #manual > .tip {
+      background: linear-gradient(160deg, var(--wash), #f8fafb);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 1.1rem 1.25rem;
+      margin: 0;
+      font-size: 0.94rem;
+    }
+
     /* —— 功能手册（注入 / 静态） —— */
     .manual-toc {
       background: var(--card); border: 1px solid var(--line);
@@ -416,6 +437,7 @@
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
       .btn, .feature { transition: none; }
+      .hero, .fence-stage { animation: none; }
     }
   </style>
 </head>
@@ -646,10 +668,6 @@
         <article class="feature">
           <h3>灵动岛</h3>
           <p>系统级常驻的桌面小岛，样式跟随全局主题，深浅两态都搭。</p>
-        </article>
-        <article class="feature">
-          <h3>桌面壁纸</h3>
-          <p>选图、随机或恢复默认壁纸，和分区样式一起搭出自己的桌面气质。</p>
         </article>
         <article class="feature">
           <h3>分页栏文件夹</h3>
