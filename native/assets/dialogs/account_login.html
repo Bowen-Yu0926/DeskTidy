@@ -229,7 +229,7 @@
         // Host will close the dialog; nothing needed here.
         return;
       }
-      showError(m.error || (mode === 'login' ? '登录失败，请检查用户名和密码。' : '注册失败，请稍后重试。'));
+      showError(m.error || '登录失败，请检查用户名和密码。');
       if (mode === 'login') {
         document.getElementById('inp-pass').select();
         document.getElementById('inp-pass').focus();

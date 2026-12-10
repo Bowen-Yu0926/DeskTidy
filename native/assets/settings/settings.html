@@ -3351,6 +3351,11 @@
       if (btn.dataset.page === 'pet') {
         renderPetChars();
       }
+      if (btn.dataset.page === 'admin') {
+        // 进入管理页时自动拉一次账号列表。
+        setAdminMsg('admin-list-msg', '加载中…', false);
+        post({ type: 'action', id: 'admin_list' });
+      }
     });
   });
 
@@ -3609,7 +3614,9 @@
     try {
       const last = sessionStorage.getItem('dt_last_page');
       const btn = last && document.querySelector('.nav[data-page="' + last + '"]');
-      if (btn) {
+      // hidden 的导航（如非管理员的 admin 页）不能自动恢复，
+      // 否则会进入一个无权限的页面并触发 403 请求。
+      if (btn && !btn.hidden) {
         btn.click();
         if (last === 'settings') {
           const sub = sessionStorage.getItem('dt_last_sub');
