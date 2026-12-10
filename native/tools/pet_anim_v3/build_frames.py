@@ -62,6 +62,24 @@ JOBS = {
     # (xianjian) of playback, matching the runtime prop launch delays.
     # largest_only drops the in-frame plane/ball after release (the runtime
     # prop draws the flying object; a second one in-frame would double it).
+    # Batch 8: jiaojiao （蕉蕉）, 4th character. Built OUTSIDE the plain
+    # JOBS pipeline by ~/petv3_work/jiaojiao_build.py (+ jiaojiao_fix_
+    # enter.py) with ONE anchored scale S=0.5192 (idle source median ->
+    # 365px canvas) and compact union canvases — the tuples below are
+    # headline records only (canvas = shipped compact canvas); see
+    # BATCH8.md and ~/petv3_work/segments_jiaojiao.json for the pinned
+    # 15fps segments. Do NOT rerun these through process()/pick_window.
+    # jiaojiao_trash built in the BATCH8 follow-up round by
+    # ~/petv3_work/jiaojiao_trash_build.py (15fps frames 42..88, release
+    # at cel 40 = the 2.40s runtime ball-launch anchor in pet_window.cpp;
+    # cels >= 41 largest_only so the runtime prop_ball owns the flight).
+    "jiaojiao_idle":  ("media-generation-jiaojiao-idle-0-*.mp4",  "jiaojiao_idle",  (287, 407), 2.0, (4.0, 4.0), "loop"),
+    "jiaojiao_enter": ("media-generation-jiaojiao-enter-0-*.mp4", "jiaojiao_enter", (314, 423), 1.73, (4.2, 4.2), "oneshot"),
+    "jiaojiao_pet":   ("media-generation-jiaojiao-pet-0-*.mp4",   "jiaojiao_pet",   (324, 411), 3.2, (3.67, 3.67), "oneshot"),
+    "jiaojiao_hold":  ("media-generation-jiaojiao-hold-0-*.mp4",  "jiaojiao_hold",  (365, 426), 2.4, (2.93, 2.93), "loop", 1, False),
+    "jiaojiao_fall":  ("media-generation-jiaojiao-fall-0-*.mp4",  "jiaojiao_fall",  (563, 427), 4.4, (0.8, 0.8), "oneshot", 1, False),
+    "jiaojiao_wait":  ("media-generation-jiaojiao-wait-0-*.mp4",  "jiaojiao_wait",  (331, 403), 2.2, (2.4, 2.4), "loop"),
+    "jiaojiao_trash": ("media-generation-jiaojiao-trash-0-*.mp4", "jiaojiao_trash", (310, 395), 2.82, (2.8, 5.93), "oneshot"),
     "hoodie_trash":   ("media-generation-hoodie-trash-0-*.mp4",   "hoodie_trash",   (960, 752), 6.33, (1.95, 2.1), "oneshot", 2, True),
     "voyage_trash":   ("media-generation-voyage-trash-0-*.mp4",   "voyage_trash",   (430, 347), 5.66, (0.62, 0.75), "oneshot", 2, True),
     "xianjian_trash": ("media-generation-xianjian-trash-0-*.mp4", "xianjian_trash", (396, 376), 5.67, (0.95, 1.1), "oneshot", 2, False),

@@ -99,6 +99,12 @@ bool PoseSkipsMotion(const std::wstring& character, const std::wstring& pose) {
     return pose == L"wait" || pose == L"hold" || pose == L"fall" ||
            pose == L"dizzy" || pose == L"trash" || pose == L"pet";
   }
+  if (character == L"jiaojiao") {
+    // 蕉蕉 v3 真帧自带完整表演（拎叶悬空/抱香蕉/摔落恢复），与 hoodie
+    // 同口径：运行时 bob/sway 不要叠加到这些姿势上。
+    return pose == L"wait" || pose == L"hold" || pose == L"fall" ||
+           pose == L"dizzy" || pose == L"trash";
+  }
   return false;
 }
 
@@ -1313,13 +1319,14 @@ bool PetWindow::HasPose(const std::wstring& pose) const {
 int PetWindow::FrameIntervalMs(const std::wstring& pose) const {
   const bool voyage = _wcsicmp(character_.c_str(), L"voyage") == 0;
   const bool xj = character_ == L"xianjian";
+  const bool jj = character_ == L"jiaojiao";
   if (pose == L"fall") {
     return -1;  // frozen single cel (Python holds one airborne frame)
   }
   if (pose == L"wait") {
-    // v3 等待是 15fps 真帧序列（hoodie 玩手机 / voyage 抓蝴蝶）：66ms/cel
-    // ping-pong 播真帧。其余角色的旧 wait cel 仍按 220ms。
-    if (IsHoodieFamily(character_) || voyage) {
+    // v3 等待是 15fps 真帧序列（hoodie 玩手机 / voyage 抓蝴蝶 / 蕉蕉
+    // 抱香蕉）：66ms/cel ping-pong 播真帧。其余角色的旧 wait cel 仍按 220ms。
+    if (IsHoodieFamily(character_) || voyage || jj) {
       return 66;
     }
     return 220;
@@ -1333,8 +1340,8 @@ int PetWindow::FrameIntervalMs(const std::wstring& pose) const {
     return 240;
   }
   if (pose == L"hold") {
-    // v3 hold 是 15fps 真帧循环段（拎帽子/荡秋千/踏剑）→ 66ms/cel。
-    if (IsHoodieFamily(character_) || voyage || xj) {
+    // v3 hold 是 15fps 真帧循环段（拎帽子/荡秋千/踏剑/拎叶）→ 66ms/cel。
+    if (IsHoodieFamily(character_) || voyage || xj || jj) {
       return 66;
     }
     return 160;
@@ -1344,7 +1351,7 @@ int PetWindow::FrameIntervalMs(const std::wstring& pose) const {
     // 47/42/43 cel ≈ 2.82/2.52/2.58s（市面点触类动作 2.5–3s 档）；
     // 道具出手时刻在 EnsureDropTarget 按 cel 锚点随此间隔重算。
     // 旧包仍 210ms/cel（hoodie 实际播放 10 cel ≈ 2.1s）。
-    if (IsHoodieFamily(character_) || voyage || xj) {
+    if (IsHoodieFamily(character_) || voyage || xj || jj) {
       return 60;
     }
     return 210;
@@ -1354,7 +1361,7 @@ int PetWindow::FrameIntervalMs(const std::wstring& pose) const {
     // 52ms/cel × 48 cel ≈ 2.50s（市面点触反应 0.8–1.5s 是小动作档，
     // 这是整段表演型反应，收进 2.2–2.6s 档）；状态时长在 EnterPet
     // 按本函数返回值兜底，不截尾。
-    if (IsHoodieFamily(character_) || voyage || xj) {
+    if (IsHoodieFamily(character_) || voyage || xj || jj) {
       return 52;
     }
     return voyage ? 220 : 200;
@@ -1365,9 +1372,9 @@ int PetWindow::FrameIntervalMs(const std::wstring& pose) const {
     // 是硬切档，这是有表演的坐下/起身段，收进约 1.2–1.4s 档）。
     return 48;
   }
-  // 站立 idle：v3 三人 idle 都是 15fps 真帧序列（视频抽帧），66ms/cel
+  // 站立 idle：v3 四人 idle 都是 15fps 真帧序列（视频抽帧），66ms/cel
   // ping-pong 播放，15 张不同图/秒。其余角色保留旧节奏。
-  if (IsHoodieFamily(character_) || voyage || xj) {
+  if (IsHoodieFamily(character_) || voyage || xj || jj) {
     return 66;
   }
   return 180;
@@ -1843,7 +1850,8 @@ void PetWindow::AdvanceFrames(DWORD elapsed_ms, DWORD, bool* frame_changed) {
     // 恢复计时用的也是 52ms/cel，两处必须一致。
     const bool v3 = IsHoodieFamily(character_) ||
                     _wcsicmp(character_.c_str(), L"voyage") == 0 ||
-                    character_ == L"xianjian";
+                    character_ == L"xianjian" ||
+                    character_ == L"jiaojiao";
     if (v3 && n > 1) {
       const int prev_f = frame_i_;
       frame_pos_ = (std::min)(static_cast<float>(n - 1),
@@ -3113,6 +3121,7 @@ void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
         if (id == L"hoodie") return L"卫";
         if (id == L"voyage") return L"出";
         if (id == L"xianjian") return L"白";
+        if (id == L"jiaojiao") return L"蕉";
         return id.empty() ? L"?" : id.substr(0, 1);
       };
       for (int i = 0; i < n_chars; ++i) {
@@ -3428,9 +3437,13 @@ void PetWindow::EnsureDropTarget() {
             // were 2.45/2.70/0.65s; at the new 60ms/cel they rescale to
             // 2.22/2.46/0.60s so the prop still leaves on the exact cel
             // where the hands release / the sword lands.
+            // jiaojiao（蕉蕉）: ball release anchored to cel 40 of its
+            // trash pack (40 x 60ms = 2.40s) — the pack's crumple segment
+            // must place the hands-release on that cel (BATCH8 record).
             trash_launch_s_ = !dense ? 0.55f
                               : voyage ? 2.46f
                               : character_ == L"xianjian" ? 0.60f
+                              : character_ == L"jiaojiao" ? 2.40f
                               : IsHoodieFamily(character_) ? 2.22f
                                                            : 0.55f;
             DWORD dur = static_cast<DWORD>(played * interval) +
@@ -5020,7 +5033,8 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
                    static_cast<float>(prop_plane_w_))));
         StampPargb(bits, w, h, prop_plane_.data(), prop_plane_w_,
                    prop_plane_h_, px, py, bw, bh, 255, dir < 0);
-      } else if (_wcsicmp(character_.c_str(), L"voyage") == 0 &&
+      } else if ((_wcsicmp(character_.c_str(), L"voyage") == 0 ||
+                  character_ == L"jiaojiao") &&
                  !prop_ball_.empty() && prop_ball_w_ > 0) {
         const int px = static_cast<int>(
             std::lround(w * 0.50f + dir * p * w * 0.58f));

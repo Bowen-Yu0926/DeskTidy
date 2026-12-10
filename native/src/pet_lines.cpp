@@ -71,6 +71,29 @@ const wchar_t* PixehoodLine(const char* action) {
   return L"";
 }
 
+// 蕉蕉：憨憨乐天派，满脑子香蕉，偶尔蹦一句 Banana!
+const wchar_t* JiaojiaoLine(const char* action) {
+  if (std::strcmp(action, "pet") == 0) {
+    return Pick({L"嘿嘿，叶子都开心竖起来啦！", L"再摸摸嘛～", L"Banana! 啊不是，是谢谢你！"});
+  }
+  if (std::strcmp(action, "wake") == 0) {
+    return Pick({L"蕉蕉醒啦！", L"叶子伸个懒腰～"});
+  }
+  if (std::strcmp(action, "wait") == 0) {
+    return Pick({L"这根香蕉闻起来真甜～", L"抱着香蕉就是抱着全世界！", L"深吸一口，快乐！"});
+  }
+  if (std::strcmp(action, "hold") == 0) {
+    return Pick({L"拎叶子要轻点哦～", L"哇，飞起来啦！"});
+  }
+  if (std::strcmp(action, "fall") == 0) {
+    return Pick({L"哇——叶子要飞走啦！", L"一屁股坐好啦，没事没事！"});
+  }
+  if (std::strcmp(action, "trash") == 0) {
+    return Pick({L"揉成一团，扔掉！", L"帮你丢掉啦！", L"纸团也要说拜拜～"});
+  }
+  return L"";
+}
+
 // 白衣剑仙：清冷、从容、仙气，非可爱挂。
 const wchar_t* XianjianLine(const char* action) {
   if (std::strcmp(action, "pet") == 0) {
@@ -107,6 +130,8 @@ std::wstring PetActionLine(const std::wstring& character, const char* action) {
     line = PixehoodLine(action);
   } else if (_wcsicmp(character.c_str(), L"xianjian") == 0) {
     line = XianjianLine(action);
+  } else if (_wcsicmp(character.c_str(), L"jiaojiao") == 0) {
+    line = JiaojiaoLine(action);
   } else {
     line = HoodieLine(action);
   }
