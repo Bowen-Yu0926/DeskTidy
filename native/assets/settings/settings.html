@@ -1053,11 +1053,7 @@
           <h3>右侧灵动岛与时钟挂件</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">纯原生液态玻璃桌面挂件，严格位于桌面层绝不遮挡任务栏。右侧灵动岛已与分页条合并，收起时为右侧纤薄胶囊，悬停展开时间、全部分页与快捷工具，支持上下拖动。</p>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_dynamic_island_card" checked /> 显示右侧桌面灵动岛（合并分页切换 / 时间 / 搜索 / 整理 / 待办 / 笔记）</label>
-          <label class="toggle"><input type="checkbox" id="ext_clock_widget_card" /> 显示桌面液态玻璃时钟与倒数日挂件（右键挂件可设置倒数日）</label>
-        </div>
+        <p class="hint">右侧灵动岛为系统默认组件，始终显示（仅当宠物挂件出现时自动隐藏）。收起时为右侧纤薄胶囊，悬停展开时间、全部分页与快捷工具，支持上下拖动。</p>
       </div>
       <div class="card ext-card">
         <div class="ext-card-head">
@@ -1292,8 +1288,6 @@
             <label class="toggle"><input type="checkbox" id="org_watch2" checked /> 监视桌面变化（新文件自动出现在桌面）</label>
             <p class="hint">规则整理（分类映射 / 扩展名 / 分区类型）只在点「一键整理」「重新整理」时执行，不会自动抢走新文件。</p>
             <label class="toggle"><input type="checkbox" id="ext_balanced_game_mode" checked /> 全屏/游戏自动节能让路（全屏应用时暂停桌面动效与高频刷新）</label>
-            <label class="toggle"><input type="checkbox" id="ext_clock_widget" /> 显示桌面液态玻璃时钟与倒数日挂件（右键挂件可设置倒数日）</label>
-            <label class="toggle"><input type="checkbox" id="ext_dynamic_island" checked /> 显示右侧桌面灵动岛（合并分页切换、时间与快捷工具，支持上下拖动）</label>
             <label class="toggle" hidden><input type="checkbox" id="ext_dblclick_hide" /> 双击桌面空白处隐藏/显示系统桌面图标</label>
             <label class="toggle" hidden><input type="checkbox" id="ext_public_desktop" checked /> 启用公共区域（未入分区图标跨分页共享）</label>
           </div>
@@ -2528,8 +2522,6 @@
     set('ext_public_desktop', state.enable_public_desktop);
     set('ext_page_indicator', state.show_page_indicator);
     set('ext_balanced_game_mode', state.balanced_game_mode !== false);
-    set('ext_clock_widget', !!state.clock_widget_enabled);
-    set('ext_clock_widget_card', !!state.clock_widget_enabled);
     set('ext_totp_widget_card', !!state.totp_widget_enabled);
     const totpStatus = document.getElementById('totp_account_status');
     const totpAcctBtn = document.getElementById('btn_totp_account');
@@ -2548,8 +2540,6 @@
     if (totpLogoutBtn) {
       totpLogoutBtn.hidden = !totpLogin;
     }
-    set('ext_dynamic_island', !!state.dynamic_island_enabled);
-    set('ext_dynamic_island_card', !!state.dynamic_island_enabled);
     const grEl = document.getElementById('ext_glass_radius');
     const grLbl = document.getElementById('ext_glass_radius_lbl');
     const grVal = Number(state.glass_radius_override || 0);
@@ -3197,11 +3187,7 @@
     ext_public_desktop: 'enable_public_desktop',
     ext_page_indicator: 'show_page_indicator',
     ext_balanced_game_mode: 'balanced_game_mode',
-    ext_clock_widget: 'clock_widget_enabled',
-    ext_clock_widget_card: 'clock_widget_enabled',
     ext_totp_widget_card: 'totp_widget_enabled',
-    ext_dynamic_island: 'dynamic_island_enabled',
-    ext_dynamic_island_card: 'dynamic_island_enabled',
   };
   Object.keys(extToggles).forEach((elId) => bindToggle(elId, extToggles[elId]));
 

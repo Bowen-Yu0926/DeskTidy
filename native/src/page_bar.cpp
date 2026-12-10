@@ -481,6 +481,7 @@ void PageBar::RebuildSlots() {
   add_tool(tool_minutes_, L"minutes", Tr("tool_minutes").c_str());
   add_tool(tool_calculator_, L"calculator", Tr("tool_calculator").c_str());
   add_tool(tool_todo_, L"todo", Tr("tool_todo").c_str());
+  add_tool(tool_totp_, L"totp", L"验证器");
 }
 
 void PageBar::DockToRightEdge(int preferred_y, bool use_preferred_y) {
@@ -581,12 +582,13 @@ void PageBar::SetPagesVisible(bool on) {
 }
 
 void PageBar::SetToolFlags(bool record, bool minutes, bool calculator,
-                           bool todo, bool note) {
+                           bool todo, bool note, bool totp) {
   tool_record_ = record;
   tool_minutes_ = minutes;
   tool_calculator_ = calculator;
   tool_todo_ = todo;
   tool_note_ = note;
+  tool_totp_ = totp;
   Relayout();
 }
 
@@ -1339,6 +1341,30 @@ void PageBar::Paint(HDC) {
         g.FillEllipse(&fill_b, ix + isz * 0.60f, iy + isz * 0.55f, dot, dot);
         g.FillEllipse(&fill_b, ix + isz * 0.30f, iy + isz * 0.75f, dot, dot);
         g.FillEllipse(&fill_b, ix + isz * 0.60f, iy + isz * 0.75f, dot, dot);
+      } else if (s.tool_id == L"totp") {
+        // 盾牌轮廓 + 对勾：表示身份验证器
+        Gdiplus::GraphicsPath shield;
+        const float cx = ix + isz * 0.5f;
+        const float top = iy + 0.9f * font_scale_;
+        const float bot = iy + isz - 0.5f * font_scale_;
+        const float half = isz * 0.34f;
+        shield.StartFigure();
+        shield.AddLine(cx, top, cx + half, top + isz * 0.18f);
+        shield.AddLine(cx + half, top + isz * 0.18f, cx + half, iy + isz * 0.58f);
+        shield.AddBezier(cx + half, iy + isz * 0.58f, cx + half,
+                         iy + isz * 0.78f, cx + half * 0.4f, bot, cx, bot);
+        shield.AddBezier(cx, bot, cx - half * 0.4f, bot, cx - half,
+                         iy + isz * 0.78f, cx - half, iy + isz * 0.58f);
+        shield.AddLine(cx - half, iy + isz * 0.58f, cx - half,
+                       top + isz * 0.18f);
+        shield.CloseFigure();
+        g.DrawPath(&pen, &shield);
+        Gdiplus::PointF check[3] = {
+            {cx - isz * 0.16f, iy + isz * 0.50f},
+            {cx - isz * 0.03f, iy + isz * 0.63f},
+            {cx + isz * 0.18f, iy + isz * 0.38f},
+        };
+        g.DrawLines(&pen, check, 3);
       } else if (s.tool_id == L"record") {
         // Microphone capsule + stand
         Gdiplus::GraphicsPath cap;

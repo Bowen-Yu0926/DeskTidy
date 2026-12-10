@@ -1350,8 +1350,9 @@ bool App::Init(HINSTANCE instance) {
       prefs_.balanced_game_mode = value;
       SetBalancedGameModeEnabled(value);
     } else if (id == L"clock_widget_enabled") {
-      prefs_.clock_widget_enabled = value;
-      clock_widget_.SetVisible(!icons_visible_intent_ && value);
+      // 时钟挂件功能已移除，忽略任何开启请求。
+      prefs_.clock_widget_enabled = false;
+      clock_widget_.SetVisible(false);
     } else if (id == L"totp_widget_enabled") {
       prefs_.totp_widget_enabled = value;
       if (value) {
@@ -1364,7 +1365,8 @@ bool App::Init(HINSTANCE instance) {
         totp_widget_.Hide();
       }
     } else if (id == L"dynamic_island_enabled") {
-      prefs_.dynamic_island_enabled = value;
+      // 灵动岛已改为系统默认组件，忽略外部关闭请求。
+      prefs_.dynamic_island_enabled = true;
       dynamic_island_.SetVisible(!icons_visible_intent_ && value);
     } else {
       return;
@@ -1677,6 +1679,9 @@ bool App::Init(HINSTANCE instance) {
         return;
       }
       OpenTodos();
+    } else if (id == L"totp") {
+      // 左侧标签点一下 → 打开（或收起）验证器浮窗
+      ToggleTotpWidget();
     }
   };
   pet_.SetOnTool(activate_float_tool);
@@ -2010,14 +2015,15 @@ bool App::Init(HINSTANCE instance) {
   ApplyPageVisibility();
   InstallFenceKeyHook();
   dock_.SetVisible(dock_visible_);
-  clock_widget_.SetVisible(prefs_.clock_widget_enabled);
+  clock_widget_.SetVisible(false);   // 时钟挂件已移除
   if (prefs_.totp_widget_enabled) {
     std::vector<BYTE> key = VaultHttpGetMasterKey();
     totp_widget_.Show();
     totp_widget_.Reload(key);
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   }
-  dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
+  // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
+  dynamic_island_.SetVisible(!(pet_visible_ && pet_.ShowPageBubbles()));
   pet_.SetVisible(pet_visible_);
   public_host_.SetVisible(public_visible_);
   RebuildDockItems();
@@ -3659,7 +3665,7 @@ void App::ReloadFencesFromState(const AppState& state, bool heal_geometry,
   SyncFenceTabGroups();
   ApplyPageVisibility();
   dock_.SetVisible(!icons_visible_intent_ && dock_visible_);
-  clock_widget_.SetVisible(!icons_visible_intent_ && prefs_.clock_widget_enabled);
+  clock_widget_.SetVisible(false);   // 时钟挂件已移除
   dynamic_island_.SetVisible(!icons_visible_intent_ &&
                              prefs_.dynamic_island_enabled);
   pet_.SetVisible(!icons_visible_intent_ && pet_visible_);
@@ -4862,14 +4868,15 @@ void App::ShowOrganizedDesktopView() {
     ApplyPageVisibility();
   }
   dock_.SetVisible(dock_visible_);
-  clock_widget_.SetVisible(prefs_.clock_widget_enabled);
+  clock_widget_.SetVisible(false);   // 时钟挂件已移除
   if (prefs_.totp_widget_enabled) {
     std::vector<BYTE> key = VaultHttpGetMasterKey();
     totp_widget_.Show();
     totp_widget_.Reload(key);
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   }
-  dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
+  // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
+  dynamic_island_.SetVisible(!(pet_visible_ && pet_.ShowPageBubbles()));
   pet_.SetVisible(pet_visible_);
   SyncPageChrome();
   RefreshDesktopIcons();
@@ -4888,7 +4895,7 @@ void App::ApplyLoadedGeneralPrefs() {
   clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
   page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
-  clock_widget_.SetVisible(!icons_visible_intent_ && prefs_.clock_widget_enabled);
+  clock_widget_.SetVisible(false);   // 时钟挂件已移除
   dynamic_island_.SetVisible(!icons_visible_intent_ &&
                              prefs_.dynamic_island_enabled);
   SyncNativeShellVerbs(prefs_.desktop_right_click_menu);
@@ -5091,6 +5098,15 @@ void App::SeatAllFencesUnderApps() {
       clock_widget_.Hwnd()) {
     if (seat(clock_widget_.Hwnd()) && IsWindowVisible(clock_widget_.Hwnd())) {
       clock_widget_.RefreshLayer();
+    }
+  }
+  // 验证器浮窗与时钟同属桌面层挂件。不在这里重新落座的话，
+  // 分区在后续的 ScheduleDesktopBandRestore 中会被抬到它上面，
+  // 表现为浮窗被压到分区下面。
+  if (!icons_visible_intent_ && prefs_.totp_widget_enabled &&
+      totp_widget_.Hwnd()) {
+    if (seat(totp_widget_.Hwnd()) && IsWindowVisible(totp_widget_.Hwnd())) {
+      totp_widget_.RefreshLayer();
     }
   }
   if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
@@ -5474,8 +5490,12 @@ void App::SyncPageChrome() {
   const bool tool_calculator =
       prefs_.calculator_enabled && prefs_.calculator_on_bar;
   const bool tool_todo = prefs_.todos_enabled && prefs_.todos_on_bar;
+  // 验证器入口：只要浮窗处于启用状态就在左侧标签里显示，
+  // 点击后打开/收起浮窗（ToggleTotpWidget）。
+  const bool tool_totp = prefs_.totp_widget_enabled;
   pet_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo);
-  page_bar_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo);
+  page_bar_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo,
+                         false, tool_totp);
   page_bar_.SetChromeStyle(prefs_.page_chrome_style == "tabs"
                                ? PageBar::ChromeStyle::Tabs
                                : PageBar::ChromeStyle::Float);
@@ -7905,16 +7925,11 @@ void App::ApplyPageVisibility() {
     page_bar_.Hide();
   }
   dynamic_island_.SetPages(page_names_, current_page_);
-  if (!icons_visible_intent_ && prefs_.clock_widget_enabled) {
-    clock_widget_.SetVisible(true);
-  } else {
-    clock_widget_.SetVisible(false);
-  }
-  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled) {
-    dynamic_island_.SetVisible(true);
-  } else {
-    dynamic_island_.SetVisible(false);
-  }
+  // 时钟挂件功能已移除，永不显示。
+  clock_widget_.SetVisible(false);
+  // 灵动岛为系统默认组件：始终显示，仅当宠物接管分页时让位。
+  dynamic_island_.SetVisible(!icons_visible_intent_ &&
+                             !(pet_visible_ && pet_.ShowPageBubbles()));
   if (!icons_visible_intent_ && dock_visible_ && dock_.HasItems() &&
       (!dock_.Hwnd() || !IsWindowVisible(dock_.Hwnd()))) {
     dock_.Show();

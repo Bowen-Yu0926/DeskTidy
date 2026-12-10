@@ -51,7 +51,7 @@ class PageBar {
   ChromeStyle GetChromeStyle() const { return chrome_style_; }
   // Python float_bar_tool_flags + optional note chip.
   void SetToolFlags(bool record, bool minutes, bool calculator, bool todo,
-                    bool note = false);
+                    bool note = false, bool totp = false);
   void SetFolders(const std::vector<FolderChip>& folders);
   void SetAnchorY(int y);  // work-area relative preferred; -1 = center
   int AnchorY() const { return anchor_y_; }
@@ -146,6 +146,7 @@ class PageBar {
   bool tool_calculator_ = false;
   bool tool_todo_ = false;
   bool tool_note_ = false;
+  bool tool_totp_ = false;
   std::vector<FolderChip> folders_;
   int anchor_y_ = -1;  // -1 = vertical center
   ChromeStyle chrome_style_ = ChromeStyle::Float;
