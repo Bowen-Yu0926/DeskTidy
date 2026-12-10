@@ -101,6 +101,58 @@
     color: var(--nav-active);
     font-weight: 700;
   }
+
+  /* ── 配置目录（浮层索引）────────────────────────────────── */
+  .toc-overlay {
+    position: fixed; inset: 0; z-index: 120;
+    background: rgba(10, 14, 22, 0.42);
+    display: none; align-items: center; justify-content: center;
+    padding: 24px;
+  }
+  .toc-overlay.on { display: flex; }
+  .toc-panel {
+    width: min(720px, 100%); max-height: min(80vh, 640px);
+    background: var(--card, #fff); border-radius: 16px;
+    border: 1px solid var(--border, #E5E6EB);
+    box-shadow: 0 24px 64px rgba(15,23,42,.28);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .toc-head {
+    display: flex; align-items: center; gap: 12px;
+    padding: 16px 20px; border-bottom: 1px solid var(--border, #E5E6EB);
+  }
+  .toc-head h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+  .toc-search {
+    flex: 1; height: 32px; padding: 0 10px;
+    border: 1px solid var(--border-hover, #D0D3D9); border-radius: 8px;
+    font: inherit; font-size: 13px;
+  }
+  .toc-close {
+    border: 0; background: transparent; cursor: pointer; font-size: 18px;
+    color: var(--muted); padding: 2px 8px; border-radius: 6px;
+  }
+  .toc-close:hover { background: var(--hover, #F2F3F5); }
+  .toc-body { overflow-y: auto; padding: 12px 20px 20px; }
+  .toc-section { margin-top: 14px; }
+  .toc-section:first-child { margin-top: 4px; }
+  .toc-page {
+    font-size: 11.5px; font-weight: 600; letter-spacing: .3px;
+    color: var(--faint, #8F959E); margin-bottom: 6px; text-transform: none;
+  }
+  .toc-items { display: flex; flex-wrap: wrap; gap: 6px; }
+  .toc-item {
+    border: 1px solid var(--border, #E5E6EB); background: #fff;
+    padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    font: inherit; font-size: 12.5px; color: var(--text);
+    transition: all 110ms;
+  }
+  .toc-item:hover {
+    border-color: var(--primary, #1F6BFF);
+    background: rgba(31,107,255,.06);
+    color: var(--primary, #1F6BFF);
+  }
+  .toc-empty { padding: 20px 0; text-align: center; color: var(--faint); font-size: 13px; }
+
   .nav.active svg {
     stroke: var(--nav-active);
   }
@@ -851,6 +903,7 @@
         <span data-i18n="nav_settings">设置</span>
       </button>
     </div>
+    <button class="help-btn" data-act="toc" title="查看全部设置项的位置">全部设置</button>
     <button class="help-btn" data-act="help" data-i18n="help">帮助</button>
   </aside>
   <main class="main">
@@ -1385,6 +1438,17 @@
         </div>
       </div>
     </section>
+  <!-- 配置目录浮层：列出全部设置分组，点击直达 -->
+  <div class="toc-overlay" id="toc-overlay">
+    <div class="toc-panel">
+      <div class="toc-head">
+        <h3>全部设置</h3>
+        <input class="toc-search" id="toc-search" type="search" placeholder="搜索设置项…" />
+        <button class="toc-close" id="toc-close" title="关闭">×</button>
+      </div>
+      <div class="toc-body" id="toc-body"></div>
+    </div>
+  </div>
   </main>
 </div>
 <div class="fence-dlg-mask" id="fence-edit-mask" role="dialog" aria-modal="true">
@@ -2742,6 +2806,144 @@
     }
     renderExtHotkeys();
   }
+
+  // ── 配置目录（全部设置项索引）──────────────────────────────
+  //
+  // 设置项散落在 7 个顶层页面 / 27 个分组里，用户找不到某开关在哪一页。
+  // 与其大搬家（要同步改 JS 绑定与 C++ 映射，风险高），不如提供一个
+  // 自动扫描出来的索引：点「全部设置」→ 列出所有页面的所有分组 →
+  // 点击直达对应页并滚动到该分组。
+  //
+  // 扫描是运行时做的：以后新增分组无需改动这里的清单。
+  const buildToc = () => {
+    const body = document.getElementById('toc-body');
+    if (!body) return;
+    body.innerHTML = '';
+
+    document.querySelectorAll('.panel[id^="page-"]').forEach((panel) => {
+      const pageName = panel.id.replace('page-', '');
+      const navBtn = document.querySelector('.nav[data-page="' + pageName + '"]');
+      const navLabel = navBtn ? (navBtn.querySelector('span') || navBtn).textContent.trim()
+                              : pageName;
+
+      const h3s = Array.from(panel.querySelectorAll('h3'));
+      if (!h3s.length) return;
+
+      const section = document.createElement('div');
+      section.className = 'toc-section';
+
+      const title = document.createElement('div');
+      title.className = 'toc-page';
+      title.textContent = navLabel;
+      section.appendChild(title);
+
+      const items = document.createElement('div');
+      items.className = 'toc-items';
+
+      h3s.forEach((h3) => {
+        // 跳过子面板里的 h3（我们只想列出顶层分组），
+        // 但 page-settings 的子面板本身就是分组，必须包含。
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'toc-item';
+        btn.textContent = h3.textContent.trim();
+        btn.dataset.page = pageName;
+        btn.dataset.target = h3.textContent.trim();
+        btn.addEventListener('click', () => {
+          gotoSection(pageName, h3);
+        });
+        items.appendChild(btn);
+      });
+
+      section.appendChild(items);
+      body.appendChild(section);
+    });
+
+    // 无匹配时的占位
+    const empty = document.createElement('div');
+    empty.className = 'toc-empty';
+    empty.id = 'toc-empty';
+    empty.textContent = '没有匹配的设置项';
+    empty.style.display = 'none';
+    body.appendChild(empty);
+  };
+
+  // 跳到指定页面并滚动到目标分组
+  const gotoSection = (pageName, h3) => {
+    // 1) 切顶层页面（复用导航按钮的点击逻辑）
+    const navBtn = document.querySelector('.nav[data-page="' + pageName + '"]');
+    if (navBtn) navBtn.click();
+
+    // 2) 若该分组在某个 subpanel 内，先切到那个子面板
+    const sub = h3.closest('.subpanel');
+    if (sub && sub.id.startsWith('sub-')) {
+      showSub(sub.id.slice(4));
+    }
+
+    // 3) 滚动到分组并短暂高亮
+    hideToc();
+    setTimeout(() => {
+      const card = h3.closest('.card') || h3;
+      try {
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (e) {
+        card.scrollIntoView();
+      }
+      const prev = card.style.boxShadow;
+      const prevT = card.style.transition;
+      card.style.transition = 'box-shadow 200ms';
+      card.style.boxShadow = '0 0 0 2px rgba(31,107,255,.45)';
+      setTimeout(() => {
+        card.style.boxShadow = prev;
+        card.style.transition = prevT;
+      }, 1200);
+    }, 60);
+  };
+
+  const showToc = () => {
+    buildToc();
+    const ov = document.getElementById('toc-overlay');
+    if (ov) ov.classList.add('on');
+    const inp = document.getElementById('toc-search');
+    if (inp) { inp.value = ''; setTimeout(() => inp.focus(), 30); }
+  };
+  const hideToc = () => {
+    const ov = document.getElementById('toc-overlay');
+    if (ov) ov.classList.remove('on');
+  };
+
+  // 搜索过滤
+  document.addEventListener('input', (ev) => {
+    if (!ev.target || ev.target.id !== 'toc-search') return;
+    const q = ev.target.value.trim().toLowerCase();
+    let visible = 0;
+    document.querySelectorAll('#toc-body .toc-item').forEach((btn) => {
+      const hit = !q || btn.textContent.toLowerCase().includes(q);
+      btn.style.display = hit ? '' : 'none';
+      if (hit) visible++;
+    });
+    // 整组无匹配时隐藏该组标题
+    document.querySelectorAll('#toc-body .toc-section').forEach((sec) => {
+      const any = Array.from(sec.querySelectorAll('.toc-item'))
+                       .some((b) => b.style.display !== 'none');
+      sec.style.display = any ? '' : 'none';
+    });
+    const empty = document.getElementById('toc-empty');
+    if (empty) empty.style.display = visible ? 'none' : 'block';
+  });
+
+  document.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (!t) return;
+    if (t.id === 'toc-close') { hideToc(); return; }
+    // 点遮罩空白处关闭
+    if (t.id === 'toc-overlay') { hideToc(); return; }
+    // 侧边栏「全部设置」按钮
+    if (t.matches && t.matches('[data-act="toc"]')) { showToc(); return; }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') hideToc();
+  });
 
   function showSub(sub) {
     if (!sub) return;
