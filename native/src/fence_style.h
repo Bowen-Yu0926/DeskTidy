@@ -13,6 +13,9 @@ struct FenceStylePreset {
   COLORREF title;   // title + caption ink
   BYTE alpha;       // panel fill alpha 0-255 (wallpaper shows through)
   int radius;       // corner radius (px @ 96 DPI)
+  int specular;     // specular highlight strength, percent (100 = neutral).
+                    // Baked into the preset: the former global glass-tuning
+                    // sliders were retired, presets are the only truth.
   bool light;       // light panel → dark ink / darker border
 };
 

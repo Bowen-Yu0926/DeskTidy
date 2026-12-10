@@ -77,9 +77,10 @@ struct FenceLayout {
   bool sort_desc = false;
   // grid | list
   std::string view_mode = "grid";
-  // Panel alpha 0–255; -1 = inherit from style preset.
+  // 【已下线，仅存量兼容】单分区样式覆盖：opacity / radius /
+  // has_custom_colors+custom_bg+custom_accent 继续解析与回写，但渲染一律
+  // 取样式预设值（预设即唯一真相），这些字段不再被 ApplyStyle/Present 咨询。
   int opacity = -1;
-  // P2-12: optional overrides from Python style dict (-1 / empty = use preset).
   int radius = -1;
   bool show_title = true;
   bool collapsible = true;

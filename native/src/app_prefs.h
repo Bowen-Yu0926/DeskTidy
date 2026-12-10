@@ -115,7 +115,9 @@ struct AppPrefs {
   int notes_search_max_file_bytes = 512 * 1024;
   // 全屏/游戏自动节能让路（检测到前台全屏覆盖应用时暂停桌面动效与挂件高频刷新）
   bool balanced_game_mode = true;
-  // 液态玻璃材质微调：0 表示跟随当前预设，>0 覆盖全局圆角/透明度；高光强度 0-150%
+  // 【已下线，仅存量兼容】液态玻璃材质微调：圆角/不透明度/折射高光已整合
+  // 进各样式预设（FenceStylePreset）。三字段继续解析与回写以兼容旧 prefs
+  // 文件，但加载后忽略、不再生效；设置页滑杆已移除。
   int glass_radius_override = 0;
   int glass_opacity_pct = 0;
   int glass_specular_pct = 100;

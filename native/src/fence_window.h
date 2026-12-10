@@ -181,11 +181,8 @@ class FenceWindow {
   bool ShowTitle() const { return show_title_; }
   // Hover-away fade: dims the whole panel via ULW SourceConstantAlpha so the
   // layer bitmap is reused instead of repainted every frame.
-  // 全局液态玻璃材质微调（0=跟随预设，specular_pct=0..150）
-  static void SetGlobalGlassOverrides(int radius_px, int opacity_pct,
-                                      int specular_pct);
-  static void GetGlobalGlassOverrides(int* radius_px, int* opacity_pct,
-                                      int* specular_pct);
+  // 全局液态玻璃材质微调已下线：圆角/不透明度/折射高光全部整合进样式
+  // 预设（FenceStylePreset），预设即唯一真相，不再有全局覆盖通道。
 
   void SetFadeOnIdle(bool on);
   bool FadeOnIdle() const { return fade_on_idle_; }
@@ -281,14 +278,12 @@ class FenceWindow {
   void SetSortDescending(bool desc);
   void SetViewMode(const std::string& mode);
   const std::string& ViewMode() const { return view_mode_; }
-  // -1 = inherit style preset; otherwise 0–255 panel alpha.
+  // 单分区样式覆盖（不透明度 / 圆角 / 自定义配色）已下线：渲染一律取预设
+  // 值。以下方法与对应成员仅为存量布局的解析/回写兼容而保留——数值照常
+  // 读写，但 ApplyStyle / PresentLayered 不再咨询，改之不影响外观。
   void SetOpacity(int opacity);
-  // Corner radius in px @96 DPI. -1 = follow the style preset. The field and
-  // layout plumbing already existed; this exposes it to the settings page.
   void SetRadius(int radius);
   int RadiusOverride() const { return radius_override_; }
-  // Override the preset's background/accent with explicit colours. Passing
-  // enabled=false falls back to the current style preset.
   void SetCustomColors(bool enabled, COLORREF bg, COLORREF accent);
   bool HasCustomColors() const { return has_custom_colors_; }
   COLORREF CustomBg() const { return bg_; }
@@ -534,6 +529,7 @@ class FenceWindow {
   COLORREF title_color_ = RGB(255, 255, 255);
   COLORREF caption_color_ = RGB(255, 255, 255);
   BYTE panel_alpha_ = 178;
+  int specular_pct_ = 100;  // from the active preset (ApplyStyle)
   int radius_ = 8;
   int radius_override_ = -1;
   bool light_panel_ = false;

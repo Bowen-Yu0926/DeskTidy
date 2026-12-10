@@ -1506,15 +1506,9 @@ bool App::Init(HINSTANCE instance) {
       } else {
         prefs_.glass_specular_pct = (std::max)(0, (std::min)(150, v));
       }
-      FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
-                                           prefs_.glass_opacity_pct,
-                                           prefs_.glass_specular_pct);
+      // 玻璃微调已整合进预设：字段仅为存量兼容而解析保存，不再应用到分区
+      // （设置页的三个滑杆已下线，正常不会再收到这三个字段）。
       SaveAppPrefs(prefs_);
-      for (auto& f : fences_) {
-        if (f && f->Hwnd() && IsWindowVisible(f->Hwnd())) {
-          f->RefreshLayer();
-        }
-      }
       return;
     } else {
       return;
@@ -1857,9 +1851,7 @@ bool App::Init(HINSTANCE instance) {
   fences_hidden_ = false;
   SaveAppPrefs(prefs_);
   SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
-  FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
-                                       prefs_.glass_opacity_pct,
-                                       prefs_.glass_specular_pct);
+  // 玻璃微调三字段（glass_*）已整合进预设：prefs 照常解析，加载后忽略。
   todos_.ApplyUiTheme(prefs_.ui_theme);
   const bool light_ui = (prefs_.ui_theme == "mica");
   clock_widget_.SetLightTheme(light_ui);
@@ -3347,7 +3339,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     prefs_.glass_radius_override = 0;
     prefs_.glass_opacity_pct = 0;
     prefs_.glass_specular_pct = 100;
-    FenceWindow::SetGlobalGlassOverrides(0, 0, 100);
+    // 玻璃微调已下线：仅清存量字段，无覆盖需要再下发到分区。
     SaveAppPrefs(prefs_);
     for (auto& f : fences_) {
       if (f && f->Hwnd() && IsWindowVisible(f->Hwnd())) {
@@ -4897,9 +4889,7 @@ void App::ApplyLoadedGeneralPrefs() {
   prefs_.double_click_hide = false;
   fences_hidden_ = false;
   SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
-  FenceWindow::SetGlobalGlassOverrides(prefs_.glass_radius_override,
-                                       prefs_.glass_opacity_pct,
-                                       prefs_.glass_specular_pct);
+  // 玻璃微调三字段（glass_*）已整合进预设：prefs 照常解析，加载后忽略。
   clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
   clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
@@ -5482,6 +5472,7 @@ void App::ApplyChromeTheme() {
   }
   page_bar_.ApplyStyle(bar_style->background, bar_style->accent,
                        bar_style->title, bar_style_id);
+  pet_.SetPageBarStyle(bar_style);
 
   const FenceStylePreset* style = FenceStyleById(prefs_.theme_id);
   if (!style) {

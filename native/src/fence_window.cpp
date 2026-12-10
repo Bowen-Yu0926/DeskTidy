@@ -115,12 +115,16 @@ constexpr int kExtFenceFilter = 22;
 constexpr int kExtFenceSortAsc = 23;
 constexpr int kExtFenceSortDesc = 24;
 constexpr int kExtFenceSettings = 25;
-constexpr int kExtFenceOpaFollow = 30;
-constexpr int kExtFenceOpa40 = 31;
-constexpr int kExtFenceOpa55 = 32;
-constexpr int kExtFenceOpa70 = 33;
-constexpr int kExtFenceOpa85 = 34;
-constexpr int kExtFenceOpaOpaque = 35;
+// RETIRED: ids 30–35 were the per-fence opacity submenu (跟随/40/55/70/85/
+// 不透明). Opacity tuning was folded into the style presets — the menu items
+// and handlers are gone, but the id slots stay reserved here so they are
+// never reused for a different meaning.
+// constexpr int kExtFenceOpaFollow = 30;
+// constexpr int kExtFenceOpa40 = 31;
+// constexpr int kExtFenceOpa55 = 32;
+// constexpr int kExtFenceOpa70 = 33;
+// constexpr int kExtFenceOpa85 = 34;
+// constexpr int kExtFenceOpaOpaque = 35;
 constexpr int kExtFencePageBase = 40;   // 40..51 → page 0..11
 constexpr int kExtFenceStyleBase = 60;  // 60..67 → style presets
 constexpr int kExtUnpin = 1;
@@ -503,18 +507,17 @@ void FenceWindow::ReleaseFonts() {
 void FenceWindow::ApplyStyle() {
   const auto* preset = FenceStyleById(style_id_);
   style_id_ = preset->id;
-  if (!has_custom_colors_) {
-    bg_ = preset->background;
-    accent_ = preset->accent;
-  }
+  // 预设即唯一真相：背景 / 强调 / 标题 / 不透明度 / 圆角 / 折射高光一律取
+  // 预设值。存量布局里的单分区覆盖（has_custom_colors_ / opacity_override_
+  // / radius_override_）与已下线的全局玻璃微调不再咨询——成员仍随布局解析
+  // 与回写（兼容旧文件），但不影响渲染。
+  bg_ = preset->background;
+  accent_ = preset->accent;
   title_color_ = preset->title;
   caption_color_ = preset->title;
   panel_alpha_ = preset->alpha;
-  if (opacity_override_ >= 0) {
-    panel_alpha_ =
-        static_cast<BYTE>((std::min)(255, (std::max)(40, opacity_override_)));
-  }
-  radius_ = radius_override_ >= 0 ? radius_override_ : preset->radius;
+  radius_ = preset->radius;
+  specular_pct_ = preset->specular;
   light_panel_ = preset->light;
   if (hwnd_) {
     // Per-pixel alpha via UpdateLayeredWindow only — do not call
@@ -744,29 +747,15 @@ bool FenceWindow::EnsureLayerBuffer(int w, int h) {
 }
 
 namespace {
-int g_glass_radius_override = 0;
-int g_glass_opacity_pct = 0;
-int g_glass_specular_pct = 100;
-
 BYTE ScaleSpecularAlpha(int base_alpha, int pct) {
   const int v = (base_alpha * pct + 50) / 100;
   return static_cast<BYTE>((std::max)(0, (std::min)(255, v)));
 }
 }  // namespace
 
-void FenceWindow::SetGlobalGlassOverrides(int radius_px, int opacity_pct,
-                                          int specular_pct) {
-  g_glass_radius_override = (std::max)(0, (std::min)(28, radius_px));
-  g_glass_opacity_pct = (std::max)(0, (std::min)(100, opacity_pct));
-  g_glass_specular_pct = (std::max)(0, (std::min)(150, specular_pct));
-}
-
-void FenceWindow::GetGlobalGlassOverrides(int* radius_px, int* opacity_pct,
-                                          int* specular_pct) {
-  if (radius_px) *radius_px = g_glass_radius_override;
-  if (opacity_pct) *opacity_pct = g_glass_opacity_pct;
-  if (specular_pct) *specular_pct = g_glass_specular_pct;
-}
+// 全局液态玻璃材质微调（glass_radius_override / glass_opacity_pct /
+// glass_specular_pct）已下线：三个值已整合进各预设自身（半径/alpha/
+// FenceStylePreset::specular）。prefs 里仍解析存量字段，但无人应用。
 
 void FenceWindow::PresentLayered() {
   if (!hwnd_) {
@@ -805,18 +794,12 @@ void FenceWindow::PresentLayered() {
   const size_t nbytes =
       static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
 
-  const int eff_radius_base =
-      (radius_override_ >= 0)
-          ? radius_override_
-          : (g_glass_radius_override > 0 ? g_glass_radius_override : radius_);
+  // Radius / alpha / specular come from the active preset only (ApplyStyle
+  // resolved them into radius_ / panel_alpha_ / specular_pct_).
+  const int eff_radius_base = radius_;
   const int radius = (std::max)(0, S(eff_radius_base));
-  const BYTE eff_alpha =
-      (opacity_override_ >= 0)
-          ? static_cast<BYTE>(opacity_override_)
-          : (g_glass_opacity_pct > 0
-                 ? static_cast<BYTE>((g_glass_opacity_pct * 255 + 50) / 100)
-                 : panel_alpha_);
-  const int spec_pct = g_glass_specular_pct;
+  const BYTE eff_alpha = panel_alpha_;
+  const int spec_pct = specular_pct_;
   const bool chrome_hit =
       panel_chrome_w_ == w && panel_chrome_h_ == h &&
       panel_chrome_bg_ == bg_ && panel_chrome_accent_ == accent_ &&
@@ -1325,10 +1308,7 @@ void FenceWindow::RenderShadowBitmap(int fw, int fh) {
     Gdiplus::GdiplusStartupInput input;
     Gdiplus::GdiplusStartup(&shadow_gdi_token, &input, nullptr);
   }
-  const int eff_radius_base =
-      (radius_override_ >= 0)
-          ? radius_override_
-          : (g_glass_radius_override > 0 ? g_glass_radius_override : radius_);
+  const int eff_radius_base = radius_;  // preset radius only (ApplyStyle)
   const int rad_key = (std::max)(0, S(eff_radius_base));
   {
     Gdiplus::Graphics g(shadow_dc_);
@@ -1446,10 +1426,7 @@ void FenceWindow::SyncShadow() {
     }
     return;
   }
-  const int eff_radius_base =
-      (radius_override_ >= 0)
-          ? radius_override_
-          : (g_glass_radius_override > 0 ? g_glass_radius_override : radius_);
+  const int eff_radius_base = radius_;  // preset radius only (ApplyStyle)
   const int rad_key = (std::max)(0, S(eff_radius_base));
   // The blur radius is part of the render key: a DPI change that leaves
   // size/radius untouched must still rebuild the bitmap at the new blur.
@@ -6337,18 +6314,6 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
       leaf(Tr("view_grid"), kExtFenceViewGrid, view_mode_ != "list"),
       leaf(Tr("view_list"), kExtFenceViewList, view_mode_ == "list"),
   };
-  auto opa_on = [this](int alpha) {
-    return (alpha < 0 && opacity_override_ < 0) ||
-           (alpha >= 0 && opacity_override_ == alpha);
-  };
-  std::vector<ShellMenuExtra> opa_kids = {
-      leaf(Tr("opacity_follow"), kExtFenceOpaFollow, opa_on(-1)),
-      leaf(L"40%", kExtFenceOpa40, opa_on(102)),
-      leaf(L"55%", kExtFenceOpa55, opa_on(140)),
-      leaf(L"70%", kExtFenceOpa70, opa_on(178)),
-      leaf(L"85%", kExtFenceOpa85, opa_on(217)),
-      leaf(Tr("opacity_opaque"), kExtFenceOpaOpaque, opa_on(255)),
-  };
   std::vector<ShellMenuExtra> page_kids;
   for (size_t i = 0; i < page_names_.size() && i < 12; ++i) {
     page_kids.push_back(leaf(page_names_[i],
@@ -6407,7 +6372,6 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
     extras.push_back(leaf(L"脱离标签组", kExtFenceTabLeave));
   }
   extras.push_back(submenu(Tr("fence_view"), std::move(view_kids)));
-  extras.push_back(submenu(Tr("fence_opacity"), std::move(opa_kids)));
   extras.push_back(submenu(Tr("fence_style"), std::move(style_kids)));
 
   // Fences: portal blank menu owns the mirrored folder; virtual fence Paste
@@ -6502,12 +6466,6 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
   const int rc = TrackShellFolderBackgroundMenu(
       hwnd_, screen, menu_folder, extras, on_verb, on_before, on_intercept);
   if (rc >= 0) {
-    auto apply_opacity = [this](int alpha) {
-      SetOpacity(alpha);
-      if (on_style_changed_) {
-        on_style_changed_(this);
-      }
-    };
     if (rc == kExtFenceRefresh) {
       if (on_refresh_) {
         on_refresh_(this);
@@ -6581,18 +6539,6 @@ if (!position_locked_) {
       SetViewMode("list");
     } else if (rc == kExtFenceFilter) {
       BeginFilter();
-    } else if (rc == kExtFenceOpaFollow) {
-      apply_opacity(-1);
-    } else if (rc == kExtFenceOpa40) {
-      apply_opacity(102);
-    } else if (rc == kExtFenceOpa55) {
-      apply_opacity(140);
-    } else if (rc == kExtFenceOpa70) {
-      apply_opacity(178);
-    } else if (rc == kExtFenceOpa85) {
-      apply_opacity(217);
-    } else if (rc == kExtFenceOpaOpaque) {
-      apply_opacity(255);
     } else if (rc == kExtFencePortalClear) {
       portal_path_.clear();
       portal_cwd_.clear();
@@ -6685,20 +6631,8 @@ if (!position_locked_) {
               Tr("view_list").c_str());
   AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(viewm),
               Tr("fence_view").c_str());
-  HMENU opam = CreatePopupMenu();
-  auto opa_item = [&](UINT id, int alpha, const wchar_t* label) {
-    const bool on = (alpha < 0 && opacity_override_ < 0) ||
-                    (alpha >= 0 && opacity_override_ == alpha);
-    AppendMenuW(opam, MF_STRING | (on ? MF_CHECKED : 0), id, label);
-  };
-  opa_item(520, -1, Tr("opacity_follow").c_str());
-  opa_item(521, 102, L"40%");
-  opa_item(522, 140, L"55%");
-  opa_item(523, 178, L"70%");
-  opa_item(524, 217, L"85%");
-  opa_item(525, 255, Tr("opacity_opaque").c_str());
-  AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(opam),
-              Tr("fence_opacity").c_str());
+  // (Fallback-menu opacity submenu ids 520–525 retired together with the
+  // hosted menu's 30–35: opacity comes from the style preset only.)
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   HMENU styles = CreatePopupMenu();
   const auto all = AllFenceStyles();
@@ -6760,36 +6694,6 @@ if (!position_locked_) {
     SetViewMode("grid");
   } else if (cmd == 511) {
     SetViewMode("list");
-  } else if (cmd == 520) {
-    SetOpacity(-1);
-    if (on_style_changed_) {
-      on_style_changed_(this);
-    }
-  } else if (cmd == 521) {
-    SetOpacity(102);
-    if (on_style_changed_) {
-      on_style_changed_(this);
-    }
-  } else if (cmd == 522) {
-    SetOpacity(140);
-    if (on_style_changed_) {
-      on_style_changed_(this);
-    }
-  } else if (cmd == 523) {
-    SetOpacity(178);
-    if (on_style_changed_) {
-      on_style_changed_(this);
-    }
-  } else if (cmd == 524) {
-    SetOpacity(217);
-    if (on_style_changed_) {
-      on_style_changed_(this);
-    }
-  } else if (cmd == 525) {
-    SetOpacity(255);
-    if (on_style_changed_) {
-      on_style_changed_(this);
-    }
   } else if (cmd == 14 || cmd == 15) {
     if (cmd == 15) {
       portal_path_.clear();
