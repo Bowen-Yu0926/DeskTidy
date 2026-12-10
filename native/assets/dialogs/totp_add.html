@@ -106,6 +106,73 @@
     border-color: var(--primary); background: var(--primary); color: #fff;
   }
   .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+
+  /* ── 二维码上传区 ── */
+  #scan-zone {
+    display: flex; align-items: center; gap: 10px;
+    margin: 0 0 4px; padding: 12px;
+    border: 1px dashed var(--border-hover); border-radius: 8px;
+    background: #FAFBFC; cursor: pointer;
+    transition: all 120ms;
+  }
+  #scan-zone:hover { border-color: var(--primary); background: #F5F8FF; }
+  #scan-zone.dragover {
+    border-color: var(--primary); background: #EDF3FF;
+    box-shadow: 0 0 0 2px rgba(31,107,255,.12);
+  }
+  #scan-zone .scan-icon {
+    flex: 0 0 auto; width: 34px; height: 34px;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 8px; background: #EDF3FF; color: var(--primary);
+    font-size: 17px;
+  }
+  #scan-zone .scan-text { flex: 1 1 auto; min-width: 0; }
+  #scan-zone .scan-title {
+    font-size: 12.5px; font-weight: 500; color: var(--text);
+  }
+  #scan-zone .scan-hint {
+    margin-top: 2px; font-size: 11px; color: var(--faint);
+  }
+  #scan-zone .scan-btn {
+    flex: 0 0 auto; height: 28px; padding: 0 12px;
+    border: 1px solid var(--border-hover); border-radius: 6px;
+    background: #fff; color: var(--text); font: inherit; font-size: 12px;
+    cursor: pointer; transition: all 120ms;
+  }
+  #scan-zone .scan-btn:hover { background: var(--hover); }
+  #scan-status {
+    display: none; margin: 6px 0 0; font-size: 11.5px; line-height: 1.5;
+  }
+  #scan-status.show { display: block; }
+  #scan-status.ok { color: #1E8E3E; }
+  #scan-status.err { color: var(--danger); }
+  #file-input { display: none; }
+
+  /* ── 待导入清单 ── */
+  #pending-box {
+    display: none; margin: 8px 0 0; padding: 8px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: #F7F9FC; max-height: 132px; overflow-y: auto;
+  }
+  #pending-box.show { display: block; }
+  .pending-head {
+    font-size: 11.5px; font-weight: 600; color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .pending-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 3px 0; font-size: 12px; color: var(--text);
+  }
+  .pending-idx {
+    flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+    background: #E4EBF7; color: var(--primary);
+    font-size: 10px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pending-name {
+    flex: 1 1 auto; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
 </style>
 </head>
 <body>
@@ -117,7 +184,19 @@
 
     <div id="error-box"></div>
 
-    <div class="field">
+    <div id="scan-zone" title="上传或拖入二维码图片">
+      <div class="scan-icon">⌗</div>
+      <div class="scan-text">
+        <div class="scan-title">从二维码图片导入</div>
+        <div class="scan-hint">支持截图、导出的二维码 PNG/JPG，可拖入</div>
+      </div>
+      <button class="scan-btn" id="btn-pick" type="button">选择图片</button>
+    </div>
+    <div id="scan-status"></div>
+    <div id="pending-box"></div>
+    <input id="file-input" type="file" accept="image/*" />
+
+    <div class="field" style="margin-top:12px">
       <label for="inp-uri">otpauth:// 链接（快速导入）</label>
       <input id="inp-uri" class="mono" type="text" placeholder="otpauth://totp/GitHub:user?secret=..." />
     </div>
@@ -146,6 +225,7 @@
     </div>
   </div>
 </div>
+<script src="jsQR.js"></script>
 <script>
 (() => {
   const post = (obj) => {
@@ -160,17 +240,385 @@
     el.classList.add('show');
   };
 
+  /* ── Google Authenticator 迁移格式解码 ─────────────────────
+     otpauth-migration://offline?data=<base64url>
+     data 解 base64 后是 protobuf，含一个或多个 OtpParameters。
+     手机端 GA「导出账号」生成的正是这种二维码，一次可能包含全部账号。
+     ──────────────────────────────────────────────────────── */
+
+  const b64UrlDecode = (s) => {
+    s = String(s).replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+
+  // 极简 protobuf 读取器（只覆盖迁移格式用到的 wire type）
+  const makeReader = (buf) => {
+    let pos = 0;
+    const readVarint = () => {
+      let result = 0, shift = 0;
+      while (pos < buf.length) {
+        const b = buf[pos++];
+        result += (b & 0x7f) * Math.pow(2, shift);
+        if (!(b & 0x80)) break;
+        shift += 7;
+        if (shift > 49) break;
+      }
+      return result;
+    };
+    const readBytes = (len) => {
+      const out = buf.subarray(pos, pos + len);
+      pos += len;
+      return out;
+    };
+    const readTag = () => {
+      if (pos >= buf.length) return null;
+      const t = readVarint();
+      return { field: Math.floor(t / 8), wire: t % 8 };
+    };
+    const skip = (wire) => {
+      if (wire === 0) readVarint();
+      else if (wire === 2) readBytes(readVarint());
+      else if (wire === 5) readBytes(4);
+      else if (wire === 1) readBytes(8);
+      else return false;
+      return true;
+    };
+    return { readVarint, readBytes, readTag, skip };
+  };
+
+  const b32Encode = (bytes) => {
+    const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = 0, value = 0, out = '';
+    for (const b of bytes) {
+      value = (value << 8) | b;
+      bits += 8;
+      while (bits >= 5) {
+        out += A[(value >>> (bits - 5)) & 31];
+        bits -= 5;
+      }
+    }
+    if (bits > 0) out += A[(value << (5 - bits)) & 31];
+    return out;
+  };
+
+  // 枚举值映射。protobuf 里 0 表示未设置，取默认值。
+  const GA_ALGO = { 0: 'SHA1', 1: 'SHA1', 2: 'SHA256', 3: 'SHA512' };
+  const GA_DIGITS = { 0: 6, 1: 6, 2: 8 };
+  const GA_TYPE = { 0: 'TOTP', 1: 'HOTP', 2: 'TOTP' };
+
+  const parseOtpParameters = (buf) => {
+    const r = makeReader(buf);
+    const p = {
+      secretBytes: null, name: '', issuer: '',
+      algorithm: 'SHA1', digits: 6, type: 'TOTP', counter: 0
+    };
+    let t;
+    while ((t = r.readTag())) {
+      if (t.field === 1 && t.wire === 2) {
+        p.secretBytes = r.readBytes(r.readVarint());
+      } else if (t.field === 2 && t.wire === 2) {
+        p.name = new TextDecoder().decode(r.readBytes(r.readVarint()));
+      } else if (t.field === 3 && t.wire === 2) {
+        p.issuer = new TextDecoder().decode(r.readBytes(r.readVarint()));
+      } else if (t.field === 4 && t.wire === 0) {
+        p.algorithm = GA_ALGO[r.readVarint()] || 'SHA1';
+      } else if (t.field === 5 && t.wire === 0) {
+        p.digits = GA_DIGITS[r.readVarint()] || 6;
+      } else if (t.field === 6 && t.wire === 0) {
+        p.type = GA_TYPE[r.readVarint()] || 'TOTP';
+      } else if (t.field === 7 && t.wire === 0) {
+        p.counter = r.readVarint();
+      } else if (!r.skip(t.wire)) {
+        break;
+      }
+    }
+    return p;
+  };
+
+  // 返回账号数组；不是迁移链接则返回 null。
+  const parseMigrationUri = (uri) => {
+    const m = String(uri).match(/^otpauth-migration:\/\/[^?]*\?data=([A-Za-z0-9_\-+/=]+)/i);
+    if (!m) return null;
+
+    let buf;
+    try { buf = b64UrlDecode(m[1]); } catch (e) { return null; }
+
+    const r = makeReader(buf);
+    const accounts = [];
+    let t;
+    while ((t = r.readTag())) {
+      if (t.field === 1 && t.wire === 2) {
+        accounts.push(parseOtpParameters(r.readBytes(r.readVarint())));
+      } else if (!r.skip(t.wire)) {
+        break;
+      }
+    }
+    return accounts;
+  };
+
+  // 迁移条目 → 标准 otpauth URI
+  const migrationToOtpauth = (p) => {
+    if (!p.secretBytes || !p.secretBytes.length) return '';
+    const secret = b32Encode(p.secretBytes);
+    const label = p.issuer ? `${p.issuer}:${p.name}` : p.name;
+    let uri = `otpauth://totp/${encodeURIComponent(label)}?secret=${secret}`;
+    if (p.issuer) uri += `&issuer=${encodeURIComponent(p.issuer)}`;
+    if (p.algorithm !== 'SHA1') uri += `&algorithm=${p.algorithm}`;
+    if (p.digits !== 6) uri += `&digits=${p.digits}`;
+    return uri;
+  };
+
+  // 当前待导入的条目列表（扫码或粘贴后填充）
+  let pendingItems = [];
+
+  const renderPending = () => {
+    const box = $('pending-box');
+    if (!pendingItems.length) {
+      box.className = '';
+      box.innerHTML = '';
+      return;
+    }
+    box.className = 'show';
+    const rows = pendingItems.map((it, i) => {
+      const name = it.issuer ? `${it.issuer} · ${it.title}` : it.title;
+      return `<div class="pending-row">
+        <span class="pending-idx">${i + 1}</span>
+        <span class="pending-name">${escapeHtml(name || '未命名')}</span>
+      </div>`;
+    }).join('');
+    box.innerHTML =
+      `<div class="pending-head">将导入 ${pendingItems.length} 个账号</div>` + rows;
+  };
+
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g,
+    c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+  const clearPending = () => {
+    pendingItems = [];
+    renderPending();
+  };
+
+  /* ── 二维码解析 ────────────────────────────────────────────── */
+
+  const setScanStatus = (msg, kind) => {
+    const el = $('scan-status');
+    if (!msg) { el.textContent = ''; el.className = ''; return; }
+    el.textContent = msg;
+    el.className = 'show ' + (kind || '');
+  };
+
+  // 把图片解码成 ImageData 交给 jsQR。
+  // 大图先等比缩到 1600px 以内：jsQR 对超大图很慢，而二维码在缩略图里依然清晰。
+  const decodeImageFile = (file) => new Promise((resolve, reject) => {
+    if (typeof jsQR !== 'function') {
+      reject(new Error('二维码解析库未加载'));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      try {
+        const MAX = 1600;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (!w || !h) { reject(new Error('图片尺寸异常')); return; }
+        const scale = Math.min(1, MAX / Math.max(w, h));
+        w = Math.max(1, Math.round(w * scale));
+        h = Math.max(1, Math.round(h * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const data = ctx.getImageData(0, 0, w, h);
+        const result = jsQR(data.data, w, h, { inversionAttempts: 'attemptBoth' });
+        if (!result || !result.data) {
+          reject(new Error('未在图片中识别到二维码'));
+          return;
+        }
+        resolve(result.data);
+      } catch (e) {
+        reject(e);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('无法读取该图片'));
+    };
+    img.src = url;
+  });
+
+  // 从识别出的文本里提取 otpauth 链接。
+  // 有些客户端导出的二维码会把多条 otpauth 用换行拼在一起，这里逐行找。
+  const extractOtpauth = (text) => {
+    if (!text) return '';
+    const lines = String(text).split(/[\r\n]+/).map(s => s.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (/^otpauth:\/\//i.test(line)) return line;
+    }
+    // 兼容 Google Authenticator 的迁移二维码（内含多个 otpauth 的 JSON 或纯文本）
+    const m = String(text).match(/otpauth:\/\/[^\s"'<>]+/i);
+    return m ? m[0] : '';
+  };
+
+  const handleFile = async (file) => {
+    if (!file) return;
+    if (!/^image\//.test(file.type || '')) {
+      setScanStatus('请选择图片文件', 'err');
+      return;
+    }
+    setScanStatus('正在识别…', '');
+    clearPending();
+
+    try {
+      const text = await decodeImageFile(file);
+
+      // 情况 1：Google Authenticator 迁移二维码（可含多个账号）
+      const migrated = parseMigrationUri(text);
+      if (migrated) {
+        if (!migrated.length) {
+          setScanStatus('迁移二维码里没有可导入的账号', 'err');
+          return;
+        }
+        const items = [];
+        let skipped = 0;
+        for (const p of migrated) {
+          const uri = migrationToOtpauth(p);
+          if (!uri) { skipped++; continue; }
+          items.push({
+            uri,
+            title: p.name || p.issuer || '未命名',
+            issuer: p.issuer || '',
+          });
+        }
+        if (!items.length) {
+          setScanStatus('迁移二维码里的账号都无法解析', 'err');
+          return;
+        }
+        pendingItems = items;
+        renderPending();
+        setScanStatus(
+          `已识别 ${items.length} 个账号` + (skipped ? `（${skipped} 个无法解析已跳过）` : ''),
+          'ok');
+        return;
+      }
+
+      // 情况 2：标准 otpauth 链接
+      const uri = extractOtpauth(text);
+      if (!uri) {
+        setScanStatus('二维码已识别，但不是验证器二维码（既非 otpauth 也非 GA 迁移格式）', 'err');
+        return;
+      }
+      pendingItems = [uriToItem(uri)];
+      renderPending();
+      setScanStatus('识别成功', 'ok');
+      fillFromUri(uri);
+    } catch (e) {
+      setScanStatus(e && e.message ? e.message : '识别失败', 'err');
+    }
+  };
+
+  // 从 otpauth URI 提取显示用的名称/服务方
+  const uriToItem = (uri) => {
+    let title = '', issuer = '';
+    try {
+      const u = new URL(uri);
+      const label = decodeURIComponent((u.pathname || '').replace(/^\/+/, ''));
+      issuer = u.searchParams.get('issuer') || '';
+      title = label;
+      const ci = label.indexOf(':');
+      if (ci >= 0) {
+        if (!issuer) issuer = label.slice(0, ci);
+        title = label.slice(ci + 1).trim();
+      }
+    } catch (e) {}
+    return { uri, title: title || '未命名', issuer };
+  };
+
+  // 单条导入时回填表单，方便用户核对
+  const fillFromUri = (uri) => {
+    $('inp-uri').value = uri;
+    const it = uriToItem(uri);
+    if (it.title && !$('inp-title').value.trim()) $('inp-title').value = it.title;
+    if (it.issuer && !$('inp-issuer').value.trim()) $('inp-issuer').value = it.issuer;
+  };
+
+  /* ── 交互 ──────────────────────────────────────────────────── */
+
+  $('btn-pick').addEventListener('click', (e) => {
+    e.stopPropagation();
+    $('file-input').click();
+  });
+  $('scan-zone').addEventListener('click', () => $('file-input').click());
+  $('file-input').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    handleFile(f);
+    e.target.value = '';  // 允许重复选同一张图
+  });
+
+  // 拖拽上传
+  const zone = $('scan-zone');
+  ['dragenter', 'dragover'].forEach(ev => {
+    zone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      zone.classList.add('dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach(ev => {
+    zone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      zone.classList.remove('dragover');
+    });
+  });
+  zone.addEventListener('drop', (e) => {
+    const dt = e.dataTransfer;
+    if (dt && dt.files && dt.files.length) handleFile(dt.files[0]);
+  });
+  // 阻止整个窗口的默认拖放（否则 WebView2 会导航到图片）
+  ['dragover', 'drop'].forEach(ev => {
+    window.addEventListener(ev, (e) => { e.preventDefault(); });
+  });
+
   $('btn-cancel').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
   $('close').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
 
   const submit = () => {
     setError('');
+
+    // 批量导入优先（扫码得到多个账号时）
+    if (pendingItems.length > 1) {
+      post({ type: 'action', id: 'ok', items: pendingItems });
+      return;
+    }
+
     const uri = $('inp-uri').value.trim();
     const title = $('inp-title').value.trim();
     const issuer = $('inp-issuer').value.trim();
     const secret = $('inp-secret').value.trim();
+
+    // 单条扫码结果也走 items，保证 C++ 侧只有一条代码路径
+    if (pendingItems.length === 1 && !secret) {
+      const it = pendingItems[0];
+      post({
+        type: 'action', id: 'ok',
+        items: [{ uri: it.uri, title: title || it.title, issuer: issuer || it.issuer }],
+      });
+      return;
+    }
+
     if (!uri && !secret) {
-      setError('请粘贴 otpauth:// 链接，或填写名称与 Base32 密钥。');
+      setError('请上传二维码图片、粘贴 otpauth:// 链接，或填写名称与 Base32 密钥。');
       $('inp-uri').focus();
       return;
     }

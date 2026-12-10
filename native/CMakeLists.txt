@@ -211,6 +211,9 @@ add_custom_command(TARGET deskNote POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/totp_add.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/totp_add.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/jsQR.js
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/jsQR.js
   COMMENT "Copy deskNote.exe + mist dialog assets next to desktidy_native"
 )
 
@@ -334,6 +337,9 @@ add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/totp_add.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/totp_add.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/jsQR.js
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/jsQR.js
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/../docs/desktidy.html
           $<TARGET_FILE_DIR:desktidy_native>/docs/desktidy.html

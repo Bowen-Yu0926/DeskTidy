@@ -93,17 +93,109 @@ std::wstring Utf8ToWide(const std::string& s) {
 
 }  // namespace
 
-// ── 公开入口 ──────────────────────────────────────────────────────────────
+namespace {
 
-bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* entry) {
-  if (!entry) return false;
+// 从 {"items":[{...},{...}]} 里逐个取出对象字符串。
+// MistWebDialog 只提供扁平字段提取，这里补一个最小的数组遍历。
+std::vector<std::wstring> ExtractJsonObjects(const std::wstring& json) {
+  std::vector<std::wstring> out;
+
+  const size_t items_key = json.find(L"\"items\"");
+  if (items_key == std::wstring::npos) return out;
+
+  size_t pos = json.find(L'[', items_key);
+  if (pos == std::wstring::npos) return out;
+
+  size_t i = pos + 1;
+  bool in_str = false;
+  int depth = 0;
+  size_t obj_start = std::wstring::npos;
+
+  for (; i < json.size(); ++i) {
+    const wchar_t c = json[i];
+    if (in_str) {
+      if (c == L'\\' && i + 1 < json.size()) { ++i; continue; }
+      if (c == L'"') in_str = false;
+      continue;
+    }
+    if (c == L'"') { in_str = true; continue; }
+    if (c == L'{') {
+      if (depth == 0) obj_start = i;
+      ++depth;
+    } else if (c == L'}') {
+      --depth;
+      if (depth == 0 && obj_start != std::wstring::npos) {
+        out.push_back(json.substr(obj_start, i - obj_start + 1));
+        obj_start = std::wstring::npos;
+      }
+    } else if (c == L']' && depth == 0) {
+      break;
+    }
+  }
+  return out;
+}
+
+// 把一条 ok 消息里的单个条目解析成 OtpauthEntry。
+// 支持两种来源：uri（otpauth 链接）或 secret（手动输入 Base32）。
+// 失败时通过 *err 返回给前端展示的提示。
+bool ParseOneEntry(const std::wstring& uri, const std::wstring& title,
+                   const std::wstring& issuer, const std::wstring& secret,
+                   totp::OtpauthEntry* out, std::wstring* err) {
+  if (!out) return false;
+  *out = totp::OtpauthEntry{};
+
+  if (!uri.empty()) {
+    if (!totp::ParseOtpauthUri(WideToUtf8(uri), out)) {
+      if (err) *err = L"otpauth 链接无法解析，请检查是否完整复制。";
+      return false;
+    }
+    // 前端可能补充了更友好的名称
+    if (!title.empty()) out->title = title;
+    if (!issuer.empty()) out->issuer = issuer;
+    return true;
+  }
+
+  if (secret.empty()) {
+    if (err) *err = L"请上传二维码图片、粘贴 otpauth 链接，或填写名称与 Base32 密钥。";
+    return false;
+  }
+
+  std::string s = WideToUtf8(secret);
+  std::string clean;
+  for (char c : s) {
+    if (c != ' ' && c != '=' && c != '\t') {
+      clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
+    }
+  }
+  std::vector<BYTE> probe;
+  if (!totp::Base32Decode(clean, &probe)) {
+    if (err) *err = L"密钥不是合法的 Base32（只能包含 A-Z 和 2-7）。";
+    return false;
+  }
+  if (title.empty()) {
+    if (err) *err = L"请填写名称，便于在列表里区分。";
+    return false;
+  }
+  out->title = title;
+  out->issuer = issuer;
+  out->secret = clean;
+  out->params = totp::Params{};
+  return true;
+}
+
+}  // namespace
+
+bool TotpAddDialog::Show(HWND owner, HINSTANCE instance,
+                         std::vector<totp::OtpauthEntry>* entries) {
+  if (!entries) return false;
+  entries->clear();
 
   // 优先使用 Mist WebView2 现代卡片弹窗；无 WebView2 时降级为 Win32 原生对话框。
   const std::wstring html = MistFindAssetHtml(L"dialogs\\totp_add.html");
   if (!html.empty()) {
     bool mist_ui_ok = false;
     bool accepted = false;
-    totp::OtpauthEntry parsed;
+    std::vector<totp::OtpauthEntry> parsed;
 
     MistWebDialog dlg;
     dlg.owner = (owner && IsWindowVisible(owner)) ? owner : nullptr;
@@ -125,52 +217,54 @@ bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* ent
         return true;
       }
       if (id == L"ok") {
-        const std::wstring uri = MistJsonStringField(json, L"uri");
-        const std::wstring title = MistJsonStringField(json, L"title");
-        const std::wstring issuer = MistJsonStringField(json, L"issuer");
-        const std::wstring secret = MistJsonStringField(json, L"secret");
+        std::vector<totp::OtpauthEntry> batch;
+        std::wstring first_err;
 
-        totp::OtpauthEntry e;
-        if (!uri.empty()) {
-          if (!totp::ParseOtpauthUri(WideToUtf8(uri), &e)) {
-            MistWebDialogPostJson(
-                &dlg,
-                L"{\"type\":\"error\",\"message\":\"otpauth 链接无法解析，请检查是否完整复制。\"}");
-            return false;
-          }
-        } else if (!secret.empty()) {
-          std::string s = WideToUtf8(secret);
-          std::string clean;
-          for (char c : s) {
-            if (c != ' ' && c != '=' && c != '\t') {
-              clean.push_back(
-                  static_cast<char>(toupper(static_cast<unsigned char>(c))));
+        // 批量导入（扫码得到多个账号，或单条扫码统一走 items）
+        const std::vector<std::wstring> objs = ExtractJsonObjects(json);
+        if (!objs.empty()) {
+          for (const auto& obj : objs) {
+            const std::wstring uri = MistJsonStringField(obj, L"uri");
+            const std::wstring title = MistJsonStringField(obj, L"title");
+            const std::wstring issuer = MistJsonStringField(obj, L"issuer");
+            const std::wstring secret = MistJsonStringField(obj, L"secret");
+
+            totp::OtpauthEntry e;
+            std::wstring err;
+            if (ParseOneEntry(uri, title, issuer, secret, &e, &err)) {
+              batch.push_back(std::move(e));
+            } else if (first_err.empty()) {
+              first_err = err;
             }
           }
-          std::vector<BYTE> probe;
-          if (!totp::Base32Decode(clean, &probe)) {
+          if (batch.empty()) {
             MistWebDialogPostJson(
                 &dlg,
-                L"{\"type\":\"error\",\"message\":\"密钥不是合法的 Base32（只能包含 A-Z 和 2-7）。\"}");
+                (L"{\"type\":\"error\",\"message\":\"" +
+                 MistJsonEscape(first_err.empty() ? L"没有可导入的账号。" : first_err) +
+                 L"\"}").c_str());
             return false;
           }
-          if (title.empty()) {
-            MistWebDialogPostJson(
-                &dlg,
-                L"{\"type\":\"error\",\"message\":\"请填写名称，便于在列表里区分。\"}");
-            return false;
-          }
-          e.title = title;
-          e.issuer = issuer;
-          e.secret = clean;
-          e.params = totp::Params{};
         } else {
-          MistWebDialogPostJson(
-              &dlg,
-              L"{\"type\":\"error\",\"message\":\"请粘贴 otpauth 链接，或填写名称与 Base32 密钥。\"}");
-          return false;
+          // 兼容旧格式：扁平字段
+          const std::wstring uri = MistJsonStringField(json, L"uri");
+          const std::wstring title = MistJsonStringField(json, L"title");
+          const std::wstring issuer = MistJsonStringField(json, L"issuer");
+          const std::wstring secret = MistJsonStringField(json, L"secret");
+
+          totp::OtpauthEntry e;
+          std::wstring err;
+          if (!ParseOneEntry(uri, title, issuer, secret, &e, &err)) {
+            MistWebDialogPostJson(
+                &dlg,
+                (L"{\"type\":\"error\",\"message\":\"" +
+                 MistJsonEscape(err) + L"\"}").c_str());
+            return false;
+          }
+          batch.push_back(std::move(e));
         }
-        parsed = std::move(e);
+
+        parsed = std::move(batch);
         accepted = true;
         return true;
       }
@@ -179,7 +273,7 @@ bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* ent
 
     MistWebDialogRun(&dlg, L"添加身份验证器", 468, 410);
     if (mist_ui_ok) {
-      if (accepted) *entry = std::move(parsed);
+      if (accepted) *entries = std::move(parsed);
       return accepted;
     }
   }
@@ -255,9 +349,20 @@ bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* ent
   }
 
   if (dlg.ok_) {
-    *entry = dlg.result_;
+    entries->clear();
+    entries->push_back(dlg.result_);
   }
   return dlg.ok_;
+}
+
+// 兼容旧调用：只取第一条。
+bool TotpAddDialog::Show(HWND owner, HINSTANCE instance,
+                         totp::OtpauthEntry* entry) {
+  if (!entry) return false;
+  std::vector<totp::OtpauthEntry> list;
+  if (!Show(owner, instance, &list) || list.empty()) return false;
+  *entry = std::move(list.front());
+  return true;
 }
 
 // ── 控件 ──────────────────────────────────────────────────────────────────

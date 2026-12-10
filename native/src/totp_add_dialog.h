@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "totp.h"
 
@@ -20,6 +21,12 @@ class TotpAddDialog {
   using DoneFn = std::function<void(bool ok, const totp::OtpauthEntry& entry)>;
 
   // 同步打开模态「添加验证器」对话框（优先 Mist WebView2，缺 Runtime 时降级 Win32）。
+  // 返回 true 时 entries 已填充，可能包含多个条目
+  //（Google Authenticator 迁移二维码一次可导出全部账号）。
+  static bool Show(HWND owner, HINSTANCE instance,
+                   std::vector<totp::OtpauthEntry>* entries);
+
+  // 兼容旧调用：只取第一条。
   static bool Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* entry);
 
   // 同步打开模态「验证器云同步账号」对话框（登录 / 注册 / 解锁一体化，Mist 现代样式）。

@@ -10249,20 +10249,36 @@ void App::OpenTotpAddDialog() {
     return;
   }
 
-  totp::OtpauthEntry entry;
-  if (!TotpAddDialog::Show(nullptr, instance_, &entry)) {
+  std::vector<totp::OtpauthEntry> entries;
+  if (!TotpAddDialog::Show(nullptr, instance_, &entries) || entries.empty()) {
     return;
   }
 
   std::vector<BYTE> key = EnsureTotpMasterKey();
-  const bool saved = totp_widget_.AddEntry(entry, key);
+  int saved = 0;
+  int failed = 0;
+  for (const auto& e : entries) {
+    if (totp_widget_.AddEntry(e, key)) {
+      ++saved;
+    } else {
+      ++failed;
+    }
+  }
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
   }
-  if (!saved) {
+
+  if (saved == 0) {
     MessageBoxW(nullptr, L"保存失败，请检查网络或稍后重试。",
                 L"添加验证器", MB_ICONWARNING | MB_OK);
     return;
+  }
+  if (failed > 0) {
+    MessageBoxW(nullptr,
+                (L"已添加 " + std::to_wstring(saved) + L" 个，失败 " +
+                 std::to_wstring(failed) + L" 个。")
+                    .c_str(),
+                L"添加验证器", MB_ICONINFORMATION | MB_OK);
   }
 
   // 添加成功后立即显示面板，让用户看到结果
