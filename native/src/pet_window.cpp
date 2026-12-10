@@ -4,7 +4,6 @@
 #include "desktop_shell.h"
 #include "pet_lines.h"
 #include "display_geom.h"
-#include "toast.h"
 #include "paths_util.h"
 #include "tool_paths.h"
 #include "log.h"
@@ -39,7 +38,6 @@ constexpr int kPageRowGap = 8;
 constexpr int kPagePad = 4;
 constexpr int kPageMinW = 44;
 constexpr int kPageMaxRow = 3;
-constexpr int kMenuBtn = 22;
 constexpr int kActionBtn = 30;
 constexpr int kActionGap = 4;
 constexpr int kActionPad = 6;
@@ -771,6 +769,7 @@ void PetWindow::LoadPrefs() {
     pose_ = WidenUtf8(pose);
   }
   show_page_bubbles_ = bool_field("show_page_bubbles", true);
+  menu_hint_shown_ = bool_field("menu_hint_shown", false);
   const double scale = num_field("size_scale", 1.0);
   if (scale >= 0.5 && scale <= 2.0) {
     size_scale_ = static_cast<float>(scale);
@@ -789,7 +788,9 @@ void PetWindow::PersistPrefs() {
   std::ostringstream out;
   out << "{\n  \"character\":\"" << NarrowUtf8(character_) << "\",\n  \"pose\":\""
       << NarrowUtf8(pose_) << "\",\n  \"show_page_bubbles\": "
-      << (show_page_bubbles_ ? "true" : "false") << ",\n  \"size_scale\": "
+      << (show_page_bubbles_ ? "true" : "false")
+      << ",\n  \"menu_hint_shown\": " << (menu_hint_shown_ ? "true" : "false")
+      << ",\n  \"size_scale\": "
       << size_scale_ << ",\n  \"pos_x\": " << static_cast<int>(std::lround(pos_x_))
       << ",\n  \"pos_y\": " << static_cast<int>(std::lround(pos_y_))
       << "\n}\n";
@@ -1003,7 +1004,7 @@ void PetWindow::SetCharacter(const std::wstring& character) {
   // Reset transient overlays / transition state so previous character's
   // butterfly, trash prop, or enter sequence never bleeds onto the new one.
   bfly_env_ = 0.f;
-  bfly_dodge_ = 0.f;
+  bfly_reach_ = 0.f;
   trash_prop_start_s_ = -1.f;
   enter_done_ = false;
   enter_reverse_ = false;
@@ -1135,6 +1136,21 @@ void PetWindow::SetPose(const std::wstring& pose) {
     // canopy — users only see the lower trunk.
     if (!falling_ && !dragging_) {
       pos_y_ = static_cast<float>(base_y_);
+      // Compact-refit packs give every pose a different canvas size, and
+      // only pos_y_ was re-based — pos_x_ kept the OLD pose's width in
+      // mind. A wider pose (fall/hold/trash) entered near a screen edge
+      // pushed the window off-screen and cut the pet in half. Re-clamp
+      // the full rect with the NEW size, exactly like SetSizeScale and
+      // EndDrag already do. While falling, StepPhysics clamps per-step
+      // with the live size; while dragging, the mouse owns the position
+      // and EndDrag clamps on release.
+      RECT rc{static_cast<LONG>(pos_x_), static_cast<LONG>(pos_y_),
+              static_cast<LONG>(pos_x_) + ScaledW(),
+              static_cast<LONG>(pos_y_) + ScaledH()};
+      ClampRectToWorkArea(&rc);
+      pos_x_ = static_cast<float>(rc.left);
+      pos_y_ = static_cast<float>(rc.top);
+      RebaseFloor();
     }
     ApplyScaledWindowSize();
     Present();
@@ -1240,23 +1256,30 @@ int PetWindow::FrameIntervalMs(const std::wstring& pose) const {
     return 160;
   }
   if (pose == L"trash") {
-    // v3 trash 是 15fps 真帧一镜到底（源视频慢节奏经 2 倍抽帧压到约 3s）
-    // → 66ms/cel。旧包仍 210ms/cel（hoodie 实际播放 10 cel ≈ 2.1s）。
+    // v3 trash 是真帧一镜到底。2026-12-10 时长对齐：60ms/cel，人物段
+    // 47/42/43 cel ≈ 2.82/2.52/2.58s（市面点触类动作 2.5–3s 档）；
+    // 道具出手时刻在 EnsureDropTarget 按 cel 锚点随此间隔重算。
+    // 旧包仍 210ms/cel（hoodie 实际播放 10 cel ≈ 2.1s）。
     if (IsHoodieFamily(character_) || voyage || xj) {
-      return 66;
+      return 60;
     }
     return 210;
   }
   if (pose == L"pet") {
-    // 摸摸：v3 三人是 15fps 真帧反应序列（一次性正放）→ 66ms/cel。
+    // 摸摸：v3 三人是真帧反应序列（一次性正放）。2026-12-10 时长对齐：
+    // 52ms/cel × 48 cel ≈ 2.50s（市面点触反应 0.8–1.5s 是小动作档，
+    // 这是整段表演型反应，收进 2.2–2.6s 档）；状态时长在 EnterPet
+    // 按本函数返回值兜底，不截尾。
     if (IsHoodieFamily(character_) || voyage || xj) {
-      return 66;
+      return 52;
     }
     return voyage ? 220 : 200;
   }
   if (pose == L"enter") {
-    // v3 等待进入/退出过渡段：15fps 真帧，一次性正放/倒放。
-    return 66;
+    // v3 等待进入/退出过渡段：真帧，一次性正放/倒放。2026-12-10
+    // 时长对齐：48ms/cel，26/24/30 cel ≈ 1.25/1.15/1.44s（过渡 0.5–1s
+    // 是硬切档，这是有表演的坐下/起身段，收进约 1.2–1.4s 档）。
+    return 48;
   }
   // 站立 idle：v3 三人 idle 都是 15fps 真帧序列（视频抽帧），66ms/cel
   // ping-pong 播放，15 张不同图/秒。其余角色保留旧节奏。
@@ -1326,7 +1349,8 @@ void PetWindow::ApplyScaledWindowSize() {
   if (!hwnd_) {
     return;
   }
-  SetOverlayScreenPos(hwnd_, 0, 0, ScaledW(), ScaledH(), SWP_NOMOVE | SWP_NOZORDER);
+  SetOverlayScreenPos(hwnd_, 0, 0, ScaledW(), ScaledH() + BubbleExtraH(),
+                      SWP_NOMOVE | SWP_NOZORDER);
 }
 
 void PetWindow::RebaseFloor() {
@@ -1395,10 +1419,14 @@ void PetWindow::EnterPet(DWORD now) {
     SetPose(L"idle");
   }
   const bool voyage = _wcsicmp(character_.c_str(), L"voyage") == 0;
-  DWORD dur = voyage ? 3200u : 3000u;
+  // 2026-12-10 时长对齐：反应段收至约 2.5s 后，状态基线同步收至
+  // 2600/2700ms；兜底用 FrameIntervalMs(L"pet") 实算（48 cel × 52ms
+  // + 150ms 末帧停留 = 2646ms），保证状态时长 ≥ 动画时长、不截尾。
+  DWORD dur = voyage ? 2700u : 2600u;
   if (pose_ == L"pet" && frames_.size() >= 12) {
-    const DWORD anim_ms =
-        static_cast<DWORD>(frames_.size()) * 66u + 150u;
+    const DWORD anim_ms = static_cast<DWORD>(frames_.size()) *
+                              static_cast<DWORD>(FrameIntervalMs(L"pet")) +
+                          150u;
     if (anim_ms > dur) {
       dur = anim_ms;
     }
@@ -1453,8 +1481,8 @@ bool PetWindow::BeginRestEnter(const std::wstring& target, DWORD now,
   }
   // The rest dwell starts after the segment finishes; state_until_ covers
   // both so RunAi's wait/sleep expiry fires at the right time.
-  const DWORD enter_ms =
-      static_cast<DWORD>(frames_.size()) * 66u;
+  const DWORD enter_ms = static_cast<DWORD>(frames_.size()) *
+                         static_cast<DWORD>(FrameIntervalMs(L"enter"));
   state_until_ms_ = now + enter_ms + rest_ms;
   LogLine(L"[pet] rest enter→%s (%d cels)", target.c_str(),
           static_cast<int>(frames_.size()));
@@ -1476,8 +1504,12 @@ void PetWindow::ExitRest(DWORD now) {
       frame_pos_ = static_cast<float>(frames_.size() - 1);
       frame_i_ = static_cast<int>(frames_.size() - 1);
       present_dirty_ = true;
-      state_until_ms_ =
-          now + static_cast<DWORD>(frames_.size()) * 66u + 600u;
+      // Reverse segment at FrameIntervalMs(L"enter") (48ms) + 300ms
+      // settle margin (was n×66+600 ≈ 2.2–2.6s total; now ≈1.5–1.7s).
+      state_until_ms_ = now + static_cast<DWORD>(frames_.size()) *
+                                  static_cast<DWORD>(
+                                      FrameIntervalMs(L"enter")) +
+                              300u;
       LogLine(L"[pet] rest exit (reversed enter)");
       return;
     }
@@ -1659,10 +1691,50 @@ void PetWindow::SpawnHearts(int count) {
 void PetWindow::Say(const char* action) {
   const auto line = PetActionLine(character_, action);
   if (!line.empty()) {
-    // Clear page-chip cloud so speech sits above it, not on top of it.
-    HWND chips = (pages_ && IsWindowVisible(pages_)) ? pages_ : nullptr;
-    ShowToastNear(hwnd_, line, chips);
+    SayText(line);
   }
+}
+
+void PetWindow::SayText(const std::wstring& line) {
+  if (line.empty() || !hwnd_) {
+    return;
+  }
+  bubble_text_ = line;
+  const DWORD now = GetTickCount();
+  bubble_show_tick_ = now;
+  // Same on-screen lifetime the speech toast used (toast kDefaultMs).
+  bubble_until_ms_ = now + 2200;
+  bubble_pargb_.clear();  // force a re-render for the new text
+  present_dirty_ = true;
+  // The window just grew upward: page chips step up above the bubble, and
+  // an open menu panel re-seats against the unchanged sprite box.
+  PlacePages();
+  PlaceMenu();
+}
+
+int PetWindow::BubbleExtraH() const {
+  if (bubble_text_.empty()) {
+    return 0;
+  }
+  const int dpi = current_dpi_ > 0 ? current_dpi_ : 96;
+  // Mirrors the old toast speech geometry: margin + body + tail + margin.
+  return MulDiv(3 + 36 + 10 + 3, dpi, 96);
+}
+
+int PetWindow::PresentOriginY() const {
+  const int extra = BubbleExtraH();
+  int oy = static_cast<int>(pos_y_) - extra;
+  if (extra > 0) {
+    // Pet hugging the screen top: the whole window (bubble + sprite)
+    // shifts down just enough to keep the bubble inside the work area.
+    const RECT work = WorkAreaAtPoint(
+        {static_cast<LONG>(pos_x_ + ScaledW() / 2),
+         static_cast<LONG>(pos_y_ + ScaledH() / 2)});
+    if (oy < work.top) {
+      oy = static_cast<int>(work.top);
+    }
+  }
+  return oy;
 }
 
 void PetWindow::AdvanceFrames(DWORD elapsed_ms, DWORD, bool* frame_changed) {
@@ -1678,16 +1750,20 @@ void PetWindow::AdvanceFrames(DWORD elapsed_ms, DWORD, bool* frame_changed) {
   }
   if (pose_ == L"fall") {
     // v3: fall packs are one-shot sequences (air → land → recover). Play
-    // forward once at 66ms/cel and hold the last cel; the physics landing
+    // forward once at 52ms/cel (2026-12-10 时长对齐：66/96/56 cel ≈
+    // 3.43/4.99/2.91s，市面摔落+爬起 1.5–2.5s 是短动作档，这是有完整
+    // 恢复表演的长段；voyage 96 cel 含捡帽→抛接→戴回完整收尾弧
+    // (BATCH6)，中段约 20 cel 的趴地喜剧段 ≈1.0s 仍可读) and hold the last cel; the physics landing
     // in StepPhysics/RunAi hands control back to idle. Sparse legacy
-    // packs keep the old frozen-first-cel behavior.
+    // packs keep the old frozen-first-cel behavior. StepPhysics 的落地
+    // 恢复计时用的也是 52ms/cel，两处必须一致。
     const bool v3 = IsHoodieFamily(character_) ||
                     _wcsicmp(character_.c_str(), L"voyage") == 0 ||
                     character_ == L"xianjian";
     if (v3 && n > 1) {
       const int prev_f = frame_i_;
       frame_pos_ = (std::min)(static_cast<float>(n - 1),
-                              frame_pos_ + elapsed_ms / 66.f);
+                              frame_pos_ + elapsed_ms / 52.f);
       frame_i_ = static_cast<int>(std::floor(frame_pos_));
       if (frame_i_ != prev_f) {
         *frame_changed = true;
@@ -1705,14 +1781,16 @@ void PetWindow::AdvanceFrames(DWORD elapsed_ms, DWORD, bool* frame_changed) {
     // One-shot transition segment: forward into the rest pose, or reversed
     // on exit. Completion is consumed by Tick → FinishEnterSeq.
     const int prev_e = frame_i_;
+    const float enter_step =
+        elapsed_ms / static_cast<float>(FrameIntervalMs(L"enter"));
     if (enter_reverse_) {
-      frame_pos_ -= elapsed_ms / 66.f;
+      frame_pos_ -= enter_step;
       if (frame_pos_ <= 0.f) {
         frame_pos_ = 0.f;
         enter_done_ = true;
       }
     } else {
-      frame_pos_ += elapsed_ms / 66.f;
+      frame_pos_ += enter_step;
       if (frame_pos_ >= static_cast<float>(n - 1)) {
         frame_pos_ = static_cast<float>(n - 1);
         enter_done_ = true;
@@ -1872,7 +1950,8 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
         const int total_cels = static_cast<int>(frames_.size());
         if (pose_ == L"fall" && total_cels >= 12 && frame_i_ < total_cels - 1) {
           const int rem = total_cels - 1 - frame_i_;
-          state_until_ms_ = now_ms + static_cast<DWORD>(rem) * 66u + 180u;
+          // 52ms/cel must match the fall advance rate in AdvanceFrames.
+          state_until_ms_ = now_ms + static_cast<DWORD>(rem) * 52u + 180u;
         } else {
           if (HasPose(L"idle")) {
             SetPose(L"idle");
@@ -2095,66 +2174,6 @@ void PetWindow::PushDragSample(POINT screen) {
   }
 }
 
-void PetWindow::ShowContextMenu(POINT screen) {
-  HMENU menu = CreatePopupMenu();
-  if (!pose_names_.empty()) {
-    HMENU poses = CreatePopupMenu();
-    for (size_t i = 0; i < pose_names_.size(); ++i) {
-      const UINT flags =
-          MF_STRING | (pose_ == pose_names_[i] ? MF_CHECKED : 0);
-      AppendMenuW(poses, flags, static_cast<UINT>(100 + i),
-                  pose_names_[i].c_str());
-    }
-    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(poses), L"姿态");
-  }
-  auto get_char_display_name = [](const std::wstring& id) -> std::wstring {
-    if (id == L"hoodie") return L"卫衣少年";
-    if (id == L"voyage") return L"出海少女";
-    if (id == L"xianjian") return L"白衣剑仙";
-    return id;
-  };
-  if (!character_ids_.empty()) {
-    HMENU chars = CreatePopupMenu();
-    for (size_t i = 0; i < character_ids_.size(); ++i) {
-      const UINT flags =
-          MF_STRING | (character_ == character_ids_[i] ? MF_CHECKED : 0);
-      const std::wstring label = get_char_display_name(character_ids_[i]);
-      AppendMenuW(chars, flags, static_cast<UINT>(200 + i), label.c_str());
-    }
-    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(chars), L"角色");
-  }
-  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, 2, L"跌落");
-  AppendMenuW(menu, MF_STRING, 3, L"待机");
-  // Do not SetForegroundWindow(hwnd_) — pet sits in the desktop band; FG
-  // would lift it over APPWINDOWs (same Fences-class rule as fences).
-  int cmd = 0;
-  {
-    ScopedDesktopPopupMenuGuard menu_guard(hwnd_);
-    cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                         screen.x, screen.y, 0, hwnd_, nullptr);
-  }
-  PostMessageW(hwnd_, WM_NULL, 0, 0);
-  DestroyMenu(menu);
-  if (cmd == 2) {
-    StartFall();
-  } else if (cmd == 3) {
-    falling_ = false;
-    if (!pose_names_.empty()) {
-      SetPose(L"idle");
-    }
-    PersistPrefs();
-  } else if (cmd >= 100 &&
-             cmd < 100 + static_cast<int>(pose_names_.size())) {
-    falling_ = false;
-    SetPose(pose_names_[static_cast<size_t>(cmd - 100)]);
-    PersistPrefs();  // explicit pose pick — persist (SetPose no longer saves)
-  } else if (cmd >= 200 &&
-             cmd < 200 + static_cast<int>(character_ids_.size())) {
-    SetCharacter(character_ids_[static_cast<size_t>(cmd - 200)]);
-  }
-}
-
 bool PetWindow::Create(HINSTANCE instance) {
   // Seed the shared rand() RNG once so idle→rest rolls (P1-18) and other pet
   // randomness are not deterministic across runs.
@@ -2213,6 +2232,14 @@ bool PetWindow::Create(HINSTANCE instance) {
   Present();
   PlacePages();
   PlaceMenu();
+  // One-time onboarding: the ⋯ button is gone, so the very first run
+  // teaches the right-click menu through the speech bubble itself. The
+  // flag is persisted BEFORE speaking so even a crash can't repeat it.
+  if (!menu_hint_shown_) {
+    menu_hint_shown_ = true;
+    PersistPrefs();
+    SayText(L"右键我可以打开菜单哦");
+  }
   return true;
 }
 
@@ -2575,7 +2602,10 @@ void PetWindow::PlacePages() {
   const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + pet_w / 2,
                                      static_cast<LONG>(pos_y_) + pet_h / 2});
   int x = static_cast<int>(pos_x_) + (pet_w - w) / 2;
-  int y = static_cast<int>(pos_y_) - h - head_clear;
+  // While a speech line is up, the pet window grows upward by the bubble
+  // height — the chip cloud steps up by the same amount so it never sits
+  // on the bubble.
+  int y = static_cast<int>(pos_y_) - BubbleExtraH() - h - head_clear;
   x = (std::max)(static_cast<int>(work.left),
                  (std::min)(x, static_cast<int>(work.right) - w));
   y = (std::max)(static_cast<int>(work.top),
@@ -2780,9 +2810,11 @@ void PetWindow::CreateMenu(HINSTANCE instance) {
     RegisterClassExW(&wc);
     registered = true;
   }
+  // Created hidden and unsized: PlaceMenu() sizes/shows it only while the
+  // right-click panel is open (no persistent ⋯ button window anymore).
   menu_ = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-      L"DeskTidyNativePetMenu", L"PetMenu", WS_POPUP, 0, 0, kMenuBtn, kMenuBtn,
+      L"DeskTidyNativePetMenu", L"PetMenu", WS_POPUP, 0, 0, 1, 1,
       nullptr, nullptr, instance, this);
   if (!menu_) {
     return;
@@ -2790,31 +2822,126 @@ void PetWindow::CreateMenu(HINSTANCE instance) {
   SetWindowLongPtrW(menu_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 }
 
+void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
+                            int* out_h) const {
+  // Sections, top to bottom: action circles (the old ⋯ panel), character
+  // circles and the pose pills (both from the old right-click menu — no
+  // entry is lost in the merge).
+  const int pad = kActionPad;
+  const int sec_gap = 6;
+  const int pill_h = 22;
+  const std::vector<int> visible = VisibleMenuIndices();
+  const int rows_a = (std::max)(1, (static_cast<int>(visible.size()) + 1) / 2);
+  const int w_actions = 2 * kActionBtn + kActionGap;
+  const int n_chars = static_cast<int>(character_ids_.size());
+  const int w_chars =
+      n_chars > 0 ? n_chars * kActionBtn + (n_chars - 1) * kActionGap : 0;
+  const int n_poses = static_cast<int>(pose_names_.size());
+  const int pill_w = 56;
+  const int w_poses = n_poses > 0 ? 2 * pill_w + kActionGap : 0;
+  const int content_w = (std::max)(w_actions, (std::max)(w_chars, w_poses));
+  const int rows_p = (n_poses + 1) / 2;
+  int y = pad;
+  if (items) {
+    items->clear();
+    const bool xj = _wcsicmp(character_.c_str(), L"xianjian") == 0;
+    const wchar_t* glyphs[kMenuActions] = {
+        L"摸",
+        pose_ == L"wait" ? L"起" : L"游",
+        pose_ == L"sleep" ? L"起" : (xj ? L"眠" : L"睡"),
+        L"落",
+    };
+    for (size_t slot = 0; slot < visible.size(); ++slot) {
+      const int action = visible[slot];
+      if (action < 0 || action >= kMenuActions) {
+        continue;
+      }
+      PanelItem it;
+      it.kind = PanelItem::Kind::Action;
+      it.index = action;
+      it.label = glyphs[action];
+      const int col = static_cast<int>(slot) % 2;
+      const int row = static_cast<int>(slot) / 2;
+      it.rc = {pad + col * (kActionBtn + kActionGap),
+               y + row * (kActionBtn + kActionGap),
+               pad + col * (kActionBtn + kActionGap) + kActionBtn,
+               y + row * (kActionBtn + kActionGap) + kActionBtn};
+      items->push_back(it);
+    }
+  }
+  y += rows_a * kActionBtn + (rows_a - 1) * kActionGap;
+  if (n_chars > 0) {
+    y += sec_gap;
+    if (items) {
+      auto char_glyph = [](const std::wstring& id) -> std::wstring {
+        if (id == L"hoodie") return L"卫";
+        if (id == L"voyage") return L"出";
+        if (id == L"xianjian") return L"白";
+        return id.empty() ? L"?" : id.substr(0, 1);
+      };
+      for (int i = 0; i < n_chars; ++i) {
+        PanelItem it;
+        it.kind = PanelItem::Kind::Character;
+        it.index = i;
+        it.label = char_glyph(character_ids_[static_cast<size_t>(i)]);
+        it.hot = character_ids_[static_cast<size_t>(i)] == character_;
+        it.rc = {pad + i * (kActionBtn + kActionGap), y,
+                 pad + i * (kActionBtn + kActionGap) + kActionBtn,
+                 y + kActionBtn};
+        items->push_back(it);
+      }
+    }
+    y += kActionBtn;
+  }
+  if (n_poses > 0) {
+    y += sec_gap;
+    const int pill_full = (content_w - kActionGap) / 2;
+    if (items) {
+      for (int i = 0; i < n_poses; ++i) {
+        PanelItem it;
+        it.kind = PanelItem::Kind::Pose;
+        it.index = i;
+        it.pose = pose_names_[static_cast<size_t>(i)];
+        it.label = it.pose;
+        it.hot = it.pose == pose_;
+        const int col = i % 2;
+        const int row = i / 2;
+        it.rc = {pad + col * (pill_full + kActionGap),
+                 y + row * (pill_h + kActionGap),
+                 pad + col * (pill_full + kActionGap) + pill_full,
+                 y + row * (pill_h + kActionGap) + pill_h};
+        items->push_back(it);
+      }
+    }
+    y += rows_p * pill_h + (rows_p - 1) * kActionGap;
+  }
+  if (out_w) {
+    *out_w = content_w + pad * 2;
+  }
+  if (out_h) {
+    *out_h = y + pad;
+  }
+}
+
 void PetWindow::PlaceMenu() {
   if (!menu_ || !hwnd_) {
     return;
   }
-  if (!IsWindowVisible(hwnd_) || dragging_) {
+  // No persistent ⋯ button anymore: the panel window exists only while
+  // the panel is open (right-click toggles it).
+  if (!menu_open_ || !IsWindowVisible(hwnd_) || dragging_) {
     ShowWindow(menu_, SW_HIDE);
     return;
   }
-  const int pet_h = ScaledH();
-  // Python: ⋯ hugs sprite shoulder, not the crown.
-  const int menu_y = static_cast<int>(pos_y_) + (std::max)(8, pet_h / 5);
-  const int cols = 2;
-  const int n_actions = static_cast<int>(VisibleMenuIndices().size());
-  const int rows = (std::max)(1, (n_actions + cols - 1) / cols);
-  const int panel_w =
-      kActionPad * 2 + cols * kActionBtn + (cols - 1) * kActionGap;
-  const int panel_h =
-      kActionPad * 2 + rows * kActionBtn + (rows - 1) * kActionGap;
-  // Grow to the RIGHT of the pet, clamped strictly inside the host work area.
+  int w = 0;
+  int h = 0;
+  LayoutPanel(nullptr, &w, &h);
+  // Panel opens beside the pet's shoulder (where the ⋯ panel used to
+  // grow), clamped strictly inside the host work area.
   const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + ScaledW() / 2,
-                                     static_cast<LONG>(pos_y_) + pet_h / 2});
-  const int w = menu_open_ ? kMenuBtn + 4 + panel_w : kMenuBtn;
-  const int h = menu_open_ ? (std::max)(kMenuBtn, panel_h) : kMenuBtn;
-  int x = static_cast<int>(pos_x_) + ScaledW() - kMenuBtn - 2;
-  int y = menu_y;
+                                     static_cast<LONG>(pos_y_) + ScaledH() / 2});
+  int x = static_cast<int>(pos_x_) + ScaledW() + 2;
+  int y = static_cast<int>(pos_y_) + (std::max)(8, ScaledH() / 5);
   x = (std::max)(static_cast<int>(work.left),
                  (std::min)(x, static_cast<int>(work.right) - w));
   y = (std::max)(static_cast<int>(work.top),
@@ -2824,32 +2951,86 @@ void PetWindow::PlaceMenu() {
   PaintMenu(nullptr);
 }
 
+void PetWindow::ToggleMenuPanel() {
+  menu_open_ = !menu_open_;
+  PlaceMenu();
+}
+
+void PetWindow::CloseMenuPanel() {
+  if (!menu_open_) {
+    return;
+  }
+  menu_open_ = false;
+  PlaceMenu();
+}
+
+void PetWindow::ActivatePanelItem(const PanelItem& item) {
+  if (item.kind == PanelItem::Kind::Action) {
+    RunMenuAction(item.index);  // closes the panel itself
+    return;
+  }
+  if (item.kind == PanelItem::Kind::Character) {
+    CloseMenuPanel();
+    if (item.index >= 0 &&
+        item.index < static_cast<int>(character_ids_.size())) {
+      SetCharacter(character_ids_[static_cast<size_t>(item.index)]);
+    }
+    return;
+  }
+  // Pose pick: same semantics the old context menu had (explicit pick
+  // persists; SetPose itself no-ops on an empty pack lookup).
+  CloseMenuPanel();
+  falling_ = false;
+  SetPose(item.pose);
+  PersistPrefs();
+}
+
 void PetWindow::PaintMenu(HDC) {
   if (!menu_ || !IsWindowVisible(menu_)) {
     return;
   }
-  // 白衣剑仙：摸 / 眠(倚树打盹) / 落；其余角色：摸 / 游 / 落（无「息」）。
-  const bool xj = _wcsicmp(character_.c_str(), L"xianjian") == 0;
-  const wchar_t* glyphs[kMenuActions] = {
-      L"摸",
-      pose_ == L"wait" ? L"起" : L"游",
-      pose_ == L"sleep" ? L"起" : (xj ? L"眠" : L"睡"),
-      L"落",
-  };
-  const std::vector<int> visible = VisibleMenuIndices();
+  std::vector<PanelItem> items;
+  int pw = 0;
+  int ph = 0;
+  LayoutPanel(&items, &pw, &ph);
   PresentTransparent(menu_, [&](Gdiplus::Graphics& g, int, int) {
+    // Panel background: one soft white rounded card (the old ⋯ panel let
+    // its circles float on the desktop; a merged panel needs a body).
+    {
+      const Gdiplus::RectF bg(0.f, 0.f, static_cast<float>(pw),
+                              static_cast<float>(ph));
+      const float rr = 12.f;
+      Gdiplus::GraphicsPath path;
+      path.AddArc(bg.X, bg.Y, rr * 2, rr * 2, 180, 90);
+      path.AddArc(bg.X + bg.Width - rr * 2, bg.Y, rr * 2, rr * 2, 270, 90);
+      path.AddArc(bg.X + bg.Width - rr * 2, bg.Y + bg.Height - rr * 2,
+                  rr * 2, rr * 2, 0, 90);
+      path.AddArc(bg.X, bg.Y + bg.Height - rr * 2, rr * 2, rr * 2, 90, 90);
+      path.CloseFigure();
+      Gdiplus::SolidBrush fill(Gdiplus::Color(248, 255, 255, 255));
+      g.FillPath(&fill, &path);
+      Gdiplus::Pen pen(Gdiplus::Color(200, 213, 220, 231), 1.f);
+      g.DrawPath(&pen, &path);
+    }
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
     const Gdiplus::FontFamily* face =
         family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif();
     Gdiplus::Font bold(face, 11.f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::Font regular(face, 10.f, Gdiplus::FontStyleBold,
                           Gdiplus::UnitPixel);
+    Gdiplus::Font pill_font(face, 10.f, Gdiplus::FontStyleRegular,
+                            Gdiplus::UnitPixel);
     Gdiplus::StringFormat fmt;
     fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
     fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
 
-    auto draw_circle = [&](float x, float y, float d, const wchar_t* text,
-                           bool hot, const Gdiplus::Font& font) {
+    auto draw_circle = [&](const RECT& rc, const wchar_t* text, bool hot,
+                           const Gdiplus::Font& font) {
+      const float x = static_cast<float>(rc.left);
+      const float y = static_cast<float>(rc.top);
+      const float d = static_cast<float>(rc.right - rc.left);
       Gdiplus::SolidBrush fill(hot ? Gdiplus::Color(255, 219, 234, 254)
                                    : Gdiplus::Color(235, 255, 255, 255));
       g.FillEllipse(&fill, x, y, d, d);
@@ -2861,23 +3042,20 @@ void PetWindow::PaintMenu(HDC) {
       g.DrawString(text, -1, &font, Gdiplus::RectF(x, y, d, d), &fmt, &ink);
     };
 
-    draw_circle(0.f, 0.f, static_cast<float>(kMenuBtn), L"⋯", menu_open_, bold);
-    if (!menu_open_) {
-      return;
-    }
-    const float ox = static_cast<float>(kMenuBtn + 4 + kActionPad);
-    for (size_t slot = 0; slot < visible.size(); ++slot) {
-      const int action = visible[slot];
-      if (action < 0 || action >= kMenuActions) {
-        continue;
+    for (const auto& item : items) {
+      if (item.kind == PanelItem::Kind::Pose) {
+        const Gdiplus::RectF r(
+            static_cast<float>(item.rc.left), static_cast<float>(item.rc.top),
+            static_cast<float>(item.rc.right - item.rc.left),
+            static_cast<float>(item.rc.bottom - item.rc.top));
+        DrawRoundChip(g, r, item.hot, true);
+        Gdiplus::SolidBrush ink(item.hot ? Gdiplus::Color(255, 37, 99, 235)
+                                         : Gdiplus::Color(255, 55, 65, 81));
+        g.DrawString(item.label.c_str(), -1, &pill_font, r, &fmt, &ink);
+      } else {
+        draw_circle(item.rc, item.label.c_str(), item.hot,
+                    item.kind == PanelItem::Kind::Character ? bold : regular);
       }
-      const int col = static_cast<int>(slot) % 2;
-      const int row = static_cast<int>(slot) / 2;
-      const float x = ox + static_cast<float>(col * (kActionBtn + kActionGap));
-      const float y =
-          static_cast<float>(kActionPad + row * (kActionBtn + kActionGap));
-      draw_circle(x, y, static_cast<float>(kActionBtn), glyphs[action], false,
-                  regular);
     }
   });
 }
@@ -2954,31 +3132,16 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
     return 0;
   }
   if (msg == WM_LBUTTONUP) {
-    const int x = GET_X_LPARAM(lparam);
-    const int y = GET_Y_LPARAM(lparam);
-    if (x >= 0 && x < kMenuBtn && y >= 0 && y < kMenuBtn) {
-      self->menu_open_ = !self->menu_open_;
-      self->PlaceMenu();
-      return 0;
-    }
     if (!self->menu_open_) {
       return 0;
     }
-    const int ox = kMenuBtn + 4 + kActionPad;
-    const int dx = x - ox;
-    const int dy = y - kActionPad;
-    const int stride = kActionBtn + kActionGap;
-    if (dx < 0 || dy < 0 || (dx % stride) >= kActionBtn ||
-        (dy % stride) >= kActionBtn) {
-      return 0;
-    }
-    const int col = dx / stride;
-    const int row = dy / stride;
-    if (col >= 0 && col < 2 && row >= 0) {
-      const int slot = row * 2 + col;
-      const std::vector<int> visible = self->VisibleMenuIndices();
-      if (slot >= 0 && slot < static_cast<int>(visible.size())) {
-        self->RunMenuAction(visible[static_cast<size_t>(slot)]);
+    const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    std::vector<PanelItem> items;
+    self->LayoutPanel(&items, nullptr, nullptr);
+    for (const auto& item : items) {
+      if (PtInRect(&item.rc, pt)) {
+        self->ActivatePanelItem(item);
+        break;
       }
     }
     return 0;
@@ -3023,13 +3186,19 @@ void PetWindow::EnsureDropTarget() {
             // v3 packs: the prop launches when the throw/slash lands in
             // the character's own timeline (folding/crumpling is slow),
             // and the state must outlast the prop's flight.
+            // 2026-12-10: launch times are anchored to cels, not seconds —
+            // hoodie plane leaves at cel 37, voyage ball at cel 41,
+            // xianjian slash lands at cel 10. At the old 66ms/cel these
+            // were 2.45/2.70/0.65s; at the new 60ms/cel they rescale to
+            // 2.22/2.46/0.60s so the prop still leaves on the exact cel
+            // where the hands release / the sword lands.
             trash_launch_s_ = !dense ? 0.55f
-                              : voyage ? 2.70f
-                              : character_ == L"xianjian" ? 0.65f
-                              : IsHoodieFamily(character_) ? 2.45f
+                              : voyage ? 2.46f
+                              : character_ == L"xianjian" ? 0.60f
+                              : IsHoodieFamily(character_) ? 2.22f
                                                            : 0.55f;
             DWORD dur = static_cast<DWORD>(played * interval) +
-                        (dense ? (voyage ? 1500 : 600) : (voyage ? 400 : 0));
+                        (dense ? (voyage ? 1100 : 400) : (voyage ? 400 : 0));
             const float prop_flight_s =
                 (character_ == L"xianjian") ? 1.25f : 1.45f;
             const DWORD min_prop_dur =
@@ -3558,6 +3727,7 @@ void PetWindow::Show() {
 }
 
 void PetWindow::Hide() {
+  menu_open_ = false;
   if (hwnd_) {
     ShowWindow(hwnd_, SW_HIDE);
   }
@@ -3660,7 +3830,7 @@ int PetWindow::WantedTickMs() const {
     return 16;
   }
   if (frames_pargb_.size() > 1 || PoseNeedsLivePaint(character_, pose_) ||
-      OverlayActive()) {
+      OverlayActive() || BubbleVisible()) {
     return 33;
   }
   // Static single-cel pose: nothing moves between events, keep it cheap.
@@ -3691,11 +3861,18 @@ void PetWindow::Tick() {
     }
     anim_qpc_last_ = qpc.QuadPart;
   }
-  // Butterfly envelope + phase (voyage wait). The phase integrates speed
-  // and NEVER resets, so flying in/out is trajectory-continuous — the
-  // sprite can't pop in or out when wait starts/ends. The dodge pulse is
-  // synced loosely to her wait loop (~5.15s ping-pong cycle): as her pounce
-  // phase arrives, the butterfly speeds up and pushes outward, then settles.
+  // Butterfly envelope + frame-driven reach (voyage wait). The phase
+  // integrates speed and NEVER resets, so flying in/out is
+  // trajectory-continuous — the sprite can't pop in or out when wait
+  // starts/ends. The reach factor is driven by her wait playback
+  // position (frame_pos_, a true ping-pong float): it ramps in over
+  // cel 13→19 and holds through the catch segment (cel 19-23, where
+  // her raised hand hovers), so the butterfly homes to her palm as she
+  // reaches and settles back symmetrically as ping-pong playback
+  // lowers the hand — sync is structural. (The old code pulsed a
+  // "dodge" off anim_time_s_ mod 5.15s, a free-running clock that
+  // drifted against the actual frames and routinely left the
+  // butterfly on the far side of the window from her hand.)
   {
     const float dt = elapsed / 1000.f;
     const bool want = character_ == L"voyage" &&
@@ -3707,15 +3884,14 @@ void PetWindow::Tick() {
     } else if (bfly_env_ > target) {
       bfly_env_ = (std::max)(0.f, bfly_env_ - dt / 0.9f);
     }
-    float dodge = 0.f;
-    if (want) {
-      const float cyc = std::fmod(anim_time_s_, 5.15f);
-      if (cyc > 2.6f && cyc < 3.5f) {
-        dodge = std::sin((cyc - 2.6f) / 0.9f * 3.14159f);
-      }
+    float reach = 0.f;
+    if (character_ == L"voyage" && pose_ == L"wait") {
+      const float u = (std::max)(0.f, (std::min)(1.f,
+          (frame_pos_ - 13.f) / 6.f));
+      reach = u * u * (3.f - 2.f * u);
     }
-    bfly_dodge_ = dodge;
-    bfly_phase_ += dt * (1.1f + 1.6f * dodge);
+    bfly_reach_ = reach;
+    bfly_phase_ += dt * 1.1f;
   }
   // Retire a finished pose transition here too: if no Present happened to
   // observe tf>=1 (e.g. the new pose renders via the GDI+ path), the flag
@@ -3741,6 +3917,43 @@ void PetWindow::Tick() {
   }
   if (!dragging_ && IsBalancedGameModeSuspended()) {
     return;
+  }
+
+  // Speech bubble lifetime: when it lapses, the window shrinks back to
+  // the sprite size — the dirty flag makes this same tick re-Present.
+  if (!bubble_text_.empty() &&
+      static_cast<int>(now - bubble_until_ms_) >= 0) {
+    bubble_text_.clear();
+    bubble_pargb_.clear();
+    present_dirty_ = true;
+    PlacePages();
+    PlaceMenu();
+  }
+  // Panel auto-close: a mouse press anywhere outside the panel and the
+  // pet closes it (the NOACTIVATE panel never sees outside clicks
+  // itself). Presses on the pet are excluded — WM_RBUTTONUP toggles the
+  // panel and WM_LBUTTONDOWN closes it explicitly.
+  if (menu_open_ && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ||
+                     (GetAsyncKeyState(VK_RBUTTON) & 0x8000))) {
+    POINT cur{};
+    GetCursorPos(&cur);
+    bool inside = false;
+    if (menu_) {
+      RECT mr{};
+      if (GetWindowRect(menu_, &mr) && PtInRect(&mr, cur)) {
+        inside = true;
+      }
+    }
+    if (!inside) {
+      const int top = PresentOriginY();
+      const RECT pr{static_cast<LONG>(pos_x_), top,
+                    static_cast<LONG>(pos_x_) + ScaledW(),
+                    top + ScaledH() + BubbleExtraH()};
+      inside = PtInRect(&pr, cur) != FALSE;
+    }
+    if (!inside) {
+      CloseMenuPanel();
+    }
   }
 
   RunAi(now);
@@ -3791,9 +4004,12 @@ void PetWindow::Tick() {
       CrossfadeActive() && pose_ != L"sleep" && pose_ != L"lie";
   // A running pose transition dissolves every tick (60fps at the 16ms tick).
   const bool trans_present = PoseTransFrac() > 0.f && PoseTransFrac() < 1.f;
+  // The bubble's 180ms pop-in animates even when the cel itself is still.
+  const bool bubble_present =
+      BubbleVisible() && (now - bubble_show_tick_) < 200;
   bool need_present = present_dirty_ || frame_changed || hearts_active ||
                       had_hearts || crossfade_present || trans_present ||
-                      OverlayActive();
+                      OverlayActive() || bubble_present;
   if (!need_present && live_fx) {
     // Cached-cel Presents are cheap now: standing poses update bob/breath
     // at tick rate; sleep/lie go through the GDI+ Zzz path, so 100ms is
@@ -3882,6 +4098,9 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_LBUTTONDOWN: {
+      // A left press on the pet counts as "elsewhere" for the panel —
+      // close it; the press itself still pets/drags as usual.
+      CloseMenuPanel();
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       ClientToScreen(hwnd_, &pt);
       press_origin_ = pt;
@@ -3908,6 +4127,7 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
             return 0;
           }
           dragging_ = true;
+          CloseMenuPanel();
           pose_before_drag_ = pose_;
           if (HasPose(L"hold")) {
             SetPose(L"hold");
@@ -4014,9 +4234,10 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_RBUTTONUP: {
-      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      ClientToScreen(hwnd_, &pt);
-      ShowContextMenu(pt);
+      // VPet/Shimeji-style: right-click toggles the action panel. The
+      // right button never arms press_captured_/dragging_, so this can't
+      // be mistaken for a pet click or a drag.
+      ToggleMenuPanel();
       return 0;
     }
     case WM_DPICHANGED: {
@@ -4062,6 +4283,9 @@ void PetWindow::Paint(HDC hdc) {
   // and leave an empty ULW upload while the pet "stands").
   const int cw = (std::max)(1, ScaledW());
   const int ch = (std::max)(1, ScaledH());
+  // The Present DIB is taller than the sprite while a speech bubble is up:
+  // the sprite area starts this far below the buffer top.
+  const int y0 = BubbleExtraH();
 
   const BYTE* pargb = nullptr;
   int bw = sprite_w_;
@@ -4147,7 +4371,7 @@ void PetWindow::Paint(HDC hdc) {
                                : Gdiplus::PixelOffsetModeHalf);
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
     g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-    g.DrawImage(&held, (cw - dcw) / 2, bob_y + (ch - dch), dcw, dch);
+    g.DrawImage(&held, (cw - dcw) / 2, bob_y + y0 + (ch - dch), dcw, dch);
   } else {
     Gdiplus::Graphics g(hdc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -4163,45 +4387,14 @@ void PetWindow::Paint(HDC hdc) {
   // Sleep Zzz (esp. 剑仙 fixed-tree sleep — no cel swap, Zzz carries life).
   if (pose_ == L"sleep" || pose_ == L"lie") {
     Gdiplus::Graphics gz(hdc);
+    if (y0 != 0) {
+      gz.TranslateTransform(0.f, static_cast<Gdiplus::REAL>(y0));
+    }
     PaintZzz(gz, cw, ch, anim_time_s_, character_);
   }
 
-  // Hearts: stamp into the layered DIB via GDI+; Present() premultiplies.
-  if (!hearts_.empty()) {
-    const DWORD now = GetTickCount();
-    Gdiplus::Graphics g(hdc);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-    g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-    for (const auto& h : hearts_) {
-      const int age_ms = static_cast<int>(now - h.born);
-      if (age_ms < 0) {
-        continue;
-      }
-      const float age = static_cast<float>(age_ms) / 1000.0f;
-      const int alpha =
-          (std::max)(0, static_cast<int>(220 * (1.0f - age / 1.1f)));
-      if (alpha < 16) {
-        continue;
-      }
-      const int px = static_cast<int>(h.fx * cw);
-      const int py = static_cast<int>(h.fy * ch - age * 36);
-      if (character_ == L"xianjian") {
-        // 剑仙不出爱心：飘小叶子代替（同一粒子通道，换个画法）。
-        const int sway =
-            static_cast<int>(std::lround(3 * std::sin(age * 3.f + h.fx * 9.f)));
-        Gdiplus::SolidBrush leaf(
-            Gdiplus::Color(static_cast<BYTE>(alpha), 96, 168, 92));
-        g.FillEllipse(&leaf, px - 4 + sway, py - 2, 8, 5);
-        Gdiplus::SolidBrush vein(
-            Gdiplus::Color(static_cast<BYTE>(alpha), 190, 230, 170));
-        g.FillEllipse(&vein, px - 1 + sway, py - 1, 3, 2);
-      } else {
-        Gdiplus::SolidBrush br(
-            Gdiplus::Color(static_cast<BYTE>(alpha), 255, 90, 120));
-        g.FillEllipse(&br, px - 3, py - 3, 6, 6);
-      }
-    }
-  }
+  // Pet-reaction particles are no longer drawn here: Present() stamps
+  // them as premultiplied sprites (StampHearts) over either render path.
 }
 
 void PetWindow::ApplyHitRegion(const std::vector<BYTE>& alpha, int bw, int bh,
@@ -4443,9 +4636,14 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
     const float cy0 = h * 0.30f;
     const float lx = cx0 + std::sin(bfly_phase_) * w * 0.34f;
     const float ly = cy0 + std::sin(bfly_phase_ * 2.f + 1.3f) * h * 0.12f;
-    const float px = lx + std::sin(bfly_phase_) * bfly_dodge_ * w * 0.10f;
-    const float py = ly + std::sin(bfly_phase_ * 2.f + 1.3f) *
-                              bfly_dodge_ * h * 0.06f;
+    // Frame-driven reach: blend the orbit onto her palm point during
+    // the catch segment. Palm fraction calibrated on the compact wait
+    // pack (259x407): her raised hand hovers at ~(0.11W, 0.29H) over
+    // cel 19-23. Wait pins facing_ = 1, so no mirror correction here.
+    const float hx = w * 0.11f;
+    const float hy = h * 0.29f;
+    const float px = lx + (hx - lx) * bfly_reach_;
+    const float py = ly + (hy - ly) * bfly_reach_;
     const float ex = w * 1.05f;
     const float ey = -h * 0.08f;
     const int bx = static_cast<int>(std::lround(ex + (px - ex) * e));
@@ -4586,16 +4784,297 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
   }
 }
 
+// ---- In-window speech bubble -------------------------------------------
+// The bubble is rendered once per (text, window width, DPI) into a PARGB
+// bitmap with GDI+ (same pipeline as the prop sprites), then stamped into
+// the Present DIB with the toast's old pop-in alpha/rise applied per
+// frame. Geometry mirrors the retired toast speech bubble: white rounded
+// body, warm border, soft shadow, tail down toward the pet's crown.
+bool PetWindow::EnsureBubbleBitmap() {
+  const int win_w = ScaledW();
+  const int dpi = current_dpi_ > 0 ? current_dpi_ : 96;
+  if (!bubble_pargb_.empty() && bubble_cache_text_ == bubble_text_ &&
+      bubble_cache_w_ == win_w && bubble_cache_dpi_ == dpi) {
+    return true;
+  }
+  EnsureGdiplus();
+  const float s = dpi / 96.f;
+  const int extra = BubbleExtraH();
+  const int margin = (std::max)(1, static_cast<int>(std::lround(3 * s)));
+  const int tail_h = static_cast<int>(std::lround(10 * s));
+  const int body_h = (std::max)(8, extra - tail_h - margin * 2);
+  const int max_body_w = (std::max)(24, win_w - margin * 2);
+  // Measure the line; step the font down before letting the bubble outgrow
+  // the pet window's width (very long lines ellipsize, like the toast).
+  int font_px = static_cast<int>(std::lround(13 * s));
+  const int min_font_px = static_cast<int>(std::lround(10 * s));
+  int text_w = 0;
+  HDC screen = GetDC(nullptr);
+  if (!screen) {
+    return false;
+  }
+  for (;;) {
+    HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_MEDIUM, FALSE, FALSE,
+                             FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE,
+                             L"Microsoft YaHei UI");
+    HGDIOBJ old_f = SelectObject(screen, font);
+    RECT m{0, 0, 0, 0};
+    DrawTextW(screen, bubble_text_.c_str(), -1, &m,
+              DT_CALCRECT | DT_SINGLELINE);
+    SelectObject(screen, old_f);
+    DeleteObject(font);
+    text_w = static_cast<int>(m.right - m.left);
+    const int need = text_w + static_cast<int>(std::lround(28 * s));
+    if (need <= max_body_w || font_px <= min_font_px) {
+      break;
+    }
+    --font_px;
+  }
+  ReleaseDC(nullptr, screen);
+  int body_w = text_w + static_cast<int>(std::lround(28 * s));
+  const int floor_w =
+      (std::min)(static_cast<int>(std::lround(64 * s)), max_body_w);
+  body_w = (std::max)(floor_w, (std::min)(body_w, max_body_w));
+  const int bw = body_w + margin * 2;
+  const int bh = extra;
+
+  Gdiplus::Bitmap bmp(bw, bh, PixelFormat32bppARGB);
+  {
+    Gdiplus::Graphics g(&bmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    const float rad = 14.f * s;
+    auto round_rect_path = [](Gdiplus::GraphicsPath& path,
+                              const Gdiplus::RectF& r, float rr) {
+      path.AddArc(r.X, r.Y, rr * 2, rr * 2, 180, 90);
+      path.AddArc(r.X + r.Width - rr * 2, r.Y, rr * 2, rr * 2, 270, 90);
+      path.AddArc(r.X + r.Width - rr * 2, r.Y + r.Height - rr * 2, rr * 2,
+                  rr * 2, 0, 90);
+      path.AddArc(r.X, r.Y + r.Height - rr * 2, rr * 2, rr * 2, 90, 90);
+      path.CloseFigure();
+    };
+    const Gdiplus::RectF body(static_cast<float>(margin),
+                              static_cast<float>(margin),
+                              static_cast<float>(body_w),
+                              static_cast<float>(body_h));
+    // Soft shadow (the toast's hard-offset shadow, alpha-softened for the
+    // premultiplied stamp).
+    {
+      Gdiplus::RectF sh = body;
+      sh.X += 1.f * s;
+      sh.Y += 2.f * s;
+      Gdiplus::GraphicsPath p;
+      round_rect_path(p, sh, rad);
+      Gdiplus::SolidBrush br(Gdiplus::Color(110, 120, 128, 140));
+      g.FillPath(&br, &p);
+    }
+    {
+      Gdiplus::GraphicsPath p;
+      round_rect_path(p, body, rad);
+      Gdiplus::SolidBrush br(Gdiplus::Color(255, 255, 255, 255));
+      g.FillPath(&br, &p);
+      Gdiplus::Pen pen(Gdiplus::Color(255, 206, 199, 190), 1.f);
+      g.DrawPath(&pen, &p);
+    }
+    // Tail: centered, tip at the bottom of the bubble band (the sprite's
+    // crown), seam erased so body + tail read as one bubble.
+    const float cx = bw / 2.f;
+    const float tail_half = 7.f * s;
+    const float body_bottom = body.Y + body.Height;
+    {
+      Gdiplus::PointF pts[3] = {
+          {cx - tail_half, body_bottom - 1.f},
+          {cx + tail_half, body_bottom - 1.f},
+          {cx, body_bottom + static_cast<float>(tail_h)}};
+      Gdiplus::SolidBrush br(Gdiplus::Color(255, 255, 255, 255));
+      g.FillPolygon(&br, pts, 3);
+      Gdiplus::Pen pen(Gdiplus::Color(255, 206, 199, 190), 1.f);
+      g.DrawLine(&pen, pts[0], pts[2]);
+      g.DrawLine(&pen, pts[2], pts[1]);
+      Gdiplus::Pen seam(Gdiplus::Color(255, 255, 255, 255), 1.5f * s);
+      g.DrawLine(&seam, cx - tail_half + 1.f, body_bottom - 1.f,
+                 cx + tail_half - 1.f, body_bottom - 1.f);
+    }
+    {
+      Gdiplus::FontFamily family(L"Microsoft YaHei UI");
+      const Gdiplus::FontFamily* face =
+          family.IsAvailable() ? &family
+                               : Gdiplus::FontFamily::GenericSansSerif();
+      Gdiplus::Font font(face, static_cast<Gdiplus::REAL>(font_px),
+                         Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+      Gdiplus::StringFormat fmt;
+      fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+      fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+      fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+      fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+      Gdiplus::SolidBrush ink(Gdiplus::Color(255, 46, 48, 54));
+      g.DrawString(bubble_text_.c_str(), -1, &font, body, &fmt, &ink);
+    }
+  }
+  if (!ExtractPargb(bmp, bw, bh, &bubble_pargb_, nullptr)) {
+    bubble_pargb_.clear();
+    return false;
+  }
+  bubble_bmp_w_ = bw;
+  bubble_bmp_h_ = bh;
+  bubble_cache_text_ = bubble_text_;
+  bubble_cache_w_ = win_w;
+  bubble_cache_dpi_ = dpi;
+  return true;
+}
+
+void PetWindow::StampBubble(BYTE* bits, int w, int total_h) {
+  if (!BubbleVisible() || !bits || w <= 0 || total_h <= 0) {
+    return;
+  }
+  if (!EnsureBubbleBitmap()) {
+    return;
+  }
+  const float s = (current_dpi_ > 0 ? current_dpi_ : 96) / 96.f;
+  const DWORD el = GetTickCount() - bubble_show_tick_;
+  int alpha = 235;
+  int rise = 0;
+  if (el < 180) {
+    const float t = el / 180.f;
+    const float e = 1.f - (1.f - t) * (1.f - t);
+    alpha = static_cast<int>(110.f + (235.f - 110.f) * e);
+    rise = static_cast<int>((1.f - e) * 5.f * s);
+  }
+  StampPargb(bits, w, total_h, bubble_pargb_.data(), bubble_bmp_w_,
+             bubble_bmp_h_, w / 2, bubble_bmp_h_ / 2 + rise, bubble_bmp_w_,
+             bubble_bmp_h_, alpha, false);
+}
+
+// ---- Pet-reaction particle sprites --------------------------------------
+// Built once at 2x and stamped with StampPargb. Sizes are the source
+// bitmap dimensions; display sizes are derived in StampHearts.
+namespace {
+constexpr int kFxHeartW = 38;
+constexpr int kFxHeartH = 36;
+constexpr int kFxLeafW = 40;
+constexpr int kFxLeafH = 28;
+constexpr int kFxStarW = 38;
+constexpr int kFxStarH = 38;
+}  // namespace
+
+void PetWindow::EnsureParticleBitmaps() {
+  if (fx_tried_) {
+    return;
+  }
+  fx_tried_ = true;
+  EnsureGdiplus();
+  {  // Heart (hoodie & default): two lobes + tapering bottom, pink.
+    Gdiplus::Bitmap bmp(kFxHeartW, kFxHeartH, PixelFormat32bppARGB);
+    Gdiplus::Graphics g(&bmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::SolidBrush br(Gdiplus::Color(255, 255, 90, 120));
+    g.FillEllipse(&br, 2.f, 2.f, 16.f, 16.f);
+    g.FillEllipse(&br, 20.f, 2.f, 16.f, 16.f);
+    const Gdiplus::PointF tri[3] = {{3.f, 11.f}, {35.f, 11.f}, {19.f, 34.f}};
+    g.FillPolygon(&br, tri, 3);
+    Gdiplus::SolidBrush hi(Gdiplus::Color(110, 255, 255, 255));
+    g.FillEllipse(&hi, 8.f, 6.f, 7.f, 5.f);
+    ExtractPargb(bmp, kFxHeartW, kFxHeartH, &fx_heart_, nullptr);
+  }
+  {  // Leaf (xianjian): pointed leaf on a diagonal, green with a pale vein.
+    Gdiplus::Bitmap bmp(kFxLeafW, kFxLeafH, PixelFormat32bppARGB);
+    Gdiplus::Graphics g(&bmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath path;
+    path.StartFigure();
+    path.AddBezier(2.f, 22.f, 10.f, 4.f, 24.f, 0.f, 38.f, 6.f);
+    path.AddBezier(38.f, 6.f, 30.f, 22.f, 16.f, 27.f, 2.f, 22.f);
+    path.CloseFigure();
+    Gdiplus::SolidBrush br(Gdiplus::Color(255, 96, 168, 92));
+    g.FillPath(&br, &path);
+    Gdiplus::Pen vein(Gdiplus::Color(255, 190, 230, 170), 2.2f);
+    g.DrawLine(&vein, 6.f, 20.f, 33.f, 8.f);
+    ExtractPargb(bmp, kFxLeafW, kFxLeafH, &fx_leaf_, nullptr);
+  }
+  {  // Sparkle (voyage): four-point gold star with a white core.
+    Gdiplus::Bitmap bmp(kFxStarW, kFxStarH, PixelFormat32bppARGB);
+    Gdiplus::Graphics g(&bmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    const Gdiplus::PointF pts[8] = {
+        {19.f, 1.f},  {24.5f, 13.5f}, {37.f, 19.f}, {24.5f, 24.5f},
+        {19.f, 37.f}, {13.5f, 24.5f}, {1.f, 19.f},  {13.5f, 13.5f}};
+    Gdiplus::SolidBrush br(Gdiplus::Color(255, 255, 214, 80));
+    g.FillPolygon(&br, pts, 8);
+    Gdiplus::SolidBrush core(Gdiplus::Color(200, 255, 255, 255));
+    g.FillEllipse(&core, 15.f, 15.f, 8.f, 8.f);
+    ExtractPargb(bmp, kFxStarW, kFxStarH, &fx_star_, nullptr);
+  }
+}
+
+void PetWindow::StampHearts(BYTE* bits, int w, int h) {
+  if (hearts_.empty() || !bits || w <= 0 || h <= 0) {
+    return;
+  }
+  EnsureParticleBitmaps();
+  const DWORD now = GetTickCount();
+  // Particle display size tracks the pet's rendered height (the old GDI+
+  // shapes were fixed-pixel: 8x5 leaves / 6x6 "hearts" at any DPI).
+  const float scale =
+      (std::max)(0.75f, (std::min)(2.2f, ScaledH() / 220.f));
+  const bool xj = character_ == L"xianjian";
+  const bool vy = _wcsicmp(character_.c_str(), L"voyage") == 0;
+  for (size_t i = 0; i < hearts_.size(); ++i) {
+    const Heart& hp = hearts_[i];
+    const int age_ms = static_cast<int>(now - hp.born);
+    if (age_ms < 0) {
+      continue;
+    }
+    const float age = static_cast<float>(age_ms) / 1000.0f;
+    const int alpha =
+        (std::max)(0, static_cast<int>(220 * (1.0f - age / 1.1f)));
+    if (alpha < 16) {
+      continue;
+    }
+    const int px = static_cast<int>(hp.fx * w);
+    const int py = static_cast<int>(hp.fy * h - age * 36.f * scale);
+    if (xj) {
+      if (fx_leaf_.empty()) {
+        continue;
+      }
+      const int sway = static_cast<int>(
+          std::lround(3 * std::sin(age * 3.f + hp.fx * 9.f) * scale));
+      const int dw = static_cast<int>(std::lround(20 * scale));
+      const int dh = static_cast<int>(std::lround(14 * scale));
+      // Alternate the leaf's facing so the drift doesn't look stamped out.
+      StampPargb(bits, w, h, fx_leaf_.data(), kFxLeafW, kFxLeafH, px + sway,
+                 py, dw, dh, alpha, (i % 2) == 0);
+    } else if (vy) {
+      if (fx_star_.empty()) {
+        continue;
+      }
+      const int d = static_cast<int>(std::lround(17 * scale));
+      StampPargb(bits, w, h, fx_star_.data(), kFxStarW, kFxStarH, px, py, d,
+                 d, alpha, false);
+    } else {
+      if (fx_heart_.empty()) {
+        continue;
+      }
+      const int dw = static_cast<int>(std::lround(17 * scale));
+      const int dh = static_cast<int>(std::lround(16 * scale));
+      StampPargb(bits, w, h, fx_heart_.data(), kFxHeartW, kFxHeartH, px, py,
+                 dw, dh, alpha, false);
+    }
+  }
+}
+
 void PetWindow::PresentMoveOnly() {
   if (!hwnd_ || !present_content_valid_ || !present_dc_ || !present_bits_) {
     Present();
     return;
   }
   const int w = (std::max)(1, ScaledW());
-  const int h = (std::max)(1, ScaledH());
+  const int h = (std::max)(1, ScaledH() + BubbleExtraH());
   if (w != present_buf_w_ || h != present_buf_h_ ||
       frame_i_ != present_frame_i_ || facing_ != present_facing_ ||
       CrossfadeActive() || PoseTransFrac() > 0.f || OverlayActive() ||
+      BubbleVisible() ||
       BreathScaleQ(character_, pose_, anim_time_s_,
                    frames_pargb_.size() >= 12) != present_breath_q_) {
     Present();
@@ -4611,7 +5090,7 @@ void PetWindow::PresentMoveOnly() {
   if (!screen) {
     return;
   }
-  POINT origin{static_cast<int>(pos_x_), static_cast<int>(pos_y_)};
+  POINT origin{static_cast<int>(pos_x_), PresentOriginY()};
   SIZE size{w, h};
   POINT src{0, 0};
   BLENDFUNCTION blend{};
@@ -4642,9 +5121,11 @@ void PetWindow::Present() {
   // standing. Position/size are carried by UpdateLayeredWindow pptDst+SIZE.
   // No SetWindowRgn either — ULW_ALPHA already hit-tests by alpha.
   const int w = (std::max)(1, ScaledW());
-  const int h = (std::max)(1, ScaledH());
+  const int sh = (std::max)(1, ScaledH());
+  const int extra = BubbleExtraH();
+  const int h = sh + extra;  // DIB height: bubble band + sprite area
   const int ox = static_cast<int>(pos_x_);
-  const int oy = static_cast<int>(pos_y_);
+  const int oy = PresentOriginY();
 
   if (mask_rgn_) {
     SetWindowRgn(hwnd_, nullptr, FALSE);
@@ -4680,7 +5161,9 @@ void PetWindow::Present() {
   // space (all four BGRA channels), which is what avoids the black fringes
   // the old GDI+ straight-alpha crossfade produced on transparent edges.
   bool soft_pargb = false;
-  if (hearts_.empty() && pose_ != L"sleep" && pose_ != L"lie") {
+  // Hearts/leaves/sparkles no longer force the GDI+ path: they are
+  // stamped into the DIB below (StampHearts), over either render path.
+  if (pose_ != L"sleep" && pose_ != L"lie") {
     const PetMotion motion =
         ComputePetMotion(character_, pose_, anim_time_s_);
     const int bob_y = static_cast<int>(std::lround(motion.bob));
@@ -4699,7 +5182,7 @@ void PetWindow::Present() {
     const int dw =
         (std::max)(1, static_cast<int>(std::lround(w * breath_q / 1000.0)));
     const int dh =
-        (std::max)(1, static_cast<int>(std::lround(h * breath_q / 1000.0)));
+        (std::max)(1, static_cast<int>(std::lround(sh * breath_q / 1000.0)));
     if (!frames_pargb_.empty() && EnsureScaledCels(dw, dh)) {
       const std::vector<BYTE>* cur_cel = GetScaledCelPtr(frame_i_, dw, dh);
       const int next_i = CrossfadeActive() ? CrossfadeNextIndex() : -1;
@@ -4724,7 +5207,9 @@ void PetWindow::Present() {
       const bool blend = f255 > 0 && next_cel && !next_cel->empty();
       const int dstride = dw * 4;
       const int x_off = (w - dw) / 2;
-      const int y_off = h - dh;  // bottom-anchored (feet stay planted)
+      // Bottom-anchored to the DIB bottom (feet stay planted); with a
+      // bubble up, this also lands the cel below the bubble band.
+      const int y_off = h - dh;
       // Horizontal clip: at breath steps above 100% dw > w and x_off goes
       // negative — never write outside the row.
       int dx0 = x_off;
@@ -4794,10 +5279,10 @@ void PetWindow::Present() {
           pargb = sprite_pargb_flip_.data();
         }
       }
-      if (bw == w && bh == h &&
+      if (bw == w && bh == sh &&
           static_cast<int>(sprite_pargb_.size()) >= bw * bh * 4) {
         for (int y = 0; y < bh; ++y) {
-          const int dy = y + bob_y;
+          const int dy = y + extra + bob_y;
           if (dy < 0 || dy >= h) {
             continue;
           }
@@ -4829,8 +5314,15 @@ void PetWindow::Present() {
     }
   }
   // v3 overlay props ride on top of whichever render path produced the
-  // cel (both leave the DIB premultiplied at this point).
-  StampOverlayProps(static_cast<BYTE*>(bits), w, h);
+  // cel (both leave the DIB premultiplied at this point). Props and
+  // particles are addressed in sprite-area coordinates, so they get a
+  // bits pointer shifted past the bubble band; the bubble itself is
+  // stamped last, over the full DIB.
+  BYTE* sprite_bits =
+      static_cast<BYTE*>(bits) + static_cast<size_t>(extra) * w * 4;
+  StampOverlayProps(sprite_bits, w, sh);
+  StampHearts(sprite_bits, w, sh);
+  StampBubble(static_cast<BYTE*>(bits), w, h);
   POINT origin{ox, oy};
   SIZE size{w, h};
   POINT src{0, 0};

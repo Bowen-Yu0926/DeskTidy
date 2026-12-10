@@ -7,12 +7,9 @@
 
 // Brief tip; auto-dismisses after ~2.2s.
 // Default: top-center of the primary work area (system/status tips).
+// (Pet speech used to ride this window as ShowToastNear; it now renders
+// inside the pet's own window — see PetWindow::SayText.)
 void ShowToast(const std::wstring& text);
-// Speech / pet tip: centered above ``anchor``.
-// If ``clear_above`` is a visible HWND (e.g. page chips), place above that
-// stack instead so the text does not cover it.
-void ShowToastNear(HWND anchor, const std::wstring& text,
-                   HWND clear_above = nullptr);
 // Same as ShowToast but custom lifetime (ms). Use for download progress.
 void ShowToastTimed(const std::wstring& text, UINT duration_ms);
 // Soft actionable tip (e.g. startup update). Click runs ``on_click`` then

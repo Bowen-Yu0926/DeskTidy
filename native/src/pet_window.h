@@ -144,8 +144,25 @@ class PetWindow {
   void ChooseNextAfterIdle(DWORD now);
   void RunAi(DWORD now);
   void SpawnHearts(int count);
-  // Speech bubble above the pet (not the screen-top toast strip).
+  // Speech bubble drawn INTO the pet's own layered surface: while a line
+  // is up, the window grows upward by BubbleExtraH() (sprite bottom stays
+  // anchored at pos_y_ + ScaledH()) and the comic bubble is stamped into
+  // the Present DIB above the sprite's head.
   void Say(const char* action);
+  void SayText(const std::wstring& line);
+  int BubbleExtraH() const;
+  bool BubbleVisible() const { return !bubble_text_.empty(); }
+  // ULW origin Y for the (possibly bubble-extended) window; clamps the
+  // expanded top into the work area when the pet hugs the screen top.
+  int PresentOriginY() const;
+  bool EnsureBubbleBitmap();
+  void StampBubble(BYTE* bits, int w, int total_h);
+  // Pet-reaction particles (hoodie hearts / xianjian leaves / voyage
+  // sparkles) as premultiplied PARGB sprites stamped on the Present path —
+  // the old GDI+ ellipses drawn into the DIB read as flat green/pink
+  // blocks at pet scale and fought the straight-alpha fix-up pass.
+  void EnsureParticleBitmaps();
+  void StampHearts(BYTE* bits, int w, int h);
   void AdvanceFrames(DWORD elapsed_ms, DWORD now, bool* frame_changed);
   void StepPhysics(DWORD elapsed_ms);
   // Drag chrome: Detach+TOPMOST while moving (Progman-owned blanks mid-drag);
@@ -156,7 +173,6 @@ class PetWindow {
   void RebaseFloor();
   bool RectVisibleOnAnyMonitor(const RECT& rc) const;
   void RestorePosition();
-  void ShowContextMenu(POINT screen);
   void StartFall();
   void StartThrow(float vx, float vy);
   void PushDragSample(POINT screen);
@@ -167,6 +183,23 @@ class PetWindow {
   void PlaceMenu();
   void PaintMenu(HDC hdc);
   void RunMenuAction(int index);
+  // Right-click panel (VPet-style): replaces the persistent ⋯ button and
+  // the Win32 context menu. One panel carries everything both used to
+  // offer — actions, character switching, and the full pose list.
+  struct PanelItem {
+    enum class Kind { Action, Character, Pose };
+    Kind kind = Kind::Action;
+    int index = 0;           // action index / character index
+    std::wstring pose;       // Kind::Pose only
+    std::wstring label;      // glyph or pill text
+    bool hot = false;        // current character / current pose
+    RECT rc{};               // panel-window coordinates
+  };
+  void LayoutPanel(std::vector<PanelItem>* items, int* out_w,
+                   int* out_h) const;
+  void ToggleMenuPanel();
+  void CloseMenuPanel();
+  void ActivatePanelItem(const PanelItem& item);
   static LRESULT CALLBACK MenuProc(HWND, UINT, WPARAM, LPARAM);
   void RebuildChromeItems();
   void LayoutChrome(std::vector<RECT>* out_rects, int* out_w, int* out_h) const;
@@ -368,9 +401,11 @@ class PetWindow {
   bool prop_tried_ = false;
   // Butterfly envelope (0..1 fly-in/out) and continuous Lissajous phase —
   // the phase never resets, so entering/leaving wait can't pop the sprite.
+  // bfly_reach_ (0..1) is driven by the wait pack's frame_pos_: it pulls
+  // the butterfly from its orbit onto her palm during the catch segment.
   float bfly_env_ = 0.f;
   float bfly_phase_ = 0.f;
-  float bfly_dodge_ = 0.f;
+  float bfly_reach_ = 0.f;
   // anim_time_s_ when the current trash pose started (prop flight timing).
   float trash_prop_start_s_ = -1.f;
   // v3 trash packs: when the character's throw/slash lands in playback
@@ -381,6 +416,25 @@ class PetWindow {
   std::wstring enter_target_;
   bool enter_reverse_ = false;
   bool enter_done_ = false;
+  // ---- In-window speech bubble state ----
+  std::wstring bubble_text_;
+  DWORD bubble_until_ms_ = 0;
+  DWORD bubble_show_tick_ = 0;
+  // Cached PARGB render of the current bubble (rebuilt on text/size/DPI
+  // change); the pop-in alpha/rise is applied per-Present at stamp time.
+  std::vector<BYTE> bubble_pargb_;
+  int bubble_bmp_w_ = 0;
+  int bubble_bmp_h_ = 0;
+  std::wstring bubble_cache_text_;
+  int bubble_cache_w_ = 0;
+  int bubble_cache_dpi_ = 0;
+  // ---- Pet-particle sprites (built once, lazily) ----
+  std::vector<BYTE> fx_heart_;
+  std::vector<BYTE> fx_leaf_;
+  std::vector<BYTE> fx_star_;
+  bool fx_tried_ = false;
+  // Persisted: the right-click-menu hint line is spoken exactly once.
+  bool menu_hint_shown_ = false;
   // Position persistence / DPI (P2/P6)
   bool has_saved_pos_ = false;
   int current_dpi_ = 0;

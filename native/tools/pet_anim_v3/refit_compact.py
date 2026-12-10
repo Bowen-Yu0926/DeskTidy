@@ -53,14 +53,23 @@ PINNED = {
     "voyage_waitin": (60, 24),
     "hoodie_pet": (70, 48), "voyage_pet": (18, 48), "xianjian_pet": (14, 48),
     "hoodie_hold": (44, 36), "voyage_hold": (30, 36), "xianjian_hold": (52, 36),
-    "hoodie_fall": (16, 66), "voyage_fall": (10, 60), "xianjian_fall": (20, 56),
+    # voyage_fall: BATCH6 rebuilt it to 96 cels (start 10, drop
+    # [11,12,13,19,20,21], extension raw 70-111) — the (10, 96) pin is a
+    # count guard only; do NOT refit it from a plain (start, cels) slice,
+    # see fix_batch6.py and BATCH6.md.
+    "hoodie_fall": (16, 66), "voyage_fall": (10, 96), "xianjian_fall": (20, 56),
     "hoodie_trash": (30, 47), "voyage_trash": (10, 42),
     "xianjian_trash": (16, 43),
-    "hoodie_wait_v2": (60, 36),
+    # hoodie_wait_v2: BATCH7 trimmed the 5 near-still head cels off the
+    # (60, 36) pack -> effective start 65, 31 cels.
+    "hoodie_wait_v2": (65, 31),
+    # voyage_wait: BATCH7 rebuilt from source frames 46-69 (24 cels);
+    # supersedes the old RECOVER entry (start 14, 40 cels).
+    "voyage_wait": (46, 24),
 }
 # Batch-1 jobs whose segment records were overwritten; recovered by matching.
 RECOVER = {"hoodie_idle": 30, "voyage_idle": 30, "xianjian_idle": 30,
-           "voyage_wait": 40, "xianjian_sleep": 40}
+           "xianjian_sleep": 40}
 CHAR_OF = {}
 for _c in ("hoodie", "voyage", "xianjian"):
     for _j in list(PINNED) + list(RECOVER):

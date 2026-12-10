@@ -46,7 +46,15 @@ JOBS = {
     "xianjian_hold": ("media-generation-xianjian-hold-0-*.mp4", "xianjian_hold", (347, 376), 2.4, (3.2, 3.5), "loop", 1, False),
     # Batch 4: fall one-shots (air -> land -> recover), 66ms/cel forward once.
     "hoodie_fall":   ("media-generation-hoodie-fall-0-*.mp4",   "hoodie_fall",   (325, 360), 4.4, (0.95, 1.1), "oneshot", 1, False),
-    "voyage_fall":   ("media-generation-voyage-fall-0-*.mp4",   "voyage_fall",   (378, 360), 4.0, (0.6, 0.75), "oneshot", 1, False),
+    # voyage_fall: BATCH6 (2026-12-10) rebuilt this pack OUTSIDE the plain
+    # JOBS pipeline — do NOT rerun this job expecting the installed pack.
+    # Actual build (see fix_batch6.py "voyage"/"voyagehat" and BATCH6.md):
+    # start_frame 10, drop source cels [11,12,13,19,20,21] (hat loss in
+    # the source video), extension raw frames 70-111 (get-up / hat pickup
+    # / toss / catch / hat back on), 96 cels total, compact canvas
+    # 288x486 (S=0.3893). The tuple below only keeps the headline numbers
+    # (canvas / 96 cels = 6.4s window) roughly in sync.
+    "voyage_fall":   ("media-generation-voyage-fall-0-*.mp4",   "voyage_fall",   (288, 486), 6.4, (0.6, 0.75), "oneshot", 1, False),
     "xianjian_fall": ("media-generation-xianjian-fall-0-*.mp4", "xianjian_fall", (377, 376), 3.67, (1.3, 1.45), "oneshot", 1, False),
     # Batch 4: trash one-shots. Source pacing is slow (folding/crumpling
     # takes ~5s), so stride 2 (7.5fps source) -> ~3s at 66ms/cel; the throw
