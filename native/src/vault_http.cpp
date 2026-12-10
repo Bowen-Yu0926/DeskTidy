@@ -1663,6 +1663,39 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
   return g_master_key;
 }
 
+namespace {
+
+// 把客户端生成的 key_check 上传到服务端。
+//
+// key_check = 用主密钥加密固定串 "desktidy-vault" 的结果。
+// 服务端只存不解析；客户端下次解锁时拿它验证密码是否正确。
+// 失败不阻断解锁——key_check 只是便利性校验，缺了它下次会重新上传。
+bool UploadKeyCheck(const std::wstring& check) {
+  if (check.empty()) return false;
+
+  Session s = LoadSession();
+  if (s.token.empty()) return false;
+
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  std::ostringstream body;
+  body << "{\"key_check\":\"" << EscapeJson(NarrowUtf8(check)) << "\"}";
+  const std::string payload = body.str();
+
+  HttpResponse resp;
+  const bool ok =
+      RequestRetry(&client, L"POST", L"auth/key-check", &payload, true, &resp) &&
+      JsonOkTrue(resp.body);
+
+  if (!ok) {
+    LogLine(L"%s", L"key_check 上传失败（不影响本次解锁）");
+  }
+  return ok;
+}
+
+}  // namespace
+
 bool VaultHttpUnlock(const std::wstring& password) {
   if (password.empty()) {
     return false;
@@ -1696,6 +1729,17 @@ bool VaultHttpUnlock(const std::wstring& password) {
   }
 
   VaultHttpSetMasterKey(key);
+
+  // 首次解锁（或老账号刚补生成 KDF 参数）时还没有 key_check。
+  // 此时用刚派生出的密钥生成一个上传，之后所有设备都能据此校验密码，
+  // 无需把明文密钥交给服务端。
+  if (key_check.empty()) {
+    const std::wstring check = VaultMakeKeyCheck(key);
+    if (!check.empty()) {
+      UploadKeyCheck(check);
+    }
+  }
+
   SecureZeroMemory(key.data(), key.size());
   return true;
 }
