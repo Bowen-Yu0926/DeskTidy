@@ -4,24 +4,24 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DeskTidy — 把桌面收拾成自己的工作台</title>
-  <meta name="description" content="DeskTidy：Windows 桌面整理助手。分区钉选、分页布局、截图录屏、文件搜索、云端账号管理、DeskNote 笔记与更多扩展。" />
+  <meta name="description" content="DeskTidy：Windows 桌面整理助手。分区钉选、分页布局、桌面宠物、截图录屏、文件搜索、安全与账号、DeskNote 笔记与更多扩展。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Noto+Sans+SC:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --ink: #152033;
-      --ink-soft: #3a4a60;
-      --muted: #6b7c92;
-      --paper: #eef2f7;
+      --ink: #22303e;
+      --ink-soft: #46586e;
+      --muted: #6e7e90;
+      --paper: #f3f6f8;
       --card: #ffffff;
-      --line: #d5dee9;
-      --sky: #2a6fdb;
-      --sky-deep: #1e54ad;
-      --wash: #e3ecf9;
-      --pin: #e8a317;
-      --shadow: 0 18px 40px rgba(21, 32, 51, 0.08);
-      --radius: 14px;
+      --line: #dce3e9;
+      --sky: #4f7ec4;
+      --sky-deep: #35619e;
+      --wash: #e7eef7;
+      --pin: #e8a33d;
+      --shadow: 0 18px 40px rgba(34, 48, 62, 0.09);
+      --radius: 16px;
       --max: 1080px;
       --toc-w: 168px;
     }
@@ -31,8 +31,8 @@
       margin: 0;
       color: var(--ink);
       background:
-        radial-gradient(1100px 480px at 0% -5%, #d7e5fb 0%, transparent 55%),
-        radial-gradient(800px 400px at 100% 5%, #e8edf4 0%, transparent 45%),
+        radial-gradient(1100px 480px at 0% -5%, #dce7f3 0%, transparent 55%),
+        radial-gradient(800px 400px at 100% 5%, #e9eef3 0%, transparent 45%),
         var(--paper);
       font-family: "Noto Sans SC", "Segoe UI", sans-serif;
       font-size: 16px;
@@ -89,7 +89,7 @@
     .wrap { width: 100%; min-width: 0; padding-top: 0.35rem; }
 
     .hero {
-      padding: 2.1rem 0 3rem;
+      padding: 2.8rem 0 3.4rem;
       display: grid; grid-template-columns: 1.05fr 0.95fr;
       gap: 2.2rem; align-items: center;
     }
@@ -110,7 +110,7 @@
     .hero h1 .soft { color: var(--ink-soft); font-weight: 500; }
     .lead {
       margin: 0 0 1.5rem; color: var(--ink-soft);
-      font-size: 1.08rem; max-width: 34em;
+      font-size: 1.1rem; max-width: 34em;
     }
     .cta-row { display: flex; flex-wrap: wrap; gap: 0.7rem; }
     .btn {
@@ -118,10 +118,10 @@
       border-radius: 999px; padding: 0.72rem 1.25rem;
       font-weight: 600; text-decoration: none;
       border: 1px solid transparent;
-      transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+      transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .btn:hover { transform: translateY(-1px); }
-    .btn-primary { background: var(--sky); color: #fff; }
+    .btn-primary { background: var(--sky); color: #fff; box-shadow: 0 8px 20px rgba(79, 126, 196, 0.25); }
     .btn-primary:hover { background: var(--sky-deep); color: #fff; }
 
     .download-card {
@@ -148,7 +148,7 @@
       padding: 0.28rem 0.7rem;
     }
     .download-card .aside {
-      background: linear-gradient(160deg, var(--wash), #f7f9fc);
+      background: linear-gradient(160deg, var(--wash), #f8fafb);
       border: 1px solid var(--line);
       border-radius: 12px;
       padding: 1.1rem 1.2rem;
@@ -181,8 +181,8 @@
       content: "";
       position: absolute; inset: 0;
       background-image:
-        linear-gradient(rgba(42, 111, 219, 0.05) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(42, 111, 219, 0.05) 1px, transparent 1px);
+        linear-gradient(rgba(79, 126, 196, 0.05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(79, 126, 196, 0.05) 1px, transparent 1px);
       background-size: 22px 22px;
       opacity: 0.7;
       pointer-events: none;
@@ -191,9 +191,9 @@
       position: relative;
       background: rgba(255, 255, 255, 0.92);
       border: 1px solid var(--line);
-      border-radius: 10px;
+      border-radius: 12px;
       padding: 0.55rem 0.65rem 0.7rem;
-      box-shadow: 0 8px 18px rgba(21, 32, 51, 0.06);
+      box-shadow: 0 10px 22px rgba(34, 48, 62, 0.08);
     }
     .fence + .fence { margin-top: 0.7rem; }
     .fence.w1 { width: 72%; }
@@ -205,7 +205,7 @@
     }
     .pin {
       width: 8px; height: 8px; border-radius: 50%;
-      background: var(--pin); box-shadow: 0 0 0 3px rgba(232, 163, 23, 0.25);
+      background: var(--pin); box-shadow: 0 0 0 3px rgba(232, 163, 61, 0.25);
     }
     .icons {
       display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.35rem;
@@ -214,7 +214,7 @@
       aspect-ratio: 1;
       border-radius: 8px;
       background: var(--wash);
-      border: 1px solid #c9d7ec;
+      border: 1px solid #c3cfda;
     }
     .icon:nth-child(2) { background: #eef6e8; border-color: #cfe3c2; }
     .icon:nth-child(3) { background: #f8efe4; border-color: #ecd4b3; }
@@ -238,11 +238,12 @@
     .feature {
       background: var(--card); border: 1px solid var(--line);
       border-radius: 12px; padding: 1.05rem 1.1rem 1.15rem;
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
     }
     .feature:hover {
-      border-color: #b7ccef;
-      box-shadow: 0 10px 24px rgba(42, 111, 219, 0.07);
+      border-color: #b9cde6;
+      box-shadow: 0 12px 26px rgba(79, 126, 196, 0.09);
+      transform: translateY(-2px);
     }
     .feature h3 { margin: 0 0 0.4rem; font-size: 1.02rem; font-weight: 700; }
     .feature p { margin: 0; color: var(--ink-soft); font-size: 0.92rem; line-height: 1.6; }
@@ -264,7 +265,7 @@
     .panel li { margin: 0.25rem 0; }
 
     .note-box {
-      background: linear-gradient(160deg, var(--wash), #f7f9fc);
+      background: linear-gradient(160deg, var(--wash), #f8fafb);
       border: 1px solid var(--line);
       border-radius: var(--radius);
       padding: 1.4rem 1.5rem;
@@ -296,8 +297,8 @@
       justify-content: center;
       height: 220px;
       background:
-        radial-gradient(120px 120px at 50% 45%, rgba(42, 111, 219, 0.10), transparent 70%),
-        linear-gradient(180deg, #f7faff, #eef3f9);
+        radial-gradient(120px 120px at 50% 45%, rgba(79, 126, 196, 0.10), transparent 70%),
+        linear-gradient(180deg, #f8fafc, #edf1f4);
     }
     .pet-art img {
       max-height: 100%;
@@ -427,8 +428,8 @@
         <a href="#download">下载</a>
         <a href="#fences">分区</a>
         <a href="#pages">分页</a>
-        <a href="#capture">截图与搜索</a>
-        <a href="#vault">账号管理</a>
+        <a href="#capture">截图录屏</a>
+        <a href="#vault">安全与账号</a>
         <a href="#extensions">扩展</a>
         <a href="#pet">桌面宠物</a>
         <a href="#desknote">DeskNote</a>
@@ -442,8 +443,9 @@
         <div class="eyebrow">/* tidy the desktop, keep the files */</div>
         <h1>把桌面收拾成<br /><span class="soft">自己的工作台</span></h1>
         <p class="lead">
-          DeskTidy 用分区把图标<strong>钉选</strong>分类显示——文件仍留在系统桌面，路径不变。
-          再配上分页布局、截图录屏、搜索、笔记，以及可按需开启的云端账号管理，让桌面既干净又好用。
+          DeskTidy 把散落的图标<strong>钉</strong>进半透明分区里分类显示——文件仍留在系统桌面，路径一点不变。
+          再加上多页布局、布局快照、截图录屏、文件搜索、DeskNote 笔记和桌面宠物，
+          桌面收拾干净，常用的东西也都在手边。
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="#download">下载 DeskTidy</a>
@@ -467,14 +469,14 @@
       <div class="block-head">
         <p class="comment">/* get the installer */</p>
         <h2>下载 DeskTidy</h2>
-        <p>Windows 安装包，安装后即可使用桌面分区、分页、截图录屏与 DeskNote；云端账号管理为可选功能。</p>
+        <p>Windows 安装包，安装后即可使用桌面分区、分页、截图录屏与 DeskNote；云端账号与同步是可选功能，不开也完整可用。</p>
       </div>
       <div class="download-card">
         <div>
           <h3 style="margin:0 0 0.35rem;font-family:Fraunces,serif;font-size:1.35rem;">DeskTidy Setup</h3>
           <p style="margin:0;color:var(--ink-soft);">安装包体积约 230 MB（含 DeskNote 与录屏组件）。分区只钉选显示，不挪动你的文件。</p>
           <div class="meta">
-            <span class="chip">v4.0.73</span>
+            <span class="chip">v4.0.82</span>
             <span class="chip">Windows 10 / 11</span>
             <span class="chip">x64</span>
           </div>
@@ -503,34 +505,34 @@
         <p class="comment">/* fences, not folders */</p>
         <h2>分区：分类显示，不挪文件</h2>
         <p>
-          分区是桌面上的分类容器。拖入图标即钉选显示；一键整理可按规则自动归类。
-          删除分区不会删除文件——只是撤掉「钉选」。
+          分区是桌面上的半透明分类框。把图标拖进去即可钉选显示，在桌面上拖拽框选还能直接圈出一块新分区；
+          删除分区只是取消钉选——文件本体始终在系统桌面文件夹里，不会被移动或删除。
         </p>
       </div>
       <div class="feature-grid">
         <article class="feature">
           <h3>虚拟钉选</h3>
-          <p>文件仍在系统桌面文件夹；分区只负责怎么显示、怎么找。</p>
+          <p>分区只决定图标怎么显示、怎么找；文件仍在系统桌面文件夹，路径不变，和资源管理器里看到的是同一批文件。</p>
         </article>
         <article class="feature">
-          <h3>一键整理</h3>
-          <p>按软件 / 文档等规则批量钉选；支持白名单跳过重要路径。</p>
+          <h3>一键整理与规则</h3>
+          <p>按软件、文档、图片等类型，或文件名模式，自动把新图标送进指定分区；白名单可跳过重要路径，整理前还能先预览。</p>
         </article>
         <article class="feature">
-          <h3>拖放与缩放</h3>
-          <p>拖标题移动、拖边缘改大小、折叠收起；拖出到空白即取消钉选。</p>
+          <h3>拖放、缩放与折叠</h3>
+          <p>拖标题移动、拖边缘改大小、折叠收起；把图标拖出到空白处即取消钉选。分区自带柔和投影，贴着屏幕边缘也不会糊在壁纸上。</p>
         </article>
         <article class="feature">
           <h3>文件夹门户</h3>
-          <p>分区可镜像真实文件夹：拖入 / 拖出按系统规则真正复制或移动。</p>
+          <p>分区可镜像任意真实文件夹：文件夹里增减文件，桌面上即时反映；拖入 / 拖出按系统规则真正复制或移动。</p>
         </article>
         <article class="feature">
-          <h3>系统菜单</h3>
-          <p>图标右键仍是熟悉的资源管理器菜单，并附加移出分区、记事本打开等。</p>
+          <h3>样式预设</h3>
+          <p>雾白、青瓷、曜石、深海、暮金、静谧灰、琉璃八套预设，外加「跟随壁纸」自动配色；相邻分区还能合并成页签，来回切换。</p>
         </article>
         <article class="feature">
-          <h3>Peek 与热键</h3>
-          <p>按一下把分区浮到最上层查看；全局热键可在设置里改。</p>
+          <h3>系统菜单与 Peek</h3>
+          <p>图标右键仍是熟悉的资源管理器菜单，并附加移出分区等操作；按 Peek 热键可把分区临时浮到所有窗口之上，看完即走。</p>
         </article>
       </div>
     </section>
@@ -540,16 +542,17 @@
         <p class="comment">/* many desktops, one screen */</p>
         <h2>分页：多套布局，随时切换</h2>
         <p>
-          「工作」「娱乐」可以是两套完全不同的分区布局。切换分页只改变 DeskTidy 显示哪一套，
-          不等于 Windows 虚拟桌面——两边可以一起用。
+          「工作」「娱乐」可以是两套完全不同的分区布局，分别存放在不同分页里。切换分页只改变 DeskTidy 显示哪一套，
+          不等于 Windows 虚拟桌面——两边可以一起用。多台显示器各有自己的布局档案，拔插显示器后布局会自动修复。
         </p>
       </div>
       <div class="two-col">
         <div class="panel">
           <h3>怎么切换</h3>
           <ul>
-            <li>右侧浮标栏单击页名</li>
+            <li>页签栏单击页名（可放在右侧浮标栏，也可挂到宠物头顶）</li>
             <li>快捷键上一页 / 下一页</li>
+            <li>双击页签可重命名当前页</li>
             <li>主窗口「桌面分区」统一管理</li>
           </ul>
         </div>
@@ -557,8 +560,9 @@
           <h3>布局快照</h3>
           <ul>
             <li>保存整套分区位置与配置</li>
-            <li>预览后再还原</li>
+            <li>应用前先预览，确认后再还原</li>
             <li>换机或大调整前先拍一张</li>
+            <li>另有可视化布局编辑器，拖着排布整套桌面</li>
           </ul>
         </div>
       </div>
@@ -568,58 +572,62 @@
       <div class="block-head">
         <p class="comment">/* capture &amp; find */</p>
         <h2>截图、录屏与搜索</h2>
-        <p>整理之外，把常用桌面工具收在同一套热键里。</p>
+        <p>整理之外，日常高频的桌面小工具也收在同一套热键里，不用再另装一堆软件。关主窗口也照常可用，不打扰工作流。</p>
       </div>
       <div class="feature-grid">
         <article class="feature">
           <h3>区域截图</h3>
-          <p>框选桌面区域，复制 / 保存 / 贴图；可点选窗口区域。</p>
+          <p>框选任意区域，也可点选某个窗口；截完能复制、保存，或直接贴图钉在桌面上。</p>
         </article>
         <article class="feature">
           <h3>桌面录屏</h3>
-          <p>一键开始与结束录制（依赖本机 FFmpeg）。</p>
+          <p>基于 FFmpeg 录制，可暂停 / 继续；能选画质、麦克风与要录的显示器。</p>
         </article>
         <article class="feature">
           <h3>文件搜索</h3>
-          <p>快速找到本地文件；可配合扩展选项调整范围。</p>
+          <p>全盘快速搜索，回车打开文件，也可定位到所在文件夹。</p>
         </article>
         <article class="feature">
-          <h3>公共区域</h3>
-          <p>从分区拖出的图标可按设置在多分页间共享显示。</p>
+          <h3>桌面待办</h3>
+          <p>清单式待办钉在桌面眼前，勾选完成，可一键清除已完成项。</p>
         </article>
         <article class="feature">
-          <h3>托盘常驻</h3>
-          <p>关主窗口仍可整理、截图、开帮助；不打扰工作流。</p>
+          <h3>计算器</h3>
+          <p>热键呼出，用完即走，不占任务栏。</p>
+        </article>
+        <article class="feature">
+          <h3>全局热键</h3>
+          <p>整理、显隐图标、翻页、截图、录屏、搜索等热键，都可在托盘菜单里改键。</p>
         </article>
       </div>
     </section>
 
     <section class="block" id="vault">
       <div class="block-head">
-        <p class="comment">/* accounts, synced */</p>
-        <h2>账号管理：桌面浮标（可选云服务）</h2>
+        <p class="comment">/* vault &amp; totp */</p>
+        <h2>安全与账号：本地优先，云端可选</h2>
         <p>
-          云服务默认关闭；如需云端同步，可在设置中开启。启用后桌面会出现独立的「账」圆标（不在分页栏上）。
-          单击在浮标旁打开清单：名称、账号、密码、网址可增删改；双击字段即可复制。
-          登录云账号后，换设备也能拉回同一份清单；不开启云服务时，所有本地整理功能照常使用。
+          账号、密码与两步验证码都收在一处：本地保险库用 Windows DPAPI 加密落盘；
+          云端同步默认关闭，需要多端同步时再手动开启，开启后采用零知识加密（PBKDF2 + AES-GCM），服务端只存密文。
+          不开启云服务时，所有本地功能照常使用，也没有任何网络连接。
         </p>
       </div>
       <div class="feature-grid">
         <article class="feature">
-          <h3>桌面「账」浮标</h3>
-          <p>可拖动定位；单击打开 / 收起面板。关闭面板后切页不会再把它唤起。</p>
+          <h3>本地保险库</h3>
+          <p>账号密码用 DPAPI 加密保存在本机；支持导入 / 导出与密码生成，复制后自动清空剪贴板。</p>
         </article>
         <article class="feature">
-          <h3>登录与同步</h3>
-          <p>无验证码；登录态保存在本机配置目录。后台默认定时静默刷新。</p>
+          <h3>云端账号库</h3>
+          <p>登录后多端同步同一份清单。桌面有独立的「账」浮标（不在分页栏上），单击展开面板、双击字段即可复制，密码默认掩码显示。</p>
         </article>
         <article class="feature">
-          <h3>复制与维护</h3>
-          <p>密码默认掩码；可搜索、导入导出 JSON。启用后 DeskNote 会同步「账号库」网页视图，支持新增/编辑、双击复制与云端上传。</p>
+          <h3>TOTP 验证器</h3>
+          <p>管理两步验证码，支持二维码图片导入与 Google Authenticator 迁移格式导入；保存在本地的验证器离线也能用。</p>
         </article>
         <article class="feature">
           <h3>按需开启</h3>
-          <p>云服务默认关闭，开启需手动确认；关闭时零网络连接，本地整理与笔记完全可用。</p>
+          <p>云服务默认关闭，开启需手动确认；启用后 DeskNote 侧栏会出现可搜索、可编辑的「账号库」视图。</p>
         </article>
       </div>
     </section>
@@ -628,20 +636,28 @@
       <div class="block-head">
         <p class="comment">/* extras on the side */</p>
         <h2>扩展：需要时再打开</h2>
-        <p>会议纪要、计算器、桌面待办、云端账号管理、桌面宠物、壁纸与分页文件夹——按需启用。</p>
+        <p>以下功能都收在设置里的「扩展功能」中，卡片式管理、按需启用——不用的时候可以一直关着。</p>
       </div>
       <div class="feature-grid">
         <article class="feature">
           <h3>会议纪要</h3>
-          <p>在指定文件夹生成 Word 纪要，方便会后整理。</p>
+          <p>按日期在指定文件夹生成纪要文件，并保留最近列表，会后整理不怕找不到。</p>
         </article>
         <article class="feature">
-          <h3>计算器 / 待办</h3>
-          <p>快捷呼出计算器；桌面待办钉在眼前。</p>
+          <h3>灵动岛与时钟</h3>
+          <p>桌面小挂件常驻一角，样式跟随全局主题，深浅两态都搭。</p>
+        </article>
+        <article class="feature">
+          <h3>桌面壁纸</h3>
+          <p>选图、随机或恢复默认壁纸，和分区样式一起搭出自己的桌面气质。</p>
+        </article>
+        <article class="feature">
+          <h3>分页栏文件夹</h3>
+          <p>把常用文件夹挂到分页栏里，点开即达，不必层层双击。</p>
         </article>
         <article class="feature">
           <h3>账号管理</h3>
-          <p>详见上方 <a href="#vault">账号管理</a>：云端清单 + 桌面「账」浮标。</p>
+          <p>详见上方 <a href="#vault">安全与账号</a>：本地保险库 + 可选云端同步。</p>
         </article>
         <article class="feature">
           <h3>桌面宠物</h3>
@@ -655,8 +671,9 @@
         <p class="comment">/* a tiny desk buddy */</p>
         <h2>桌面宠物：陪着你收拾桌面</h2>
         <p>
-          在扩展里打开后，宠物会停在桌面上：内置卫衣少年、出海少女、白衣剑仙三套形象，
-          可以摸摸、等待、睡觉、甩出去跌落；也能把图标拖到它身上，揉成纸团丢进回收站。形象与大小可在设置里改。
+          在扩展里打开后，宠物会停在桌面上陪你办公：内置卫衣少年、出海少女、白衣剑仙三位 3D 玩具风角色。
+          互动只有五种，简单直接——单击摸摸、按住拖动、甩出去看它跌落、把文件拖给它送回收站，
+          外加每人一个专属的等待小动作。右键宠物可以切换角色与动作，形象与大小都能在设置里改。
         </p>
       </div>
       <div class="pet-showcase">
@@ -664,40 +681,40 @@
           <div class="pet-art" aria-hidden="true"><img src="images/pet-hoodie.png" alt="" loading="lazy" /></div>
           <figcaption>
             <strong>卫衣少年</strong>
-            <span>默认形象。摸摸会开心回应；等待时在「玩手机」和「睡觉」之间轮流切换，拖拽揪领后松开跌落。</span>
+            <span>默认形象。摸摸会开心回应，等待时掏出手机来玩；拖动是揪着卫衣帽子拎起来，松手会跌坐回去。</span>
           </figcaption>
         </figure>
         <figure class="pet-card">
           <div class="pet-art" aria-hidden="true"><img src="images/pet-voyage.png" alt="" loading="lazy" /></div>
           <figcaption>
             <strong>出海少女</strong>
-            <span>救生衣草帽造型。摸摸、等待时刷手机、跌落都支持；拖拽拎起后松手落地。</span>
+            <span>草帽救生衣造型。等待时伸手去接停在指尖的蝴蝶；跌落时帽子掉了，也会自己捡回来戴好。</span>
           </figcaption>
         </figure>
         <figure class="pet-card">
           <div class="pet-art" aria-hidden="true"><img src="images/pet-xianjian.png" alt="" loading="lazy" /></div>
           <figcaption>
             <strong>白衣剑仙</strong>
-            <span>摸摸会颔首浅笑、衣袂轻扬；可倚树打盹、失足踉跄，拖拽拎起后从容落地。</span>
+            <span>摸摸会颔首浅笑；等待时倚着树打盹。拖动时御剑而行，松手由飞剑稳稳接住落地。</span>
           </figcaption>
         </figure>
       </div>
       <div class="pet-points">
         <article>
-          <h3>摸摸 / 等待 / 睡觉</h3>
-          <p>单击摸摸会开心回应；「⋯」菜单可点等待、睡觉。未勾选的动作不会出现在菜单里，「隐藏」始终可用。</p>
+          <h3>摸摸与等待</h3>
+          <p>单击宠物就是摸摸，会有表情与粒子回应；闲置一会儿自动进入等待动作——少年玩手机、少女接蝴蝶、剑仙倚树小睡。</p>
         </article>
         <article>
           <h3>拖动与跌落</h3>
-          <p>按住拖动可换位置；甩出去会抛物线落地。位置与大小会记在你的配置里。</p>
+          <p>按住拖动可换位置；甩出去会划出一道抛物线再落地。逐帧动画播放，跟手不拖影。位置与大小会记在你的配置里。</p>
         </article>
         <article>
           <h3>拖文件给它</h3>
-          <p>把桌面或分区里的图标拖到宠物身上，会揉成纸团进系统回收站（可还原）。别拖到头上的分页浮标。</p>
+          <p>把桌面或分区里的图标拖到宠物身上，它会把文件揉成纸团丢进系统回收站（可还原）。注意别拖到它头上的分页气泡上。</p>
         </article>
         <article>
-          <h3>大小与浮标</h3>
-          <p>设置里可调约 50%～160% 显示比例。可选把右侧浮标栏放到宠物头上，分页、录屏等更顺手。</p>
+          <h3>右键菜单与设置</h3>
+          <p>右键宠物打开菜单，切换角色、触发动作都在里面；设置里可调显示大小（约 50%～160%），分页气泡也可以挂到宠物头顶，翻页更顺手。</p>
         </article>
       </div>
     </section>
@@ -708,9 +725,9 @@
           <p class="comment">/* ships with DeskNote */</p>
           <h2>DeskNote：一起装上的 Markdown 笔记</h2>
           <p>
-            独立窗口与进程，支持源码三栏 / 所见即所得、公式与 Mermaid、文件树与库内搜索、
-            本地图片落盘，以及导出 HTML / PDF / Word。与 DeskTidy 共享笔记目录与主题；
-            开启账号管理后，DeskNote 侧栏会出现可搜索、可编辑的「账号库」视图。
+            随 DeskTidy 一起安装的独立笔记程序：多标签编辑、所见即所得排版、文档大纲、专注与打字机模式，
+            公式与 Mermaid 图表也能直接写；笔记库支持多文件管理与全文搜索，可导出 HTML / PDF / Word。
+            与 DeskTidy 共享笔记目录与主题；开启账号管理后，DeskNote 侧栏会出现可搜索、可编辑的「账号库」视图。
           </p>
           <p style="margin-top:1rem">
             <a class="btn btn-primary" href="desknote.html">打开 DeskNote 介绍</a>
@@ -739,7 +756,7 @@
     <!-- /HELP_MANUAL -->
 
     <footer>
-      <div>DeskTidy · Windows 桌面整理助手 · v4.0.73</div>
+      <div>DeskTidy · Windows 桌面整理助手 · v4.0.82</div>
       <div><a href="#download">下载安装包</a> · 介绍 + 使用手册合一</div>
     </footer>
     </div>
