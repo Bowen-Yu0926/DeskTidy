@@ -889,6 +889,8 @@ void PetWindow::LoadCharacters() {
 void PetWindow::LoadPosePacks() {
   pose_names_.clear();
   pose_files_.clear();
+  char_scale_factor_ = 0.0;
+  idle_canvas_h_ = 0;
   const auto roots = PetAssetRoots();
   const wchar_t* poses[] = {L"idle", L"sleep", L"wait", L"pet",
                             L"fall", L"hold", L"trash", L"enter"};
@@ -977,6 +979,24 @@ void PetWindow::LoadPosePacks() {
     }
     if (!pose_names_.empty()) {
       break;
+    }
+  }
+  // Capture the per-character constant decode factor from the idle pack's
+  // first cel canvas height (see char_scale_factor_ in the header). Done
+  // here — after the scan, before any SetPose decodes a cel — so startup
+  // (LoadFramePack) and character switches (SetCharacter) both see it.
+  if (!IsPixelArtCharacter(character_)) {
+    for (size_t i = 0; i < pose_names_.size(); ++i) {
+      if (pose_names_[i] == L"idle" && !pose_files_[i].empty()) {
+        EnsureGdiplus();
+        Gdiplus::Bitmap probe(pose_files_[i][0].c_str());
+        if (probe.GetLastStatus() == Gdiplus::Ok &&
+            probe.GetHeight() > 0) {
+          idle_canvas_h_ = static_cast<int>(probe.GetHeight());
+          char_scale_factor_ = 220.0 / idle_canvas_h_;
+        }
+        break;
+      }
     }
   }
   // P1 self-check: log pose → numeric frame order (base image excluded).
@@ -3367,14 +3387,26 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
     return false;
   }
   if (!IsPixelArtCharacter(character_)) {
-    const int kSpriteMaxH =
-        (character_ == L"xianjian" &&
-         (pose_ == L"sleep" || pose_ == L"lie" || pose_ == L"enter"))
-            ? 285
-            : 220;
-    if (h > kSpriteMaxH) {
-      w = (std::max)(1, w * kSpriteMaxH / h);
-      h = kSpriteMaxH;
+    if (char_scale_factor_ > 0.0) {
+      // Per-character constant factor: every pose of this character scales
+      // by 220 / idle canvas height, so pose switches keep the figure at
+      // one screen size (idle maps to exactly 220 tall, unchanged). This
+      // replaces the per-pose height cap whose canvas-height dependence —
+      // and the xianjian sleep/enter 285 exception — made figures drift
+      // (enter +29%, sleep head 1.7x, voyage fall factor 0.811).
+      w = (std::max)(1, static_cast<int>(std::lround(w * char_scale_factor_)));
+      h = (std::max)(1, static_cast<int>(std::lround(h * char_scale_factor_)));
+    } else {
+      // No idle pack to anchor the factor on → legacy per-pose cap.
+      const int kSpriteMaxH =
+          (character_ == L"xianjian" &&
+           (pose_ == L"sleep" || pose_ == L"lie" || pose_ == L"enter"))
+              ? 285
+              : 220;
+      if (h > kSpriteMaxH) {
+        w = (std::max)(1, w * kSpriteMaxH / h);
+        h = kSpriteMaxH;
+      }
     }
   }
   if (sprite_w_ > 0 && sprite_h_ > 0) {

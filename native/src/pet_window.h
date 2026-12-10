@@ -258,6 +258,17 @@ class PetWindow {
   float size_scale_ = 1.f;
   HBITMAP sprite_ = nullptr;
   int sprite_w_ = 0;
+  // Per-character constant decode scale (2026-12-10 size-consistency fix):
+  // factor = 220 / idle canvas height, captured in LoadPosePacks from the
+  // idle pack's first cel. EVERY pose of a character decodes through this
+  // one factor, so the figure's screen size no longer drifts with each
+  // pose's canvas height (the old per-pose height cap — 220, or 285 for
+  // xianjian sleep/enter — made enter +29% and sleep's head 1.7x). Idle
+  // itself is unchanged: its canvas maps to exactly 220 tall, as before.
+  // 0 = unknown (no idle pack found) → EnsureDecodedCel falls back to the
+  // legacy height cap. Unused for pixel-art characters (PixelDisplayMul).
+  double char_scale_factor_ = 0.0;
+  int idle_canvas_h_ = 0;
   // Base (idle) sprite height captured at load, kept stable across poses so the
   // fence-nudge margin matches Python's fixed _sprite_h (P1-17).
   int base_sprite_h_ = 0;
