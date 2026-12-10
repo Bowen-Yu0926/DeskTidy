@@ -5,14 +5,8 @@
 #include <string>
 #include <vector>
 
-bool PickAndSetWallpaper(HWND owner);
-bool WallpaperMenu(HWND owner);  // pick / random from folder / restore previous
-std::wstring WallpaperLibraryFolder();
-void SetWallpaperLibraryFolder(const std::wstring& folder);
-bool BrowseWallpaperLibrary(HWND owner);
 // Install-dir\录屏 when prefs empty (Python parity).
 std::wstring ResolveRecordOutputDir();
-bool RandomWallpaperFromLibrary(HWND owner);
 bool CaptureRegionToPng(HWND owner);
 bool StartScreenRecord(HWND owner);  // toggle record (badge to stop)
 void ConfigureScreenRecord(HWND owner);

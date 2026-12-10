@@ -10,7 +10,7 @@
 | 桌面整理 | ORG | — | 一键整理 / 跳过已钉 | organize ShouldSkipVirtual / OrganizeApplyDefaultPins | QA-DT-ORG-001 |
 | 桌面分区图标 | FE | — | 分区钉选/拖拽重排/跨区 | fence_window / ole_drag / app TransferPins | QA-DT-FE-001 |
 | 桌面整理性能 | PF | — | 分区绘制/拖拽/粘贴/刷新热路径 | fence_window / public_host / shell_clipboard / app prune·trim·RefreshDesktopIcons / display_geom | QA-DT-PF-001 … QA-DT-PF-004 |
-| 扩展工具 | TL | — | 计算器 / 桌面待办 / 壁纸 | tools_misc OpenCalculator WallpaperMenu / todo_window / app OpenTodos | QA-DT-TL-001 |
+| 扩展工具 | TL | — | 计算器 / 桌面待办 | tools_misc OpenCalculator / todo_window / app OpenTodos | QA-DT-TL-001 |
 | 截图录屏 | CAP | — | 区域截图 / 录屏 | capture_overlay / screen_record | QA-DT-CAP-001 |
 | Mist 提示 | MS | — | 系统提示/确认 | mist_msg / mist_webview / 各 UI MistAlert | QA-DT-MS-001 |
 | 核心浮层冒烟 | CORE | — | 搜索/保险库/待办/宠物 | app OpenSearch OpenVault OpenTodos / pet_window | QA-DT-CORE-001 |

@@ -16,7 +16,7 @@ Native Win32 host — feature MVP map vs Python product.
 | Snapshots list / apply / delete | done |
 | Peek / shell verbs | done |
 | Local DPAPI vault (+ export/import) | done (not cloud ZK) |
-| Wallpaper pick / library random / restore | done |
+| Wallpaper pick / library random / restore | removed 2026-12-10 |
 | Meeting minutes (dated `.md` + folder) | done |
 | Region screenshot + pin (virtual screen) | done |
 | Fullscreen screenshot | done |
@@ -123,6 +123,6 @@ python scripts\release.py --bump     :: same, bump patch first
 | Ctrl+Alt+C | Calculator |
 | Ctrl+Shift+N | Notes |
 
-Config under `%LocalAppData%\DeskTidyNative\`: `layout.json`, `hotkeys.json`, `whitelist.json`, `wallpaper.json`, `minutes.json`, `todos.txt`, `app_prefs.json`, `snapshots\`.
+Config under `%LocalAppData%\DeskTidyNative\`: `layout.json`, `hotkeys.json`, `whitelist.json`, `minutes.json`, `todos.txt`, `app_prefs.json`, `snapshots\`.
 
 Helpers: `ffmpeg.exe` / `fd.exe` under assets or PATH. Pet sprites: `assets/pets/` (Python-compatible `hoodie_*.png` / `voyage_*.png`; build copies them next to the exe). Optional single `pet.png` fallback beside exe or in data dir.

@@ -8,7 +8,7 @@ Fences-class desktop layer + product feature MVP map. See
 - Fences / pages / OLE pins / rules / organize
 - Dock · public strip · pet (drop→Recycle) · notes · todos
 - Snapshots · Peek · shell verbs
-- Search · local DPAPI vault · wallpaper · screenshot · ffmpeg record
+- Search · local DPAPI vault · screenshot · ffmpeg record
 - Meeting minutes · update link · autostart · installer
 
 ## Build / run

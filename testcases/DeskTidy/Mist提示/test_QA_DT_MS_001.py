@@ -13,14 +13,13 @@ def _read(name: str) -> str:
     return (NATIVE / name).read_text(encoding="utf-8", errors="ignore")
 
 
-def test_wallpaper_help_capture_use_mist():
+def test_tools_help_capture_use_mist():
     tools = _read("tools_misc.cpp")
     help_c = _read("help_center.cpp")
     cap = _read("capture_overlay.cpp")
     assert "MistAlert" in tools
     assert "MistAlert" in help_c
     assert "MistAlert" in cap
-    assert "设置壁纸失败" in tools or "wallpaper" in tools.lower()
     assert "找不到 help.html" in help_c or "无法打开帮助" in help_c
     assert "截图保存失败" in cap
 
