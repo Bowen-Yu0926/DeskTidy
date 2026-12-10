@@ -1,5 +1,7 @@
 #include "totp_widget.h"
 
+#include <objidl.h>
+#include <dpapi.h>
 #include <gdiplus.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -8,23 +10,32 @@
 #include <algorithm>
 #include <cstring>
 #include <ctime>
+#include <thread>
 
+#include "desktop_dblclick.h"
 #include "desktop_shell.h"
+#include "display_geom.h"
 #include "log.h"
+#include "toast.h"
+#include "vault_crypto.h"
 #include "vault_http.h"
 
+#pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "gdiplus.lib")
 
 namespace {
 
 constexpr wchar_t kTotpClass[] = L"DeskTidyTotpCard";
 constexpr UINT_PTR kTimerTick = 0x7A01;
+constexpr UINT kMsgRemoteLoaded = WM_APP + 0x51;
 
-constexpr int kBaseW = 320;
+constexpr int kBaseW = 340;
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 44;
 constexpr int kFooterH = 8;
 constexpr int kMaxRows = 6;
+
+constexpr char kDpapiPrefix[] = "DPAPI:";
 
 void EnsureGdiplus() {
   static ULONG_PTR token = 0;
@@ -74,9 +85,56 @@ std::wstring LocalDataPath() {
   return out;
 }
 
+bool ProtectLocalBytes(const std::string& plain, std::string* out_line) {
+  if (!out_line) return false;
+  DATA_BLOB in_blob{};
+  in_blob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()));
+  in_blob.cbData = static_cast<DWORD>(plain.size());
+  DATA_BLOB out_blob{};
+  if (!CryptProtectData(&in_blob, L"DeskTidyTotpLocal", nullptr, nullptr,
+                        nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
+    return false;
+  }
+  std::vector<BYTE> cipher(out_blob.pbData, out_blob.pbData + out_blob.cbData);
+  LocalFree(out_blob.pbData);
+  *out_line = std::string(kDpapiPrefix) + VaultBytesToB64(cipher);
+  return true;
+}
+
+bool UnprotectLocalBytes(const std::string& b64, std::string* out_plain) {
+  if (!out_plain) return false;
+  std::vector<BYTE> cipher = VaultB64ToBytes(b64);
+  if (cipher.empty()) return false;
+  DATA_BLOB in_blob{};
+  in_blob.pbData = cipher.data();
+  in_blob.cbData = static_cast<DWORD>(cipher.size());
+  DATA_BLOB out_blob{};
+  if (!CryptUnprotectData(&in_blob, nullptr, nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
+    return false;
+  }
+  out_plain->assign(reinterpret_cast<const char*>(out_blob.pbData),
+                    out_blob.cbData);
+  SecureZeroMemory(out_blob.pbData, out_blob.cbData);
+  LocalFree(out_blob.pbData);
+  return true;
+}
+
 }  // namespace
 
 // ── 生命周期 ──────────────────────────────────────────────────────────────
+
+RECT TotpWidget::HostWorkArea() const {
+  if (hwnd_) {
+    RECT rc{};
+    if (GetWindowRect(hwnd_, &rc)) {
+      return WorkAreaAtPoint({(rc.left + rc.right) / 2,
+                              (rc.top + rc.bottom) / 2});
+    }
+  }
+  return has_saved_pos_ ? WorkAreaAtPoint({saved_x_, saved_y_})
+                        : PrimaryWorkArea();
+}
 
 bool TotpWidget::Create(HINSTANCE instance) {
   EnsureGdiplus();
@@ -93,22 +151,34 @@ bool TotpWidget::Create(HINSTANCE instance) {
     registered = true;
   }
 
-  const int w = S(kBaseW);
-  const int h = S(HeaderHeight() + RowHeight() * 2 + FooterHeight());
-  int x = has_saved_pos_ ? saved_x_ : 100;
-  int y = has_saved_pos_ ? saved_y_ : 100;
+  const RECT work = has_saved_pos_ ? WorkAreaAtPoint({saved_x_, saved_y_})
+                                   : PrimaryWorkArea();
+  dpi_ = (std::max)(96, DpiAtPoint({(work.left + work.right) / 2,
+                                    (work.top + work.bottom) / 2}));
 
-  hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, kTotpClass,
-                          L"DeskTidyTotp", WS_POPUP, x, y, w, h, nullptr,
-                          nullptr, instance, this);
+  const int w = S(kBaseW);
+  const int h = ContentHeight();
+  int x = has_saved_pos_ ? saved_x_ : (work.right - w - S(36));
+  int y = has_saved_pos_ ? saved_y_ : (work.top + S(160));
+  x = (std::max)(static_cast<int>(work.left),
+                 (std::min)(x, static_cast<int>(work.right) - w));
+  y = (std::max)(static_cast<int>(work.top),
+                 (std::min)(y, static_cast<int>(work.bottom) - h));
+
+  hwnd_ = CreateWindowExW(
+      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kTotpClass,
+      L"DeskTidyTotp", WS_POPUP, x, y, w, h, nullptr, nullptr, instance, this);
   if (!hwnd_) return false;
 
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-  SetTimer(hwnd_, kTimerTick, 1000, nullptr);
   return true;
 }
 
 void TotpWidget::Destroy() {
+  {
+    std::lock_guard<std::mutex> lk(async_state_->mu);
+    async_state_->alive = false;
+  }
   if (hwnd_) {
     KillTimer(hwnd_, kTimerTick);
     DestroyWindow(hwnd_);
@@ -117,28 +187,49 @@ void TotpWidget::Destroy() {
   ReleaseLayerBuffer();
 }
 
-void TotpWidget::Show() {
+void TotpWidget::Show() { SetVisible(true); }
+void TotpWidget::Hide() { SetVisible(false); }
+
+void TotpWidget::SetVisible(bool on) {
+  want_visible_ = on;
   if (!hwnd_) return;
-  want_visible_ = true;
-  ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  if (!want_visible_) {
+    dragging_ = false;
+    tracking_leave_ = false;
+    hover_row_ = -1;
+    if (GetCapture() == hwnd_) {
+      ReleaseCapture();
+    }
+    KillTimer(hwnd_, kTimerTick);
+    ShowWindow(hwnd_, SW_HIDE);
+    return;
+  }
+  if (!IsWindowVisible(hwnd_)) {
+    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  }
+  AttachToDesktopLayer();
+  SetTimer(hwnd_, kTimerTick, 1000, nullptr);
   Present();
 }
 
-void TotpWidget::Hide() {
+void TotpWidget::AttachToDesktopLayer() {
   if (!hwnd_) return;
-  want_visible_ = false;
-  ShowWindow(hwnd_, SW_HIDE);
+  if (!AttachOverlayToDesktop(hwnd_, want_visible_)) {
+    ForceAttachOverlayToDesktop(hwnd_, want_visible_);
+  }
+  if (want_visible_) {
+    RaiseOverlayInDesktopBand(hwnd_);
+  }
 }
 
-void TotpWidget::SetVisible(bool on) {
-  if (on) {
-    Show();
-  } else {
-    Hide();
+void TotpWidget::RefreshLayer() {
+  if (hwnd_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+    Present();
   }
 }
 
 void TotpWidget::SetPosition(int x, int y) {
+  // (-1, -1) 表示未保存，恢复默认位置；其它值（含副屏负坐标）为有效保存位置。
   if (x == -1 && y == -1) {
     has_saved_pos_ = false;
   } else {
@@ -146,35 +237,102 @@ void TotpWidget::SetPosition(int x, int y) {
     saved_x_ = x;
     saved_y_ = y;
   }
-  if (hwnd_) {
-    SetWindowPos(hwnd_, nullptr, x, y, 0, 0,
-                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-  }
+  if (!hwnd_) return;
+
+  RECT rc{};
+  GetWindowRect(hwnd_, &rc);
+  const int w = rc.right - rc.left;
+  const int h = rc.bottom - rc.top;
+  const RECT work = has_saved_pos_ ? WorkAreaAtPoint({saved_x_, saved_y_})
+                                   : PrimaryWorkArea();
+  int nx = has_saved_pos_ ? saved_x_ : (work.right - w - S(36));
+  int ny = has_saved_pos_ ? saved_y_ : (work.top + S(160));
+  nx = (std::max)(static_cast<int>(work.left),
+                  (std::min)(nx, static_cast<int>(work.right) - w));
+  ny = (std::max)(static_cast<int>(work.top),
+                  (std::min)(ny, static_cast<int>(work.bottom) - h));
+  SetOverlayScreenPos(hwnd_, nx, ny, w, h, SWP_NOZORDER);
 }
 
 void TotpWidget::SetLightTheme(bool light) {
+  if (light_theme_ == light) return;
   light_theme_ = light;
-  Present();
+  if (hwnd_ && IsWindowVisible(hwnd_)) {
+    Present();
+  }
 }
 
 // ── 数据 ──────────────────────────────────────────────────────────────────
 
 void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
-  entries_.clear();
-
-  // 优先云端（已登录且有主密钥时）
-  if (!master_key.empty() && VaultHttpLoggedIn()) {
-    std::vector<VaultHttpTotp> remote;
-    if (VaultHttpTotpList(&remote, master_key)) {
-      entries_ = std::move(remote);
-      UpdateSizeForContent();
-      Present();
-      return;
+  // 已登录且有主密钥：在后台线程拉取云端，避免网络阻塞主 UI 线程。
+  if (!master_key.empty() && VaultHttpLoggedIn() && hwnd_) {
+    uint64_t req_gen = 0;
+    {
+      std::lock_guard<std::mutex> lk(async_state_->mu);
+      req_gen = ++async_state_->latest_gen;
     }
-    LogLine(L"%s", L"TOTP: 云端拉取失败，回退本地");
+    loading_remote_ = true;
+    UpdateSizeForContent();
+    Present();
+
+    auto state = async_state_;
+    HWND target = hwnd_;
+    std::vector<BYTE> key_copy = master_key;
+    std::thread([state, target, req_gen, key = std::move(key_copy)]() mutable {
+      std::vector<VaultHttpTotp> remote;
+      const bool ok = VaultHttpTotpList(&remote, key);
+      if (!key.empty()) {
+        SecureZeroMemory(key.data(), key.size());
+      }
+      bool should_post = false;
+      {
+        std::lock_guard<std::mutex> lk(state->mu);
+        if (state->alive && req_gen == state->latest_gen) {
+          state->completed_gen = req_gen;
+          state->ok = ok;
+          state->items = std::move(remote);
+          should_post = true;
+        }
+      }
+      if (should_post) {
+        PostMessageW(target, kMsgRemoteLoaded, static_cast<WPARAM>(req_gen), 0);
+      }
+    }).detach();
+    return;
   }
 
+  // 未登录或未解锁：取消任何在途云端回填并直接读本地。
+  {
+    std::lock_guard<std::mutex> lk(async_state_->mu);
+    ++async_state_->latest_gen;
+  }
+  loading_remote_ = false;
   LoadLocal();
+  ClampScrollOffset();
+  UpdateSizeForContent();
+  Present();
+}
+
+void TotpWidget::OnRemoteLoaded(uint64_t gen) {
+  bool ok = false;
+  std::vector<VaultHttpTotp> remote;
+  {
+    std::lock_guard<std::mutex> lk(async_state_->mu);
+    if (gen != async_state_->latest_gen || gen != async_state_->completed_gen) {
+      return;
+    }
+    ok = async_state_->ok;
+    remote = std::move(async_state_->items);
+  }
+  loading_remote_ = false;
+  if (ok) {
+    entries_ = std::move(remote);
+  } else {
+    LogLine(L"%s", L"TOTP: 云端拉取失败，回退本地");
+    LoadLocal();
+  }
+  ClampScrollOffset();
   UpdateSizeForContent();
   Present();
 }
@@ -190,24 +348,24 @@ bool TotpWidget::AddEntry(const totp::OtpauthEntry& entry,
   item.params = entry.params;
   item.sort_order = static_cast<int>(entries_.size());
 
-  // 已登录则同步云端；失败也保留本地，避免丢数据
+  // 已登录且已解锁：同步云端；失败回退本地避免丢数据
   if (!master_key.empty() && VaultHttpLoggedIn()) {
     int new_id = 0;
     if (VaultHttpTotpCreate(item, master_key, &new_id)) {
-      // 重新拉一次以拿到服务端分配的 id
-      std::vector<VaultHttpTotp> remote;
-      if (VaultHttpTotpList(&remote, master_key)) {
-        entries_ = std::move(remote);
-        UpdateSizeForContent();
-        Present();
-        return true;
-      }
+      // 立即乐观插入并异步刷新服务端分配的 id
+      entries_.push_back(item);
+      ClampScrollOffset();
+      UpdateSizeForContent();
+      Present();
+      Reload(master_key);
+      return true;
     }
     LogLine(L"%s", L"TOTP: 云端保存失败，仅存本地");
   }
 
   entries_.push_back(item);
   SaveLocal();
+  ClampScrollOffset();
   UpdateSizeForContent();
   Present();
   return true;
@@ -222,9 +380,14 @@ bool TotpWidget::RemoveAt(size_t index) {
       LogLine(L"%s", L"TOTP: 云端删除失败");
       return false;
     }
+    entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
+    // 云端条目删除绝不覆写本地文件，避免误清离线保存的本地条目。
+  } else {
+    entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
+    SaveLocal();
   }
-  entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
-  SaveLocal();
+  hover_row_ = -1;
+  ClampScrollOffset();
   UpdateSizeForContent();
   Present();
   return true;
@@ -237,14 +400,40 @@ void TotpWidget::LoadLocal() {
   const std::wstring path = LocalDataPath();
   if (path.empty()) return;
 
-  // 极简格式：每行一条 otpauth URI（便于人工查看与备份）
   FILE* f = nullptr;
   if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return;
 
+  std::string content;
   char buf[4096];
-  while (fgets(buf, sizeof(buf), f)) {
-    std::string line(buf);
-    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+  size_t n = 0;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    content.append(buf, n);
+  }
+  fclose(f);
+
+  while (!content.empty() && (content.back() == '\n' || content.back() == '\r')) {
+    content.pop_back();
+  }
+  if (content.empty()) return;
+
+  // 优先解析 DPAPI 加密整包；向下兼容旧版逐行明文 otpauth:// 格式。
+  std::string plain;
+  if (content.rfind(kDpapiPrefix, 0) == 0) {
+    if (!UnprotectLocalBytes(content.substr(sizeof(kDpapiPrefix) - 1), &plain)) {
+      LogLine(L"%s", L"TOTP: 本地加密文件解密失败");
+      return;
+    }
+  } else {
+    plain = std::move(content);
+  }
+
+  size_t pos = 0;
+  while (pos < plain.size()) {
+    size_t nl = plain.find('\n', pos);
+    std::string line = (nl == std::string::npos) ? plain.substr(pos)
+                                                 : plain.substr(pos, nl - pos);
+    pos = (nl == std::string::npos) ? plain.size() : (nl + 1);
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
       line.pop_back();
     }
     if (line.empty()) continue;
@@ -260,16 +449,16 @@ void TotpWidget::LoadLocal() {
       entries_.push_back(std::move(item));
     }
   }
-  fclose(f);
+  if (!plain.empty()) {
+    SecureZeroMemory(plain.data(), plain.size());
+  }
 }
 
 void TotpWidget::SaveLocal() {
   const std::wstring path = LocalDataPath();
   if (path.empty()) return;
 
-  FILE* f = nullptr;
-  if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
-
+  std::string plain;
   for (const auto& item : entries_) {
     if (item.id > 0) continue;  // 云端条目不入本地文件
     totp::OtpauthEntry e;
@@ -277,8 +466,24 @@ void TotpWidget::SaveLocal() {
     e.issuer = item.issuer;
     e.secret = item.secret;
     e.params = item.params;
-    const std::string uri = totp::BuildOtpauthUri(e);
-    fwrite(uri.data(), 1, uri.size(), f);
+    plain += totp::BuildOtpauthUri(e);
+    plain.push_back('\n');
+  }
+
+  std::string encoded;
+  if (!plain.empty()) {
+    if (!ProtectLocalBytes(plain, &encoded)) {
+      LogLine(L"%s", L"TOTP: 本地 DPAPI 加密失败，拒绝明文落盘");
+      SecureZeroMemory(plain.data(), plain.size());
+      return;
+    }
+    SecureZeroMemory(plain.data(), plain.size());
+  }
+
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
+  if (!encoded.empty()) {
+    fwrite(encoded.data(), 1, encoded.size(), f);
     fputc('\n', f);
   }
   fclose(f);
@@ -297,19 +502,32 @@ int TotpWidget::FooterHeight() const { return S(kFooterH); }
 int TotpWidget::ContentHeight() const {
   const int rows = static_cast<int>(
       (std::min)(entries_.size(), static_cast<size_t>(kMaxRows)));
-  const int visible = rows > 0 ? rows : 1;  // 空状态也占一行
+  const int visible = rows > 0 ? rows : 1;  // 空状态/加载态占一行
   return HeaderHeight() + RowHeight() * visible + FooterHeight();
+}
+
+void TotpWidget::ClampScrollOffset() {
+  const int max_scroll =
+      (std::max)(0, static_cast<int>(entries_.size()) - kMaxRows);
+  scroll_offset_ = (std::max)(0, (std::min)(scroll_offset_, max_scroll));
 }
 
 void TotpWidget::UpdateSizeForContent() {
   if (!hwnd_) return;
   RECT wr{};
   GetWindowRect(hwnd_, &wr);
-  const int w = wr.right - wr.left;
+  const int w = S(kBaseW);
   const int h = ContentHeight();
-  if (wr.bottom - wr.top != h) {
-    SetWindowPos(hwnd_, nullptr, 0, 0, w, h,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  const RECT work = HostWorkArea();
+  int nx = (std::max)(static_cast<int>(work.left),
+                      (std::min)(static_cast<int>(wr.left),
+                                 static_cast<int>(work.right) - w));
+  int ny = (std::max)(static_cast<int>(work.top),
+                      (std::min)(static_cast<int>(wr.top),
+                                 static_cast<int>(work.bottom) - h));
+  if (wr.right - wr.left != w || wr.bottom - wr.top != h ||
+      wr.left != nx || wr.top != ny) {
+    SetOverlayScreenPos(hwnd_, nx, ny, w, h, SWP_NOZORDER);
   }
 }
 
@@ -416,31 +634,60 @@ void TotpWidget::Present() {
 
   Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
   Gdiplus::Font font_title(&ff, static_cast<Gdiplus::REAL>(S(14)),
-                           Gdiplus::FontStyleBold);
+                           Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
   Gdiplus::SolidBrush title_brush(text_main);
   Gdiplus::StringFormat sf_left;
   sf_left.SetAlignment(Gdiplus::StringAlignmentNear);
   sf_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  sf_left.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  sf_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+  Gdiplus::StringFormat sf_center;
+  sf_center.SetAlignment(Gdiplus::StringAlignmentCenter);
+  sf_center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
 
   g.DrawString(L"验证器", -1, &font_title,
                Gdiplus::RectF(static_cast<float>(S(18)),
-                              static_cast<float>(S(4)),
-                              static_cast<float>(w - S(36)),
+                              static_cast<float>(S(2)),
+                              static_cast<float>(w - S(100)),
                               static_cast<float>(HeaderHeight())),
                &sf_left, &title_brush);
 
-  // 空状态
+  // 超过 6 条时在标题右侧提示页码/滚轮可翻页
+  if (entries_.size() > static_cast<size_t>(kMaxRows)) {
+    Gdiplus::Font font_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
+                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush dim_brush(text_dim);
+    Gdiplus::StringFormat sf_right;
+    sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
+    sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    const int end_idx =
+        (std::min)(static_cast<int>(entries_.size()), scroll_offset_ + kMaxRows);
+    const std::wstring badge = std::to_wstring(scroll_offset_ + 1) + L"-" +
+                               std::to_wstring(end_idx) + L"/" +
+                               std::to_wstring(entries_.size());
+    g.DrawString(badge.c_str(), -1, &font_cnt,
+                 Gdiplus::RectF(static_cast<float>(w - S(96)),
+                                static_cast<float>(S(2)),
+                                static_cast<float>(S(78)),
+                                static_cast<float>(HeaderHeight())),
+                 &sf_right, &dim_brush);
+  }
+
+  // 空状态 / 加载中
   if (entries_.empty()) {
     Gdiplus::Font font_empty(&ff, static_cast<Gdiplus::REAL>(S(12)),
-                             Gdiplus::FontStyleRegular);
+                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
-    g.DrawString(L"还没有绑定验证器", -1, &font_empty,
-                 Gdiplus::RectF(0.f, static_cast<float>(HeaderHeight()),
-                                static_cast<float>(w),
+    const wchar_t* msg =
+        loading_remote_ ? L"正在同步云端验证器…" : L"还没有绑定验证器";
+    g.DrawString(msg, -1, &font_empty,
+                 Gdiplus::RectF(static_cast<float>(S(16)),
+                                static_cast<float>(HeaderHeight()),
+                                static_cast<float>(w - S(32)),
                                 static_cast<float>(RowHeight())),
-                 &sf_left, &dim_brush);
+                 &sf_center, &dim_brush);
 
-    // 提交到屏幕
     HDC screen = GetDC(nullptr);
     POINT origin{wr.left, wr.top};
     SIZE sz{w, h};
@@ -458,12 +705,16 @@ void TotpWidget::Present() {
   // 行
   const int64_t now = static_cast<int64_t>(time(nullptr));
   const int row_h = RowHeight();
+  ClampScrollOffset();
+  const size_t start = static_cast<size_t>(scroll_offset_);
+  const size_t visible_count =
+      (std::min)(entries_.size() - start, static_cast<size_t>(kMaxRows));
 
-  for (size_t i = 0; i < entries_.size() && i < static_cast<size_t>(kMaxRows);
-       ++i) {
+  for (size_t vi = 0; vi < visible_count; ++vi) {
+    const size_t i = start + vi;
     const auto& item = entries_[i];
     const float top = static_cast<float>(HeaderHeight() +
-                                         static_cast<int>(i) * row_h);
+                                         static_cast<int>(vi) * row_h);
 
     // 悬停高亮
     if (static_cast<int>(i) == hover_row_) {
@@ -486,34 +737,41 @@ void TotpWidget::Present() {
 
     // 头像首字母
     Gdiplus::Font font_av(&ff, static_cast<Gdiplus::REAL>(S(14)),
-                          Gdiplus::FontStyleBold);
+                          Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 255, 255, 255));
-    Gdiplus::StringFormat sf_center;
-    sf_center.SetAlignment(Gdiplus::StringAlignmentCenter);
-    sf_center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     std::wstring initial = item.title.empty() ? L"?" : item.title.substr(0, 1);
     g.DrawString(initial.c_str(), -1, &font_av,
                  Gdiplus::RectF(av_x, av_y, av_size, av_size), &sf_center,
                  &white_brush);
 
+    // 验证码区与倒计时环布局（为 6/8 位码留足宽度）
+    const float ring_size = static_cast<float>(S(18));
+    const float ring_x = static_cast<float>(w - S(34));
+    const float code_w = static_cast<float>(S(116));
+    const float code_x = ring_x - static_cast<float>(S(10)) - code_w;
+
     // 名称
     Gdiplus::Font font_name(&ff, static_cast<Gdiplus::REAL>(S(13)),
-                            Gdiplus::FontStyleRegular);
+                            Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush name_brush(text_main);
-    const float text_x = av_x + av_size + static_cast<float>(S(12));
-    const float text_w = static_cast<float>(w) - text_x - static_cast<float>(S(110));
+    const float text_x = av_x + av_size + static_cast<float>(S(10));
+    const float text_w = (std::max)(static_cast<float>(S(40)),
+                                    code_x - text_x - static_cast<float>(S(6)));
+    const float name_y =
+        item.issuer.empty() ? (top + static_cast<float>(S(18)))
+                            : (top + static_cast<float>(S(10)));
     g.DrawString(item.title.c_str(), -1, &font_name,
-                 Gdiplus::RectF(text_x, top + static_cast<float>(S(10)), text_w,
+                 Gdiplus::RectF(text_x, name_y, text_w,
                                 static_cast<float>(S(18))),
                  &sf_left, &name_brush);
 
     // 服务方
     if (!item.issuer.empty()) {
       Gdiplus::Font font_iss(&ff, static_cast<Gdiplus::REAL>(S(11)),
-                             Gdiplus::FontStyleRegular);
+                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
       Gdiplus::SolidBrush iss_brush(text_dim);
       g.DrawString(item.issuer.c_str(), -1, &font_iss,
-                   Gdiplus::RectF(text_x, top + static_cast<float>(S(28)),
+                   Gdiplus::RectF(text_x, top + static_cast<float>(S(29)),
                                   text_w, static_cast<float>(S(16))),
                    &sf_left, &iss_brush);
     }
@@ -522,26 +780,26 @@ void TotpWidget::Present() {
     const std::string code = totp::Generate(item.secret, item.params, now);
     const int remain = totp::SecondsRemaining(item.params, now);
     const bool expiring = remain <= 5;
+    const float code_px =
+        (code.size() >= 8) ? static_cast<float>(S(17)) : static_cast<float>(S(20));
 
-    Gdiplus::Font font_code(&ff, static_cast<Gdiplus::REAL>(S(20)),
-                            Gdiplus::FontStyleBold);
+    Gdiplus::Font font_code(&ff, code_px, Gdiplus::FontStyleBold,
+                            Gdiplus::UnitPixel);
     Gdiplus::SolidBrush code_brush(expiring ? Gdiplus::Color(255, 217, 48, 37)
                                             : accent);
     Gdiplus::StringFormat sf_right;
     sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
     sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sf_right.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
 
     const std::wstring code_text =
         code.empty() ? L"密钥错误" : totp::FormatCode(code);
     g.DrawString(code_text.c_str(), -1, &font_code,
-                 Gdiplus::RectF(static_cast<float>(w - S(120)),
-                                top, static_cast<float>(S(72)),
+                 Gdiplus::RectF(code_x, top, code_w,
                                 static_cast<float>(row_h)),
                  &sf_right, &code_brush);
 
     // 倒计时环
-    const float ring_size = static_cast<float>(S(18));
-    const float ring_x = static_cast<float>(w - S(42));
     const float ring_y = top + (static_cast<float>(row_h) - ring_size) / 2.f;
     const float period_f =
         static_cast<float>(item.params.period > 0 ? item.params.period : 30);
@@ -570,14 +828,19 @@ void TotpWidget::Present() {
   ReleaseDC(nullptr, screen);
 }
 
-void TotpWidget::Tick() { Present(); }
+void TotpWidget::Tick() {
+  if (!IsBalancedGameModeSuspended() && IsWindowVisible(hwnd_)) {
+    Present();
+  }
+}
 
 int TotpWidget::HitTest(POINT client) const {
   if (client.y < HeaderHeight()) return -1;
-  const int row = (client.y - HeaderHeight()) / RowHeight();
-  if (row < 0 || row >= static_cast<int>(entries_.size())) return -1;
-  if (row >= kMaxRows) return -1;
-  return row;
+  const int vis_row = (client.y - HeaderHeight()) / RowHeight();
+  if (vis_row < 0 || vis_row >= kMaxRows) return -1;
+  const int idx = scroll_offset_ + vis_row;
+  if (idx < 0 || idx >= static_cast<int>(entries_.size())) return -1;
+  return idx;
 }
 
 void TotpWidget::CopyCodeAt(size_t index) {
@@ -587,6 +850,7 @@ void TotpWidget::CopyCodeAt(size_t index) {
   const std::string code = totp::GenerateNow(item.secret, item.params);
   if (code.empty()) return;
 
+  bool copied = false;
   if (OpenClipboard(hwnd_)) {
     EmptyClipboard();
     const std::wstring text(code.begin(), code.end());
@@ -597,37 +861,69 @@ void TotpWidget::CopyCodeAt(size_t index) {
       if (dst) {
         memcpy(dst, text.c_str(), bytes);
         GlobalUnlock(mem);
-        SetClipboardData(CF_UNICODETEXT, mem);
+        if (SetClipboardData(CF_UNICODETEXT, mem)) {
+          copied = true;
+          mem = nullptr;  // 剪贴板已接管所有权
+        }
+      }
+      if (mem) {
+        GlobalFree(mem);
       }
     }
     CloseClipboard();
   }
+  if (copied) {
+    ShowToast(L"验证码已复制：" + totp::FormatCode(code));
+  }
 }
 
-void TotpWidget::ShowContextMenu(POINT screen) {
+void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
 
-  AppendMenuW(menu, MF_STRING, 1, L"重新加载");
-  AppendMenuW(menu, MF_STRING, 2, L"隐藏");
-  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, 3, L"删除第一个");
+  enum { kCmdCopy = 1, kCmdReload = 2, kCmdHide = 3, kCmdDelete = 4 };
+  const bool has_row =
+      hit_row >= 0 && static_cast<size_t>(hit_row) < entries_.size();
+  if (has_row) {
+    AppendMenuW(menu, MF_STRING, kCmdCopy, L"复制验证码");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  }
+  AppendMenuW(menu, MF_STRING, kCmdReload, L"重新加载");
+  AppendMenuW(menu, MF_STRING, kCmdHide, L"隐藏");
+  if (has_row) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const std::wstring label = L"删除“" + entries_[hit_row].title + L"”";
+    AppendMenuW(menu, MF_STRING, kCmdDelete, label.c_str());
+  }
 
-  const UINT cmd = TrackPopupMenu(
-      menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd_,
-      nullptr);
+  UINT cmd = 0;
+  {
+    ScopedDesktopPopupMenuGuard menu_guard(hwnd_);
+    cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                         screen.x, screen.y, 0, hwnd_, nullptr);
+  }
   DestroyMenu(menu);
+  PostMessageW(hwnd_, WM_NULL, 0, 0);
 
   switch (cmd) {
-    case 1:
-      Reload({});
+    case kCmdCopy:
+      if (has_row) CopyCodeAt(static_cast<size_t>(hit_row));
       break;
-    case 2:
-      if (on_hide_) on_hide_();
+    case kCmdReload:
+      if (on_reload_) {
+        on_reload_();
+      } else {
+        std::vector<BYTE> key = VaultHttpGetMasterKey();
+        Reload(key);
+        if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+      }
+      break;
+    case kCmdHide:
       Hide();
+      if (on_hide_) on_hide_();
       break;
-    case 3:
-      if (!entries_.empty()) RemoveAt(0);
+    case kCmdDelete:
+      if (has_row) RemoveAt(static_cast<size_t>(hit_row));
       break;
     default:
       break;
@@ -638,16 +934,51 @@ void TotpWidget::ShowContextMenu(POINT screen) {
 
 LRESULT CALLBACK TotpWidget::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
                                      LPARAM lparam) {
-  TotpWidget* self =
-      reinterpret_cast<TotpWidget*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-  if (self) {
-    return self->HandleMessage(msg, wparam, lparam);
+  TotpWidget* self = nullptr;
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+    self = static_cast<TotpWidget*>(cs->lpCreateParams);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    if (self) self->hwnd_ = hwnd;
+  } else {
+    self =
+        reinterpret_cast<TotpWidget*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   }
-  return DefWindowProcW(hwnd, msg, wparam, lparam);
+  if (!self) {
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  if (msg == WM_NCDESTROY) {
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    self->hwnd_ = nullptr;
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+  return self->HandleMessage(msg, wparam, lparam);
 }
 
 LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (msg == WM_SYSCOMMAND && FilterDesktopChromeSysCommand(wparam)) {
+    return 0;
+  }
+  if (msg == WM_WINDOWPOSCHANGING) {
+    FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
+  }
+  if (msg == WM_NCHITTEST) {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    const RECT work = HostWorkArea();
+    if (!PtInRect(&work, pt)) {
+      return HTTRANSPARENT;
+    }
+    return HTCLIENT;
+  }
+  if (msg == kMsgRemoteLoaded) {
+    OnRemoteLoaded(static_cast<uint64_t>(wparam));
+    return 0;
+  }
+
   switch (msg) {
+    case WM_MOUSEACTIVATE:
+      return MA_NOACTIVATE;
+
     case WM_TIMER:
       if (wparam == kTimerTick) Tick();
       return 0;
@@ -658,24 +989,44 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (row >= 0) {
         CopyCodeAt(static_cast<size_t>(row));
       } else {
+        POINT cur{};
+        GetCursorPos(&cur);
+        RECT rc{};
+        GetWindowRect(hwnd_, &rc);
+        drag_offset_ = {cur.x - rc.left, cur.y - rc.top};
         dragging_ = true;
-        drag_offset_ = pt;
         SetCapture(hwnd_);
       }
       return 0;
     }
 
     case WM_MOUSEMOVE: {
-      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      if (dragging_) {
-        POINT screen{pt.x, pt.y};
-        ClientToScreen(hwnd_, &screen);
-        const int nx = screen.x - drag_offset_.x;
-        const int ny = screen.y - drag_offset_.y;
-        SetWindowPos(hwnd_, nullptr, nx, ny, 0, 0,
-                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if (on_moved_) on_moved_(nx, ny);
+      if (dragging_ && (wparam & MK_LBUTTON)) {
+        POINT cur{};
+        GetCursorPos(&cur);
+        RECT rc{};
+        GetWindowRect(hwnd_, &rc);
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        const RECT work = WorkAreaAtPoint(cur);
+        int nx = cur.x - drag_offset_.x;
+        int ny = cur.y - drag_offset_.y;
+        nx = (std::max)(static_cast<int>(work.left),
+                        (std::min)(nx, static_cast<int>(work.right) - w));
+        ny = (std::max)(static_cast<int>(work.top),
+                        (std::min)(ny, static_cast<int>(work.bottom) - h));
+        MoveOverlayScreen(hwnd_, nx, ny);
       } else {
+        if (!tracking_leave_) {
+          TRACKMOUSEEVENT tme{};
+          tme.cbSize = sizeof(tme);
+          tme.dwFlags = TME_LEAVE;
+          tme.hwndTrack = hwnd_;
+          if (TrackMouseEvent(&tme)) {
+            tracking_leave_ = true;
+          }
+        }
+        POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         const int row = HitTest(pt);
         if (row != hover_row_) {
           hover_row_ = row;
@@ -688,30 +1039,75 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_LBUTTONUP:
       if (dragging_) {
         dragging_ = false;
-        ReleaseCapture();
+        if (GetCapture() == hwnd_) {
+          ReleaseCapture();
+        }
         RECT wr{};
         GetWindowRect(hwnd_, &wr);
         saved_x_ = wr.left;
         saved_y_ = wr.top;
         has_saved_pos_ = true;
+        AttachToDesktopLayer();
+        if (on_moved_) on_moved_(saved_x_, saved_y_);
       }
       return 0;
 
+    case WM_CAPTURECHANGED:
+      if (dragging_) {
+        dragging_ = false;
+        RECT wr{};
+        GetWindowRect(hwnd_, &wr);
+        saved_x_ = wr.left;
+        saved_y_ = wr.top;
+        has_saved_pos_ = true;
+        AttachToDesktopLayer();
+      }
+      return 0;
+
+    case WM_MOUSEWHEEL: {
+      if (entries_.size() > static_cast<size_t>(kMaxRows)) {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
+        const int step = (delta > 0) ? -1 : 1;
+        const int prev = scroll_offset_;
+        scroll_offset_ += step;
+        ClampScrollOffset();
+        if (scroll_offset_ != prev) {
+          POINT pt{};
+          GetCursorPos(&pt);
+          ScreenToClient(hwnd_, &pt);
+          hover_row_ = HitTest(pt);
+          Present();
+        }
+      }
+      return 0;
+    }
+
     case WM_RBUTTONUP: {
-      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      ClientToScreen(hwnd_, &pt);
-      ShowContextMenu(pt);
+      POINT client{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      const int hit_row = HitTest(client);
+      POINT screen{};
+      GetCursorPos(&screen);
+      ShowContextMenu(screen, hit_row);
       return 0;
     }
 
     case WM_MOUSELEAVE:
+      tracking_leave_ = false;
       if (hover_row_ != -1) {
         hover_row_ = -1;
         Present();
       }
       return 0;
 
+    case WM_DPICHANGED: {
+      dpi_ = HIWORD(wparam) > 0 ? HIWORD(wparam) : 96;
+      UpdateSizeForContent();
+      Present();
+      return 0;
+    }
+
     case WM_DESTROY:
+      KillTimer(hwnd_, kTimerTick);
       ReleaseLayerBuffer();
       return 0;
 

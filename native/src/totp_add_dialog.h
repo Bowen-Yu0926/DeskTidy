@@ -19,11 +19,16 @@ class TotpAddDialog {
  public:
   using DoneFn = std::function<void(bool ok, const totp::OtpauthEntry& entry)>;
 
-  // 同步打开模态对话框。返回 true 时 entry 已填充。
+  // 同步打开模态「添加验证器」对话框（优先 Mist WebView2，缺 Runtime 时降级 Win32）。
   static bool Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* entry);
 
-  // 「输入账号密码解锁验证器」对话框。
-  // 返回 true 时 *password 已填充（调用方用完应立即清零）。
+  // 同步打开模态「验证器云同步账号」对话框（登录 / 注册 / 解锁一体化，Mist 现代样式）。
+  // unlock_mode=true 且当前已登录时默认进入解锁页（展示当前账号并支持切换账号）；
+  // 返回 true 表示登录/注册/解锁成功且主密钥已就绪。
+  static bool ShowAccountDialog(HWND owner, HINSTANCE instance,
+                                bool unlock_mode);
+
+  // 底层 Win32 降级密码框（仅在缺少 WebView2 Runtime 时作为兜底）。
   static bool AskPassword(HWND owner, HINSTANCE instance,
                           std::wstring* password);
 

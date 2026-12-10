@@ -857,7 +857,13 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += std::to_wstring(ext_.glass_specular_pct);
   json += L",\"clock_widget_enabled\":";
   json += flag(ext_.clock_widget_enabled);
-  json += L",\"dynamic_island_enabled\":";
+  json += L",\"totp_widget_enabled\":";
+  json += flag(ext_.totp_widget_enabled);
+  json += L",\"totp_account_unlocked\":";
+  json += flag(ext_.totp_account_unlocked);
+  json += L",\"totp_account_login\":\"";
+  json += JsonEscape(ext_.totp_account_login);
+  json += L"\",\"dynamic_island_enabled\":";
   json += flag(ext_.dynamic_island_enabled);
   json += L",\"page_chrome_style\":\"";
   json += JsonEscape(WidenUtf8(
@@ -1579,6 +1585,8 @@ bool SettingsWindow::ApplyExtToggleLocal(const std::wstring& id, bool value) {
     ext_.balanced_game_mode = value;
   } else if (id == L"clock_widget_enabled") {
     ext_.clock_widget_enabled = value;
+  } else if (id == L"totp_widget_enabled") {
+    ext_.totp_widget_enabled = value;
   } else if (id == L"dynamic_island_enabled") {
     ext_.dynamic_island_enabled = value;
   } else {

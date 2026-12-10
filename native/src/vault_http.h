@@ -27,6 +27,10 @@ struct VaultHttpCredential {
   int enc_ver = 0;  // 0 plaintext, 1 client-side ZK ciphertext.
 };
 
+// 配置当前进程使用的会话文件名（默认 "account_vault_session.json"）。
+// DeskTidy 主程序可设为独立文件名，与 DeskNote 账号会话完全解耦。
+void VaultHttpSetSessionFileName(const std::wstring& filename);
+
 // Persist preferred API base into the session file (keeps token if any).
 void VaultHttpSetApiBase(const std::wstring& api_base);
 std::wstring VaultHttpGetApiBase();

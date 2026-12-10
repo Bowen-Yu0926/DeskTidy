@@ -1016,6 +1016,19 @@
         </div>
       </div>
       <div class="card">
+        <h3>身份验证器（TOTP）</h3>
+        <p class="hint">桌面两步验证（2FA）悬浮卡片，兼容 Google Authenticator / GitHub / Cloudflare。点击行即可复制验证码，默认本机加密保存；云同步账号与 DeskNote 完全独立。</p>
+        <div class="toggles" style="margin-top:0">
+          <label class="toggle"><input type="checkbox" id="ext_totp_widget_card" /> 显示桌面身份验证器悬浮卡片（右键卡片可刷新、隐藏或删除）</label>
+        </div>
+        <p class="hint" id="totp_account_status" style="margin-top:8px;margin-bottom:0">云同步账号：未登录（仅本机加密保存）</p>
+        <div class="field-row" style="margin-top:10px;gap:8px">
+          <button class="btn primary" data-act="totp_add">添加验证器…</button>
+          <button class="btn" id="btn_totp_account" data-act="totp_account">登录云同步…</button>
+          <button class="btn" id="btn_totp_logout" data-act="totp_logout" hidden>退出登录</button>
+        </div>
+      </div>
+      <div class="card">
         <h3>会议纪要</h3>
         <p class="hint">开启后，分页栏底部显示「纪要」；双击会在此文件夹生成文档（文件名如 20260803_001）。留空则使用安装目录下的「纪要」文件夹。关闭后分页栏不显示该按钮。</p>
         <div class="toggles" style="margin-top:0">
@@ -2434,6 +2447,24 @@
     set('ext_balanced_game_mode', state.balanced_game_mode !== false);
     set('ext_clock_widget', !!state.clock_widget_enabled);
     set('ext_clock_widget_card', !!state.clock_widget_enabled);
+    set('ext_totp_widget_card', !!state.totp_widget_enabled);
+    const totpStatus = document.getElementById('totp_account_status');
+    const totpAcctBtn = document.getElementById('btn_totp_account');
+    const totpLogoutBtn = document.getElementById('btn_totp_logout');
+    const totpLogin = state.totp_account_login || '';
+    if (totpStatus) {
+      if (totpLogin) {
+        totpStatus.textContent = '云同步账号：' + totpLogin + (state.totp_account_unlocked ? '（已解锁）' : '（需输入密码解锁）');
+      } else {
+        totpStatus.textContent = '云同步账号：未登录（仅本机加密保存）';
+      }
+    }
+    if (totpAcctBtn) {
+      totpAcctBtn.textContent = totpLogin ? (state.totp_account_unlocked ? '切换账号…' : '解锁 / 切换账号…') : '登录云同步…';
+    }
+    if (totpLogoutBtn) {
+      totpLogoutBtn.hidden = !totpLogin;
+    }
     set('ext_dynamic_island', !!state.dynamic_island_enabled);
     set('ext_dynamic_island_card', !!state.dynamic_island_enabled);
     const grEl = document.getElementById('ext_glass_radius');
@@ -2890,10 +2921,10 @@
      'double_click_hide','enable_public_desktop','show_page_indicator',
      'minutes_enabled','calculator_enabled','todos_enabled','record_enabled',
      'search_include_open_folders','search_include_hidden',
-     'balanced_game_mode','clock_widget_enabled','dynamic_island_enabled'].forEach(copyBool);
+     'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled'].forEach(copyBool);
     ['minutes_folder','notepad_folder','wallpaper_folder','record_dir','record_mic',
      'minutes_folder_default','notepad_folder_default','record_dir_default',
-     'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','lang','app_version'].forEach(copyStr);
+     'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','lang','app_version','totp_account_login'].forEach(copyStr);
     if (Array.isArray(msg.record_mics)) state.record_mics = msg.record_mics;
     if (Array.isArray(msg.page_folders)) state.page_folders = msg.page_folders;
     if (Array.isArray(msg.whitelist)) state.whitelist = msg.whitelist;
@@ -3085,6 +3116,7 @@
     ext_balanced_game_mode: 'balanced_game_mode',
     ext_clock_widget: 'clock_widget_enabled',
     ext_clock_widget_card: 'clock_widget_enabled',
+    ext_totp_widget_card: 'totp_widget_enabled',
     ext_dynamic_island: 'dynamic_island_enabled',
     ext_dynamic_island_card: 'dynamic_island_enabled',
   };

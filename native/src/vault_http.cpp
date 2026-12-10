@@ -31,8 +31,12 @@ constexpr wchar_t kDefaultBase[] =
     L"https://chromhome.kdns.fr/api/";
 constexpr wchar_t kUserAgent[] = L"Mozilla/5.0 DeskTidy-Vault/1";
 
+std::mutex g_session_name_mutex;
+std::wstring g_session_filename = L"account_vault_session.json";
+
 std::wstring SessionPath() {
-  return JoinPath(NativeDataDir(), L"account_vault_session.json");
+  std::lock_guard<std::mutex> lk(g_session_name_mutex);
+  return JoinPath(NativeDataDir(), g_session_filename);
 }
 
 std::string EscapeJson(const std::string& s) {
@@ -998,6 +1002,12 @@ std::wstring VaultHttpGetApiBase() {
   return NormalizeBase(LoadSession().api_base);
 }
 
+void VaultHttpSetSessionFileName(const std::wstring& filename) {
+  if (filename.empty()) return;
+  std::lock_guard<std::mutex> lk(g_session_name_mutex);
+  g_session_filename = filename;
+}
+
 bool VaultHttpLoggedIn() {
   return !LoadSession().token.empty();
 }
@@ -1604,10 +1614,12 @@ bool VaultHttpUnlock(const std::wstring& password) {
 
   // 有 key_check 就校验，防止密码错误时把错误密钥写进内存
   if (!key_check.empty() && !VaultVerifyKeyCheck(key_check, key)) {
+    SecureZeroMemory(key.data(), key.size());
     return false;
   }
 
   VaultHttpSetMasterKey(key);
+  SecureZeroMemory(key.data(), key.size());
   return true;
 }
 

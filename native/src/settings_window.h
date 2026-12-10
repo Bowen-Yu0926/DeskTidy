@@ -115,6 +115,9 @@ class SettingsWindow {
     int glass_opacity_pct = 0;
     int glass_specular_pct = 100;
     bool clock_widget_enabled = false;
+    bool totp_widget_enabled = false;
+    bool totp_account_unlocked = false;
+    std::wstring totp_account_login;
     bool dynamic_island_enabled = true;
     std::string page_chrome_style = "float";  // float | tabs
     std::string page_bar_style = "navy";

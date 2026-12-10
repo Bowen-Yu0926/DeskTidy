@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>验证器云同步账号</title>
+<style>
+  :root {
+    --card: #FFFFFF;
+    --border: #E5E6EB;
+    --border-hover: #D0D3D9;
+    --text: #1F2329;
+    --muted: #646A73;
+    --faint: #8F959E;
+    --hover: #F2F3F5;
+    --primary: #1F6BFF;
+    --primary-hover: #1A5FE0;
+    --danger: #D83931;
+    --danger-soft: #FDECEC;
+    --accent-soft: #EEF4FF;
+    --shadow: 0 8px 24px rgba(31,35,41,.12), 0 0 0 1px rgba(31,35,41,.04);
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background: transparent; color: var(--text); font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  #wrap {
+    height: 100%; display: flex; align-items: center; justify-content: center;
+    padding: 12px; background: transparent;
+  }
+  #card {
+    width: 100%; max-width: 380px; position: relative;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 22px 24px 20px;
+    box-shadow: var(--shadow);
+    animation: mistIn 160ms cubic-bezier(0.16,1,0.3,1);
+  }
+  @keyframes mistIn {
+    from { opacity:0; transform:translateY(8px) scale(.97); }
+    to   { opacity:1; transform:none; }
+  }
+  #close {
+    position: absolute; top: 12px; right: 12px;
+    width: 26px; height: 26px; border: none;
+    background: transparent; color: var(--faint); font-size: 16px;
+    border-radius: 6px; cursor: pointer; line-height: 1;
+    transition: all 120ms;
+  }
+  #close:hover { background: var(--hover); color: var(--text); }
+  .head-title {
+    margin: 0 28px 4px 0; font-size: 16px; font-weight: 600; color: var(--text);
+  }
+  .head-sub {
+    margin: 0 0 16px; font-size: 12px; color: var(--muted); line-height: 1.5;
+  }
+  .tabs {
+    display: flex; gap: 0; margin-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    flex: 1; padding: 8px 0; font-size: 13px; font-weight: 500;
+    color: var(--muted); background: none; border: none;
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+    cursor: pointer; transition: all 120ms;
+  }
+  .tab.active { color: var(--primary); border-bottom-color: var(--primary); }
+  .tab:hover:not(.active) { color: var(--text); }
+  .account-pill {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 9px 12px; margin-bottom: 14px;
+    border-radius: 8px; background: var(--accent-soft);
+    border: 1px solid rgba(31,107,255,.16);
+  }
+  .account-pill .acct-name {
+    font-weight: 600; color: var(--text); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  .account-pill .acct-label { font-size: 11px; color: var(--muted); }
+  .link-btn {
+    border: none; background: none; padding: 2px 4px;
+    color: var(--primary); font-size: 12px; cursor: pointer;
+    font-family: inherit; white-space: nowrap;
+  }
+  .link-btn:hover { text-decoration: underline; }
+  .field { margin-bottom: 12px; }
+  .field label {
+    display: block; margin-bottom: 5px;
+    font-size: 12px; color: var(--muted); font-weight: 500;
+  }
+  .field input {
+    width: 100%; height: 34px; padding: 0 10px;
+    border: 1px solid var(--border-hover); border-radius: 6px;
+    font: inherit; color: var(--text); background: #fff;
+    transition: all 120ms; user-select: text;
+  }
+  .field input:focus {
+    outline: none; border-color: var(--primary);
+    box-shadow: 0 0 0 2px rgba(31,107,255,.15);
+  }
+  #error-box {
+    display: none; margin-bottom: 12px;
+    padding: 8px 10px; border-radius: 6px;
+    background: var(--danger-soft); color: var(--danger);
+    font-size: 12px; line-height: 1.45;
+  }
+  #error-box.show { display: block; }
+  .actions {
+    display: flex; align-items: center; justify-content: flex-end;
+    gap: 8px; margin-top: 16px;
+  }
+  .actions .spacer { flex: 1; }
+  .btn {
+    height: 34px; padding: 0 16px; border-radius: 6px;
+    font: inherit; font-weight: 500; cursor: pointer;
+    border: 1px solid var(--border-hover); background: #fff; color: var(--text);
+    transition: all 120ms;
+  }
+  .btn:hover { background: var(--hover); }
+  .btn.primary {
+    border-color: var(--primary); background: var(--primary); color: #fff;
+  }
+  .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+  .btn:disabled { opacity: .6; cursor: not-allowed; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="card">
+    <button id="close" title="关闭">×</button>
+    <h2 class="head-title" id="title">验证器云同步账号</h2>
+    <p class="head-sub" id="sub">独立于 DeskNote 的桌面验证器同步账号，密钥仅在本机端到端加密。</p>
+
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-tab="login">登录</button>
+      <button class="tab" data-tab="register">注册</button>
+    </div>
+
+    <div class="account-pill hidden" id="unlock-pill">
+      <div>
+        <div class="acct-label">当前已登录账号</div>
+        <div class="acct-name" id="acct-name"></div>
+      </div>
+      <button class="link-btn" id="btn-switch" type="button">切换账号</button>
+    </div>
+
+    <div id="error-box"></div>
+
+    <div class="field" id="f-login">
+      <label for="inp-login">账号（用户名或邮箱）</label>
+      <input id="inp-login" type="text" autocomplete="username" placeholder="请输入账号" />
+    </div>
+    <div class="field" id="f-pass">
+      <label for="inp-pass" id="lbl-pass">密码</label>
+      <input id="inp-pass" type="password" autocomplete="current-password" placeholder="请输入密码（本机不保存明文）" />
+    </div>
+    <div class="field hidden" id="f-pass2">
+      <label for="inp-pass2">确认密码</label>
+      <input id="inp-pass2" type="password" autocomplete="new-password" placeholder="请再次输入密码" />
+    </div>
+
+    <div class="actions">
+      <button class="link-btn hidden" id="btn-local" type="button">仅使用本机模式</button>
+      <span class="spacer"></span>
+      <button class="btn" id="btn-cancel" type="button">取消</button>
+      <button class="btn primary" id="btn-submit" type="button">登录</button>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const post = (obj) => {
+    try { window.chrome.webview.postMessage(JSON.stringify(obj)); } catch (e) {}
+  };
+  const $ = (id) => document.getElementById(id);
+  let mode = 'login'; // 'login' | 'register' | 'unlock'
+  let busy = false;
+
+  const setError = (msg) => {
+    const el = $('error-box');
+    if (!msg) { el.textContent = ''; el.classList.remove('show'); return; }
+    el.textContent = msg;
+    el.classList.add('show');
+  };
+
+  const setBusy = (on) => {
+    busy = on;
+    $('btn-submit').disabled = on;
+    $('btn-cancel').disabled = on;
+    if (on) {
+      $('btn-submit').textContent = mode === 'unlock' ? '解锁中…' : (mode === 'register' ? '注册中…' : '登录中…');
+    } else {
+      $('btn-submit').textContent = mode === 'unlock' ? '解锁' : (mode === 'register' ? '注册并登录' : '登录');
+    }
+  };
+
+  const applyMode = (nextMode, loginName) => {
+    mode = nextMode;
+    setError('');
+    setBusy(false);
+    const isUnlock = mode === 'unlock';
+    const isReg = mode === 'register';
+    $('tabs').classList.toggle('hidden', isUnlock);
+    $('unlock-pill').classList.toggle('hidden', !isUnlock);
+    $('f-login').classList.toggle('hidden', isUnlock);
+    $('f-pass2').classList.toggle('hidden', !isReg);
+    $('btn-local').classList.toggle('hidden', !isUnlock);
+    $('title').textContent = isUnlock ? '解锁桌面验证器' : '验证器云同步账号';
+    $('sub').textContent = isUnlock
+      ? '重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。'
+      : '独立于 DeskNote 的桌面验证器同步账号，密钥仅在本机端到端加密。';
+    $('lbl-pass').textContent = isUnlock ? '账号密码' : '密码';
+    document.querySelectorAll('.tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.tab === mode);
+    });
+    if (typeof loginName === 'string' && loginName) {
+      $('acct-name').textContent = loginName;
+      if (!$('inp-login').value) $('inp-login').value = loginName;
+    }
+    setTimeout(() => {
+      if (isUnlock) $('inp-pass').focus();
+      else $('inp-login').focus();
+    }, 30);
+  };
+
+  document.querySelectorAll('.tab').forEach((t) => {
+    t.addEventListener('click', () => {
+      if (busy) return;
+      applyMode(t.dataset.tab);
+    });
+  });
+
+  $('btn-switch').addEventListener('click', () => {
+    if (busy) return;
+    $('inp-pass').value = '';
+    applyMode('login', $('acct-name').textContent);
+  });
+
+  $('btn-local').addEventListener('click', () => {
+    if (busy) return;
+    post({ type: 'action', id: 'cancel' });
+  });
+
+  $('btn-cancel').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
+  $('close').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
+
+  const submit = () => {
+    if (busy) return;
+    setError('');
+    const login = $('inp-login').value.trim();
+    const pass = $('inp-pass').value;
+    if (mode !== 'unlock' && !login) {
+      setError('请输入账号。');
+      $('inp-login').focus();
+      return;
+    }
+    if (!pass) {
+      setError('请输入密码。');
+      $('inp-pass').focus();
+      return;
+    }
+    if (mode === 'register') {
+      if (pass.length < 6) {
+        setError('密码长度至少为 6 位。');
+        $('inp-pass').focus();
+        return;
+      }
+      if (pass !== $('inp-pass2').value) {
+        setError('两次输入的密码不一致。');
+        $('inp-pass2').focus();
+        return;
+      }
+    }
+    setBusy(true);
+    post({ type: 'action', id: mode, login, password: pass });
+  };
+
+  $('btn-submit').addEventListener('click', submit);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') post({ type: 'action', id: 'cancel' });
+    else if (e.key === 'Enter') submit();
+  });
+
+  window.chrome.webview.addEventListener('message', (ev) => {
+    let msg = ev.data;
+    if (typeof msg === 'string') {
+      try { msg = JSON.parse(msg); } catch (e) { return; }
+    }
+    if (!msg) return;
+    if (msg.type === 'state') {
+      applyMode(msg.mode || 'login', msg.login || '');
+    } else if (msg.type === 'error') {
+      setBusy(false);
+      setError(msg.message || '操作失败，请重试。');
+      $('inp-pass').select();
+      $('inp-pass').focus();
+    }
+  });
+
+  post({ type: 'action', id: 'ready' });
+})();
+</script>
+</body>
+</html>

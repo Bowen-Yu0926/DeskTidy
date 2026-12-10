@@ -7,6 +7,8 @@
 #include <string>
 
 #include "log.h"
+#include "mist_webview.h"
+#include "vault_http.h"
 
 #pragma comment(lib, "comctl32.lib")
 
@@ -17,13 +19,46 @@ constexpr wchar_t kDlgClass[] = L"DeskTidyTotpAddDlg";
 constexpr int kBaseW = 460;
 constexpr int kBaseH = 340;
 
-// 控件 ID
+// 控件 ID（确定/取消使用标准 IDOK/IDCANCEL，确保 IsDialogMessageW 正确响应回车与 Esc）
 constexpr int kIdUri = 1001;
 constexpr int kIdTitle = 1002;
 constexpr int kIdIssuer = 1003;
 constexpr int kIdSecret = 1004;
-constexpr int kIdOk = 1005;
-constexpr int kIdCancel = 1006;
+constexpr int kIdOk = IDOK;
+constexpr int kIdCancel = IDCANCEL;
+
+// 计算居中参考矩形：仅当 owner 可见且有有效尺寸时居中于 owner，
+// 否则居中于鼠标所在显示器的工作区（避免传入 0x0 隐藏消息窗导致坐标飞到左上角外）。
+RECT CalcCenterWorkArea(HWND owner, int w, int h, int* out_x, int* out_y) {
+  RECT work{};
+  POINT cursor{};
+  GetCursorPos(&cursor);
+  HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (mon && GetMonitorInfoW(mon, &mi)) {
+    work = mi.rcWork;
+  } else {
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  }
+
+  RECT ref = work;
+  RECT owner_rc{};
+  if (owner && IsWindowVisible(owner) && GetWindowRect(owner, &owner_rc) &&
+      (owner_rc.right - owner_rc.left) > 32 &&
+      (owner_rc.bottom - owner_rc.top) > 32) {
+    ref = owner_rc;
+  }
+  int x = ref.left + ((ref.right - ref.left) - w) / 2;
+  int y = ref.top + ((ref.bottom - ref.top) - h) / 2;
+  if (x + w > work.right) x = work.right - w;
+  if (y + h > work.bottom) y = work.bottom - h;
+  if (x < work.left) x = work.left;
+  if (y < work.top) y = work.top;
+  *out_x = x;
+  *out_y = y;
+  return work;
+}
 
 std::wstring GetText(HWND edit) {
   if (!edit) return L"";
@@ -63,6 +98,92 @@ std::wstring Utf8ToWide(const std::string& s) {
 bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* entry) {
   if (!entry) return false;
 
+  // 优先使用 Mist WebView2 现代卡片弹窗；无 WebView2 时降级为 Win32 原生对话框。
+  const std::wstring html = MistFindAssetHtml(L"dialogs\\totp_add.html");
+  if (!html.empty()) {
+    bool mist_ui_ok = false;
+    bool accepted = false;
+    totp::OtpauthEntry parsed;
+
+    MistWebDialog dlg;
+    dlg.owner = (owner && IsWindowVisible(owner)) ? owner : nullptr;
+    dlg.frameless = true;
+    dlg.topmost = false;
+    dlg.user_data_subdir = L"webview2-mist-msg";
+    dlg.html_path = html;
+    dlg.build_state = []() { return std::wstring(L"{\"type\":\"state\"}"); };
+    dlg.on_message = [&](const std::wstring& json) -> bool {
+      if (MistJsonStringField(json, L"type") != L"action") return false;
+      const std::wstring id = MistJsonStringField(json, L"id");
+      if (id == L"ready") {
+        mist_ui_ok = true;
+        MistWebDialogPushState(&dlg);
+        return false;
+      }
+      mist_ui_ok = true;
+      if (id == L"cancel") {
+        return true;
+      }
+      if (id == L"ok") {
+        const std::wstring uri = MistJsonStringField(json, L"uri");
+        const std::wstring title = MistJsonStringField(json, L"title");
+        const std::wstring issuer = MistJsonStringField(json, L"issuer");
+        const std::wstring secret = MistJsonStringField(json, L"secret");
+
+        totp::OtpauthEntry e;
+        if (!uri.empty()) {
+          if (!totp::ParseOtpauthUri(WideToUtf8(uri), &e)) {
+            MistWebDialogPostJson(
+                &dlg,
+                L"{\"type\":\"error\",\"message\":\"otpauth 链接无法解析，请检查是否完整复制。\"}");
+            return false;
+          }
+        } else if (!secret.empty()) {
+          std::string s = WideToUtf8(secret);
+          std::string clean;
+          for (char c : s) {
+            if (c != ' ' && c != '=' && c != '\t') {
+              clean.push_back(
+                  static_cast<char>(toupper(static_cast<unsigned char>(c))));
+            }
+          }
+          std::vector<BYTE> probe;
+          if (!totp::Base32Decode(clean, &probe)) {
+            MistWebDialogPostJson(
+                &dlg,
+                L"{\"type\":\"error\",\"message\":\"密钥不是合法的 Base32（只能包含 A-Z 和 2-7）。\"}");
+            return false;
+          }
+          if (title.empty()) {
+            MistWebDialogPostJson(
+                &dlg,
+                L"{\"type\":\"error\",\"message\":\"请填写名称，便于在列表里区分。\"}");
+            return false;
+          }
+          e.title = title;
+          e.issuer = issuer;
+          e.secret = clean;
+          e.params = totp::Params{};
+        } else {
+          MistWebDialogPostJson(
+              &dlg,
+              L"{\"type\":\"error\",\"message\":\"请粘贴 otpauth 链接，或填写名称与 Base32 密钥。\"}");
+          return false;
+        }
+        parsed = std::move(e);
+        accepted = true;
+        return true;
+      }
+      return false;
+    };
+
+    MistWebDialogRun(&dlg, L"添加身份验证器", 468, 410);
+    if (mist_ui_ok) {
+      if (accepted) *entry = std::move(parsed);
+      return accepted;
+    }
+  }
+
   static bool registered = false;
   if (!registered) {
     WNDCLASSEXW wc{};
@@ -87,22 +208,19 @@ bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* ent
 
   auto S = [&](int px) { return MulDiv(px, dlg.dpi_, 96); };
 
-  // 居中于 owner
-  RECT owner_rc{};
-  if (owner && GetWindowRect(owner, &owner_rc)) {
-    // ok
-  } else {
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &owner_rc, 0);
-  }
   const int w = S(kBaseW);
   const int h = S(kBaseH);
-  const int x = owner_rc.left + ((owner_rc.right - owner_rc.left) - w) / 2;
-  const int y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - h) / 2;
+  int x = 0;
+  int y = 0;
+  CalcCenterWorkArea(owner, w, h, &x, &y);
+
+  const bool visible_owner = owner && IsWindowVisible(owner);
+  HWND parent_owner = visible_owner ? owner : nullptr;
 
   dlg.hwnd_ = CreateWindowExW(
       WS_EX_DLGMODALFRAME, kDlgClass, L"添加验证器",
-      WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, owner, nullptr, instance,
-      &dlg);
+      WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, parent_owner, nullptr,
+      instance, &dlg);
   if (!dlg.hwnd_) return false;
 
   SetWindowLongPtrW(dlg.hwnd_, GWLP_USERDATA,
@@ -111,8 +229,9 @@ bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* ent
   dlg.BuildControls();
   dlg.Layout();
 
-  EnableWindow(owner, FALSE);
+  if (visible_owner) EnableWindow(owner, FALSE);
   ShowWindow(dlg.hwnd_, SW_SHOW);
+  SetForegroundWindow(dlg.hwnd_);
   UpdateWindow(dlg.hwnd_);
 
   MSG msg{};
@@ -123,11 +242,14 @@ bool TotpAddDialog::Show(HWND owner, HINSTANCE instance, totp::OtpauthEntry* ent
     }
   }
 
-  EnableWindow(owner, TRUE);
-  SetForegroundWindow(owner);
+  if (visible_owner) {
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+  }
 
   dlg.DestroyControls();
   if (dlg.hwnd_) {
+    SetWindowLongPtrW(dlg.hwnd_, GWLP_USERDATA, 0);
     DestroyWindow(dlg.hwnd_);
     dlg.hwnd_ = nullptr;
   }
@@ -162,38 +284,43 @@ void TotpAddDialog::BuildControls() {
       WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 0, 0, hwnd_, nullptr, nullptr,
       nullptr);
 
-  edit_uri_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", edit_style, 0, 0,
-                              0, 0, hwnd_, reinterpret_cast<HMENU>(kIdUri),
-                              nullptr, nullptr);
+  edit_uri_ = CreateWindowExW(
+      WS_EX_CLIENTEDGE, L"EDIT", L"", edit_style, 0, 0, 0, 0, hwnd_,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdUri)), nullptr, nullptr);
   SendMessageW(edit_uri_, EM_SETCUEBANNER, TRUE,
                reinterpret_cast<LPARAM>(L"otpauth://totp/..."));
 
-  edit_title_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", edit_style, 0, 0,
-                                0, 0, hwnd_, reinterpret_cast<HMENU>(kIdTitle),
-                                nullptr, nullptr);
+  edit_title_ = CreateWindowExW(
+      WS_EX_CLIENTEDGE, L"EDIT", L"", edit_style, 0, 0, 0, 0, hwnd_,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTitle)), nullptr,
+      nullptr);
   SendMessageW(edit_title_, EM_SETCUEBANNER, TRUE,
                reinterpret_cast<LPARAM>(L"名称，例如 GitHub"));
 
   edit_issuer_ = CreateWindowExW(
       WS_EX_CLIENTEDGE, L"EDIT", L"", edit_style, 0, 0, 0, 0, hwnd_,
-      reinterpret_cast<HMENU>(kIdIssuer), nullptr, nullptr);
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdIssuer)), nullptr,
+      nullptr);
   SendMessageW(edit_issuer_, EM_SETCUEBANNER, TRUE,
                reinterpret_cast<LPARAM>(L"服务方，例如 github.com（可选）"));
 
   edit_secret_ = CreateWindowExW(
       WS_EX_CLIENTEDGE, L"EDIT", L"", edit_style, 0, 0, 0, 0, hwnd_,
-      reinterpret_cast<HMENU>(kIdSecret), nullptr, nullptr);
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSecret)), nullptr,
+      nullptr);
   SendMessageW(edit_secret_, EM_SETCUEBANNER, TRUE,
                reinterpret_cast<LPARAM>(L"Base32 密钥，例如 JBSWY3DPEHPK3PXP"));
 
   btn_ok_ = CreateWindowExW(
       0, L"BUTTON", L"确定",
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 0, 0, 0, hwnd_,
-      reinterpret_cast<HMENU>(kIdOk), nullptr, nullptr);
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdOk)), nullptr, nullptr);
 
   btn_cancel_ = CreateWindowExW(
       0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-      0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(kIdCancel), nullptr, nullptr);
+      0, 0, 0, 0, hwnd_,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCancel)), nullptr,
+      nullptr);
 
   for (HWND h : {label_hint_, edit_uri_, edit_title_, edit_issuer_, edit_secret_,
                  btn_ok_, btn_cancel_}) {
@@ -351,7 +478,7 @@ LRESULT TotpAddDialog::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     default:
       break;
   }
-  return DefWindowProcW(hwnd, msg, wparam, lparam);
+  return DefWindowProcW(hwnd_, msg, wparam, lparam);
 }
 
 // ============================================================================
@@ -362,8 +489,8 @@ namespace {
 
 constexpr wchar_t kUnlockClass[] = L"DeskTidyTotpUnlockDlg";
 constexpr int kIdPass = 2001;
-constexpr int kIdUnlockOk = 2002;
-constexpr int kIdUnlockCancel = 2003;
+constexpr int kIdUnlockOk = IDOK;
+constexpr int kIdUnlockCancel = IDCANCEL;
 
 struct UnlockCtx {
   HWND hwnd = nullptr;
@@ -459,20 +586,18 @@ bool TotpAddDialog::AskPassword(HWND owner, HINSTANCE instance,
   auto sc = [&ctx](int px) { return MulDiv(px, ctx.dpi, 96); };
 
   const int w = sc(380);
-  const int h = sc(180);
+  const int h = sc(184);
+  int x = 0;
+  int y = 0;
+  CalcCenterWorkArea(owner, w, h, &x, &y);
 
-  RECT owner_rc{};
-  if (owner && GetWindowRect(owner, &owner_rc)) {
-    // ok
-  } else {
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &owner_rc, 0);
-  }
-  const int x = owner_rc.left + ((owner_rc.right - owner_rc.left) - w) / 2;
-  const int y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - h) / 2;
+  const bool visible_owner = owner && IsWindowVisible(owner);
+  HWND parent_owner = visible_owner ? owner : nullptr;
 
   ctx.hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kUnlockClass,
                              L"解锁验证器", WS_POPUP | WS_CAPTION | WS_SYSMENU,
-                             x, y, w, h, owner, nullptr, instance, nullptr);
+                             x, y, w, h, parent_owner, nullptr, instance,
+                             nullptr);
   if (!ctx.hwnd) return false;
 
   SetWindowLongPtrW(ctx.hwnd, GWLP_USERDATA,
@@ -484,39 +609,48 @@ bool TotpAddDialog::AskPassword(HWND owner, HINSTANCE instance,
   wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
   ctx.font = CreateFontIndirectW(&lf);
 
+  RECT cli{};
+  GetClientRect(ctx.hwnd, &cli);
+  const int cw = cli.right - cli.left;
+  const int ch = cli.bottom - cli.top;
   const int margin = sc(16);
+  const int btn_w = sc(80);
+  const int btn_h = sc(30);
+  const int btn_y = ch - margin - btn_h;
 
   HWND label = CreateWindowExW(
       0, L"STATIC",
       L"验证码已加密存储。请输入账号密码以解密（本机不会保存密码）。",
-      WS_CHILD | WS_VISIBLE | SS_LEFT, margin, margin, w - margin * 2, sc(40),
+      WS_CHILD | WS_VISIBLE | SS_LEFT, margin, margin, cw - margin * 2, sc(38),
       ctx.hwnd, nullptr, nullptr, nullptr);
 
   ctx.edit = CreateWindowExW(
       WS_EX_CLIENTEDGE, L"EDIT", L"",
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, margin,
-      margin + sc(46), w - margin * 2, sc(28), ctx.hwnd,
-      reinterpret_cast<HMENU>(kIdPass), nullptr, nullptr);
+      margin + sc(44), cw - margin * 2, sc(28), ctx.hwnd,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdPass)), nullptr, nullptr);
 
   ctx.cancel = CreateWindowExW(
       0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-      w - margin - sc(80) * 2 - sc(8), h - margin - sc(30) - sc(30), sc(80),
-      sc(30), ctx.hwnd, reinterpret_cast<HMENU>(kIdUnlockCancel), nullptr,
+      cw - margin - btn_w, btn_y, btn_w, btn_h, ctx.hwnd,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdUnlockCancel)), nullptr,
       nullptr);
 
   ctx.ok = CreateWindowExW(
       0, L"BUTTON", L"解锁", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
                                 BS_DEFPUSHBUTTON,
-      w - margin - sc(80), h - margin - sc(30) - sc(30), sc(80), sc(30),
-      ctx.hwnd, reinterpret_cast<HMENU>(kIdUnlockOk), nullptr, nullptr);
+      cw - margin - btn_w * 2 - sc(8), btn_y, btn_w, btn_h, ctx.hwnd,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdUnlockOk)), nullptr,
+      nullptr);
 
   for (HWND c : {label, ctx.edit, ctx.ok, ctx.cancel}) {
     SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(ctx.font), TRUE);
   }
 
-  SetFocus(ctx.edit);
-  EnableWindow(owner, FALSE);
+  if (visible_owner) EnableWindow(owner, FALSE);
   ShowWindow(ctx.hwnd, SW_SHOW);
+  SetForegroundWindow(ctx.hwnd);
+  SetFocus(ctx.edit);
   UpdateWindow(ctx.hwnd);
 
   MSG msg{};
@@ -527,14 +661,147 @@ bool TotpAddDialog::AskPassword(HWND owner, HINSTANCE instance,
     }
   }
 
-  EnableWindow(owner, TRUE);
-  SetForegroundWindow(owner);
+  if (visible_owner) {
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+  }
 
+  if (ctx.edit) SetWindowTextW(ctx.edit, L"");
   if (ctx.font) DeleteObject(ctx.font);
+  SetWindowLongPtrW(ctx.hwnd, GWLP_USERDATA, 0);
   DestroyWindow(ctx.hwnd);
 
   if (ctx.ok_result) {
     *password = std::move(ctx.password);
   }
   return ctx.ok_result;
+}
+
+bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
+                                      bool unlock_mode) {
+  const bool logged_in = VaultHttpLoggedIn();
+  const std::wstring cur_login = logged_in ? VaultHttpSessionLogin() : L"";
+  const bool start_unlock = unlock_mode && logged_in;
+
+  const std::wstring html = MistFindAssetHtml(L"dialogs\\totp_account.html");
+  if (!html.empty()) {
+    bool mist_ui_ok = false;
+    bool succeeded = false;
+
+    MistWebDialog dlg;
+    dlg.owner = (owner && IsWindowVisible(owner)) ? owner : nullptr;
+    dlg.frameless = true;
+    dlg.topmost = false;
+    dlg.user_data_subdir = L"webview2-mist-msg";
+    dlg.html_path = html;
+    dlg.build_state = [&]() {
+      std::wstring json = L"{\"type\":\"state\",\"mode\":\"";
+      json += start_unlock ? L"unlock" : L"login";
+      json += L"\",\"login\":\"";
+      json += MistJsonEscape(cur_login);
+      json += L"\"}";
+      return json;
+    };
+    dlg.on_message = [&](const std::wstring& json) -> bool {
+      if (MistJsonStringField(json, L"type") != L"action") return false;
+      const std::wstring id = MistJsonStringField(json, L"id");
+      if (id == L"ready") {
+        mist_ui_ok = true;
+        MistWebDialogPushState(&dlg);
+        return false;
+      }
+      mist_ui_ok = true;
+      if (id == L"cancel") {
+        return true;
+      }
+
+      std::wstring login = MistJsonStringField(json, L"login");
+      std::wstring pass = MistJsonStringField(json, L"password");
+
+      auto clear_pass = [&]() {
+        if (!pass.empty()) {
+          SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
+          pass.clear();
+        }
+      };
+
+      if (id == L"unlock") {
+        if (VaultHttpUnlock(pass)) {
+          clear_pass();
+          succeeded = true;
+          return true;
+        }
+        clear_pass();
+        MistWebDialogPostJson(
+            &dlg,
+            L"{\"type\":\"error\",\"message\":\"密码不正确，或该账号尚未启用金库加密。\"}");
+        return false;
+      }
+
+      if (id == L"login") {
+        VaultLoginError err = VaultLoginError::None;
+        if (VaultHttpLoginEx(login, pass, &err)) {
+          clear_pass();
+          succeeded = true;
+          return true;
+        }
+        clear_pass();
+        const wchar_t* msg =
+            (err == VaultLoginError::Network)
+                ? L"无法连接到同步服务器，请检查网络后重试。"
+                : L"账号或密码不正确，请重试。";
+        MistWebDialogPostJson(
+            &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") + msg +
+                      L"\"}");
+        return false;
+      }
+
+      if (id == L"register") {
+        std::wstring err_msg;
+        if (VaultHttpRegister(login, pass, login, &err_msg)) {
+          VaultHttpUnlock(pass);
+          clear_pass();
+          succeeded = true;
+          return true;
+        }
+        clear_pass();
+        const std::wstring msg =
+            err_msg.empty() ? L"注册失败：账号可能已被占用或网络异常。"
+                            : err_msg;
+        MistWebDialogPostJson(
+            &dlg, L"{\"type\":\"error\",\"message\":\"" + MistJsonEscape(msg) +
+                      L"\"}");
+        return false;
+      }
+
+      clear_pass();
+      return false;
+    };
+
+    MistWebDialogRun(&dlg,
+                     start_unlock ? L"解锁桌面验证器" : L"验证器云同步账号",
+                     412, start_unlock ? 320 : 410);
+    if (mist_ui_ok) {
+      return succeeded;
+    }
+  }
+
+  // 无 WebView2 时的 Win32 降级兜底（仅支持已登录解锁）
+  if (start_unlock) {
+    std::wstring pass;
+    if (AskPassword(owner, instance, &pass)) {
+      const bool ok = VaultHttpUnlock(pass);
+      if (!pass.empty()) {
+        SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
+      }
+      if (!ok) {
+        MessageBoxW(nullptr,
+                    L"密码不正确，或该账号尚未启用金库加密。\n"
+                    L"验证器将只使用本机保存的条目。",
+                    L"解锁失败", MB_ICONWARNING | MB_OK);
+      }
+      return ok;
+    }
+  }
+  return false;
 }

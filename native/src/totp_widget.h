@@ -2,7 +2,10 @@
 
 #include <Windows.h>
 
+#include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -12,18 +15,19 @@
 // 桌面验证器悬浮卡片。
 //
 // 交互模型：
-//   - 常驻桌面层的悬浮卡片（与 ClockWidget 同为 WS_POPUP + 分层绘制）
-//   - 列表展示全部验证器，每行：头像 / 名称 / 6 位码 / 倒计时环
-//   - 点击某行复制验证码
-//   - 每秒刷新验证码与倒计时
+//   - 常驻桌面层的悬浮卡片（与 ClockWidget 同为 WS_POPUP + ULW 分层绘制 + SoftSeatToOwner）
+//   - 列表展示全部验证器（超出可视行数时支持滚轮滚动），每行：头像 / 名称 / 验证码 / 倒计时环
+//   - 点击某行复制验证码并提示 Toast
+//   - 仅在可见时每秒刷新验证码与倒计时
 //
 // 数据来源：
-//   - 已登录：从 StarNav 拉取（secret 用主密钥解密）
-//   - 未登录：纯本地，存 %LOCALAPPDATA%\DeskTidyNative\totp_local.json
+//   - 已登录且已解锁：从 StarNav 异步拉取（secret 用主密钥解密）
+//   - 未登录或未解锁：纯本地，经 DPAPI 加密存于 %LOCALAPPDATA%\DeskTidyNative\totp_local.json
 class TotpWidget {
  public:
   using MovedFn = std::function<void(int x, int y)>;
   using HideFn = std::function<void()>;
+  using ReloadFn = std::function<void()>;
 
   ~TotpWidget() { Destroy(); }
 
@@ -37,12 +41,13 @@ class TotpWidget {
 
   void SetPosition(int x, int y);
   void SetLightTheme(bool light);
+  void AttachToDesktopLayer();
+  void RefreshLayer();
 
-  // 重新加载数据：已登录走云端，否则读本地。
-  // master_key 为空时只读本地明文条目。
+  // 重新加载数据：已登录且有主密钥时后台线程异步拉取云端，避免阻塞 UI；否则读本地。
   void Reload(const std::vector<BYTE>& master_key);
 
-  // 追加一条（会立即持久化并同步云端，若已登录）。
+  // 追加一条（已登录且已解锁时同步云端，否则保存本地）。
   bool AddEntry(const totp::OtpauthEntry& entry,
                 const std::vector<BYTE>& master_key);
 
@@ -54,8 +59,18 @@ class TotpWidget {
 
   void SetOnMoved(MovedFn fn) { on_moved_ = std::move(fn); }
   void SetOnHideRequested(HideFn fn) { on_hide_ = std::move(fn); }
+  void SetOnReloadRequested(ReloadFn fn) { on_reload_ = std::move(fn); }
 
  private:
+  struct AsyncLoadState {
+    std::mutex mu;
+    bool alive = true;
+    uint64_t latest_gen = 0;
+    uint64_t completed_gen = 0;
+    bool ok = false;
+    std::vector<VaultHttpTotp> items;
+  };
+
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   void Present();
@@ -63,13 +78,17 @@ class TotpWidget {
   void ReleaseLayerBuffer();
   void Tick();
   void CopyCodeAt(size_t index);
-  void ShowContextMenu(POINT screen);
+  void ShowContextMenu(POINT screen, int hit_row);
+  RECT HostWorkArea() const;
   int S(int px) const;
-  int RowHeight() const;
   int HeaderHeight() const;
+  int RowHeight() const;
+  int FooterHeight() const;
   int ContentHeight() const;
   void UpdateSizeForContent();
+  void ClampScrollOffset();
   int HitTest(POINT client) const;
+  void OnRemoteLoaded(uint64_t gen);
 
   void LoadLocal();
   void SaveLocal();
@@ -78,17 +97,23 @@ class TotpWidget {
   bool want_visible_ = false;
   bool light_theme_ = true;
   bool dragging_ = false;
+  bool tracking_leave_ = false;
   POINT drag_offset_{};
   int saved_x_ = 0;
   int saved_y_ = 0;
   bool has_saved_pos_ = false;
   int dpi_ = 96;
   int hover_row_ = -1;
+  int scroll_offset_ = 0;
+  bool loading_remote_ = false;
 
   std::vector<VaultHttpTotp> entries_;
+  std::shared_ptr<AsyncLoadState> async_state_ =
+      std::make_shared<AsyncLoadState>();
 
   MovedFn on_moved_;
   HideFn on_hide_;
+  ReloadFn on_reload_;
 
   HDC layer_dc_ = nullptr;
   HBITMAP layer_dib_ = nullptr;

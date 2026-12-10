@@ -58,15 +58,125 @@ std::string EscapeJson(const std::string& s) {
   return out;
 }
 
-// 极简 JSON 字段提取（与 vault_http.cpp 同思路，避免依赖第三方库）。
+// 在 JSON 对象顶层查找指定 key 对应的 value 起始位置（跳过字符串内容与嵌套结构，避免误匹配）。
+bool LocateJsonValue(const std::string& obj, const char* key, size_t* val_pos) {
+  const std::string target(key);
+  size_t i = 0;
+  while (i < obj.size() && isspace(static_cast<unsigned char>(obj[i]))) ++i;
+  if (i >= obj.size() || obj[i] != '{') return false;
+  ++i;
+
+  auto skip_ws = [&]() {
+    while (i < obj.size() && isspace(static_cast<unsigned char>(obj[i]))) ++i;
+  };
+  auto read_raw_string = [&](std::string* out) -> bool {
+    if (i >= obj.size() || obj[i] != '"') return false;
+    ++i;
+    std::string s;
+    while (i < obj.size()) {
+      const char c = obj[i++];
+      if (c == '\\' && i < obj.size()) {
+        s.push_back(obj[i++]);
+        continue;
+      }
+      if (c == '"') {
+        if (out) *out = std::move(s);
+        return true;
+      }
+      s.push_back(c);
+    }
+    return false;
+  };
+  auto skip_value = [&]() {
+    skip_ws();
+    if (i >= obj.size()) return;
+    if (obj[i] == '"') {
+      read_raw_string(nullptr);
+      return;
+    }
+    if (obj[i] == '{' || obj[i] == '[') {
+      const char open = obj[i];
+      const char close = (open == '{') ? '}' : ']';
+      int depth = 0;
+      bool in_s = false;
+      while (i < obj.size()) {
+        const char c = obj[i++];
+        if (in_s) {
+          if (c == '\\' && i < obj.size()) { ++i; continue; }
+          if (c == '"') in_s = false;
+          continue;
+        }
+        if (c == '"') { in_s = true; continue; }
+        if (c == open) ++depth;
+        else if (c == close) {
+          --depth;
+          if (depth == 0) break;
+        }
+      }
+      return;
+    }
+    while (i < obj.size() && obj[i] != ',' && obj[i] != '}' &&
+           !isspace(static_cast<unsigned char>(obj[i]))) {
+      ++i;
+    }
+  };
+
+  while (i < obj.size()) {
+    skip_ws();
+    if (i >= obj.size() || obj[i] == '}') return false;
+    std::string k;
+    if (!read_raw_string(&k)) return false;
+    skip_ws();
+    if (i >= obj.size() || obj[i] != ':') return false;
+    ++i;
+    skip_ws();
+    if (k == target) {
+      *val_pos = i;
+      return true;
+    }
+    skip_value();
+    skip_ws();
+    if (i < obj.size() && obj[i] == ',') ++i;
+  }
+  return false;
+}
+
+void AppendUtf8CodePoint(std::string* out, uint32_t cp) {
+  if (cp <= 0x7F) {
+    out->push_back(static_cast<char>(cp));
+  } else if (cp <= 0x7FF) {
+    out->push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+    out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else if (cp <= 0xFFFF) {
+    out->push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+    out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else if (cp <= 0x10FFFF) {
+    out->push_back(static_cast<char>(0xF0 | ((cp >> 18) & 0x07)));
+    out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+    out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  }
+}
+
+bool ParseHex4(const std::string& s, size_t pos, uint32_t* out) {
+  if (pos + 4 > s.size()) return false;
+  uint32_t v = 0;
+  for (size_t k = 0; k < 4; ++k) {
+    const char c = s[pos + k];
+    v <<= 4;
+    if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
+    else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
+    else return false;
+  }
+  *out = v;
+  return true;
+}
+
 bool FindString(const std::string& obj, const char* key, std::string* out) {
-  const std::string pat = std::string("\"") + key + "\"";
-  size_t p = obj.find(pat);
-  if (p == std::string::npos) return false;
-  p = obj.find(':', p + pat.size());
-  if (p == std::string::npos) return false;
-  ++p;
-  while (p < obj.size() && isspace(static_cast<unsigned char>(obj[p]))) ++p;
+  size_t p = 0;
+  if (!LocateJsonValue(obj, key, &p)) return false;
   if (p >= obj.size() || obj[p] != '"') return false;
   ++p;
   std::string v;
@@ -74,10 +184,28 @@ bool FindString(const std::string& obj, const char* key, std::string* out) {
     const char c = obj[p];
     if (c == '\\' && p + 1 < obj.size()) {
       const char n = obj[p + 1];
+      if (n == 'u') {
+        uint32_t cp = 0;
+        if (ParseHex4(obj, p + 2, &cp)) {
+          p += 6;
+          if (cp >= 0xD800 && cp <= 0xDBFF && p + 6 <= obj.size() &&
+              obj[p] == '\\' && obj[p + 1] == 'u') {
+            uint32_t low = 0;
+            if (ParseHex4(obj, p + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+              cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+              p += 6;
+            }
+          }
+          AppendUtf8CodePoint(&v, cp);
+          continue;
+        }
+      }
       switch (n) {
         case 'n': v.push_back('\n'); break;
         case 'r': v.push_back('\r'); break;
         case 't': v.push_back('\t'); break;
+        case 'b': v.push_back('\b'); break;
+        case 'f': v.push_back('\f'); break;
         case '"': v.push_back('"');  break;
         case '\\': v.push_back('\\'); break;
         case '/': v.push_back('/');  break;
@@ -94,13 +222,8 @@ bool FindString(const std::string& obj, const char* key, std::string* out) {
 }
 
 bool FindInt(const std::string& obj, const char* key, int* out) {
-  const std::string pat = std::string("\"") + key + "\"";
-  size_t p = obj.find(pat);
-  if (p == std::string::npos) return false;
-  p = obj.find(':', p + pat.size());
-  if (p == std::string::npos) return false;
-  ++p;
-  while (p < obj.size() && isspace(static_cast<unsigned char>(obj[p]))) ++p;
+  size_t p = 0;
+  if (!LocateJsonValue(obj, key, &p)) return false;
   const size_t start = p;
   if (p < obj.size() && (obj[p] == '-' || isdigit(static_cast<unsigned char>(obj[p])))) {
     ++p;
@@ -112,13 +235,8 @@ bool FindInt(const std::string& obj, const char* key, int* out) {
 }
 
 bool FindBool(const std::string& obj, const char* key, bool* out) {
-  const std::string pat = std::string("\"") + key + "\"";
-  size_t p = obj.find(pat);
-  if (p == std::string::npos) return false;
-  p = obj.find(':', p + pat.size());
-  if (p == std::string::npos) return false;
-  ++p;
-  while (p < obj.size() && isspace(static_cast<unsigned char>(obj[p]))) ++p;
+  size_t p = 0;
+  if (!LocateJsonValue(obj, key, &p)) return false;
   if (obj.compare(p, 4, "true") == 0) { *out = true; return true; }
   if (obj.compare(p, 5, "false") == 0) { *out = false; return true; }
   return false;

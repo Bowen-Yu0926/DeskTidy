@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>添加验证器</title>
+<style>
+  :root {
+    --card: #FFFFFF;
+    --border: #E5E6EB;
+    --border-hover: #D0D3D9;
+    --text: #1F2329;
+    --muted: #646A73;
+    --faint: #8F959E;
+    --hover: #F2F3F5;
+    --primary: #1F6BFF;
+    --primary-hover: #1A5FE0;
+    --danger: #D83931;
+    --danger-soft: #FDECEC;
+    --shadow: 0 8px 24px rgba(31,35,41,.12), 0 0 0 1px rgba(31,35,41,.04);
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background: transparent; color: var(--text); font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  #wrap {
+    height: 100%; display: flex; align-items: center; justify-content: center;
+    padding: 12px; background: transparent;
+  }
+  #card {
+    width: 100%; max-width: 440px; position: relative;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 22px 24px 20px;
+    box-shadow: var(--shadow);
+    animation: mistIn 160ms cubic-bezier(0.16,1,0.3,1);
+  }
+  @keyframes mistIn {
+    from { opacity:0; transform:translateY(8px) scale(.97); }
+    to   { opacity:1; transform:none; }
+  }
+  #close {
+    position: absolute; top: 12px; right: 12px;
+    width: 26px; height: 26px; border: none;
+    background: transparent; color: var(--faint); font-size: 16px;
+    border-radius: 6px; cursor: pointer; line-height: 1;
+    transition: all 120ms;
+  }
+  #close:hover { background: var(--hover); color: var(--text); }
+  .head-title {
+    margin: 0 28px 4px 0; font-size: 16px; font-weight: 600; color: var(--text);
+  }
+  .head-sub {
+    margin: 0 0 14px; font-size: 12px; color: var(--muted); line-height: 1.5;
+  }
+  .divider {
+    display: flex; align-items: center; gap: 10px;
+    margin: 12px 0; font-size: 11px; color: var(--faint);
+  }
+  .divider::before, .divider::after {
+    content: ""; flex: 1; height: 1px; background: var(--border);
+  }
+  .field { margin-bottom: 11px; }
+  .field label {
+    display: block; margin-bottom: 5px;
+    font-size: 12px; color: var(--muted); font-weight: 500;
+  }
+  .field input {
+    width: 100%; height: 34px; padding: 0 10px;
+    border: 1px solid var(--border-hover); border-radius: 6px;
+    font: inherit; color: var(--text); background: #fff;
+    transition: all 120ms; user-select: text;
+  }
+  .field input.mono {
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    letter-spacing: .5px;
+  }
+  .field input:focus {
+    outline: none; border-color: var(--primary);
+    box-shadow: 0 0 0 2px rgba(31,107,255,.15);
+  }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  #error-box {
+    display: none; margin-bottom: 12px;
+    padding: 8px 10px; border-radius: 6px;
+    background: var(--danger-soft); color: var(--danger);
+    font-size: 12px; line-height: 1.45;
+  }
+  #error-box.show { display: block; }
+  .actions {
+    display: flex; align-items: center; justify-content: flex-end;
+    gap: 8px; margin-top: 16px;
+  }
+  .btn {
+    height: 34px; padding: 0 16px; border-radius: 6px;
+    font: inherit; font-weight: 500; cursor: pointer;
+    border: 1px solid var(--border-hover); background: #fff; color: var(--text);
+    transition: all 120ms;
+  }
+  .btn:hover { background: var(--hover); }
+  .btn.primary {
+    border-color: var(--primary); background: var(--primary); color: #fff;
+  }
+  .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="card">
+    <button id="close" title="关闭">×</button>
+    <h2 class="head-title">添加身份验证器</h2>
+    <p class="head-sub">粘贴网站提供的 otpauth:// 链接，或手动输入名称与 Base32 密钥。</p>
+
+    <div id="error-box"></div>
+
+    <div class="field">
+      <label for="inp-uri">otpauth:// 链接（快速导入）</label>
+      <input id="inp-uri" class="mono" type="text" placeholder="otpauth://totp/GitHub:user?secret=..." />
+    </div>
+
+    <div class="divider">或手动填写</div>
+
+    <div class="row2">
+      <div class="field">
+        <label for="inp-title">名称</label>
+        <input id="inp-title" type="text" placeholder="例如 GitHub" />
+      </div>
+      <div class="field">
+        <label for="inp-issuer">服务方（可选）</label>
+        <input id="inp-issuer" type="text" placeholder="例如 github.com" />
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="inp-secret">Base32 密钥</label>
+      <input id="inp-secret" class="mono" type="text" placeholder="例如 JBSWY3DPEHPK3PXP" />
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="btn-cancel" type="button">取消</button>
+      <button class="btn primary" id="btn-ok" type="button">确定添加</button>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const post = (obj) => {
+    try { window.chrome.webview.postMessage(JSON.stringify(obj)); } catch (e) {}
+  };
+  const $ = (id) => document.getElementById(id);
+
+  const setError = (msg) => {
+    const el = $('error-box');
+    if (!msg) { el.textContent = ''; el.classList.remove('show'); return; }
+    el.textContent = msg;
+    el.classList.add('show');
+  };
+
+  $('btn-cancel').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
+  $('close').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
+
+  const submit = () => {
+    setError('');
+    const uri = $('inp-uri').value.trim();
+    const title = $('inp-title').value.trim();
+    const issuer = $('inp-issuer').value.trim();
+    const secret = $('inp-secret').value.trim();
+    if (!uri && !secret) {
+      setError('请粘贴 otpauth:// 链接，或填写名称与 Base32 密钥。');
+      $('inp-uri').focus();
+      return;
+    }
+    if (!uri && !title) {
+      setError('请填写名称，便于在列表里区分。');
+      $('inp-title').focus();
+      return;
+    }
+    post({ type: 'action', id: 'ok', uri, title, issuer, secret });
+  };
+
+  $('btn-ok').addEventListener('click', submit);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') post({ type: 'action', id: 'cancel' });
+    else if (e.key === 'Enter') submit();
+  });
+
+  window.chrome.webview.addEventListener('message', (ev) => {
+    let msg = ev.data;
+    if (typeof msg === 'string') {
+      try { msg = JSON.parse(msg); } catch (e) { return; }
+    }
+    if (!msg) return;
+    if (msg.type === 'state') {
+      setTimeout(() => $('inp-uri').focus(), 30);
+    } else if (msg.type === 'error') {
+      setError(msg.message || '输入格式有误，请检查。');
+    }
+  });
+
+  post({ type: 'action', id: 'ready' });
+})();
+</script>
+</body>
+</html>

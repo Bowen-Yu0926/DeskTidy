@@ -236,7 +236,9 @@ bool ParseOtpauthUri(const std::string& uri, OtpauthEntry* out) {
     out->secret = uri;
     std::string clean;
     for (char c : uri) {
-      if (c != ' ' && c != '=') clean.push_back(static_cast<char>(toupper(c)));
+      if (c != ' ' && c != '=') {
+        clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
+      }
     }
     out->secret = clean;
     return true;
@@ -310,7 +312,9 @@ bool ParseOtpauthUri(const std::string& uri, OtpauthEntry* out) {
   // 规范化密钥：大写、去掉空格与填充
   std::string clean;
   for (char c : secret) {
-    if (c != ' ' && c != '=') clean.push_back(static_cast<char>(toupper(c)));
+    if (c != ' ' && c != '=') {
+      clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
+    }
   }
   std::vector<BYTE> tmp;
   if (!Base32Decode(clean, &tmp)) return false;

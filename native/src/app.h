@@ -148,6 +148,9 @@ class App {
   // 验证器面板：切换显示 / 打开添加对话框。
   void ToggleTotpWidget();
   void OpenTotpAddDialog();
+  void OpenTotpAccountDialog(bool unlock_mode);
+  void LogoutTotpAccount();
+  std::vector<BYTE> EnsureTotpMasterKey();
   void EnsureFencesVisible();
   void ToggleFencesVisible();
   // Collapse/expand every collapsible fence on the current page (one action).

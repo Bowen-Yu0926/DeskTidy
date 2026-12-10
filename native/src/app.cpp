@@ -143,6 +143,7 @@ constexpr UINT kMsgDesktopBlankRClick = WM_APP + 58;
 // Hook-driven desktop marquee (the overlay must not SetCapture).
 constexpr UINT kMsgDesktopRubberMove = WM_APP + 59;
 constexpr UINT kMsgDesktopRubberUp = WM_APP + 61;
+constexpr UINT kMsgTotpShowUnlock = WM_APP + 162;
 // kDeskTidyMsgIconsPreloaded (desktop_items.h) — STA icon preload done.
 constexpr DWORD kTrayOpenDebounceMs = 450;
 // Min interval between full DisplayFingerprint() recomputes on the 2s watch
@@ -1096,6 +1097,8 @@ bool App::Init(HINSTANCE instance) {
   // whose WndProc never handle kMsgUpdateCheckDone. Register the message
   // window so those entry points post results here instead of into the void.
   SetUpdateResultWindow(message_hwnd_);
+  // DeskTidy 桌面验证器使用独立会话文件，与 DeskNote 登录态完全解耦。
+  VaultHttpSetSessionFileName(L"desktidy_totp_session.json");
   // Cut-ghost dimming tracks Explorer Preferred DropEffect changes.
   ChangeWindowMessageFilter(WM_COPYDATA, 1);
   ChangeWindowMessageFilter(kCliActionMsg, 1);
@@ -1340,6 +1343,17 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"clock_widget_enabled") {
       prefs_.clock_widget_enabled = value;
       clock_widget_.SetVisible(!icons_visible_intent_ && value);
+    } else if (id == L"totp_widget_enabled") {
+      prefs_.totp_widget_enabled = value;
+      if (value) {
+        if (!icons_visible_intent_) {
+          // 不能在设置页 WebView2 WebMessageReceived 内同步弹 MistWebDialog，
+          // 统一投递到 message_hwnd_ 异步开启/按需解锁。
+          PostMessageW(message_hwnd_, kMsgTotpShowUnlock, 0, 0);
+        }
+      } else {
+        totp_widget_.Hide();
+      }
     } else if (id == L"dynamic_island_enabled") {
       prefs_.dynamic_island_enabled = value;
       dynamic_island_.SetVisible(!icons_visible_intent_ && value);
@@ -1513,7 +1527,16 @@ bool App::Init(HINSTANCE instance) {
     prefs_.totp_widget_y = y;
     SaveAppPrefs(prefs_);
   });
-  totp_widget_.SetOnHideRequested([this]() { totp_widget_.Hide(); });
+  totp_widget_.SetOnHideRequested([this]() {
+    prefs_.totp_widget_enabled = false;
+    SaveAppPrefs(prefs_);
+    PushExtensionSettings();
+  });
+  totp_widget_.SetOnReloadRequested([this]() {
+    std::vector<BYTE> key = EnsureTotpMasterKey();
+    totp_widget_.Reload(key);
+    if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+  });
   clock_widget_.SetOnCountdownChanged(
       [this](const std::wstring& title, const std::wstring& date) {
         prefs_.countdown_title = title;
@@ -1826,6 +1849,8 @@ bool App::Init(HINSTANCE instance) {
   clock_widget_.SetLightTheme(light_ui);
   clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
   clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
+  totp_widget_.SetLightTheme(light_ui);
+  totp_widget_.SetPosition(prefs_.totp_widget_x, prefs_.totp_widget_y);
   dynamic_island_.SetLightTheme(light_ui);
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
   page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
@@ -1973,6 +1998,12 @@ bool App::Init(HINSTANCE instance) {
   InstallFenceKeyHook();
   dock_.SetVisible(dock_visible_);
   clock_widget_.SetVisible(prefs_.clock_widget_enabled);
+  if (prefs_.totp_widget_enabled) {
+    std::vector<BYTE> key = VaultHttpGetMasterKey();
+    totp_widget_.Show();
+    totp_widget_.Reload(key);
+    if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+  }
   dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
   pet_.SetVisible(pet_visible_);
   public_host_.SetVisible(public_visible_);
@@ -2673,6 +2704,7 @@ void App::Shutdown() {
     public_host_.Destroy();
     dock_.Destroy();
     clock_widget_.Destroy();
+    totp_widget_.Destroy();
     dynamic_island_.Destroy();
     pet_.Destroy();
   });
@@ -3248,6 +3280,12 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     PushExtensionSettings();
   } else if (id == L"minutes_open") {
     OpenMinutesFolder(owner);
+  } else if (id == L"totp_add") {
+    OpenTotpAddDialog();
+  } else if (id == L"totp_account") {
+    OpenTotpAccountDialog(VaultHttpLoggedIn() && !VaultHttpHasMasterKey());
+  } else if (id == L"totp_logout") {
+    LogoutTotpAccount();
   } else if (id == L"notepad_browse") {
     const std::wstring path =
         BrowseFolderDialog(owner, L"选择 DeskNote 默认文件夹");
@@ -4037,6 +4075,10 @@ void App::PushExtensionSettings() {
   ext.glass_opacity_pct = prefs_.glass_opacity_pct;
   ext.glass_specular_pct = prefs_.glass_specular_pct;
   ext.clock_widget_enabled = prefs_.clock_widget_enabled;
+  ext.totp_widget_enabled = prefs_.totp_widget_enabled;
+  ext.totp_account_login =
+      VaultHttpLoggedIn() ? VaultHttpSessionLogin() : L"";
+  ext.totp_account_unlocked = VaultHttpHasMasterKey();
   ext.dynamic_island_enabled = prefs_.dynamic_island_enabled;
   ext.page_chrome_style = prefs_.page_chrome_style == "tabs" ? "tabs" : "float";
   ext.lang = CurrentLang() ? CurrentLang() : "zh";
@@ -4803,6 +4845,12 @@ void App::ShowOrganizedDesktopView() {
   }
   dock_.SetVisible(dock_visible_);
   clock_widget_.SetVisible(prefs_.clock_widget_enabled);
+  if (prefs_.totp_widget_enabled) {
+    std::vector<BYTE> key = VaultHttpGetMasterKey();
+    totp_widget_.Show();
+    totp_widget_.Reload(key);
+    if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+  }
   dynamic_island_.SetVisible(prefs_.dynamic_island_enabled);
   pet_.SetVisible(pet_visible_);
   SyncPageChrome();
@@ -5485,6 +5533,10 @@ void App::SyncPageChrome() {
       dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
     dynamic_island_.AttachToDesktopLayer();
   }
+  if (!icons_visible_intent_ && totp_widget_.IsVisible() &&
+      totp_widget_.Hwnd() && IsWindowVisible(totp_widget_.Hwnd())) {
+    totp_widget_.AttachToDesktopLayer();
+  }
   for (auto& fence : fences_) {
     if (fence) {
       fence->SetPageNames(page_names_);
@@ -5765,6 +5817,7 @@ void App::ApplyUiThemeId(const std::string& ui_theme) {
   todos_.ApplyUiTheme(id);
   const bool light_ui = (id == "mica");
   clock_widget_.SetLightTheme(light_ui);
+  totp_widget_.SetLightTheme(light_ui);
   dynamic_island_.SetLightTheme(light_ui);
   ApplyTrayThemeIcon();
   ApplyChromeTheme();
@@ -7920,6 +7973,10 @@ void App::SetPage(int page) {
       dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
     dynamic_island_.AttachToDesktopLayer();
   }
+  if (!icons_visible_intent_ && totp_widget_.IsVisible() &&
+      totp_widget_.Hwnd() && IsWindowVisible(totp_widget_.Hwnd())) {
+    totp_widget_.AttachToDesktopLayer();
+  }
   pet_.SetPages(page_names_, current_page_);
   settings_.SetCurrentPage(current_page_, settings_.IsOpen());
 
@@ -9276,6 +9333,17 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       self->public_host_.EndRubberFromScreen(pt);
       return 0;
     }
+    case kMsgTotpShowUnlock: {
+      if (self->prefs_.totp_widget_enabled && !self->icons_visible_intent_ &&
+          self->totp_widget_.Hwnd()) {
+        std::vector<BYTE> key = self->EnsureTotpMasterKey();
+        self->totp_widget_.Show();
+        self->totp_widget_.Reload(key);
+        if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        self->PushExtensionSettings();
+      }
+      return 0;
+    }
     case kMsgDesktopPaste:
       self->OnDesktopPaste(wparam != 0);
       return 0;
@@ -9702,6 +9770,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         AppendMenuW(ext, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(ext, MF_STRING, 42, L"验证器");
         AppendMenuW(ext, MF_STRING, 43, L"添加验证器…");
+        AppendMenuW(ext, MF_STRING, 44, L"验证器云同步账号…");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(ext),
                     L"扩展功能");
 
@@ -9773,6 +9842,10 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             break;
           case 43:
             self->OpenTotpAddDialog();
+            break;
+          case 44:
+            self->OpenTotpAccountDialog(VaultHttpLoggedIn() &&
+                                        !VaultHttpHasMasterKey());
             break;
           case 34:
             ShowAppHelp(self->settings_.Hwnd());
@@ -10107,6 +10180,46 @@ void App::CopyDiagnosticsReport(HWND owner) {
 // 验证器面板
 // ============================================================================
 
+std::vector<BYTE> App::EnsureTotpMasterKey() {
+  // 方案 C：能自动就自动，不能就弹窗。
+  //
+  // 登录时 VaultHttpLoginEx 已经用明文密码派生过主密钥；但「记住登录」
+  // 重启后的场景没有密码，此时主密钥为空，云端验证码无法解密。
+  // 这里弹出 Mist 现代解锁卡片（展示当前账号，也可直接切换账号或仅用本机）。
+  std::vector<BYTE> key = VaultHttpGetMasterKey();
+  if (key.empty() && VaultHttpLoggedIn()) {
+    if (TotpAddDialog::ShowAccountDialog(nullptr, instance_, true)) {
+      key = VaultHttpGetMasterKey();
+    }
+  }
+  return key;
+}
+
+void App::OpenTotpAccountDialog(bool unlock_mode) {
+  HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
+  if (TotpAddDialog::ShowAccountDialog(owner, instance_, unlock_mode)) {
+    std::vector<BYTE> key = VaultHttpGetMasterKey();
+    if (totp_widget_.Hwnd() && totp_widget_.IsVisible()) {
+      totp_widget_.Reload(key);
+    }
+    if (!key.empty()) {
+      SecureZeroMemory(key.data(), key.size());
+    }
+    ShowToast(L"验证器账号已就绪");
+  }
+  PushExtensionSettings();
+}
+
+void App::LogoutTotpAccount() {
+  VaultHttpLogout();
+  VaultHttpClearMasterKey();
+  if (totp_widget_.Hwnd() && totp_widget_.IsVisible()) {
+    totp_widget_.Reload({});
+  }
+  PushExtensionSettings();
+  ShowToast(L"已退出验证器云同步账号");
+}
+
 void App::ToggleTotpWidget() {
   if (!totp_widget_.Hwnd()) {
     return;
@@ -10114,35 +10227,21 @@ void App::ToggleTotpWidget() {
 
   if (totp_widget_.IsVisible()) {
     totp_widget_.Hide();
+    prefs_.totp_widget_enabled = false;
+    SaveAppPrefs(prefs_);
+    PushExtensionSettings();
     return;
   }
 
-  // 方案 C：能自动就自动，不能就弹窗。
-  //
-  // 登录时 VaultHttpLoginEx 已经用明文密码派生过主密钥；但「记住登录」
-  // 直接进程序的场景没有密码，此时主密钥为空，云端验证码无法解密。
-  // 这里补一次交互式解锁，只在确实需要且确实未解锁时打扰用户。
-  std::vector<BYTE> key = VaultHttpGetMasterKey();
-
-  if (key.empty() && VaultHttpLoggedIn()) {
-    std::wstring password;
-    if (TotpAddDialog::AskPassword(message_hwnd_, instance_, &password)) {
-      if (VaultHttpUnlock(password)) {
-        key = VaultHttpGetMasterKey();
-      } else {
-        MessageBoxW(message_hwnd_,
-                    L"密码不正确，或该账号尚未启用金库加密。\n"
-                    L"验证器将只显示本机保存的条目。",
-                    L"解锁失败", MB_ICONWARNING | MB_OK);
-      }
-      SecureZeroMemory(password.data(),
-                       password.size() * sizeof(wchar_t));
-      password.clear();
-    }
-  }
-
-  totp_widget_.Reload(key);
+  std::vector<BYTE> key = EnsureTotpMasterKey();
   totp_widget_.Show();
+  totp_widget_.Reload(key);
+  if (!key.empty()) {
+    SecureZeroMemory(key.data(), key.size());
+  }
+  prefs_.totp_widget_enabled = true;
+  SaveAppPrefs(prefs_);
+  PushExtensionSettings();
 }
 
 void App::OpenTotpAddDialog() {
@@ -10151,12 +10250,17 @@ void App::OpenTotpAddDialog() {
   }
 
   totp::OtpauthEntry entry;
-  if (!TotpAddDialog::Show(message_hwnd_, instance_, &entry)) {
+  if (!TotpAddDialog::Show(nullptr, instance_, &entry)) {
     return;
   }
 
-  if (!totp_widget_.AddEntry(entry, VaultHttpGetMasterKey())) {
-    MessageBoxW(message_hwnd_, L"保存失败，请检查网络或稍后重试。",
+  std::vector<BYTE> key = EnsureTotpMasterKey();
+  const bool saved = totp_widget_.AddEntry(entry, key);
+  if (!key.empty()) {
+    SecureZeroMemory(key.data(), key.size());
+  }
+  if (!saved) {
+    MessageBoxW(nullptr, L"保存失败，请检查网络或稍后重试。",
                 L"添加验证器", MB_ICONWARNING | MB_OK);
     return;
   }
@@ -10165,4 +10269,7 @@ void App::OpenTotpAddDialog() {
   if (!totp_widget_.IsVisible()) {
     totp_widget_.Show();
   }
+  prefs_.totp_widget_enabled = true;
+  SaveAppPrefs(prefs_);
+  PushExtensionSettings();
 }

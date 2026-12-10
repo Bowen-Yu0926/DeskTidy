@@ -97,8 +97,15 @@ add_executable(desktidy_native WIN32
   src/cli_ipc.cpp
   src/file_assoc.cpp
   src/docx_export.cpp
+  src/vault_http.cpp
+  src/vault_crypto.cpp
+  src/vault_totp_http.cpp
+  src/totp.cpp
+  src/totp_widget.cpp
+  src/totp_add_dialog.cpp
   src/version.rc
   src/desktidy_icon.rc
+  ${ARGON2_SOURCES}
   ${TWEETNACL_SOURCES}
 )
 
@@ -127,10 +134,6 @@ add_executable(deskNote WIN32
   src/display_geom.cpp
   src/vault_http.cpp
   src/vault_crypto.cpp
-  src/vault_totp_http.cpp
-  src/totp.cpp
-  src/totp_widget.cpp
-  src/totp_add_dialog.cpp
   src/online_notes_window.cpp
   src/notes_cloud_sync.cpp
   ${ARGON2_SOURCES}
@@ -202,15 +205,20 @@ add_custom_command(TARGET deskNote POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/account_login.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/account_login.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/totp_account.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/totp_account.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/totp_add.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/totp_add.html
   COMMENT "Copy deskNote.exe + mist dialog assets next to desktidy_native"
 )
 
 target_include_directories(desktidy_native PRIVATE
   src
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2-include
-  # No argon2 here: DeskTidy carries no cloud/vault code (see DeskNote below),
-  # and pointing the include path at an unlinked library is a trap — a stray
-  # #include "argon2.h" would compile and then fail to link.
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/argon2/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/argon2/src
 )
 target_compile_definitions(desktidy_native PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX ARGON2_NO_THREADS)
@@ -320,6 +328,12 @@ add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/account_login.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/account_login.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/totp_account.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/totp_account.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/totp_add.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/totp_add.html
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/../docs/desktidy.html
           $<TARGET_FILE_DIR:desktidy_native>/docs/desktidy.html
