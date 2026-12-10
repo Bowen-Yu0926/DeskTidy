@@ -144,6 +144,12 @@ constexpr UINT kMsgDesktopBlankRClick = WM_APP + 58;
 constexpr UINT kMsgDesktopRubberMove = WM_APP + 59;
 constexpr UINT kMsgDesktopRubberUp = WM_APP + 61;
 constexpr UINT kMsgTotpShowUnlock = WM_APP + 162;
+// 管理员账号管理：后台线程完成后唤醒主线程
+constexpr UINT kMsgAdminDone = WM_APP + 163;
+constexpr WPARAM kAdminKindList = 1;
+constexpr WPARAM kAdminKindCreate = 2;
+constexpr WPARAM kAdminKindReset = 3;
+constexpr WPARAM kAdminKindDelete = 4;
 // kDeskTidyMsgIconsPreloaded (desktop_items.h) — STA icon preload done.
 constexpr DWORD kTrayOpenDebounceMs = 450;
 // Min interval between full DisplayFingerprint() recomputes on the 2s watch
@@ -3021,6 +3027,25 @@ void App::ShowHotkeys() { ShowHotkeyHelp(settings_.Hwnd()); }
 
 void App::DispatchSettingsCommand(const std::wstring& id) {
   const HWND owner = settings_.Hwnd();
+
+  // ── 管理员账号管理 ──（命令与载荷用第一个冒号分隔）
+  if (id == L"admin_list") {
+    AdminListUsers();
+    return;
+  }
+  if (id.rfind(L"admin_create:", 0) == 0) {
+    AdminCreateUser(id.substr(13));
+    return;
+  }
+  if (id.rfind(L"admin_reset:", 0) == 0) {
+    AdminResetPassword(id.substr(12));
+    return;
+  }
+  if (id.rfind(L"admin_delete:", 0) == 0) {
+    AdminDeleteUser(id.substr(13));
+    return;
+  }
+
   if (id == L"whitelist_pick") {
     wchar_t file[MAX_PATH] = {};
     OPENFILENAMEW ofn{};
@@ -4095,6 +4120,7 @@ void App::PushExtensionSettings() {
   ext.totp_widget_enabled = prefs_.totp_widget_enabled;
   ext.totp_account_login =
       VaultHttpLoggedIn() ? VaultHttpSessionLogin() : L"";
+  ext.is_admin = VaultHttpLoggedIn() && VaultHttpSessionIsAdmin();
   ext.totp_account_unlocked = VaultHttpHasMasterKey();
   ext.dynamic_island_enabled = prefs_.dynamic_island_enabled;
   ext.page_chrome_style = prefs_.page_chrome_style == "tabs" ? "tabs" : "float";
@@ -9371,6 +9397,27 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       self->public_host_.EndRubberFromScreen(pt);
       return 0;
     }
+    case kMsgAdminDone: {
+      // 后台线程已完成管理员操作，结果在成员变量里，交给设置页回填。
+      std::wstring result, err;
+      {
+        std::lock_guard<std::mutex> lk(self->admin_mu_);
+        result = self->admin_result_;
+        err = self->admin_error_;
+        self->admin_result_.clear();
+        self->admin_error_.clear();
+      }
+      const bool ok = (wparam != 0);
+      const WPARAM kind = lparam;
+      if (kind == kAdminKindList) {
+        self->settings_.PushAdminUsers(ok, result, err);
+      } else {
+        self->settings_.PushAdminAction(ok, err);
+        // 增删改之后刷新列表
+        if (ok) self->AdminListUsers();
+      }
+      return 0;
+    }
     case kMsgTotpShowUnlock: {
       if (self->prefs_.totp_widget_enabled && !self->icons_visible_intent_ &&
           self->totp_widget_.Hwnd()) {
@@ -10392,4 +10439,123 @@ void App::OpenTotpAddDialog() {
   prefs_.totp_widget_enabled = true;
   SaveAppPrefs(prefs_);
   PushExtensionSettings();
+}
+
+// ============================================================================
+// 管理员账号管理
+//
+// 结果通过成员变量 admin_result_ / admin_error_ 暂存，再用固定的
+// PostMessage 唤醒主线程读取。不用 new 传指针——那样必须在对端 delete，
+// 一旦消息被丢弃（窗口已销毁）就泄漏。
+// ============================================================================
+
+namespace {
+
+std::wstring AdminUsersToJson(const std::vector<VaultAdminUser>& users) {
+  std::wstring out = L"[";
+  bool first = true;
+  for (const auto& u : users) {
+    if (!first) out += L",";
+    first = false;
+    out += L"{\"id\":" + std::to_wstring(u.id);
+    out += L",\"login\":\"" + MistJsonEscape(u.login) + L"\"";
+    out += L",\"display_name\":\"" + MistJsonEscape(u.display_name) + L"\"";
+    out += L",\"is_admin\":" + std::wstring(u.is_admin ? L"true" : L"false");
+    out += L",\"has_key_check\":" +
+           std::wstring(u.has_key_check ? L"true" : L"false");
+    out += L",\"created_at\":\"" + MistJsonEscape(u.created_at) + L"\"}";
+  }
+  out += L"]";
+  return out;
+}
+
+std::vector<std::wstring> SplitByPipe(const std::wstring& s) {
+  std::vector<std::wstring> out;
+  size_t start = 0;
+  while (true) {
+    const size_t p = s.find(L'|', start);
+    if (p == std::wstring::npos) {
+      out.push_back(s.substr(start));
+      break;
+    }
+    out.push_back(s.substr(start, p - start));
+    start = p + 1;
+  }
+  return out;
+}
+
+}  // namespace
+
+void App::AdminListUsers() {
+  HWND target = message_hwnd_;
+  if (!target) return;
+  std::thread([this, target]() {
+    std::vector<VaultAdminUser> users;
+    std::wstring err;
+    const bool ok = VaultHttpAdminListUsers(&users, &err);
+    {
+      std::lock_guard<std::mutex> lk(admin_mu_);
+      admin_result_ = ok ? AdminUsersToJson(users) : L"[]";
+      admin_error_ = err;
+    }
+    if (::IsWindow(target)) {
+      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindList);
+    }
+  }).detach();
+}
+
+void App::AdminCreateUser(const std::wstring& payload) {
+  const auto parts = SplitByPipe(payload);
+  if (parts.size() < 4) return;
+  HWND target = message_hwnd_;
+  if (!target) return;
+  std::thread([this, target, parts]() {
+    std::wstring err;
+    const bool ok = VaultHttpAdminCreateUser(
+        parts[0], parts[1], parts[2], parts[3] == L"1", &err);
+    {
+      std::lock_guard<std::mutex> lk(admin_mu_);
+      admin_error_ = err;
+    }
+    if (::IsWindow(target)) {
+      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindCreate);
+    }
+  }).detach();
+}
+
+void App::AdminResetPassword(const std::wstring& payload) {
+  const auto parts = SplitByPipe(payload);
+  if (parts.size() < 2) return;
+  const int uid = _wtoi(parts[0].c_str());
+  const std::wstring pwd = parts[1];
+  HWND target = message_hwnd_;
+  if (!target) return;
+  std::thread([this, target, uid, pwd]() {
+    std::wstring err;
+    const bool ok = VaultHttpAdminResetPassword(uid, pwd, &err);
+    {
+      std::lock_guard<std::mutex> lk(admin_mu_);
+      admin_error_ = err;
+    }
+    if (::IsWindow(target)) {
+      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindReset);
+    }
+  }).detach();
+}
+
+void App::AdminDeleteUser(const std::wstring& payload) {
+  const int uid = _wtoi(payload.c_str());
+  HWND target = message_hwnd_;
+  if (!target) return;
+  std::thread([this, target, uid]() {
+    std::wstring err;
+    const bool ok = VaultHttpAdminDeleteUser(uid, &err);
+    {
+      std::lock_guard<std::mutex> lk(admin_mu_);
+      admin_error_ = err;
+    }
+    if (::IsWindow(target)) {
+      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindDelete);
+    }
+  }).detach();
 }

@@ -28,6 +28,7 @@
 #include <shellapi.h>
 #include <wtsapi32.h>
 
+#include <mutex>
 #include <memory>
 #include <string>
 #include <thread>
@@ -188,6 +189,17 @@ class App {
   void ApplyUiLanguage();
   // 导出完整系统日志到用户选择的文件（含环境画像 + 整个 desktidy.log）。
   void ExportSystemLog(HWND owner);
+
+  // 管理员账号管理（仅 is_admin 账号可用，服务端二次校验）
+  // 管理员操作的后台结果，由 kMsgAdminDone 唤醒主线程读取
+  std::mutex admin_mu_;
+  std::wstring admin_result_;
+  std::wstring admin_error_;
+
+  void AdminListUsers();
+  void AdminCreateUser(const std::wstring& payload);
+  void AdminResetPassword(const std::wstring& payload);
+  void AdminDeleteUser(const std::wstring& payload);
   void ExportPrefs();
   void ImportPrefs();
   void ApplyLoadedGeneralPrefs();

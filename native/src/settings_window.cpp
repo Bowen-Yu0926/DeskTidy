@@ -863,7 +863,9 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += flag(ext_.totp_account_unlocked);
   json += L",\"totp_account_login\":\"";
   json += JsonEscape(ext_.totp_account_login);
-  json += L"\",\"dynamic_island_enabled\":";
+  json += L"\",\"is_admin\":";
+  json += ext_.is_admin ? L"true" : L"false";
+  json += L",\"dynamic_island_enabled\":";
   json += flag(ext_.dynamic_island_enabled);
   json += L",\"page_chrome_style\":\"";
   json += JsonEscape(WidenUtf8(
@@ -1063,6 +1065,41 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += JsonEscape(focus_sub_);
   json += L"\"}";
   return json;
+}
+
+void SettingsWindow::PushAdminUsers(bool ok, const std::wstring& rows_json,
+                                    const std::wstring& error) {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !web_ready_) return;
+
+  const std::wstring script =
+      L"(function(){try{"
+      L"if(typeof window.applyAdminUsers==='function'){"
+      L"window.applyAdminUsers(" + std::wstring(ok ? L"true" : L"false") +
+      L",\"" + EscapeJsStringLiteral(rows_json) + L"\",\"" +
+      EscapeJsStringLiteral(error) + L"\");"
+      L"}else{window.__adminUsersPending={ok:" +
+      std::wstring(ok ? L"true" : L"false") + L",rows:\"" +
+      EscapeJsStringLiteral(rows_json) + L"\",error:\"" +
+      EscapeJsStringLiteral(error) + L"\"};}"
+      L"}catch(e){}})();";
+  web->ExecuteScript(script.c_str(), nullptr);
+}
+
+void SettingsWindow::PushAdminAction(bool ok, const std::wstring& error) {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !web_ready_) return;
+
+  const std::wstring script =
+      L"(function(){try{"
+      L"if(typeof window.applyAdminAction==='function'){"
+      L"window.applyAdminAction(" + std::wstring(ok ? L"true" : L"false") +
+      L",\"" + EscapeJsStringLiteral(error) + L"\");"
+      L"}else{window.__adminActionPending={ok:" +
+      std::wstring(ok ? L"true" : L"false") + L",error:\"" +
+      EscapeJsStringLiteral(error) + L"\"};}"
+      L"}catch(e){}})();";
+  web->ExecuteScript(script.c_str(), nullptr);
 }
 
 void SettingsWindow::PushState() {
@@ -1301,6 +1338,15 @@ void SettingsWindow::DispatchAction(const std::wstring& json) {
     on_edit_rules_();
   } else if (id == L"whitelist" && on_whitelist_) {
     on_whitelist_();
+  } else if (id == L"admin_list" && on_command_) {
+    on_command_(L"admin_list");
+  } else if (id == L"admin_create" && on_command_) {
+    // 载荷用竖线分隔，避免在 C++ 里解析 JSON。
+    on_command_(L"admin_create:" + JsonStringField(json, L"payload"));
+  } else if (id == L"admin_reset" && on_command_) {
+    on_command_(L"admin_reset:" + JsonStringField(json, L"payload"));
+  } else if (id == L"admin_delete" && on_command_) {
+    on_command_(L"admin_delete:" + JsonStringField(json, L"payload"));
   } else if (id == L"whitelist_pick" && on_command_) {
     on_command_(L"whitelist_pick");
   } else if (id == L"whitelist_add" && on_command_) {

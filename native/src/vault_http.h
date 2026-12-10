@@ -37,6 +37,9 @@ std::wstring VaultHttpGetApiBase();
 bool VaultHttpLoggedIn();
 // Session login name (empty if never logged in / cleared).
 std::wstring VaultHttpSessionLogin();
+// 当前登录账号是否管理员。仅用于决定「账号管理」入口是否显示，
+// 真正的权限校验在服务端每个 /api/admin/* 请求里。
+bool VaultHttpSessionIsAdmin();
 // If native session has no token, copy Python ~/.desktidy/account_vault_session.json.
 // Returns true when a session token is available afterwards.
 bool VaultHttpImportPythonSessionIfNeeded();
@@ -143,3 +146,39 @@ bool VaultHttpPutNoteAsset(int note_id, const std::wstring& name,
 // Returns raw bytes on success (mime is inferred from the filename on client).
 bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
                            std::vector<BYTE>* out_bytes);
+
+// ── 管理员账号管理 ────────────────────────────────────────────────────────
+//
+// 仅当当前登录账号带 is_admin=1 时可用，否则服务端返回 403。
+// 自助注册已关闭，账号一律由管理员在这里创建。
+
+struct VaultAdminUser {
+  int id = 0;
+  std::wstring login;
+  std::wstring display_name;
+  bool is_admin = false;
+  bool has_key_check = false;
+  std::wstring created_at;
+};
+
+// 拉取全部账号。非管理员或未登录返回 false。
+bool VaultHttpAdminListUsers(std::vector<VaultAdminUser>* out,
+                             std::wstring* error);
+
+// 创建账号。password 至少 12 位（服务端强制）。
+bool VaultHttpAdminCreateUser(const std::wstring& login,
+                              const std::wstring& password,
+                              const std::wstring& display_name, bool is_admin,
+                              std::wstring* error);
+
+// 重置密码。成功后服务端会清空 key_check 并吊销该账号全部会话，
+// 用户需用新密码重新登录并重新解锁金库。
+bool VaultHttpAdminResetPassword(int user_id, const std::wstring& password,
+                                 std::wstring* error);
+
+// 改昵称 / 管理员标记。display_name 为空表示不改；is_admin 传 -1 表示不改。
+bool VaultHttpAdminUpdateUser(int user_id, const std::wstring& display_name,
+                              int is_admin, std::wstring* error);
+
+// 删除账号及其全部云端数据。
+bool VaultHttpAdminDeleteUser(int user_id, std::wstring* error);

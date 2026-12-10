@@ -472,6 +472,7 @@ struct Session {
   int kdf_iterations = 0;
   std::wstring key_check;
   std::wstring kdf_algo;      // "pbkdf2" | "argon2id"
+  bool is_admin = false;      // 登录响应里的权限标记，仅用于 UI 显隐
 };
 
 std::mutex g_session_mutex;
@@ -566,6 +567,10 @@ Session LoadSession() {
   if (FindStringField(json, "kdf_algo", &algo)) {
     s.kdf_algo = WidenUtf8(algo);
   }
+  bool admin = false;
+  if (FindBoolField(json, "is_admin", &admin)) {
+    s.is_admin = admin;
+  }
   return s;
 }
 
@@ -592,6 +597,9 @@ bool SaveSession(const Session& s) {
   }
   if (!s.key_check.empty()) {
     out << ",\n  \"key_check\": \"" << EscapeJson(NarrowUtf8(s.key_check)) << "\"";
+  }
+  if (s.is_admin) {
+    out << ",\n  \"is_admin\": true";
   }
   out << "\n}\n";
   const std::wstring path = SessionPath();
@@ -1081,6 +1089,10 @@ std::wstring VaultHttpSessionLogin() {
   return LoadSession().login;
 }
 
+bool VaultHttpSessionIsAdmin() {
+  return LoadSession().is_admin;
+}
+
 bool VaultHttpImportPythonSessionIfNeeded() {
   if (VaultHttpLoggedIn()) {
     return true;
@@ -1197,6 +1209,10 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   }
   if (FindStringField(resp.body, "kdf_algo", &algo)) {
     s.kdf_algo = WidenUtf8(algo);
+  }
+  bool isAdmin = false;
+  if (FindBoolField(resp.body, "is_admin", &isAdmin)) {
+    s.is_admin = isAdmin;
   }
 
   const bool saved = SaveSession(s);
@@ -2237,4 +2253,247 @@ bool VaultHttpTotpBridgeDelete(int id) {
     return false;
   }
   return JsonOkTrue(resp.body);
+}
+
+// ============================================================================
+// 管理员账号管理
+//
+// 这些接口只在 is_admin=1 的账号下可用，服务端会二次校验。
+// 客户端不做权限判断——即使 UI 隐藏了入口，也不应该由前端决定权限。
+// ============================================================================
+
+namespace {
+
+// 从响应体里提取 error / message 文本，供调用方展示。
+std::wstring ExtractError(const std::string& body, const wchar_t* fallback) {
+  std::string err;
+  if (FindStringField(body, "error", &err) && !err.empty()) {
+    return WidenUtf8(err);
+  }
+  if (FindStringField(body, "message", &err) && !err.empty()) {
+    return WidenUtf8(err);
+  }
+  return fallback;
+}
+
+// 读取已登录会话。未登录返回 false。
+// VaultClient 没有默认构造函数，调用方需自行用 session.api_base 构造。
+bool LoadAdminSession(Session* s) {
+  if (!s) return false;
+  *s = LoadSession();
+  return !s->token.empty();
+}
+
+// 在 vault_http.cpp 内部解析 {"items":[{...},...]}。
+// 参数是 UTF-8 std::string（HTTP 响应体），与 totp_add_dialog.cpp 里
+// 那个处理 wstring 的同名函数不是一回事。
+std::vector<std::string> ParseJsonItems(const std::string& json) {
+  std::vector<std::string> out;
+  const size_t items = json.find("\"items\"");
+  size_t pos = std::string::npos;
+  if (items != std::string::npos) {
+    pos = json.find('[', items);
+  } else {
+    pos = json.find('[');
+  }
+  if (pos == std::string::npos) return out;
+
+  size_t i = pos + 1;
+  bool in_str = false;
+  int depth = 0;
+  size_t obj_start = std::string::npos;
+  for (; i < json.size(); ++i) {
+    const char c = json[i];
+    if (in_str) {
+      if (c == '\\' && i + 1 < json.size()) { ++i; continue; }
+      if (c == '"') in_str = false;
+      continue;
+    }
+    if (c == '"') { in_str = true; continue; }
+    if (c == '{') {
+      if (depth == 0) obj_start = i;
+      ++depth;
+    } else if (c == '}') {
+      --depth;
+      if (depth == 0 && obj_start != std::string::npos) {
+        out.push_back(json.substr(obj_start, i - obj_start + 1));
+        obj_start = std::string::npos;
+      }
+    } else if (c == ']' && depth == 0) {
+      break;
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+bool VaultHttpAdminListUsers(std::vector<VaultAdminUser>* out,
+                             std::wstring* error) {
+  if (!out) return false;
+  out->clear();
+
+  Session s;
+  if (!LoadAdminSession(&s)) {
+    if (error) *error = L"未登录";
+    return false;
+  }
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"GET", L"admin/users", nullptr, true, &resp)) {
+    if (error) *error = L"无法连接服务器";
+    return false;
+  }
+  if (!JsonOkTrue(resp.body)) {
+    if (error) *error = ExtractError(resp.body, L"获取账号列表失败");
+    return false;
+  }
+
+  // 逐个解析 items 数组里的对象。
+  for (const auto& obj : ParseJsonItems(resp.body)) {
+    VaultAdminUser u;
+    FindIntField(obj, "id", &u.id);
+    std::string login, name, created;
+    if (FindStringField(obj, "login", &login)) u.login = WidenUtf8(login);
+    if (FindStringField(obj, "display_name", &name)) u.display_name = WidenUtf8(name);
+    if (FindStringField(obj, "created_at", &created)) u.created_at = WidenUtf8(created);
+    bool admin = false;
+    if (FindBoolField(obj, "is_admin", &admin)) u.is_admin = admin;
+    bool kc = false;
+    if (FindBoolField(obj, "has_key_check", &kc)) u.has_key_check = kc;
+    out->push_back(std::move(u));
+  }
+  return true;
+}
+
+bool VaultHttpAdminCreateUser(const std::wstring& login,
+                              const std::wstring& password,
+                              const std::wstring& display_name, bool is_admin,
+                              std::wstring* error) {
+  Session s;
+  if (!LoadAdminSession(&s)) {
+    if (error) *error = L"未登录";
+    return false;
+  }
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  std::ostringstream body;
+  body << "{\"login\":\"" << EscapeJson(NarrowUtf8(login)) << "\","
+       << "\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\","
+       << "\"displayName\":\"" << EscapeJson(NarrowUtf8(display_name)) << "\","
+       << "\"is_admin\":" << (is_admin ? "true" : "false") << "}";
+  std::string payload = body.str();
+
+  HttpResponse resp;
+  const bool req_ok =
+      RequestRetry(&client, L"POST", L"admin/users", &payload, true, &resp);
+  SecureZeroMemory(payload.data(), payload.size());
+
+  if (!req_ok) {
+    if (error) *error = L"无法连接服务器";
+    return false;
+  }
+  if (!JsonOkTrue(resp.body)) {
+    if (error) *error = ExtractError(resp.body, L"创建失败");
+    return false;
+  }
+  return true;
+}
+
+bool VaultHttpAdminResetPassword(int user_id, const std::wstring& password,
+                                 std::wstring* error) {
+  if (user_id <= 0) return false;
+
+  Session s;
+  if (!LoadAdminSession(&s)) {
+    if (error) *error = L"未登录";
+    return false;
+  }
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  std::ostringstream body;
+  body << "{\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\"}";
+  std::string payload = body.str();
+
+  const std::wstring path = L"admin/users/" + std::to_wstring(user_id);
+  HttpResponse resp;
+  const bool req_ok = RequestRetry(&client, L"PUT", path, &payload, true, &resp);
+  SecureZeroMemory(payload.data(), payload.size());
+
+  if (!req_ok) {
+    if (error) *error = L"无法连接服务器";
+    return false;
+  }
+  if (!JsonOkTrue(resp.body)) {
+    if (error) *error = ExtractError(resp.body, L"重置密码失败");
+    return false;
+  }
+  return true;
+}
+
+bool VaultHttpAdminUpdateUser(int user_id, const std::wstring& display_name,
+                              int is_admin, std::wstring* error) {
+  if (user_id <= 0) return false;
+
+  Session s;
+  if (!LoadAdminSession(&s)) {
+    if (error) *error = L"未登录";
+    return false;
+  }
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  std::ostringstream body;
+  body << "{";
+  bool first = true;
+  if (!display_name.empty()) {
+    body << "\"displayName\":\"" << EscapeJson(NarrowUtf8(display_name)) << "\"";
+    first = false;
+  }
+  if (is_admin >= 0) {
+    if (!first) body << ",";
+    body << "\"is_admin\":" << (is_admin ? "true" : "false");
+  }
+  body << "}";
+  const std::string payload = body.str();
+
+  const std::wstring path = L"admin/users/" + std::to_wstring(user_id);
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"PUT", path, &payload, true, &resp)) {
+    if (error) *error = L"无法连接服务器";
+    return false;
+  }
+  if (!JsonOkTrue(resp.body)) {
+    if (error) *error = ExtractError(resp.body, L"更新失败");
+    return false;
+  }
+  return true;
+}
+
+bool VaultHttpAdminDeleteUser(int user_id, std::wstring* error) {
+  if (user_id <= 0) return false;
+
+  Session s;
+  if (!LoadAdminSession(&s)) {
+    if (error) *error = L"未登录";
+    return false;
+  }
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+
+  const std::wstring path = L"admin/users/" + std::to_wstring(user_id);
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"DELETE", path, nullptr, true, &resp)) {
+    if (error) *error = L"无法连接服务器";
+    return false;
+  }
+  if (!JsonOkTrue(resp.body)) {
+    if (error) *error = ExtractError(resp.body, L"删除失败");
+    return false;
+  }
+  return true;
 }

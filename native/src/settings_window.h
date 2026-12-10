@@ -118,6 +118,7 @@ class SettingsWindow {
     bool totp_widget_enabled = false;
     bool totp_account_unlocked = false;
     std::wstring totp_account_login;
+    bool is_admin = false;   // 仅用于显示「账号管理」入口
     bool dynamic_island_enabled = true;
     std::string page_chrome_style = "float";  // float | tabs
     std::string page_bar_style = "navy";
@@ -293,6 +294,10 @@ class SettingsWindow {
   void NavigateHome();
   void NavigateFallback();
   void PushState();
+  // 管理员账号列表回填 / 单次操作结果提示
+  void PushAdminUsers(bool ok, const std::wstring& rows_json,
+                      const std::wstring& error);
+  void PushAdminAction(bool ok, const std::wstring& error);
   void OnWebMessage(const std::wstring& json);
   void DispatchAction(const std::wstring& json);
   void OnWebReady();
