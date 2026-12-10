@@ -11,43 +11,42 @@
 
 namespace {
 
-// 参照 Lume Liquid Glass 液态玻璃美学：大圆角（18px）、通透轻盈磨砂、高折射双端亮边
+// 2026-12 预设重做（效果图 desktidy_fence_mockup/mockup.html 为规格）：
+// 设计语言统一为「底子低饱和近中性、颜色只出现在强调色一个点上」，深色款
+// 不透明度统一提到 ≈70%（旧款 ≈46% 灰蒙蒙是显脏主因），圆角统一 20。
+// 渐变映射：预设 bg 取效果图双色标的下止点，PresentLayered 的竖向渐变会把
+// 上缘提亮 ≈到上止点（深色 +12/+16、浅色 +5），两端都贴合效果图。
+// style id 保持稳定：mica/navy/obsidian/sunset/liquid_glass 原地重做，
+// 被砍的 aurora/midnight/rose 由 NormalizeFenceStyleId 回退映射（见下）。
 constexpr FenceStylePreset kPresets[] = {
-    // 1. 曜石黑（中性深炭液态磨砂玻璃，通透高级，不挑壁纸）
-    {"obsidian", L"曜石黑", RGB(18, 22, 32), RGB(10, 132, 255),
-     RGB(248, 250, 252), 118, 18, false},
+    // 1. 曜石（默认；中性近黑，柔蓝只出现在强调点上）
+    {"obsidian", L"曜石", RGB(17, 20, 25), RGB(122, 162, 247),
+     RGB(238, 242, 247), 179, 20, false},
 
-    // 2. 深海蓝（低饱和静谧午夜蓝液态玻璃，通透优雅）
-    {"navy", L"深海蓝", RGB(20, 36, 64), RGB(56, 189, 248),
-     RGB(248, 250, 252), 120, 18, false},
+    // 2. 深海（底压暗的午夜蓝，天青强调）
+    {"navy", L"深海", RGB(10, 26, 40), RGB(56, 189, 248),
+     RGB(234, 244, 255), 179, 20, false},
 
-    // 3. 云母白（Lume 通透雾白玻璃，轻盈柔和、壁纸若隐若现）
-    {"mica", L"云母白", RGB(246, 249, 255), RGB(10, 132, 255),
-     RGB(24, 34, 48), 128, 18, true},
+    // 3. 雾白（浅色主力：近白底 + 雾蓝强调，选中标签纯白胶囊）
+    {"mica", L"雾白", RGB(243, 246, 248), RGB(79, 126, 196),
+     RGB(34, 48, 62), 158, 20, true},
 
-    // 4. 极光绿（沉静松石翡翠液态玻璃）
-    {"aurora", L"极光绿", RGB(18, 46, 42), RGB(52, 211, 153),
-     RGB(248, 250, 252), 118, 18, false},
+    // 4. 青瓷（青瓷釉面 + 黛绿强调，配青绿山水壁纸；接替极光绿的槽位）
+    {"celadon", L"青瓷", RGB(214, 233, 224), RGB(14, 124, 107),
+     RGB(20, 56, 47), 148, 20, true},
 
-    // 5. 落霞金（低饱和温润焦糖琥珀玻璃）
-    {"sunset", L"落霞金", RGB(52, 34, 24), RGB(251, 146, 60),
-     RGB(255, 250, 245), 118, 18, false},
+    // 5. 暮金（暖棕黑底 + 琥珀强调；合并替代落霞金 + 暮色红）
+    {"sunset", L"暮金", RGB(29, 21, 16), RGB(232, 163, 61),
+     RGB(253, 243, 227), 179, 20, false},
 
-    // 6. 幻夜紫（静谧深邃暮光紫晶玻璃）
-    {"midnight", L"幻夜紫", RGB(38, 26, 58), RGB(192, 132, 252),
-     RGB(248, 250, 252), 118, 18, false},
-
-    // 7. 暮色红（低饱和丝绒酒红玻璃）
-    {"rose", L"暮色红", RGB(56, 24, 36), RGB(251, 113, 133),
-     RGB(255, 248, 250), 118, 18, false},
-
-    // 8. 静谧灰（极简商务钛金属冷灰玻璃）
+    // 6. 静谧灰（保留原配色，仅 alpha 116→160 与其他深色款同档）
     {"slate", L"静谧灰", RGB(32, 40, 52), RGB(148, 163, 184),
-     RGB(248, 250, 252), 116, 18, false},
+     RGB(248, 250, 252), 160, 18, false},
 
-    // 9. 液态玻璃（Lume 晶莹透明液态玻璃，对角双端高光折射边框）
-    {"liquid_glass", L"液态玻璃", RGB(255, 255, 255), RGB(255, 255, 255),
-     RGB(255, 255, 255), 24, 20, false},
+    // 7. 琉璃（近全透明：白色 alpha≈16%，靠描边 + 高光 + 投影定义轮廓；
+    //    浅色契约——深色标题/黛蓝强调，不再是旧款的白字白边）
+    {"liquid_glass", L"琉璃", RGB(255, 255, 255), RGB(61, 126, 166),
+     RGB(29, 43, 56), 41, 22, true},
 };
 
 }  // namespace
@@ -59,7 +58,7 @@ namespace {
 FenceStylePreset& ChameleonPreset();
 }  // namespace
 
-const FenceStylePreset& DefaultFenceStyle() { return kPresets[0]; } // 默认 obsidian (曜石黑)
+const FenceStylePreset& DefaultFenceStyle() { return kPresets[0]; } // 默认 obsidian (曜石)
 
 std::string NormalizeFenceStyleId(const std::string& id) {
   // Chameleon is a valid style id but has no static entry in kPresets — check
@@ -72,15 +71,17 @@ std::string NormalizeFenceStyleId(const std::string& id) {
       return id;
     }
   }
-  // 历史与扩展旧预设向前兼容映射至 8 款新预设
+  // 历史与扩展旧预设向前兼容映射至现行预设
   if (id == "liquid_glass" || id == "glass" || id == "liquid" || id == "acrylic_glass") return "liquid_glass";
   if (id == "cyberpunk" || id == "sky") return "navy";
   if (id == "graphite" || id == "dark" || id == "black") return "obsidian";
   if (id == "latte" || id == "peach") return "sunset";
-  if (id == "matcha" || id == "mint") return "aurora";
+  // 2026-12 砍掉的预设回退：极光绿 → 青瓷（同为绿色系接替槽位）、
+  // 幻夜紫 → 曜石（默认款）、暮色红 → 暮金（暮金即落霞金+暮色红的合并款）。
+  if (id == "aurora" || id == "matcha" || id == "mint") return "celadon";
   if (id == "mist" || id == "light" || id == "white") return "mica";
-  if (id == "lavender" || id == "purple") return "midnight";
-  if (id == "red" || id == "crimson") return "rose";
+  if (id == "midnight" || id == "lavender" || id == "purple") return "obsidian";
+  if (id == "rose" || id == "red" || id == "crimson") return "sunset";
   if (id == "gray" || id == "grey") return "slate";
 
   return DefaultFenceStyle().id;

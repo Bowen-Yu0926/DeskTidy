@@ -84,6 +84,13 @@ constexpr UINT kTimerDragScroll = 78;
 // before the next WM_MOUSEMOVE.
 constexpr UINT kTimerHoverFlush = 81;
 constexpr int kHoverRepaintThrottleMs = 16;
+// One-shot debounce for drop-shadow re-renders while a live resize stream
+// is in flight: rebuilding the shadow bitmap (two box-blur passes + a full
+// ULW upload) on every intermediate size makes the drag itself stutter, so
+// SyncShadow only follows position during the stream and renders once it
+// settles (this timer) or ends (WM_EXITSIZEMOVE).
+constexpr UINT kTimerShadowRender = 80;
+constexpr UINT kShadowRenderDebounceMs = 80;
 // Marquee repaint cadence while the rubber band is live (~60 Hz).
 constexpr ULONGLONG kRubberPresentThrottleMs = 16;
 constexpr int kExtFenceSortDate = 11;
@@ -121,6 +128,15 @@ constexpr int kExtWhitelist = 2;
 constexpr int kExtMovePage = 3;
 constexpr int kExtOpenNotes = 4;
 bool g_class_registered = false;
+// Drop-shadow sibling window (see SyncShadow): click-through layered window
+// seated directly below the fence. The fence's own geometry / hit-testing is
+// never touched — the shadow is pure decoration on its own surface.
+constexpr wchar_t kShadowClassName[] = L"DeskTidyNativeFenceShadow";
+bool g_shadow_class_registered = false;
+constexpr int kShadowPad0 = 24;    // surface margin around the fence (@96dpi)
+constexpr int kShadowDrop0 = 6;    // vertical drop of the silhouette (@96dpi)
+constexpr BYTE kShadowAlphaLight = 40;   // peak alpha, light presets
+constexpr BYTE kShadowAlphaDark = 90;    // peak alpha, dark presets
 
 std::wstring DesktopDirectory() {
   PWSTR p = nullptr;
@@ -830,14 +846,12 @@ void FenceWindow::PresentLayered() {
     }
 
     if (is_liquid) {
-      // Lume Liquid Glass: 晶莹通透液态玻璃 + 顶部柔光镜面 + 4 段对角双端折射高光描边
-      const bool has_alpha_override =
-          (opacity_override_ >= 0 || g_glass_opacity_pct > 0);
-      const BYTE liq_top_a =
-          has_alpha_override ? a : static_cast<BYTE>(30);
+      // 琉璃（原液态玻璃）：晶莹通透 + 顶部柔光镜面 + 4 段对角双端折射高光描边。
+      // 2026-12 重做后填充 alpha 直接取预设/覆盖值（预设 41 ≈ 白色 16%），
+      // 不再写死 30/10——面板本体近乎隐形，轮廓靠描边、高光与投影定义。
+      const BYTE liq_top_a = a;
       const BYTE liq_bot_a =
-          has_alpha_override ? static_cast<BYTE>((std::max)(6, static_cast<int>(a) * 45 / 100))
-                             : static_cast<BYTE>(10);
+          static_cast<BYTE>((std::max)(6, static_cast<int>(a) * 45 / 100));
       Gdiplus::Color card_top(liq_top_a, 255, 255, 255);
       Gdiplus::Color card_bot(liq_bot_a, 235, 244, 255);
       Gdiplus::LinearGradientBrush fill(
@@ -959,7 +973,7 @@ void FenceWindow::PresentLayered() {
       // 左右渐隐微光发丝分隔线
       if (h > header_h + 2) {
         Gdiplus::Color mid_col = light_panel_
-            ? Gdiplus::Color(32, 15, 23, 42)
+            ? Gdiplus::Color(32, 34, 48, 62)
             : Gdiplus::Color(44, 255, 255, 255);
         Gdiplus::Color trans_col(0, mid_col.GetR(), mid_col.GetG(),
                                  mid_col.GetB());
@@ -1050,6 +1064,8 @@ void FenceWindow::PresentLayered() {
 
   ReleaseDC(nullptr, screen);
   layer_dirty_ = false;
+  // Present is the fence's "geometry + style settled" point: seat the shadow.
+  SyncShadow();
 }
 
 void FenceWindow::BlitLayerAtAlpha(BYTE alpha) {
@@ -1058,6 +1074,9 @@ void FenceWindow::BlitLayerAtAlpha(BYTE alpha) {
   // The layer bitmap already holds the last full render, so only the constant
   // alpha changes here.
   if (!hwnd_ || layer_dirty_ || !IsWindowVisible(hwnd_)) {
+    // The fence cannot blit on this step, but the shadow still has to
+    // track fade_alpha_ / visibility now instead of one step later.
+    SyncShadow();
     return;
   }
   int w = 0;
@@ -1085,6 +1104,382 @@ void FenceWindow::BlitLayerAtAlpha(BYTE alpha) {
   UpdateOverlayLayered(hwnd_, screen, &origin, &size, layer_dc_, &src, 0,
                        &blend, ULW_ALPHA);
   ReleaseDC(nullptr, screen);
+  // The shadow tracks the same constant alpha (idle fade dims both).
+  SyncShadow();
+}
+
+// ---------------------------------------------------------------------------
+// Drop shadow: a separate click-through layered sibling window seated
+// directly below the fence. The fence window's own geometry, hit-testing and
+// rendering are untouched; the shadow surface re-renders only when the
+// size/radius/blur/light key changes — deferred by a short debounce while
+// a live resize stream is in flight — and pure moves are a single
+// SetWindowPos (the already-presented layered surface travels with its
+// window).
+// ---------------------------------------------------------------------------
+namespace {
+
+// One separable box-blur pass (horizontal + vertical) over an alpha plane.
+// Sliding-window sums keep it O(w*h) regardless of radius.
+void BoxBlurAlphaPlane(std::vector<BYTE>* plane, int w, int h, int radius) {
+  if (!plane || w <= 0 || h <= 0 || radius <= 0) {
+    return;
+  }
+  std::vector<BYTE>& src = *plane;
+  std::vector<BYTE> tmp(src.size());
+  const int span = radius * 2 + 1;
+  for (int y = 0; y < h; ++y) {
+    const size_t row = static_cast<size_t>(y) * static_cast<size_t>(w);
+    int sum = 0;
+    for (int x = -radius; x <= radius; ++x) {
+      const int cx = (std::min)(w - 1, (std::max)(0, x));
+      sum += src[row + static_cast<size_t>(cx)];
+    }
+    for (int x = 0; x < w; ++x) {
+      tmp[row + static_cast<size_t>(x)] = static_cast<BYTE>(sum / span);
+      const int out_x = (std::max)(0, x - radius);
+      const int in_x = (std::min)(w - 1, x + radius + 1);
+      sum += src[row + static_cast<size_t>(in_x)] -
+             src[row + static_cast<size_t>(out_x)];
+    }
+  }
+  for (int x = 0; x < w; ++x) {
+    int sum = 0;
+    for (int y = -radius; y <= radius; ++y) {
+      const int cy = (std::min)(h - 1, (std::max)(0, y));
+      sum += tmp[static_cast<size_t>(cy) * static_cast<size_t>(w) +
+                 static_cast<size_t>(x)];
+    }
+    for (int y = 0; y < h; ++y) {
+      src[static_cast<size_t>(y) * static_cast<size_t>(w) +
+          static_cast<size_t>(x)] = static_cast<BYTE>(sum / span);
+      const int out_y = (std::max)(0, y - radius);
+      const int in_y = (std::min)(h - 1, y + radius + 1);
+      sum += tmp[static_cast<size_t>(in_y) * static_cast<size_t>(w) +
+                 static_cast<size_t>(x)] -
+             tmp[static_cast<size_t>(out_y) * static_cast<size_t>(w) +
+                 static_cast<size_t>(x)];
+    }
+  }
+}
+
+}  // namespace
+
+void FenceWindow::EnsureShadowWindow() {
+  if (shadow_destroying_) {
+    return;
+  }
+  if (shadow_hwnd_ && IsWindow(shadow_hwnd_)) {
+    return;
+  }
+  shadow_hwnd_ = nullptr;
+  if (!g_shadow_class_registered) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = kShadowClassName;
+    if (!RegisterClassExW(&wc) &&
+        GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+      return;
+    }
+    g_shadow_class_registered = true;
+  }
+  // TRANSPARENT: clicks fall through to the desktop / fence beneath.
+  // NOACTIVATE + TOOLWINDOW: never steals focus, never shows in taskbar.
+  shadow_hwnd_ = CreateWindowExW(
+      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+      kShadowClassName, nullptr, WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+      GetModuleHandleW(nullptr), nullptr);
+}
+
+void FenceWindow::DestroyShadowWindow() {
+  // Latch first: from here on SyncShadow/EnsureShadowWindow refuse to run,
+  // so no position message delivered during teardown can resurrect the
+  // shadow once it is destroyed. Also disarm the deferred-render timer:
+  // it must never fire into a fence that is going away.
+  shadow_destroying_ = true;
+  if (hwnd_) {
+    KillTimer(hwnd_, kTimerShadowRender);
+  }
+  shadow_render_pending_ = false;
+  shadow_render_force_ = false;
+  if (shadow_hwnd_) {
+    DestroyWindow(shadow_hwnd_);
+    shadow_hwnd_ = nullptr;
+  }
+  shadow_shown_ = false;
+  if (shadow_dc_ && shadow_old_) {
+    SelectObject(shadow_dc_, shadow_old_);
+    shadow_old_ = nullptr;
+  }
+  if (shadow_dib_) {
+    DeleteObject(shadow_dib_);
+    shadow_dib_ = nullptr;
+  }
+  if (shadow_dc_) {
+    DeleteDC(shadow_dc_);
+    shadow_dc_ = nullptr;
+  }
+  shadow_bits_ = nullptr;
+  shadow_buf_w_ = 0;
+  shadow_buf_h_ = 0;
+  shadow_key_w_ = -1;
+  shadow_key_h_ = -1;
+  shadow_key_radius_ = -1;
+  shadow_key_blur_ = -1;
+  shadow_blit_alpha_ = 0;
+}
+
+void FenceWindow::RenderShadowBitmap(int fw, int fh) {
+  const int pad = S(kShadowPad0);
+  const int drop = S(kShadowDrop0);
+  const int sw = fw + pad * 2;
+  const int sh = fh + pad * 2;
+  if (sw <= 0 || sh <= 0) {
+    return;
+  }
+  if (!shadow_dc_ || shadow_buf_w_ != sw || shadow_buf_h_ != sh) {
+    if (shadow_dc_ && shadow_old_) {
+      SelectObject(shadow_dc_, shadow_old_);
+      shadow_old_ = nullptr;
+    }
+    if (shadow_dib_) {
+      DeleteObject(shadow_dib_);
+      shadow_dib_ = nullptr;
+    }
+    if (shadow_dc_) {
+      DeleteDC(shadow_dc_);
+      shadow_dc_ = nullptr;
+    }
+    shadow_bits_ = nullptr;
+    shadow_buf_w_ = 0;
+    shadow_buf_h_ = 0;
+    HDC screen = GetDC(nullptr);
+    if (!screen) {
+      return;
+    }
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sw;
+    bmi.bmiHeader.biHeight = -sh;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib =
+        CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    if (!mem || !dib || !bits) {
+      if (dib) {
+        DeleteObject(dib);
+      }
+      if (mem) {
+        DeleteDC(mem);
+      }
+      return;
+    }
+    HGDIOBJ old = SelectObject(mem, dib);
+    if (!old) {
+      // Without a recorded previous object the DIB could never be safely
+      // deselected before deletion (DeleteObject on a still-selected
+      // bitmap fails and leaks it); fail the render instead.
+      DeleteObject(dib);
+      DeleteDC(mem);
+      return;
+    }
+    shadow_old_ = old;
+    shadow_dc_ = mem;
+    shadow_dib_ = dib;
+    shadow_bits_ = bits;
+    shadow_buf_w_ = sw;
+    shadow_buf_h_ = sh;
+  }
+  const size_t npix =
+      static_cast<size_t>(sw) * static_cast<size_t>(sh);
+  std::memset(shadow_bits_, 0, npix * 4u);
+  // Silhouette: white rounded rect at full alpha (same GDI+-onto-cleared-DIB
+  // premultiplied technique as the panel chrome). The peak shadow alpha is
+  // applied when the blurred alpha plane is written back below.
+  static ULONG_PTR shadow_gdi_token = 0;
+  if (!shadow_gdi_token) {
+    Gdiplus::GdiplusStartupInput input;
+    Gdiplus::GdiplusStartup(&shadow_gdi_token, &input, nullptr);
+  }
+  const int eff_radius_base =
+      (radius_override_ >= 0)
+          ? radius_override_
+          : (g_glass_radius_override > 0 ? g_glass_radius_override : radius_);
+  const int rad_key = (std::max)(0, S(eff_radius_base));
+  {
+    Gdiplus::Graphics g(shadow_dc_);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
+    float rad = static_cast<float>(rad_key);
+    rad = (std::min)(rad, (std::min)(static_cast<float>(fw),
+                                     static_cast<float>(fh)) *
+                              0.45f);
+    const float x = static_cast<float>(pad);
+    const float y = static_cast<float>(pad + drop);
+    const float wf = static_cast<float>(fw);
+    const float hf = static_cast<float>(fh);
+    Gdiplus::GraphicsPath path;
+    if (rad > 1.f) {
+      const float d = rad * 2.f;
+      path.AddArc(x, y, d, d, 180.f, 90.f);
+      path.AddArc(x + wf - d, y, d, d, 270.f, 90.f);
+      path.AddArc(x + wf - d, y + hf - d, d, d, 0.f, 90.f);
+      path.AddArc(x, y + hf - d, d, d, 90.f, 90.f);
+      path.CloseFigure();
+    } else {
+      path.AddRectangle(Gdiplus::RectF(x, y, wf, hf));
+    }
+    Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+    g.FillPath(&white, &path);
+  }
+  // Blur the alpha plane, then write back the premultiplied shadow colour.
+  auto* px = static_cast<BYTE*>(shadow_bits_);
+  std::vector<BYTE> alpha(npix);
+  for (size_t i = 0; i < npix; ++i) {
+    alpha[i] = px[i * 4 + 3];
+  }
+  const int blur_r = (std::max)(2, S(9));
+  BoxBlurAlphaPlane(&alpha, sw, sh, blur_r);
+  BoxBlurAlphaPlane(&alpha, sw, sh, blur_r);
+  const int peak = light_panel_ ? kShadowAlphaLight : kShadowAlphaDark;
+  const int cr = light_panel_ ? 31 : 0;
+  const int cg = light_panel_ ? 46 : 0;
+  const int cb = light_panel_ ? 61 : 0;
+  for (size_t i = 0; i < npix; ++i) {
+    const int a = static_cast<int>(alpha[i]) * peak / 255;
+    px[i * 4 + 0] = static_cast<BYTE>(cb * a / 255);
+    px[i * 4 + 1] = static_cast<BYTE>(cg * a / 255);
+    px[i * 4 + 2] = static_cast<BYTE>(cr * a / 255);
+    px[i * 4 + 3] = static_cast<BYTE>(a);
+  }
+  shadow_key_w_ = fw;
+  shadow_key_h_ = fh;
+  shadow_key_radius_ = rad_key;
+  shadow_key_blur_ = blur_r;
+  shadow_key_light_ = light_panel_;
+  shadow_blit_alpha_ = 0;  // force a ULW re-upload in SyncShadow
+}
+
+void FenceWindow::SyncShadow() {
+  if (!hwnd_ || shadow_destroying_) {
+    return;
+  }
+  const bool force_render = shadow_render_force_;
+  shadow_render_force_ = false;
+  const bool fence_visible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
+  if (!fence_visible) {
+    if (shadow_render_pending_) {
+      KillTimer(hwnd_, kTimerShadowRender);
+      shadow_render_pending_ = false;
+    }
+    if (shadow_hwnd_ && shadow_shown_) {
+      ShowWindow(shadow_hwnd_, SW_HIDE);
+      shadow_shown_ = false;
+    }
+    return;
+  }
+  EnsureShadowWindow();
+  if (!shadow_hwnd_) {
+    return;
+  }
+  RECT wr{};
+  if (!GetWindowRect(hwnd_, &wr)) {
+    return;
+  }
+  const int fw = static_cast<int>(wr.right - wr.left);
+  const int fh = static_cast<int>(wr.bottom - wr.top);
+  if (fw <= 0 || fh <= 0) {
+    return;
+  }
+  // Seat in the desktop band under the same owner as the fence, so the
+  // insert-after z-order below is judged inside one owner group.
+  if (IsAttachedToDesktop(hwnd_) && !IsAttachedToDesktop(shadow_hwnd_)) {
+    AttachOverlayToDesktop(shadow_hwnd_, false);
+  }
+  const int pad = S(kShadowPad0);
+  const int sw = fw + pad * 2;
+  const int sh = fh + pad * 2;
+  const int sx = static_cast<int>(wr.left) - pad;
+  const int sy = static_cast<int>(wr.top) - pad;
+  const int eff_radius_base =
+      (radius_override_ >= 0)
+          ? radius_override_
+          : (g_glass_radius_override > 0 ? g_glass_radius_override : radius_);
+  const int rad_key = (std::max)(0, S(eff_radius_base));
+  // The blur radius is part of the render key: a DPI change that leaves
+  // size/radius untouched must still rebuild the bitmap at the new blur.
+  const int blur_key = (std::max)(2, S(9));
+  const bool size_changed = shadow_key_w_ != fw || shadow_key_h_ != fh ||
+                            shadow_buf_w_ != sw || shadow_buf_h_ != sh;
+  const bool need_render = !shadow_dc_ || size_changed ||
+                           shadow_key_radius_ != rad_key ||
+                           shadow_key_blur_ != blur_key ||
+                           shadow_key_light_ != light_panel_;
+  bool rendered = false;
+  bool deferred = false;
+  if (need_render) {
+    if (size_changed && !force_render && shadow_dc_ && shadow_shown_) {
+      // Live resize stream: rebuilding the bitmap (two box-blur passes +
+      // a full ULW upload) on every intermediate size makes the drag
+      // itself stutter. Follow position with the stale bitmap for now;
+      // the debounce timer (or WM_EXITSIZEMOVE) renders the final size
+      // once the stream settles, pixel-identical to an unthrottled run.
+      deferred = true;
+      shadow_render_pending_ = true;
+      SetTimer(hwnd_, kTimerShadowRender, kShadowRenderDebounceMs, nullptr);
+    } else {
+      if (shadow_render_pending_) {
+        KillTimer(hwnd_, kTimerShadowRender);
+        shadow_render_pending_ = false;
+      }
+      RenderShadowBitmap(fw, fh);
+      rendered = true;
+    }
+  } else if (shadow_render_pending_) {
+    // The size settled back onto the already-rendered key: the armed
+    // deferred render has nothing left to do.
+    KillTimer(hwnd_, kTimerShadowRender);
+    shadow_render_pending_ = false;
+  }
+  // Move + z-order in one call: the shadow sits directly below its fence.
+  // A position-only change needs no ULW re-upload — the presented layered
+  // surface travels with the window. While a re-render is deferred the
+  // window keeps its old size as well (SWP_NOSIZE), so the stale bitmap
+  // stays presented undistorted until the final render lands.
+  const bool first_show = !shadow_shown_;
+  SetWindowPos(shadow_hwnd_, hwnd_, sx, sy, sw, sh,
+               SWP_NOACTIVATE | (deferred ? SWP_NOSIZE : 0));
+  if (!deferred && shadow_dc_ &&
+      (rendered || first_show || shadow_blit_alpha_ != fade_alpha_)) {
+    HDC screen = GetDC(nullptr);
+    if (screen) {
+      POINT origin{sx, sy};
+      SIZE size{sw, sh};
+      POINT src{0, 0};
+      BLENDFUNCTION blend{};
+      blend.BlendOp = AC_SRC_OVER;
+      blend.SourceConstantAlpha = fade_alpha_;
+      blend.AlphaFormat = AC_SRC_ALPHA;
+      UpdateOverlayLayered(shadow_hwnd_, screen, &origin, &size, shadow_dc_,
+                           &src, 0, &blend, ULW_ALPHA);
+      ReleaseDC(nullptr, screen);
+      shadow_blit_alpha_ = fade_alpha_;
+    }
+  }
+  // Show only after the surface has been uploaded, so the first visible
+  // frame already carries the shadow bitmap.
+  if (first_show) {
+    SetWindowPos(shadow_hwnd_, hwnd_, sx, sy, sw, sh,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW |
+                     (deferred ? SWP_NOSIZE : 0));
+    shadow_shown_ = true;
+  }
 }
 
 void FenceWindow::ReleaseCaptureSelf() {
@@ -2038,6 +2433,7 @@ void FenceWindow::Destroy() {
   ClearIcons();
   ReleaseFonts();
   ReleaseLayerBuffer();
+  DestroyShadowWindow();
   if (tip_) {
     DestroyWindow(tip_);
     tip_ = nullptr;
@@ -2346,6 +2742,7 @@ bool FenceWindow::Show() {
     LayoutCells();
     PresentLayered();
   }
+  SyncShadow();
   return true;
 }
 
@@ -2374,6 +2771,7 @@ void FenceWindow::Hide() {
   if (hwnd_) {
     ShowWindow(hwnd_, SW_HIDE);
   }
+  SyncShadow();
   if (on_moved_) {
     on_moved_(this);
   }
@@ -2383,6 +2781,7 @@ void FenceWindow::HideTransient() {
   if (hwnd_) {
     ShowWindow(hwnd_, SW_HIDE);
   }
+  SyncShadow();
 }
 
 void FenceWindow::AttachToDesktopLayer() {
@@ -6448,6 +6847,12 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_WINDOWPOSCHANGING) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
   }
+  if (msg == WM_WINDOWPOSCHANGED) {
+    // Every move/resize/z-order/visibility change lands here — drag, live
+    // resize, collapse, page geometry, band raises — so the drop shadow
+    // follows from this one seat instead of chasing each call site.
+    SyncShadow();
+  }
   switch (msg) {
     case WM_NCHITTEST: {
       // 安全兜底：鼠标落在当前显示器工作区之外（如任务栏区域）时必须穿透。
@@ -7028,6 +7433,26 @@ if (wparam == kTimerDragScroll) {
         }
         return 0;
       }
+      if (wparam == kTimerShadowRender) {
+        KillTimer(hwnd_, kTimerShadowRender);
+        shadow_render_pending_ = false;
+        // The resize stream has settled: render the shadow bitmap at the
+        // final size now (forced — SyncShadow would otherwise defer it
+        // again).
+        shadow_render_force_ = true;
+        SyncShadow();
+        return 0;
+      }
+      break;
+    case WM_EXITSIZEMOVE:
+      // End of a modal size/move loop: do not wait out the debounce —
+      // render the shadow at its final size right away.
+      if (shadow_render_pending_) {
+        KillTimer(hwnd_, kTimerShadowRender);
+        shadow_render_pending_ = false;
+        shadow_render_force_ = true;
+        SyncShadow();
+      }
       break;
     case WM_LBUTTONUP: {
       const int x = GET_X_LPARAM(lparam);
@@ -7382,6 +7807,11 @@ if (wparam == kTimerDragScroll) {
     case WM_DESTROY:
       tip_ = nullptr;
       tip_index_ = -1;
+      // The shadow sibling must die with the fence (Destroy() also calls
+      // this; idempotent). DestroyShadowWindow latches shadow_destroying_,
+      // so SyncShadow/EnsureShadowWindow refuse to run from here on and a
+      // late position message during teardown cannot resurrect it.
+      DestroyShadowWindow();
       // A popup EDIT outlives its owner's HWND: destroy it here or it floats
       // over the desktop after the fence is removed.
       FinishInlineRename(false);
@@ -7430,11 +7860,11 @@ void FenceWindow::Paint(HDC hdc) {
 
   EnsureFonts(title_px, font_px, S(11));
   EnsureFooterFormat();
+  // 琉璃 2026-12 起是浅色契约（深色标题），不再有白字特例：
+  // 所有预设统一用 preset 的 title 色。
   Gdiplus::SolidBrush title_brush(
-      style_id_ == "liquid_glass"
-          ? Gdiplus::Color(255, 255, 255, 255)
-          : Gdiplus::Color(255, GetRValue(title_color_), GetGValue(title_color_),
-                         GetBValue(title_color_)));
+      Gdiplus::Color(255, GetRValue(title_color_), GetGValue(title_color_),
+                     GetBValue(title_color_)));
   Gdiplus::StringFormat title_fmt;
   title_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
   title_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -7491,39 +7921,20 @@ void FenceWindow::Paint(HDC hdc) {
                     90.f);
         path.AddArc(rf.X, rf.GetBottom() - rad, rad, rad, 90.f, 90.f);
         path.CloseFigure();
-        if (style_id_ == "liquid_glass") {
-          if (on) {
-            Gdiplus::Color c_top(52, 255, 255, 255);
-            Gdiplus::Color c_bot(26, 255, 255, 255);
-            Gdiplus::LinearGradientBrush chip(
-                Gdiplus::PointF(rf.X, rf.Y),
-                Gdiplus::PointF(rf.X, rf.GetBottom()), c_top, c_bot);
-            g.FillPath(&chip, &path);
-            Gdiplus::Pen rim(Gdiplus::Color(180, 255, 255, 255), 1.0f);
-            g.DrawPath(&rim, &path);
-            const float bar_w = (std::max)(12.f, rf.Width * 0.36f);
-            const float bar_x = rf.X + (rf.Width - bar_w) * 0.5f;
-            const float bar_y = rf.GetBottom() - 2.5f;
-            Gdiplus::Pen bar_pen(Gdiplus::Color(250, 255, 255, 255), 2.0f);
-            bar_pen.SetStartCap(Gdiplus::LineCapRound);
-            bar_pen.SetEndCap(Gdiplus::LineCapRound);
-            g.DrawLine(&bar_pen, bar_x, bar_y, bar_x + bar_w, bar_y);
-          } else if (hov) {
-            Gdiplus::SolidBrush chip(Gdiplus::Color(36, 255, 255, 255));
-            g.FillPath(&chip, &path);
-            Gdiplus::Pen hpen(Gdiplus::Color(90, 255, 255, 255), 1.0f);
-            g.DrawPath(&hpen, &path);
-          }
-        } else if (on) {
+        if (on) {
+          // 选中标签按效果图分浅/深两套语言：浅色预设（雾白/青瓷/琉璃）=
+          // 近白胶囊 + 底部强调色 2px 亮条 + 深色字；深色预设 = 强调色
+          // 低饱和填充（alpha 95→70 渐变）+ 亮条 + 近白字（title 色）。
+          // 琉璃旧白玻璃分支已删——它现在是浅色契约，走浅色分支。
           Gdiplus::Color c_top = light_panel_
               ? Gdiplus::Color(240, 255, 255, 255)
-              : Gdiplus::Color(115,
-                               static_cast<BYTE>((ar * 2 + 255 * 3) / 5),
-                               static_cast<BYTE>((ag * 2 + 255 * 3) / 5),
-                               static_cast<BYTE>((ab * 2 + 255 * 3) / 5));
+              : Gdiplus::Color(95,
+                               static_cast<BYTE>((ar * 3 + 255 * 2) / 5),
+                               static_cast<BYTE>((ag * 3 + 255 * 2) / 5),
+                               static_cast<BYTE>((ab * 3 + 255 * 2) / 5));
           Gdiplus::Color c_bot = light_panel_
               ? Gdiplus::Color(215, 248, 250, 252)
-              : Gdiplus::Color(75, ar, ag, ab);
+              : Gdiplus::Color(70, ar, ag, ab);
           Gdiplus::LinearGradientBrush chip(
               Gdiplus::PointF(rf.X, rf.Y),
               Gdiplus::PointF(rf.X, rf.GetBottom()), c_top, c_bot);
@@ -7546,14 +7957,14 @@ void FenceWindow::Paint(HDC hdc) {
           g.DrawLine(&bar_pen, bar_x, bar_y, bar_x + bar_w, bar_y);
         } else {
           Gdiplus::SolidBrush chip(
-              hov ? (light_panel_ ? Gdiplus::Color(52, 15, 23, 42)
+              hov ? (light_panel_ ? Gdiplus::Color(52, 34, 48, 62)
                                   : Gdiplus::Color(68, 255, 255, 255))
-                  : (light_panel_ ? Gdiplus::Color(22, 15, 23, 42)
+                  : (light_panel_ ? Gdiplus::Color(22, 34, 48, 62)
                                   : Gdiplus::Color(28, 255, 255, 255)));
           g.FillPath(&chip, &path);
           if (hov) {
             Gdiplus::Pen hpen(
-                light_panel_ ? Gdiplus::Color(40, 15, 23, 42)
+                light_panel_ ? Gdiplus::Color(40, 34, 48, 62)
                              : Gdiplus::Color(65, 255, 255, 255),
                 1.0f);
             g.DrawPath(&hpen, &path);
@@ -7778,7 +8189,7 @@ void FenceWindow::Paint(HDC hdc) {
       track_path.AddArc(pill_x, tr_y + tr_h - pill_w, pill_w, pill_w, 0.f, 180.f);
       track_path.CloseFigure();
       Gdiplus::SolidBrush track_br(
-          light_panel_ ? Gdiplus::Color(22, 15, 23, 42)
+          light_panel_ ? Gdiplus::Color(22, 34, 48, 62)
                        : Gdiplus::Color(26, 255, 255, 255));
       g.FillPath(&track_br, &track_path);
     }
@@ -7830,42 +8241,33 @@ void FenceWindow::Paint(HDC hdc) {
   const auto& cut_set = CutPathSet();
 
   // Pre-build caption brushes once per Present (avoid per-cell GDI+ churn).
+  // 琉璃浅色契约后，图标文字与其他预设统一走 caption 色（旧白字特例已删）。
   Gdiplus::SolidBrush name_brush_normal(
-      style_id_ == "liquid_glass"
-          ? Gdiplus::Color(255, 255, 255, 255)
-          : Gdiplus::Color(255, GetRValue(caption_color_), GetGValue(caption_color_),
-                         GetBValue(caption_color_)));
+      Gdiplus::Color(255, GetRValue(caption_color_), GetGValue(caption_color_),
+                     GetBValue(caption_color_)));
   Gdiplus::SolidBrush name_brush_cut(
       Gdiplus::Color(kCutOpacity, GetRValue(caption_color_),
                      GetGValue(caption_color_), GetBValue(caption_color_)));
   Gdiplus::SolidBrush cap_shadow(
-      style_id_ == "liquid_glass"
-          ? Gdiplus::Color(105, 0, 0, 0)
-          : Gdiplus::Color(light_panel_ ? 48 : 96,
-                         light_panel_ ? 255 : 0, light_panel_ ? 255 : 0,
-                         light_panel_ ? 255 : 0));
+      Gdiplus::Color(light_panel_ ? 48 : 96,
+                     light_panel_ ? 255 : 0, light_panel_ ? 255 : 0,
+                     light_panel_ ? 255 : 0));
 
   // Selection / focus / hover chrome brushes + pens, built once per Present.
   // PaintSelectionChrome used to allocate a SolidBrush + Pen per cell.
-  const bool is_liquid_glass = (style_id_ == "liquid_glass");
+  // 琉璃的选中框改走强调色（#3D7EA6）——近全透明面板上白框几乎不可见。
   Gdiplus::SolidBrush chrome_sel_brush(
-      is_liquid_glass ? Gdiplus::Color(52, 255, 255, 255)
-                      : Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
+      Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_sel_pen(
-      is_liquid_glass ? Gdiplus::Color(160, 255, 255, 255)
-                      : Gdiplus::Color(220, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
+      Gdiplus::Color(220, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   Gdiplus::SolidBrush chrome_focus_brush(
-      is_liquid_glass ? Gdiplus::Color(25, 255, 255, 255)
-                      : Gdiplus::Color(36, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
+      Gdiplus::Color(36, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_focus_pen(
-      is_liquid_glass ? Gdiplus::Color(70, 255, 255, 255)
-                      : Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
+      Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   Gdiplus::SolidBrush chrome_hover_brush(
-      is_liquid_glass ? Gdiplus::Color(36, 255, 255, 255)
-                      : Gdiplus::Color(48, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
+      Gdiplus::Color(48, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_hover_pen(
-      is_liquid_glass ? Gdiplus::Color(95, 255, 255, 255)
-                      : Gdiplus::Color(90, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
+      Gdiplus::Color(90, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   chrome_sel_pen.SetLineJoin(Gdiplus::LineJoinRound);
   chrome_focus_pen.SetLineJoin(Gdiplus::LineJoinRound);
   chrome_hover_pen.SetLineJoin(Gdiplus::LineJoinRound);

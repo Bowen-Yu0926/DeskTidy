@@ -390,6 +390,14 @@ class FenceWindow {
   void PresentLayered();
   // Re-blit the existing layer bitmap at a new constant alpha (no repaint).
   void BlitLayerAtAlpha(BYTE alpha);
+  // Drop shadow on a sibling click-through layered window (never on the
+  // fence's own surface, so fence geometry/hit-testing is untouched).
+  // SyncShadow seats it below the fence and follows move/resize/collapse/
+  // visibility/fade; the bitmap re-renders only on size/style key changes.
+  void EnsureShadowWindow();
+  void DestroyShadowWindow();
+  void RenderShadowBitmap(int fence_w, int fence_h);
+  void SyncShadow();
   // One animation step toward the idle / active alpha target.
   void TickIdleFade();
   void LayoutCells();
@@ -755,4 +763,31 @@ class FenceWindow {
   int panel_chrome_radius_ = -1;
   int panel_chrome_specular_ = -1;
   std::string panel_chrome_style_;
+  // Drop-shadow sibling window state (see SyncShadow in the .cpp).
+  HWND shadow_hwnd_ = nullptr;
+  HDC shadow_dc_ = nullptr;
+  HBITMAP shadow_dib_ = nullptr;
+  HGDIOBJ shadow_old_ = nullptr;
+  void* shadow_bits_ = nullptr;
+  int shadow_buf_w_ = 0;
+  int shadow_buf_h_ = 0;
+  // Render key: fence size / effective radius / blur radius / light-dark
+  // the bitmap was built for. A mismatch is the only thing that triggers a
+  // re-render.
+  int shadow_key_w_ = -1;
+  int shadow_key_h_ = -1;
+  int shadow_key_radius_ = -1;
+  int shadow_key_blur_ = -1;
+  bool shadow_key_light_ = false;
+  BYTE shadow_blit_alpha_ = 0;  // last SourceConstantAlpha used on the shadow
+  bool shadow_shown_ = false;
+  // A size-change re-render deferred by the debounce timer is armed.
+  bool shadow_render_pending_ = false;
+  // One-shot: the next SyncShadow must render immediately, not defer
+  // (set by the debounce timer / WM_EXITSIZEMOVE flush paths).
+  bool shadow_render_force_ = false;
+  // Latched when teardown begins (DestroyShadowWindow): SyncShadow and
+  // EnsureShadowWindow refuse to run afterwards, so a late position
+  // message cannot resurrect the shadow while the fence is dying.
+  bool shadow_destroying_ = false;
 };

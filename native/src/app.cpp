@@ -4084,8 +4084,10 @@ void App::PushExtensionSettings() {
   ext.lang = CurrentLang() ? CurrentLang() : "zh";
   ext.app_version = NativeDisplayVersion();
   ext.theme_id = prefs_.theme_id;
-  ext.page_bar_style =
-      prefs_.page_bar_style.empty() ? "navy" : prefs_.page_bar_style;
+  // Normalise so a stored pre-2026-12 id (aurora/midnight/rose) reaches the
+  // settings page as its mapped successor instead of a value with no option.
+  ext.page_bar_style = NormalizeFenceStyleId(
+      prefs_.page_bar_style.empty() ? "navy" : prefs_.page_bar_style);
   ext.ui_theme = NormalizeUiTheme(prefs_.ui_theme);
   ext.themes.clear();
   for (const auto* s : AllFenceStyles()) {
