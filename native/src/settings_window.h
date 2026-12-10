@@ -283,6 +283,10 @@ class SettingsWindow {
   // Show update-check/download progress beside the 检查更新 button (no
   // desktop toast / popup over the fences).
   void SetUpdateStatus(const std::wstring& text);
+  // 管理员账号列表回填 / 单次操作结果提示
+  void PushAdminUsers(bool ok, const std::wstring& rows_json,
+                      const std::wstring& error);
+  void PushAdminAction(bool ok, const std::wstring& error);
 
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -294,10 +298,6 @@ class SettingsWindow {
   void NavigateHome();
   void NavigateFallback();
   void PushState();
-  // 管理员账号列表回填 / 单次操作结果提示
-  void PushAdminUsers(bool ok, const std::wstring& rows_json,
-                      const std::wstring& error);
-  void PushAdminAction(bool ok, const std::wstring& error);
   void OnWebMessage(const std::wstring& json);
   void DispatchAction(const std::wstring& json);
   void OnWebReady();
