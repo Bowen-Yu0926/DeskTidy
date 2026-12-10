@@ -138,6 +138,23 @@ constexpr int kShadowDrop0 = 6;    // vertical drop of the silhouette (@96dpi)
 constexpr BYTE kShadowAlphaLight = 40;   // peak alpha, light presets
 constexpr BYTE kShadowAlphaDark = 90;    // peak alpha, dark presets
 
+// The shadow lives in the desktop band like every other overlay, so it
+// takes the same desktop-chrome filtering as the fence itself (and clock /
+// dock / pet / page bar): Win+D must never minimize it away from its
+// fence, and the show-desktop parking move must not tear it out of the
+// fence's z-order. Everything else stays with DefWindowProcW.
+LRESULT CALLBACK ShadowWindowProc(HWND hwnd, UINT msg, WPARAM wparam,
+                                  LPARAM lparam) {
+  if (msg == WM_SYSCOMMAND && FilterDesktopChromeSysCommand(wparam)) {
+    return 0;
+  }
+  if (msg == WM_WINDOWPOSCHANGING) {
+    FilterDesktopChromeWindowPosChanging(
+        reinterpret_cast<WINDOWPOS*>(lparam));
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
 std::wstring DesktopDirectory() {
   PWSTR p = nullptr;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &p)) && p) {
@@ -1176,7 +1193,7 @@ void FenceWindow::EnsureShadowWindow() {
   if (!g_shadow_class_registered) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = ShadowWindowProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = kShadowClassName;
     if (!RegisterClassExW(&wc) &&
@@ -1229,6 +1246,7 @@ void FenceWindow::DestroyShadowWindow() {
   shadow_key_radius_ = -1;
   shadow_key_blur_ = -1;
   shadow_blit_alpha_ = 0;
+  shadow_ulw_valid_ = false;
 }
 
 void FenceWindow::RenderShadowBitmap(int fw, int fh) {
@@ -1407,6 +1425,27 @@ void FenceWindow::SyncShadow() {
   const int sh = fh + pad * 2;
   const int sx = static_cast<int>(wr.left) - pad;
   const int sy = static_cast<int>(wr.top) - pad;
+  // The shadow's physical geometry is confined to the work area of the
+  // monitor the fence sits on (os_compatibility_rules.md: overlay
+  // geometry is limited to the current monitor's WorkArea) — near a
+  // screen edge the pad would otherwise spill over the taskbar. The
+  // bitmap is still rendered for the full padded surface; the window
+  // presents only the intersection, and the ULW source point shifts by
+  // the clipped amount so the silhouette stays glued to the fence.
+  const RECT work = WorkAreaForRect(wr);
+  const int vx = (std::max)(sx, static_cast<int>(work.left));
+  const int vy = (std::max)(sy, static_cast<int>(work.top));
+  const int vw = (std::min)(sx + sw, static_cast<int>(work.right)) - vx;
+  const int vh = (std::min)(sy + sh, static_cast<int>(work.bottom)) - vy;
+  if (vw <= 0 || vh <= 0) {
+    // Fence entirely outside the work area: nothing of the shadow may
+    // be presented either.
+    if (shadow_shown_) {
+      ShowWindow(shadow_hwnd_, SW_HIDE);
+      shadow_shown_ = false;
+    }
+    return;
+  }
   const int eff_radius_base =
       (radius_override_ >= 0)
           ? radius_override_
@@ -1452,33 +1491,49 @@ void FenceWindow::SyncShadow() {
   // surface travels with the window. While a re-render is deferred the
   // window keeps its old size as well (SWP_NOSIZE), so the stale bitmap
   // stays presented undistorted until the final render lands.
+  //
+  // The first show is folded into this same call, BEFORE the ULW upload
+  // below: os_compatibility_rules.md forbids UpdateLayeredWindow on a
+  // hidden window on Win11 (the surface presents blank once shown). A
+  // layered window that has never been uploaded to presents nothing, so
+  // showing first does not flash an empty frame either.
   const bool first_show = !shadow_shown_;
-  SetWindowPos(shadow_hwnd_, hwnd_, sx, sy, sw, sh,
-               SWP_NOACTIVATE | (deferred ? SWP_NOSIZE : 0));
+  SetWindowPos(shadow_hwnd_, hwnd_, vx, vy, vw, vh,
+               SWP_NOACTIVATE | (deferred ? SWP_NOSIZE : 0) |
+                   (first_show ? SWP_SHOWWINDOW : 0));
+  if (first_show) {
+    shadow_shown_ = true;
+  }
+  // Re-upload when the bitmap changed, the fade alpha changed, or the
+  // work-area clamp changed which sub-rectangle of the bitmap is
+  // presented (window size / source point) even though the bitmap
+  // itself is unchanged.
+  const POINT want_src{vx - sx, vy - sy};
+  const bool present_changed =
+      !shadow_ulw_valid_ ||
+      (shadow_ulw_rect_.right - shadow_ulw_rect_.left) != vw ||
+      (shadow_ulw_rect_.bottom - shadow_ulw_rect_.top) != vh ||
+      shadow_ulw_src_.x != want_src.x || shadow_ulw_src_.y != want_src.y;
   if (!deferred && shadow_dc_ &&
-      (rendered || first_show || shadow_blit_alpha_ != fade_alpha_)) {
+      (rendered || first_show || present_changed ||
+       shadow_blit_alpha_ != fade_alpha_)) {
     HDC screen = GetDC(nullptr);
     if (screen) {
-      POINT origin{sx, sy};
-      SIZE size{sw, sh};
-      POINT src{0, 0};
+      POINT origin{vx, vy};
+      SIZE size{vw, vh};
       BLENDFUNCTION blend{};
       blend.BlendOp = AC_SRC_OVER;
       blend.SourceConstantAlpha = fade_alpha_;
       blend.AlphaFormat = AC_SRC_ALPHA;
-      UpdateOverlayLayered(shadow_hwnd_, screen, &origin, &size, shadow_dc_,
-                           &src, 0, &blend, ULW_ALPHA);
+      if (UpdateOverlayLayered(shadow_hwnd_, screen, &origin, &size,
+                               shadow_dc_, &want_src, 0, &blend, ULW_ALPHA)) {
+        shadow_blit_alpha_ = fade_alpha_;
+        shadow_ulw_rect_ = RECT{vx, vy, vx + vw, vy + vh};
+        shadow_ulw_src_ = want_src;
+        shadow_ulw_valid_ = true;
+      }
       ReleaseDC(nullptr, screen);
-      shadow_blit_alpha_ = fade_alpha_;
     }
-  }
-  // Show only after the surface has been uploaded, so the first visible
-  // frame already carries the shadow bitmap.
-  if (first_show) {
-    SetWindowPos(shadow_hwnd_, hwnd_, sx, sy, sw, sh,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW |
-                     (deferred ? SWP_NOSIZE : 0));
-    shadow_shown_ = true;
   }
 }
 

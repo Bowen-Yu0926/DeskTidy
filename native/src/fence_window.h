@@ -781,6 +781,13 @@ class FenceWindow {
   bool shadow_key_light_ = false;
   BYTE shadow_blit_alpha_ = 0;  // last SourceConstantAlpha used on the shadow
   bool shadow_shown_ = false;
+  // Last ULW-presented window rect + source point into the bitmap. The
+  // work-area clamp (SyncShadow) can change which sub-rectangle of the
+  // bitmap is presented without changing the bitmap itself; a mismatch
+  // here is what forces a re-upload in that case.
+  RECT shadow_ulw_rect_{0, 0, 0, 0};
+  POINT shadow_ulw_src_{0, 0};
+  bool shadow_ulw_valid_ = false;
   // A size-change re-render deferred by the debounce timer is armed.
   bool shadow_render_pending_ = false;
   // One-shot: the next SyncShadow must render immediately, not defer
