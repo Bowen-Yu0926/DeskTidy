@@ -11,6 +11,8 @@
 #include <unordered_map>
 #include <vector>
 
+struct FenceStylePreset;
+
 // Desktop-band pet with optional character/pose packs and light physics.
 class PetWindow {
  public:
@@ -57,6 +59,11 @@ class PetWindow {
   // Settings parity with Python desktop_pet.
   void SetShowPageBubbles(bool on);
   bool ShowPageBubbles() const { return show_page_bubbles_; }
+  // Page-bar preset (prefs page_bar_style, resolved by App): the
+  // hanging-tag cloud derives its whole palette from it at paint time.
+  // The preset structs are static (chameleon resolves through a cached
+  // pointer), so holding the pointer also tracks wallpaper refreshes.
+  void SetPageBarStyle(const FenceStylePreset* preset);
   void SetSizeScale(float scale);
   float SizeScale() const { return size_scale_; }
   const std::wstring& Character() const { return character_; }
@@ -203,6 +210,22 @@ class PetWindow {
   static LRESULT CALLBACK MenuProc(HWND, UINT, WPARAM, LPARAM);
   void RebuildChromeItems();
   void LayoutChrome(std::vector<RECT>* out_rects, int* out_w, int* out_h) const;
+  // Full hanging-tag geometry for one chrome item: axis-aligned body
+  // rect (the hit rect — the static tilt is paint-only), the punched
+  // hole centre the string ties to, the string's top endpoint, and the
+  // static tilt in degrees. Row 0 strings fan out from the shared
+  // anchor dot; lower rows hang vertically from the row above.
+  struct TagGeom {
+    RECT body{};
+    float hole_x = 0.f;
+    float hole_y = 0.f;
+    float str_x = 0.f;
+    float str_y = 0.f;
+    float angle = 0.f;
+  };
+  void LayoutTags(std::vector<TagGeom>* out, int* out_w, int* out_h) const;
+  // True while the tags' one-shot appear drop/fade is still settling.
+  bool TagAnimInProgress() const;
   int HitTestChrome(int local_x, int local_y) const;
   void ActivateChrome(int index);
   static LRESULT CALLBACK BuoyProc(HWND, UINT, WPARAM, LPARAM);
@@ -334,6 +357,12 @@ class PetWindow {
   int facing_ = 1;
   HWND buoy_ = nullptr;
   HWND pages_ = nullptr;
+  // Page-bar preset pushed by App::ApplyChromeTheme (nullptr → the
+  // default fence style is used for the tag palette).
+  const FenceStylePreset* page_bar_preset_ = nullptr;
+  // GetTickCount when the tag cloud last transitioned hidden → shown;
+  // drives the one-shot drop/fade in PaintPages. 0 = settled / never.
+  DWORD pages_show_tick_ = 0;
   // ---- P1/P3/P4/P5/P6 additions ----
   DWORD last_tick_ms_ = 0;
   DWORD last_soft_present_ms_ = 0;

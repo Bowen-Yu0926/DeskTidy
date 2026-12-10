@@ -2,6 +2,7 @@
 #include "desktop_dblclick.h"
 
 #include "desktop_shell.h"
+#include "fence_style.h"
 #include "pet_lines.h"
 #include "display_geom.h"
 #include "paths_util.h"
@@ -31,13 +32,30 @@ constexpr int kSize = 72;
 // Soft pets cap width so HiDPI bitmaps stay light. Pixel pets skip this cap
 // (integer-cell art must not be resampled down before nearest upscale).
 constexpr int kSpriteMaxW = 220;
-constexpr int kPageChipH = 26;
-constexpr int kPagePointer = 5;
-constexpr int kPageGap = 6;
-constexpr int kPageRowGap = 8;
 constexpr int kPagePad = 4;
 constexpr int kPageMinW = 44;
 constexpr int kPageMaxRow = 3;
+// ---- Hanging-tag page chrome (design C, approved 2026-12-10) ----
+// Each chrome item is a tag hung by a string from an anchor dot at the
+// cloud's top centre: punched hole near the tag's top edge, label in the
+// zone below it. Lengths/tilts stagger by chrome index (TagStringLen /
+// TagAngleDeg) so the row reads as hand-hung, not stamped out.
+constexpr int kTagH = 33;         // tag body height
+constexpr int kTagHoleOff = 6;    // hole centre below the body's top edge
+constexpr int kTagTextOff = 11;   // label zone starts this far below top
+constexpr float kTagRadius = 8.f;
+constexpr int kTagGap = 14;       // horizontal gap between tag bodies
+constexpr int kTagRowGap = 6;     // next row's string tops sit this far
+                                  // below the previous row's lowest body
+constexpr int kAnchorCY = kPagePad + 6;  // anchor dot centre (cloud Y)
+constexpr int kTagFallbackH = 64;        // empty / initial cloud height
+// Appear animation: per-tag 180ms ease-out drop + fade with a 40ms
+// stagger — the speech bubble's pop-in rhythm. One-shot only: no idle
+// sway, no continuous repaint (settled tags paint on events, as before).
+constexpr DWORD kTagAnimMs = 180;
+constexpr DWORD kTagStaggerMs = 40;
+constexpr int kTagStaggerCap = 5;  // total settle time <= ~380ms
+constexpr float kTagDropPx = 7.f;
 constexpr int kActionBtn = 30;
 constexpr int kActionGap = 4;
 constexpr int kActionPad = 6;
@@ -375,6 +393,50 @@ void DrawRoundChip(Gdiplus::Graphics& g, const Gdiplus::RectF& r, bool active,
                      active ? 1.5f : 1.0f);
     g.DrawPath(&pen, &path);
   }
+}
+
+void AddRoundRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r,
+                      float rad) {
+  path.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
+  path.AddArc(r.X + r.Width - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
+  path.AddArc(r.X + r.Width - rad * 2, r.Y + r.Height - rad * 2, rad * 2,
+              rad * 2, 0, 90);
+  path.AddArc(r.X, r.Y + r.Height - rad * 2, rad * 2, rad * 2, 90, 90);
+  path.CloseFigure();
+}
+
+Gdiplus::Color CrColor(COLORREF cr, BYTE alpha) {
+  return Gdiplus::Color(alpha, GetRValue(cr), GetGValue(cr), GetBValue(cr));
+}
+
+// Blend two COLORREFs; t is the weight of `b` (0..1).
+Gdiplus::Color BlendCr(COLORREF a, COLORREF b, float t, BYTE alpha) {
+  auto mix = [t](BYTE x, BYTE y) {
+    return static_cast<BYTE>(static_cast<float>(x) +
+                             (static_cast<float>(y) - x) * t + 0.5f);
+  };
+  return Gdiplus::Color(alpha, mix(GetRValue(a), GetRValue(b)),
+                        mix(GetGValue(a), GetGValue(b)),
+                        mix(GetBValue(a), GetBValue(b)));
+}
+
+Gdiplus::Color WithAlphaF(Gdiplus::Color c, float s) {
+  const int a = static_cast<int>(c.GetA() * s + 0.5f);
+  return Gdiplus::Color(
+      static_cast<BYTE>((std::max)(0, (std::min)(255, a))), c.GetR(),
+      c.GetG(), c.GetB());
+}
+
+// Hanging-tag stagger: string length (px) and static tilt (degrees)
+// cycle by chrome index — the design's 15/22/12 and -3/+1.5/+3.
+int TagStringLen(int index) {
+  static const int kLens[3] = {15, 22, 12};
+  return kLens[index % 3];
+}
+
+float TagAngleDeg(int index) {
+  static const float kAngles[3] = {-3.f, 1.5f, 3.f};
+  return kAngles[index % 3];
 }
 
 int MeasureChipWidth(HDC hdc, const std::wstring& label) {
@@ -2422,7 +2484,7 @@ void PetWindow::CreatePages(HINSTANCE instance) {
   pages_ = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
       L"DeskTidyNativePetPages", L"PetPages", WS_POPUP, 0, 0, 80,
-      kPageChipH + kPagePointer + 8, nullptr, nullptr, instance, this);
+      kTagFallbackH, nullptr, nullptr, instance, this);
   if (!pages_) {
     return;
   }
@@ -2430,17 +2492,17 @@ void PetWindow::CreatePages(HINSTANCE instance) {
   SetWindowLongPtrW(pages_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 }
 
-void PetWindow::LayoutChrome(std::vector<RECT>* out_rects, int* out_w,
-                             int* out_h) const {
-  if (out_rects) {
-    out_rects->clear();
+void PetWindow::LayoutTags(std::vector<TagGeom>* out, int* out_w,
+                           int* out_h) const {
+  if (out) {
+    out->clear();
   }
   if (chrome_.empty()) {
     if (out_w) {
       *out_w = 40;
     }
     if (out_h) {
-      *out_h = kPageChipH + kPagePointer + 4;
+      *out_h = 48;
     }
     return;
   }
@@ -2460,8 +2522,8 @@ void PetWindow::LayoutChrome(std::vector<RECT>* out_rects, int* out_w,
   DeleteObject(font);
   ReleaseDC(pages_ ? pages_ : nullptr, hdc);
 
-  // Pack into centered rows (Python: max 3 per row).
-  const int row_stride = kPageChipH + kPagePointer + kPageRowGap;
+  // Pack into centered rows (unchanged rules: max kPageMaxRow per row,
+  // 260px row budget; long labels already truncated by ChipLabel).
   const int row_budget = 260;
   struct Chip {
     int index;
@@ -2469,89 +2531,101 @@ void PetWindow::LayoutChrome(std::vector<RECT>* out_rects, int* out_w,
   };
   std::vector<std::vector<Chip>> rows;
   std::vector<Chip> cur;
-  int cur_w = 0;
   for (int i = 0; i < static_cast<int>(chrome_.size()); ++i) {
     const int w = widths[static_cast<size_t>(i)];
-    const int need = cur.empty() ? w : cur_w + kPageGap + w;
+    int cur_w = 0;
+    for (size_t j = 0; j < cur.size(); ++j) {
+      cur_w += cur[j].w;
+      if (j + 1 < cur.size()) {
+        cur_w += kTagGap;
+      }
+    }
+    const int need = cur.empty() ? w : cur_w + kTagGap + w;
     if (!cur.empty() &&
         (static_cast<int>(cur.size()) >= kPageMaxRow || need > row_budget)) {
       rows.push_back(cur);
       cur.clear();
-      cur_w = 0;
     }
     cur.push_back({i, w});
-    cur_w = 0;
-    for (size_t j = 0; j < cur.size(); ++j) {
-      cur_w += cur[j].w;
-      if (j + 1 < cur.size()) {
-        cur_w += kPageGap;
-      }
-    }
   }
   if (!cur.empty()) {
     rows.push_back(cur);
   }
 
-  std::vector<RECT> ordered(chrome_.size());
-  int max_x = 0;
-  int max_y = 0;
-  float y = static_cast<float>(kPagePad + 2);
-  for (const auto& row : rows) {
-    int row_w = 0;
+  auto row_width = [](const std::vector<Chip>& row) {
+    int w = 0;
     for (size_t j = 0; j < row.size(); ++j) {
-      row_w += row[j].w;
+      w += row[j].w;
       if (j + 1 < row.size()) {
-        row_w += kPageGap;
+        w += kTagGap;
       }
     }
-    // Tentative left; recenter after measuring cloud width.
-    float x = static_cast<float>(kPagePad);
-    for (const auto& c : row) {
-      RECT r{};
-      r.left = static_cast<LONG>(x);
-      r.top = static_cast<LONG>(y);
-      r.right = r.left + c.w;
-      r.bottom = r.top + kPageChipH;
-      ordered[static_cast<size_t>(c.index)] = r;
-      max_x = (std::max)(max_x, static_cast<int>(r.right));
-      max_y = (std::max)(max_y, static_cast<int>(r.bottom) + kPagePointer);
-      x += static_cast<float>(c.w + kPageGap);
-    }
-    y += static_cast<float>(row_stride);
-  }
-
-  // Center each row inside the final cloud width.
-  const int cloud_w = (std::max)(max_x + kPagePad, 80);
-  y = static_cast<float>(kPagePad + 2);
+    return w;
+  };
+  int cloud_w = 80;
   for (const auto& row : rows) {
-    int row_w = 0;
-    for (size_t j = 0; j < row.size(); ++j) {
-      row_w += row[j].w;
-      if (j + 1 < row.size()) {
-        row_w += kPageGap;
-      }
-    }
-    float x = (cloud_w - row_w) * 0.5f;
-    for (const auto& c : row) {
-      RECT& r = ordered[static_cast<size_t>(c.index)];
-      r.left = static_cast<LONG>(x);
-      r.top = static_cast<LONG>(y);
-      r.right = r.left + c.w;
-      r.bottom = r.top + kPageChipH;
-      x += static_cast<float>(c.w + kPageGap);
-    }
-    y += static_cast<float>(row_stride);
+    cloud_w = (std::max)(cloud_w, row_width(row) + 2 * kPagePad);
   }
 
-  if (out_rects) {
-    *out_rects = std::move(ordered);
+  // Hang the rows: row 0's strings fan out from the anchor dot at the
+  // cloud's top centre; each lower row's strings drop vertically from
+  // just below the previous row's lowest body.
+  std::vector<TagGeom> geoms(chrome_.size());
+  float str_y = static_cast<float>(kAnchorCY);
+  float row_bottom = str_y;
+  for (size_t ri = 0; ri < rows.size(); ++ri) {
+    const auto& row = rows[ri];
+    float x = (cloud_w - row_width(row)) * 0.5f;
+    row_bottom = str_y;
+    for (const auto& c : row) {
+      TagGeom tg{};
+      const float hole_y = str_y + TagStringLen(c.index);
+      tg.hole_x = x + c.w * 0.5f;
+      tg.hole_y = hole_y;
+      tg.body.left = static_cast<LONG>(x);
+      tg.body.top = static_cast<LONG>(hole_y) - kTagHoleOff;
+      tg.body.right = tg.body.left + c.w;
+      tg.body.bottom = tg.body.top + kTagH;
+      tg.str_x = (ri == 0) ? cloud_w * 0.5f : tg.hole_x;
+      tg.str_y = str_y;
+      tg.angle = TagAngleDeg(c.index);
+      geoms[static_cast<size_t>(c.index)] = tg;
+      row_bottom = (std::max)(row_bottom, static_cast<float>(tg.body.bottom));
+      x += static_cast<float>(c.w + kTagGap);
+    }
+    str_y = row_bottom + kTagRowGap;
+  }
+
+  if (out) {
+    *out = std::move(geoms);
   }
   if (out_w) {
     *out_w = cloud_w;
   }
   if (out_h) {
-    *out_h = (std::max)(max_y + 2, kPageChipH + kPagePointer + 4);
+    *out_h = static_cast<int>(row_bottom) + kPagePad;
   }
+}
+
+void PetWindow::LayoutChrome(std::vector<RECT>* out_rects, int* out_w,
+                             int* out_h) const {
+  std::vector<TagGeom> tags;
+  LayoutTags(&tags, out_w, out_h);
+  if (out_rects) {
+    out_rects->clear();
+    out_rects->reserve(tags.size());
+    for (const auto& tg : tags) {
+      out_rects->push_back(tg.body);
+    }
+  }
+}
+
+bool PetWindow::TagAnimInProgress() const {
+  if (!pages_ || pages_show_tick_ == 0) {
+    return false;
+  }
+  const DWORD total = kTagAnimMs + kTagStaggerMs * kTagStaggerCap;
+  return (GetTickCount() - pages_show_tick_) < total;
 }
 
 int PetWindow::HitTestChrome(int local_x, int local_y) const {
@@ -2559,9 +2633,10 @@ int PetWindow::HitTestChrome(int local_x, int local_y) const {
   LayoutChrome(&rects, nullptr, nullptr);
   for (int i = 0; i < static_cast<int>(rects.size()); ++i) {
     const RECT& r = rects[static_cast<size_t>(i)];
-    // Include pointer tip under the chip.
+    // Hit = the tag body rect exactly: the static tilt is paint-only
+    // and the string / anchor above the body are not clickable.
     if (local_x >= r.left && local_x < r.right && local_y >= r.top &&
-        local_y < r.bottom + kPagePointer) {
+        local_y < r.bottom) {
       return i;
     }
   }
@@ -2616,7 +2691,7 @@ void PetWindow::PlacePages() {
   const int pet_w = ScaledW();
   const int pet_h = ScaledH();
   int w = 80;
-  int h = kPageChipH + kPagePointer + 4;
+  int h = kTagFallbackH;
   LayoutChrome(nullptr, &w, &h);
   const int head_clear = PageHeadClearancePx(pet_h);
   const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + pet_w / 2,
@@ -2630,9 +2705,22 @@ void PetWindow::PlacePages() {
                  (std::min)(x, static_cast<int>(work.right) - w));
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
+  const bool was_visible = IsWindowVisible(pages_) != FALSE;
   SetWindowPos(pages_, nullptr, x, y, w, h,
                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+  if (!was_visible) {
+    // Cloud just appeared: start the tags' one-shot drop/fade (Tick
+    // repaints the pages window while it settles, then it goes quiet).
+    pages_show_tick_ = GetTickCount();
+  }
   PaintPages(nullptr);
+}
+
+void PetWindow::SetPageBarStyle(const FenceStylePreset* preset) {
+  page_bar_preset_ = preset;
+  if (pages_ && IsWindowVisible(pages_)) {
+    PaintPages(nullptr);
+  }
 }
 
 void PetWindow::PaintPages(HDC) {
@@ -2642,44 +2730,170 @@ void PetWindow::PaintPages(HDC) {
   if (chrome_.empty()) {
     RebuildChromeItems();
   }
-  std::vector<RECT> rects;
-  LayoutChrome(&rects, nullptr, nullptr);
+  std::vector<TagGeom> tags;
+  int cloud_w = 0;
+  LayoutTags(&tags, &cloud_w, nullptr);
+  if (tags.empty()) {
+    return;
+  }
+  const FenceStylePreset& st =
+      page_bar_preset_ ? *page_bar_preset_ : DefaultFenceStyle();
 
+  // ---- Palette derived from the page-bar preset ----
+  // Light presets: white tag faces on the family border grey, ink =
+  // preset title colour. Dark presets: the preset's own panel colour
+  // (kept near-opaque — the tags are small and must stay legible),
+  // hairlines lifted toward white, ink = preset title colour. In both
+  // families the selected tag takes the preset accent for its border
+  // and label, and its punched-hole ring is the one warm accent —
+  // amber #E8A33D, constant across presets (design C).
+  const Gdiplus::Color acc = CrColor(st.accent, 255);
+  const Gdiplus::Color ttl = CrColor(st.title, 255);
+  Gdiplus::Color face, face_sel, border, ink, hole_ring, hole_fill, str_col,
+      anchor_fill;
+  if (st.light) {
+    face = Gdiplus::Color(252, 255, 255, 255);
+    face_sel = BlendCr(st.accent, RGB(255, 255, 255), 0.88f, 255);
+    border = Gdiplus::Color(255, 220, 227, 233);  // #DCE3E9
+    ink = ttl;
+    hole_ring = Gdiplus::Color(255, 185, 198, 210);  // #B9C6D2
+    hole_fill = Gdiplus::Color(255, 237, 241, 244);  // #EDF1F4
+    str_col = Gdiplus::Color(90, 34, 48, 62);
+    anchor_fill = Gdiplus::Color(255, 255, 255, 255);
+  } else {
+    face = CrColor(st.background, 246);
+    face_sel = BlendCr(st.accent, st.background, 0.72f, 250);
+    border = BlendCr(st.background, RGB(255, 255, 255), 0.30f, 255);
+    ink = ttl;
+    hole_ring = BlendCr(st.background, RGB(255, 255, 255), 0.45f, 255);
+    hole_fill = BlendCr(st.background, RGB(255, 255, 255), 0.14f, 255);
+    str_col = Gdiplus::Color(120, ttl.GetR(), ttl.GetG(), ttl.GetB());
+    anchor_fill = BlendCr(st.background, RGB(255, 255, 255), 0.16f, 255);
+  }
+  const Gdiplus::Color hole_ring_sel(255, 232, 163, 61);   // #E8A33D
+  const Gdiplus::Color hole_fill_sel(255, 253, 243, 227);  // #FDF3E3
+  const Gdiplus::Color shadow_col(38, 31, 46, 61);
+
+  // ---- One-shot appear animation: per-tag drop + fade, staggered ----
+  // Same ease-out curve and ~180ms rhythm as the speech bubble. The
+  // tilt also settles: it starts damped toward upright and picks up a
+  // single decaying sway while dropping, converging on the static
+  // stagger angle — after that the tags never move again.
+  struct TagAnim {
+    float alpha = 1.f;
+    float hole_y = 0.f;
+    float angle = 0.f;
+  };
+  std::vector<TagAnim> anims(tags.size());
+  float global_alpha = 1.f;
+  if (pages_show_tick_ != 0) {
+    const DWORD el = GetTickCount() - pages_show_tick_;
+    const float gt = (std::min)(1.f, el / static_cast<float>(kTagAnimMs));
+    const float ge = 1.f - (1.f - gt) * (1.f - gt);
+    global_alpha = 0.3f + 0.7f * ge;
+    for (size_t i = 0; i < tags.size(); ++i) {
+      const DWORD stag =
+          kTagStaggerMs *
+          static_cast<DWORD>((std::min)(static_cast<int>(i), kTagStaggerCap));
+      const DWORD te = el > stag ? el - stag : 0;
+      const float t = (std::min)(1.f, te / static_cast<float>(kTagAnimMs));
+      const float e = 1.f - (1.f - t) * (1.f - t);
+      TagAnim a;
+      a.alpha = 0.3f + 0.7f * e;
+      a.hole_y = tags[i].hole_y - (1.f - e) * kTagDropPx;
+      a.angle = tags[i].angle * (0.4f + 0.6f * e);
+      if (t < 1.f) {
+        const float sway = std::sin(t * 3.14159265f) * 2.f * (1.f - t);
+        a.angle += (i % 2 == 0) ? sway : -sway;
+      }
+      anims[i] = a;
+    }
+  } else {
+    for (size_t i = 0; i < tags.size(); ++i) {
+      anims[i].hole_y = tags[i].hole_y;
+      anims[i].angle = tags[i].angle;
+    }
+  }
+
+  const int cur = current_page_;
+  const int hover = chrome_hover_;
   PresentTransparent(pages_, [&](Gdiplus::Graphics& g, int, int) {
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
-    const Gdiplus::FontFamily* face =
+    const Gdiplus::FontFamily* font_face =
         family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif();
-    Gdiplus::Font font(face, 12.f, Gdiplus::FontStyleRegular,
+    Gdiplus::Font font(font_face, 12.f, Gdiplus::FontStyleRegular,
                        Gdiplus::UnitPixel);
     Gdiplus::StringFormat fmt;
     fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
     fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    for (int i = 0; i < static_cast<int>(chrome_.size()); ++i) {
+
+    // Strings first — the tags paint over their lower ends. A dropping
+    // tag's string simply shortens: it is tied to the hole.
+    for (size_t i = 0; i < tags.size(); ++i) {
+      Gdiplus::Pen pen(WithAlphaF(str_col, anims[i].alpha), 1.5f);
+      g.DrawLine(&pen, tags[i].str_x, tags[i].str_y, tags[i].hole_x,
+                 anims[i].hole_y);
+    }
+    // Anchor dot at the cloud's top centre: white (or lifted panel)
+    // fill, preset-accent ring, soft ink shadow.
+    {
+      const float ax = cloud_w * 0.5f;
+      const float ay = static_cast<float>(kAnchorCY);
+      const float r = 6.f;
+      Gdiplus::SolidBrush sh(WithAlphaF(shadow_col, global_alpha));
+      g.FillEllipse(&sh, ax - r, ay - r + 1.5f, r * 2, r * 2);
+      Gdiplus::SolidBrush fill(WithAlphaF(anchor_fill, global_alpha));
+      g.FillEllipse(&fill, ax - r, ay - r, r * 2, r * 2);
+      Gdiplus::Pen ring(WithAlphaF(acc, global_alpha), 2.f);
+      g.DrawEllipse(&ring, ax - r, ay - r, r * 2, r * 2);
+    }
+    // Tags: each pivots on its punched hole (the string's tie point).
+    for (size_t i = 0; i < static_cast<int>(chrome_.size()); ++i) {
       const ChromeItem& item = chrome_[static_cast<size_t>(i)];
-      const RECT& r = rects[static_cast<size_t>(i)];
+      const TagGeom& tg = tags[static_cast<size_t>(i)];
+      const TagAnim& an = anims[static_cast<size_t>(i)];
       const bool current =
-          item.kind == ChromeItem::Kind::Page && item.page_index == current_page_;
-      const bool hovered = (i == chrome_hover_);
-      Gdiplus::RectF body(static_cast<Gdiplus::REAL>(r.left),
-                          static_cast<Gdiplus::REAL>(r.top),
-                          static_cast<Gdiplus::REAL>(r.right - r.left),
-                          static_cast<Gdiplus::REAL>(r.bottom - r.top));
-      DrawRoundChip(g, body, current, true, hovered);
-      const float mid = body.X + body.Width * 0.5f;
-      const float tip = body.Y + body.Height + static_cast<float>(kPagePointer);
-      Gdiplus::PointF tri[3] = {
-          {mid, tip},
-          {mid - 5.f, body.Y + body.Height - 1.f},
-          {mid + 5.f, body.Y + body.Height - 1.f},
-      };
-      Gdiplus::SolidBrush tip_br(current ? Gdiplus::Color(244, 231, 238, 247)
-                                         : Gdiplus::Color(230, 255, 255, 255));
-      g.FillPolygon(&tip_br, tri, 3);
-      Gdiplus::SolidBrush text_br(
-          current ? Gdiplus::Color(255, 79, 126, 196)
-                  : Gdiplus::Color(255, 34, 48, 62));
-      g.DrawString(item.label.c_str(), -1, &font, body, &fmt, &text_br);
+          item.kind == ChromeItem::Kind::Page && item.page_index == cur;
+      const bool hovered = (static_cast<int>(i) == hover);
+      const float w = static_cast<float>(tg.body.right - tg.body.left);
+      const Gdiplus::GraphicsState saved = g.Save();
+      g.TranslateTransform(tg.hole_x, an.hole_y);
+      g.RotateTransform(an.angle);
+      const Gdiplus::RectF body(-w * 0.5f,
+                                -static_cast<float>(kTagHoleOff), w,
+                                static_cast<float>(kTagH));
+      Gdiplus::GraphicsPath shadow_path;
+      AddRoundRectPath(shadow_path,
+                       Gdiplus::RectF(body.X, body.Y + 3.f, body.Width,
+                                      body.Height),
+                       kTagRadius);
+      Gdiplus::SolidBrush sh(WithAlphaF(shadow_col, an.alpha));
+      g.FillPath(&sh, &shadow_path);
+      Gdiplus::GraphicsPath path;
+      AddRoundRectPath(path, body, kTagRadius);
+      Gdiplus::SolidBrush fill(
+          WithAlphaF(current ? face_sel : face, an.alpha));
+      g.FillPath(&fill, &path);
+      Gdiplus::Pen pen(WithAlphaF((current || hovered) ? acc : border,
+                                  an.alpha),
+                       current ? 1.5f : 1.f);
+      g.DrawPath(&pen, &path);
+      // Punched hole: pale fill, grey ring — amber ring when selected.
+      const float hr = 2.5f;
+      Gdiplus::SolidBrush hf(
+          WithAlphaF(current ? hole_fill_sel : hole_fill, an.alpha));
+      g.FillEllipse(&hf, -hr, -hr, hr * 2, hr * 2);
+      Gdiplus::Pen hp(
+          WithAlphaF(current ? hole_ring_sel : hole_ring, an.alpha), 1.5f);
+      g.DrawEllipse(&hp, -hr, -hr, hr * 2, hr * 2);
+      // Label in the zone below the hole.
+      const Gdiplus::RectF text_rc(
+          body.X, static_cast<float>(kTagTextOff - kTagHoleOff), w,
+          static_cast<float>(kTagH - kTagTextOff));
+      Gdiplus::SolidBrush ink_br(WithAlphaF(current ? acc : ink, an.alpha));
+      g.DrawString(item.label.c_str(), -1, &font, text_rc, &fmt, &ink_br);
+      g.Restore(saved);
     }
   });
 }
@@ -3862,7 +4076,7 @@ int PetWindow::WantedTickMs() const {
     return 16;
   }
   if (frames_pargb_.size() > 1 || PoseNeedsLivePaint(character_, pose_) ||
-      OverlayActive() || BubbleVisible()) {
+      OverlayActive() || BubbleVisible() || TagAnimInProgress()) {
     return 33;
   }
   // Static single-cel pose: nothing moves between events, keep it cheap.
@@ -4024,6 +4238,13 @@ void PetWindow::Tick() {
     PlacePages();
     PlaceMenu();
     chrome_dirty_ = false;
+  }
+
+  // The tag cloud's appear drop/fade is one-shot: repaint the pages
+  // window while it settles (same drive pattern as the bubble's 200ms
+  // present window), then it goes back to event-only painting.
+  if (pages_ && TagAnimInProgress() && IsWindowVisible(pages_)) {
+    PaintPages(nullptr);
   }
 
   // Soft bob / ZZZ / crossfade need live Present while the cel index is
