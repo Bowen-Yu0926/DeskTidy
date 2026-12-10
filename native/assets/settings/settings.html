@@ -3044,17 +3044,24 @@
     box.querySelectorAll('[data-admin-reset]').forEach((b) => {
       b.addEventListener('click', () => {
         const id = b.getAttribute('data-admin-reset');
-        const pwd = prompt('为该账号设置新密码（至少 12 位）：');
+        const pwd = prompt(
+          '为该账号设置新密码（至少 12 位）：\n\n' +
+          '⚠️ 该账号用旧密码加密的云端数据（笔记、凭据、验证器）\n' +
+          '将无法用新密码解密，需要在客户端重新录入。');
         if (!pwd) return;
         if (pwd.length < 12) { alert('密码不能少于 12 位'); return; }
-        post({ type: 'action', id: 'admin_reset', payload: id + '|' + pwd });
+        // 载荷用 JSON 而非分隔符拼接：密码里可能含任何字符（包括竖线），
+        // 用分隔符会被截断成错误密码且没有任何提示。
+        post({ type: 'action', id: 'admin_reset',
+               payload: JSON.stringify({ id: Number(id), password: pwd }) });
       });
     });
     box.querySelectorAll('[data-admin-del]').forEach((b) => {
       b.addEventListener('click', () => {
         const id = b.getAttribute('data-admin-del');
         if (!confirm('确定删除该账号？其云端笔记、凭据、验证器都会一并清除，无法恢复。')) return;
-        post({ type: 'action', id: 'admin_delete', payload: String(id) });
+        post({ type: 'action', id: 'admin_delete',
+               payload: JSON.stringify({ id: Number(id) }) });
       });
     });
   };
@@ -3088,7 +3095,12 @@
       if (login.trim().length < 3) { setAdminMsg('admin-create-msg', '用户名不能少于 3 个字符', true); return; }
       if (pass.length < 12) { setAdminMsg('admin-create-msg', '密码不能少于 12 位', true); return; }
       post({ type: 'action', id: 'admin_create',
-             payload: [login.trim(), pass, name.trim() || login.trim(), isAdmin ? '1' : '0'].join('|') });
+             payload: JSON.stringify({
+               login: login.trim(),
+               password: pass,
+               displayName: name.trim() || login.trim(),
+               is_admin: isAdmin,
+             }) });
       document.getElementById('admin-new-login').value = '';
       document.getElementById('admin-new-pass').value = '';
       document.getElementById('admin-new-name').value = '';

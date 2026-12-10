@@ -2619,9 +2619,9 @@ void App::Shutdown() {
   // 管理员后台线程：先标记失效，之后它们即便跑完也不会再写状态。
   // 必须在销毁 message_hwnd_ 之前做——线程会在 IsWindow 检查后 PostMessage，
   // 窗口没了 PostMessage 本就无害，但标记提前能省掉无谓的写入。
-  if (admin_state_) {
-    std::lock_guard<std::mutex> lk(admin_state_->mu);
-    admin_state_->alive = false;
+  if (admin_alive_) {
+    std::lock_guard<std::mutex> lk(admin_alive_->mu);
+    admin_alive_->alive = false;
   }
 
   // 0) shell notifications before tearing down the message HWND.
@@ -9406,23 +9406,16 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     }
     case kMsgAdminDone: {
-      // 后台线程已完成管理员操作，结果在成员变量里，交给设置页回填。
-      std::wstring result, err;
-      {
-        std::lock_guard<std::mutex> lk(self->admin_state_->mu);
-        result = self->admin_state_->result;
-        err = self->admin_state_->error;
-        self->admin_state_->result.clear();
-        self->admin_state_->error.clear();
-      }
-      const bool ok = (wparam != 0);
-      const WPARAM kind = lparam;
-      if (kind == kAdminKindList) {
-        self->settings_.PushAdminUsers(ok, result, err);
+      // 每次操作携带独立的结果对象，读完全权接管并释放。
+      std::unique_ptr<AdminResult> r(
+          reinterpret_cast<AdminResult*>(lparam));
+      if (!r) return 0;
+      if (r->kind == kAdminKindList) {
+        self->settings_.PushAdminUsers(r->ok, r->result, r->error);
       } else {
-        self->settings_.PushAdminAction(ok, err);
+        self->settings_.PushAdminAction(r->ok, r->error);
         // 增删改之后刷新列表
-        if (ok) self->AdminListUsers();
+        if (r->ok) self->AdminListUsers();
       }
       return 0;
     }
@@ -10482,19 +10475,16 @@ std::wstring AdminUsersToJson(const std::vector<VaultAdminUser>& users) {
   return out;
 }
 
-std::vector<std::wstring> SplitByPipe(const std::wstring& s) {
-  std::vector<std::wstring> out;
-  size_t start = 0;
-  while (true) {
-    const size_t p = s.find(L'|', start);
-    if (p == std::wstring::npos) {
-      out.push_back(s.substr(start));
-      break;
-    }
-    out.push_back(s.substr(start, p - start));
-    start = p + 1;
-  }
-  return out;
+// 布尔字段。
+//
+// MistJsonStringField 只读带引号的字符串值，而前端 JSON.stringify 出来的是
+// 裸布尔（"is_admin":true，没有引号），所以这里直接找 "key":true。
+bool AdminJsonBool(const std::wstring& json, const wchar_t* key) {
+  const std::wstring pat = std::wstring(L"\"") + key + L"\":true";
+  if (json.find(pat) != std::wstring::npos) return true;
+  // 兼容字符串形式（"true"）与数字形式（1）
+  return MistJsonStringField(json, key) == L"true" ||
+         MistJsonIntField(json, key, 0) != 0;
 }
 
 }  // namespace
@@ -10502,81 +10492,118 @@ std::vector<std::wstring> SplitByPipe(const std::wstring& s) {
 void App::AdminListUsers() {
   HWND target = message_hwnd_;
   if (!target) return;
-  auto state = admin_state_;
-  std::thread([state, target]() {
+  auto alive = admin_alive_;
+  std::thread([alive, target]() {
     std::vector<VaultAdminUser> users;
     std::wstring err;
     const bool ok = VaultHttpAdminListUsers(&users, &err);
     {
-      std::lock_guard<std::mutex> lk(state->mu);
-      if (!state->alive) return;   // App 已退出，不写任何东西
-      state->result = ok ? AdminUsersToJson(users) : L"[]";
-      state->error = err;
+      std::lock_guard<std::mutex> lk(alive->mu);
+      if (!alive->alive) return;   // App 已退出
     }
-    if (::IsWindow(target)) {
-      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindList);
+    auto* r = new AdminResult();
+    r->ok = ok;
+    r->kind = kAdminKindList;
+    r->result = ok ? AdminUsersToJson(users) : L"[]";
+    r->error = err;
+    if (!::IsWindow(target) ||
+        !PostMessageW(target, kMsgAdminDone, 0,
+                      reinterpret_cast<LPARAM>(r))) {
+      // 窗口已销毁或投递失败：这里负责回收，否则泄漏。
+      delete r;
     }
   }).detach();
 }
 
 void App::AdminCreateUser(const std::wstring& payload) {
-  const auto parts = SplitByPipe(payload);
-  if (parts.size() < 4) return;
+  // payload 是 JSON：{login, password, displayName, is_admin}
+  const std::wstring login = MistJsonStringField(payload, L"login");
+  const std::wstring pwd = MistJsonStringField(payload, L"password");
+  const std::wstring name = MistJsonStringField(payload, L"displayName");
+  const bool isAdmin = AdminJsonBool(payload, L"is_admin");
+  if (login.empty() || pwd.empty()) return;
+
   HWND target = message_hwnd_;
   if (!target) return;
-  auto state = admin_state_;
-  std::thread([state, target, parts]() {
+  auto alive = admin_alive_;
+  std::thread([alive, target, login, pwd, name, isAdmin]() mutable {
     std::wstring err;
-    const bool ok = VaultHttpAdminCreateUser(
-        parts[0], parts[1], parts[2], parts[3] == L"1", &err);
-    {
-      std::lock_guard<std::mutex> lk(state->mu);
-      if (!state->alive) return;
-      state->error = err;
+    const bool ok =
+        VaultHttpAdminCreateUser(login, pwd, name, isAdmin, &err);
+    // 明文密码用完即清（pwd 是按值捕获的副本）。
+    if (!pwd.empty()) {
+      SecureZeroMemory(pwd.data(), pwd.size() * sizeof(wchar_t));
     }
-    if (::IsWindow(target)) {
-      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindCreate);
+    {
+      std::lock_guard<std::mutex> lk(alive->mu);
+      if (!alive->alive) return;
+    }
+    auto* r = new AdminResult();
+    r->ok = ok;
+    r->kind = kAdminKindCreate;
+    r->error = err;
+    if (!::IsWindow(target) ||
+        !PostMessageW(target, kMsgAdminDone, 0,
+                      reinterpret_cast<LPARAM>(r))) {
+      delete r;
     }
   }).detach();
 }
 
 void App::AdminResetPassword(const std::wstring& payload) {
-  const auto parts = SplitByPipe(payload);
-  if (parts.size() < 2) return;
-  const int uid = _wtoi(parts[0].c_str());
-  const std::wstring pwd = parts[1];
+  // payload 是 JSON：{id, password}
+  const int uid = MistJsonIntField(payload, L"id", 0);
+  const std::wstring pwd = MistJsonStringField(payload, L"password");
+  if (uid <= 0 || pwd.empty()) return;
+
   HWND target = message_hwnd_;
   if (!target) return;
-  auto state = admin_state_;
-  std::thread([state, target, uid, pwd]() {
+  auto alive = admin_alive_;
+  std::thread([alive, target, uid, pwd]() mutable {
     std::wstring err;
     const bool ok = VaultHttpAdminResetPassword(uid, pwd, &err);
-    {
-      std::lock_guard<std::mutex> lk(state->mu);
-      if (!state->alive) return;
-      state->error = err;
+    if (!pwd.empty()) {
+      SecureZeroMemory(pwd.data(), pwd.size() * sizeof(wchar_t));
     }
-    if (::IsWindow(target)) {
-      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindReset);
+    {
+      std::lock_guard<std::mutex> lk(alive->mu);
+      if (!alive->alive) return;
+    }
+    auto* r = new AdminResult();
+    r->ok = ok;
+    r->kind = kAdminKindReset;
+    r->error = err;
+    if (!::IsWindow(target) ||
+        !PostMessageW(target, kMsgAdminDone, 0,
+                      reinterpret_cast<LPARAM>(r))) {
+      delete r;
     }
   }).detach();
 }
 
 void App::AdminDeleteUser(const std::wstring& payload) {
-  const int uid = _wtoi(payload.c_str());
+  // payload 是 JSON：{id}
+  const int uid = MistJsonIntField(payload, L"id", 0);
+  if (uid <= 0) return;
+
   HWND target = message_hwnd_;
   if (!target) return;
-  auto state = admin_state_;
-  std::thread([state, target, uid]() {
+  auto alive = admin_alive_;
+  std::thread([alive, target, uid]() {
     std::wstring err;
     const bool ok = VaultHttpAdminDeleteUser(uid, &err);
     {
-      std::lock_guard<std::mutex> lk(state->mu);
-      if (!state->alive) return;
-      state->error = err;
+      std::lock_guard<std::mutex> lk(alive->mu);
+      if (!alive->alive) return;
     }
-    if (::IsWindow(target)) {
-      PostMessageW(target, kMsgAdminDone, ok ? 1 : 0, kAdminKindDelete);
+    auto* r = new AdminResult();
+    r->ok = ok;
+    r->kind = kAdminKindDelete;
+    r->error = err;
+    if (!::IsWindow(target) ||
+        !PostMessageW(target, kMsgAdminDone, 0,
+                      reinterpret_cast<LPARAM>(r))) {
+      delete r;
     }
   }).detach();
 }

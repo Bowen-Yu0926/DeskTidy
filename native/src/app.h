@@ -197,14 +197,26 @@ class App {
   // this，App 析构后线程仍在访问成员就是野指针。改成共享状态后，
   // 线程只持有 state 的强引用，App 退出时把 alive 置 false，
   // 线程即便跑完也只会写进这块独立内存，不会碰已销毁的 App。
-  struct AdminAsyncState {
-    std::mutex mu;
-    bool alive = true;
+  // 单次后台操作的结果。每次操作 new 一个，随 PostMessage 传给主线程，
+  // 主线程处理完即释放。
+  //
+  // 之前四个操作共用一个槽位（admin_state_->result/error），连续点击时
+  // 后完成的线程会覆盖前一个尚未被读取的结果——比如先点「重置密码」
+  // 再点「刷新列表」，列表结果可能被迟到的密码操作错误覆盖。
+  struct AdminResult {
+    bool ok = false;
+    WPARAM kind = 0;
     std::wstring result;
     std::wstring error;
   };
-  std::shared_ptr<AdminAsyncState> admin_state_ =
-      std::make_shared<AdminAsyncState>();
+
+  // 仅用于标记「App 是否还活着」，与单次结果解耦。
+  struct AdminAliveFlag {
+    std::mutex mu;
+    bool alive = true;
+  };
+  std::shared_ptr<AdminAliveFlag> admin_alive_ =
+      std::make_shared<AdminAliveFlag>();
 
   void AdminListUsers();
   void AdminCreateUser(const std::wstring& payload);
