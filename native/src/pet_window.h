@@ -356,12 +356,15 @@ class PetWindow {
   std::vector<BYTE> prop_butterfly_;
   std::vector<BYTE> prop_plane_;
   std::vector<BYTE> prop_ball_;
+  std::vector<BYTE> prop_paper_;
   int prop_butterfly_w_ = 0;
   int prop_butterfly_h_ = 0;
   int prop_plane_w_ = 0;
   int prop_plane_h_ = 0;
   int prop_ball_w_ = 0;
   int prop_ball_h_ = 0;
+  int prop_paper_w_ = 0;
+  int prop_paper_h_ = 0;
   bool prop_tried_ = false;
   // Butterfly envelope (0..1 fly-in/out) and continuous Lissajous phase —
   // the phase never resets, so entering/leaving wait can't pop the sprite.

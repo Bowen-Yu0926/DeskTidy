@@ -23,6 +23,12 @@ JOBS = {
     "voyage_idle":   ("media-generation-voyage-idle-0-*.mp4",   "voyage_idle",   (295, 376), 2.0, (0.7, 7.3), "drift"),
     "xianjian_idle": ("media-generation-xianjian-idle-0-*.mp4", "xianjian_idle", (295, 376), 2.0, (0.7, 7.3), "drift"),
     "hoodie_wait":   ("media-generation-hoodie-wait-phone-0-*.mp4",   "hoodie_wait",   (540, 376), 2.4, (4.0, 7.0), "loop"),
+    # WAIT REDO (2026-12-10, user: old version ugly). This v2 source SUPERSEDES
+    # the hoodie_wait video above — do NOT reinstall hoodie_wait from the old
+    # wait-phone-0 video. Reproduced segment: start_frame 60 (4.0s @15fps),
+    # 36 cels, stride 1, mode loop, picked by pick_window with t_range below.
+    # See WAIT_REDO.md for diagnosis and full record.
+    "hoodie_wait_v2": ("media-generation-hoodie-wait-phone-v2-0-*.mp4", "hoodie_wait", (540, 376), 2.4, (3.9, 4.3), "loop"),
     "voyage_wait":   ("media-generation-voyage-wait-butterfly-0-*.mp4", "voyage_wait",  (430, 360), 2.8, (0.5, 6.5), "loop"),
     "xianjian_sleep": ("media-generation-xianjian-wait-sleep-0-*.mp4", "xianjian_sleep", (249, 400), 2.6, (4.2, 7.0), "drift"),
     # Batch 2: wait/sleep enter transitions (one-shot; exit replays reversed).
@@ -205,6 +211,67 @@ def process(job, frames, start, count):
         canvas.alpha_composite(r, (round(off_x), round(off_y)))
         canvas.save(os.path.join(stage, f"{pose}_{i}.png"))
     return len(cuts), scale, [tuple(int(v) for v in b) for b in boxes]
+
+def process_union(job, frames, start, count, scale, base_px=8,
+                  margin_frac=0.05, margin_min=6):
+    """Compact-canvas fit (added 2026-12-10, BATCH5) — the alternative to
+    process()'s legacy median fit, which framed every pose from the median
+    bbox and hard-cropped outlier frames (fall poses lost hands/glasses/
+    hats at the canvas edge).
+
+    Differences vs process():
+    * canvas = UNION of all selected frames' alpha bboxes (thr>100),
+      scaled by an explicit `scale`, plus ~margin_frac margins on
+      left/right/top — every frame lands fully inside the canvas;
+    * `scale` is supplied by the caller so all poses of one character
+      share ONE scale (refit_compact.py anchors it to the character's
+      idle: S = installed idle char height / idle source median height),
+      instead of each pose stretching to fill its own canvas;
+    * the union's bottom edge sits exactly `base_px` above the canvas
+      bottom for every pose, so the ground baseline / landing point does
+      not jump between poses;
+    * the JOBS canvas size (cw, ch) is NOT used (kept in JOBS only as the
+      legacy-fit record). Segment choice (start/count/stride) is the
+      caller's, identical to process().
+    Returns (n, scale, boxes, (W, H)). Driven end-to-end by
+    refit_compact.py (cached cuts + per-character anchored scales);
+    process() above remains the untouched legacy fit.
+    """
+    _, pose, _, _, _, _ = JOBS[job][:6]
+    stride, largest_only = job_ext(job)
+    sel = frames[start:start + count:stride]
+    cuts = []
+    for f in sel:
+        im = Image.open(f)
+        al = clean_alpha(alpha_of(im), largest_only)
+        rgb = decontaminate(im, al)
+        rgba = rgb.convert("RGBA"); rgba.putalpha(al)
+        cuts.append(rgba)
+    boxes = []
+    for c in cuts:
+        bb = c.getchannel("A").point(lambda v: 255 if v > 100 else 0).getbbox()
+        boxes.append(bb)
+    ux0 = min(b[0] for b in boxes); uy0 = min(b[1] for b in boxes)
+    ux1 = max(b[2] for b in boxes); uy1 = max(b[3] for b in boxes)
+    uw, uh = ux1 - ux0, uy1 - uy0
+    mx = max(margin_min, round(uw * scale * margin_frac))
+    mt = max(margin_min, round(uh * scale * margin_frac))
+    W = int(np.ceil(uw * scale)) + 2 * mx
+    H = int(np.ceil(uh * scale)) + mt + base_px
+    off_x = mx - ux0 * scale
+    off_y = (H - base_px) - uy1 * scale
+    stage = os.path.join(WORK, "stage")
+    os.makedirs(stage, exist_ok=True)
+    for old in os.listdir(stage):
+        if old.startswith(pose + "_"):
+            os.remove(os.path.join(stage, old))
+    for i, c in enumerate(cuts):
+        nw, nh = round(c.width * scale), round(c.height * scale)
+        r = c.convert("RGBa").resize((nw, nh), Image.LANCZOS).convert("RGBA")
+        canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        canvas.alpha_composite(r, (round(off_x), round(off_y)))
+        canvas.save(os.path.join(stage, f"{pose}_{i}.png"))
+    return len(cuts), scale, [tuple(int(v) for v in b) for b in boxes], (W, H)
 
 def main():
     only = sys.argv[1:] or list(JOBS)

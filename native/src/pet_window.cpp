@@ -3201,8 +3201,8 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
     const int kSpriteMaxH =
         (character_ == L"xianjian" &&
          (pose_ == L"sleep" || pose_ == L"lie" || pose_ == L"enter"))
-            ? 360
-            : 280;
+            ? 285
+            : 220;
     if (h > kSpriteMaxH) {
       w = (std::max)(1, w * kSpriteMaxH / h);
       h = kSpriteMaxH;
@@ -4349,6 +4349,53 @@ static void StampPargb(BYTE* bits, int W, int H, const BYTE* src, int sw,
   }
 }
 
+// StampPargb variant that draws only a sub-rectangle of the source
+// (used for the two halves of xianjian's cut paper).
+static void StampPargbRegion(BYTE* bits, int W, int H, const BYTE* src, int sw,
+                             int sh, int src_x, int src_y, int src_w,
+                             int src_h, int cx, int cy, int dw, int dh,
+                             int alpha_mul, bool flip) {
+  if (!src || dw <= 0 || dh <= 0 || alpha_mul <= 0 || src_w <= 0 ||
+      src_h <= 0) {
+    return;
+  }
+  const int x0 = cx - dw / 2;
+  const int y0 = cy - dh / 2;
+  for (int y = 0; y < dh; ++y) {
+    const int dy = y0 + y;
+    if (dy < 0 || dy >= H) {
+      continue;
+    }
+    const int sy = src_y + (std::min)(src_h - 1, y * src_h / dh);
+    if (sy < 0 || sy >= sh) {
+      continue;
+    }
+    const BYTE* srow = src + static_cast<size_t>(sy) * sw * 4;
+    BYTE* drow = bits + static_cast<size_t>(dy) * W * 4;
+    for (int x = 0; x < dw; ++x) {
+      const int dx = x0 + x;
+      if (dx < 0 || dx >= W) {
+        continue;
+      }
+      int sxo = (std::min)(src_w - 1, x * src_w / dw);
+      if (flip) {
+        sxo = src_w - 1 - sxo;
+      }
+      const BYTE* s = srow + static_cast<size_t>(src_x + sxo) * 4;
+      const int ea = s[3] * alpha_mul / 255;
+      if (ea <= 0) {
+        continue;
+      }
+      BYTE* d = drow + static_cast<size_t>(dx) * 4;
+      const int inv = 255 - ea;
+      d[0] = static_cast<BYTE>(s[0] * alpha_mul / 255 + d[0] * inv / 255);
+      d[1] = static_cast<BYTE>(s[1] * alpha_mul / 255 + d[1] * inv / 255);
+      d[2] = static_cast<BYTE>(s[2] * alpha_mul / 255 + d[2] * inv / 255);
+      d[3] = static_cast<BYTE>(ea + d[3] * inv / 255);
+    }
+  }
+}
+
 bool PetWindow::OverlayActive() const {
   if (bfly_env_ > 0.02f) {
     return true;
@@ -4358,7 +4405,10 @@ bool PetWindow::OverlayActive() const {
   }
   if (pose_ == L"trash" && trash_prop_start_s_ >= 0.f) {
     const float lt = anim_time_s_ - trash_prop_start_s_;
-    if (lt > 0.3f && lt < trash_launch_s_ + 1.5f) {
+    // xianjian's paper flies in almost immediately (see StampOverlayProps),
+    // so his overlay must go live earlier than the other props'.
+    const float start_s = character_ == L"xianjian" ? 0.05f : 0.3f;
+    if (lt > start_s && lt < trash_launch_s_ + 1.5f) {
       return true;
     }
   }
@@ -4376,6 +4426,8 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
     LoadPropPargb(L"prop_plane.png", &prop_plane_, &prop_plane_w_,
                   &prop_plane_h_);
     LoadPropPargb(L"prop_ball.png", &prop_ball_, &prop_ball_w_, &prop_ball_h_);
+    LoadPropPargb(L"prop_paper.png", &prop_paper_, &prop_paper_w_,
+                  &prop_paper_h_);
   }
   const float t = anim_time_s_;
   // Butterfly: Lissajous (figure-8) around voyage during her wait. The
@@ -4406,12 +4458,65 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
                static_cast<int>(std::lround(255.f * e)), false);
   }
   // Trash props: paper plane (hoodie) / paper ball (voyage) fly real
-  // trajectories from the pet's hands; xianjian gets a gold sparkle burst
-  // (his file dissolves — no physical prop).
+  // trajectories from the pet's hands. xianjian's own frames contain no
+  // paper at all (his source video is a bare sword performance), so his
+  // deleted file is a runtime prop too: a paper sheet flies in, reaches
+  // the sword at trash_launch_s_, is cut in two, and the halves flutter
+  // down through the gold sparkle burst.
   if (pose_ == L"trash" && trash_prop_start_s_ >= 0.f) {
     const float lt = t - trash_prop_start_s_;
     const int dir = facing_ < 0 ? -1 : 1;
     if (character_ == L"xianjian") {
+      if (!prop_paper_.empty() && prop_paper_w_ > 0) {
+        const float slash_s = trash_launch_s_;
+        const int pw = (std::max)(14, static_cast<int>(std::lround(w * 0.23f)));
+        const int ph = (std::max)(
+            14, static_cast<int>(std::lround(
+                    pw * static_cast<float>(prop_paper_h_) /
+                    static_cast<float>(prop_paper_w_))));
+        const int tx = static_cast<int>(std::lround(w * 0.50f));
+        const int ty = static_cast<int>(std::lround(h * 0.40f));
+        if (lt > 0.08f && lt < slash_s) {
+          // Fly-in: ease-out from the top corner on the facing side, so
+          // the sheet decelerates onto the slash point and stays readable
+          // (about 0.55s of travel at a quarter of the window's width).
+          const float p = (lt - 0.08f) / (slash_s - 0.08f);
+          const float e = 1.f - (1.f - p) * (1.f - p) * (1.f - p);
+          const int sx0 = static_cast<int>(
+              std::lround(w * (dir > 0 ? 1.04f : -0.04f)));
+          const int sy0 = static_cast<int>(std::lround(-h * 0.06f));
+          const int px = static_cast<int>(std::lround(sx0 + (tx - sx0) * e));
+          const int py = static_cast<int>(std::lround(
+              sy0 + (ty - sy0) * e - std::sin(p * 3.14159f) * h * 0.05f));
+          const float flap = 0.86f + 0.14f * std::sin(t * 11.f);
+          const int fw = (std::max)(10, static_cast<int>(std::lround(pw * flap)));
+          StampPargb(bits, w, h, prop_paper_.data(), prop_paper_w_,
+                     prop_paper_h_, px, py, fw, ph, 255, false);
+        } else if (lt >= slash_s && lt < slash_s + 0.95f) {
+          // Cut in two: halves part sideways, sway as they sink, fade out.
+          const float p = (lt - slash_s) / 0.95f;
+          const int alpha = static_cast<int>(std::lround(
+              255.f * (p < 0.55f ? 1.f : 1.f - (p - 0.55f) / 0.45f)));
+          const int hh = (std::max)(4, ph / 2);
+          const int sway =
+              static_cast<int>(std::lround(std::sin(p * 9.f) * w * 0.012f));
+          const int top_y = static_cast<int>(
+              std::lround(ty - hh / 2 - std::sin(p * 3.14159f) * h * 0.03f +
+                          p * p * h * 0.22f));
+          const int bot_y =
+              static_cast<int>(std::lround(ty + hh / 2 + p * p * h * 0.34f));
+          const int top_x = tx - static_cast<int>(std::lround(p * w * 0.05f)) + sway;
+          const int bot_x = tx + static_cast<int>(std::lround(p * w * 0.05f)) - sway;
+          StampPargbRegion(bits, w, h, prop_paper_.data(), prop_paper_w_,
+                           prop_paper_h_, 0, 0, prop_paper_w_,
+                           prop_paper_h_ / 2, top_x, top_y, pw, hh, alpha,
+                           false);
+          StampPargbRegion(bits, w, h, prop_paper_.data(), prop_paper_w_,
+                           prop_paper_h_, 0, prop_paper_h_ / 2, prop_paper_w_,
+                           prop_paper_h_ - prop_paper_h_ / 2, bot_x, bot_y, pw,
+                           hh, alpha, false);
+        }
+      }
       if (lt > trash_launch_s_ && lt < trash_launch_s_ + 1.2f) {
         const float p = (lt - trash_launch_s_) / 1.2f;
         const int alpha = static_cast<int>(
