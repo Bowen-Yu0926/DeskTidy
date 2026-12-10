@@ -60,7 +60,7 @@ class PetWindow {
   void SetShowPageBubbles(bool on);
   bool ShowPageBubbles() const { return show_page_bubbles_; }
   // Page-bar preset (prefs page_bar_style, resolved by App): the
-  // hanging-tag cloud derives its whole palette from it at paint time.
+  // floating dock derives its whole palette from it at paint time.
   // The preset structs are static (chameleon resolves through a cached
   // pointer), so holding the pointer also tracks wallpaper refreshes.
   void SetPageBarStyle(const FenceStylePreset* preset);
@@ -210,22 +210,22 @@ class PetWindow {
   static LRESULT CALLBACK MenuProc(HWND, UINT, WPARAM, LPARAM);
   void RebuildChromeItems();
   void LayoutChrome(std::vector<RECT>* out_rects, int* out_w, int* out_h) const;
-  // Full hanging-tag geometry for one chrome item: axis-aligned body
-  // rect (the hit rect — the static tilt is paint-only), the punched
-  // hole centre the string ties to, the string's top endpoint, and the
-  // static tilt in degrees. Row 0 strings fan out from the shared
-  // anchor dot; lower rows hang vertically from the row above.
-  struct TagGeom {
-    RECT body{};
-    float hole_x = 0.f;
-    float hole_y = 0.f;
-    float str_x = 0.f;
-    float str_y = 0.f;
-    float angle = 0.f;
-  };
-  void LayoutTags(std::vector<TagGeom>* out, int* out_w, int* out_h) const;
-  // True while the tags' one-shot appear drop/fade is still settling.
-  bool TagAnimInProgress() const;
+  // Floating-dock geometry: one segment rect per chrome item (the hit
+  // rects, exactly) plus the bar rect(s) containing them — one bar in
+  // the normal case, stacked bars only when many items overflow the
+  // max bar width. All in pages-window coordinates, shadow margins
+  // included in out_w/out_h.
+  void LayoutDock(std::vector<RECT>* out_segs, std::vector<RECT>* out_bars,
+                  int* out_w, int* out_h) const;
+  // Current selected-capsule rect for a layout: the selected page's
+  // segment, or its eased position mid-slide. False when no page item
+  // is selected. *slide_e (when given) is the eased slide progress,
+  // 1 when settled.
+  bool DockCapsuleRect(const std::vector<RECT>& segs, float* x, float* y,
+                       float* w, float* h, float* slide_e) const;
+  // True while the dock's appear fade/rise or capsule slide is running
+  // (plus a short grace so the settled frame gets its repaint).
+  bool DockAnimInProgress() const;
   int HitTestChrome(int local_x, int local_y) const;
   void ActivateChrome(int index);
   static LRESULT CALLBACK BuoyProc(HWND, UINT, WPARAM, LPARAM);
@@ -358,11 +358,21 @@ class PetWindow {
   HWND buoy_ = nullptr;
   HWND pages_ = nullptr;
   // Page-bar preset pushed by App::ApplyChromeTheme (nullptr → the
-  // default fence style is used for the tag palette).
+  // default fence style is used for the dock palette).
   const FenceStylePreset* page_bar_preset_ = nullptr;
-  // GetTickCount when the tag cloud last transitioned hidden → shown;
-  // drives the one-shot drop/fade in PaintPages. 0 = settled / never.
+  // GetTickCount when the dock last transitioned hidden → shown;
+  // drives the one-shot fade/rise in PaintPages. 0 = settled / never.
   DWORD pages_show_tick_ = 0;
+  // Capsule slide on page switch: start tick (0 = settled) and the
+  // capsule rect it slides from, in pages-window coordinates. The
+  // target is always the current layout's selected segment, so a
+  // relayout mid-slide still lands correctly.
+  DWORD dock_slide_tick_ = 0;
+  float dock_slide_from_x_ = 0.f;
+  float dock_slide_from_y_ = 0.f;
+  float dock_slide_from_w_ = 0.f;
+  float dock_slide_from_h_ = 0.f;
+  int dock_slide_from_index_ = -1;  // chrome index losing selection
   // ---- P1/P3/P4/P5/P6 additions ----
   DWORD last_tick_ms_ = 0;
   DWORD last_soft_present_ms_ = 0;
