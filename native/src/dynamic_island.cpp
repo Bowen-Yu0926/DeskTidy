@@ -672,9 +672,9 @@ void DynamicIsland::Present() {
     Gdiplus::LinearGradientBrush fill(
         Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
         light_theme_ ? Gdiplus::Color(232, 255, 255, 255)
-                     : Gdiplus::Color(206, 20, 25, 36),
+                     : Gdiplus::Color(206, 17, 20, 25),
         light_theme_ ? Gdiplus::Color(214, 242, 246, 252)
-                     : Gdiplus::Color(192, 12, 16, 24));
+                     : Gdiplus::Color(192, 11, 14, 18));
     g.FillPath(&fill, &card);
 
     const Gdiplus::GraphicsState st = g.Save();
@@ -691,23 +691,24 @@ void DynamicIsland::Present() {
         Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
         light_theme_ ? Gdiplus::Color(240, 255, 255, 255)
                      : Gdiplus::Color(198, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(82, 15, 23, 42)
+        light_theme_ ? Gdiplus::Color(82, 34, 48, 62)
                      : Gdiplus::Color(118, 255, 255, 255));
     Gdiplus::Color cols[4] = {
         light_theme_ ? Gdiplus::Color(245, 255, 255, 255) : Gdiplus::Color(202, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(50, 15, 23, 42)     : Gdiplus::Color(48, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(36, 15, 23, 42)     : Gdiplus::Color(32, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(76, 15, 23, 42)     : Gdiplus::Color(124, 255, 255, 255),
+        light_theme_ ? Gdiplus::Color(50, 34, 48, 62)     : Gdiplus::Color(48, 255, 255, 255),
+        light_theme_ ? Gdiplus::Color(36, 34, 48, 62)     : Gdiplus::Color(32, 255, 255, 255),
+        light_theme_ ? Gdiplus::Color(76, 34, 48, 62)     : Gdiplus::Color(124, 255, 255, 255),
     };
     Gdiplus::REAL pos[4] = {0.f, 0.36f, 0.72f, 1.f};
     rim_b.SetInterpolationColors(cols, pos, 4);
     Gdiplus::Pen rim(&rim_b, 1.15f);
     g.DrawPath(&rim, &card);
 
-    Gdiplus::SolidBrush accent_br(Gdiplus::Color(248, 10, 132, 255));
-    Gdiplus::SolidBrush ink_main(light_theme_ ? Gdiplus::Color(255, 29, 29, 31)
+    Gdiplus::SolidBrush accent_br(light_theme_ ? Gdiplus::Color(248, 79, 126, 196)
+                                              : Gdiplus::Color(248, 122, 162, 247));
+    Gdiplus::SolidBrush ink_main(light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
                                               : Gdiplus::Color(248, 255, 255, 255));
-    Gdiplus::SolidBrush ink_muted(light_theme_ ? Gdiplus::Color(220, 110, 110, 115)
+    Gdiplus::SolidBrush ink_muted(light_theme_ ? Gdiplus::Color(220, 92, 113, 133)
                                                : Gdiplus::Color(190, 203, 213, 225));
     Gdiplus::SolidBrush white_ink(Gdiplus::Color(255, 255, 255, 255));
 
@@ -727,7 +728,7 @@ void DynamicIsland::Present() {
         if (on) {
           g.FillPath(&accent_br, &dp);
         } else {
-          Gdiplus::SolidBrush dim(light_theme_ ? Gdiplus::Color(96, 15, 23, 42)
+          Gdiplus::SolidBrush dim(light_theme_ ? Gdiplus::Color(96, 34, 48, 62)
                                                : Gdiplus::Color(115, 255, 255, 255));
           g.FillPath(&dim, &dp);
         }
@@ -800,11 +801,11 @@ void DynamicIsland::Present() {
           if (on) {
             g.FillPath(&accent_br, &bp);
           } else if (hov) {
-            Gdiplus::SolidBrush hb(light_theme_ ? Gdiplus::Color(24, 15, 23, 42)
+            Gdiplus::SolidBrush hb(light_theme_ ? Gdiplus::Color(24, 34, 48, 62)
                                                 : Gdiplus::Color(42, 255, 255, 255));
             g.FillPath(&hb, &bp);
           } else {
-            Gdiplus::SolidBrush nb(light_theme_ ? Gdiplus::Color(12, 15, 23, 42)
+            Gdiplus::SolidBrush nb(light_theme_ ? Gdiplus::Color(12, 34, 48, 62)
                                                 : Gdiplus::Color(18, 255, 255, 255));
             g.FillPath(&nb, &bp);
           }
@@ -819,8 +820,9 @@ void DynamicIsland::Present() {
                    hs.index < static_cast<int>(folders_.size())) {
           last_folder_bottom = r.bottom;
           Gdiplus::SolidBrush fb(
-              hov ? Gdiplus::Color(235, 10, 132, 255)
-                  : (light_theme_ ? Gdiplus::Color(16, 15, 23, 42)
+              hov ? (light_theme_ ? Gdiplus::Color(235, 79, 126, 196)
+                        : Gdiplus::Color(235, 122, 162, 247))
+                  : (light_theme_ ? Gdiplus::Color(16, 34, 48, 62)
                                   : Gdiplus::Color(24, 255, 255, 255)));
           g.FillPath(&fb, &bp);
           // 绘制简洁文件夹线框图标
@@ -850,13 +852,14 @@ void DynamicIsland::Present() {
         } else if (hs.kind == SlotKind::Tool && hs.index >= 0 &&
                    hs.index < static_cast<int>(tools_.size())) {
           Gdiplus::SolidBrush tb(
-              hov ? Gdiplus::Color(235, 10, 132, 255)
-                  : (light_theme_ ? Gdiplus::Color(20, 15, 23, 42)
+              hov ? (light_theme_ ? Gdiplus::Color(235, 79, 126, 196)
+                        : Gdiplus::Color(235, 122, 162, 247))
+                  : (light_theme_ ? Gdiplus::Color(20, 34, 48, 62)
                                   : Gdiplus::Color(30, 255, 255, 255)));
           g.FillPath(&tb, &bp);
           Gdiplus::Pen tp(
               hov ? Gdiplus::Color(180, 255, 255, 255)
-                  : (light_theme_ ? Gdiplus::Color(36, 15, 23, 42)
+                  : (light_theme_ ? Gdiplus::Color(36, 34, 48, 62)
                                   : Gdiplus::Color(55, 255, 255, 255)),
               0.9f);
           g.DrawPath(&tp, &bp);
@@ -866,7 +869,7 @@ void DynamicIsland::Present() {
         }
       }
 
-      Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(32, 15, 23, 42)
+      Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(32, 34, 48, 62)
                                     : Gdiplus::Color(42, 255, 255, 255),
                        1.f);
       if (last_page_bottom > 0 && (!folders_.empty() || !tools_.empty())) {

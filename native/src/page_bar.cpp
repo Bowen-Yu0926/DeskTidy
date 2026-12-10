@@ -1130,7 +1130,7 @@ void PageBar::Paint(HDC) {
                          card_w + o * 0.35f, card_h + o * 0.25f,
                          card_rad + o * 0.15f);
           Gdiplus::SolidBrush brush(
-              Gdiplus::Color(static_cast<BYTE>(10 + s * 8), 15, 23, 42));
+              Gdiplus::Color(static_cast<BYTE>(10 + s * 8), 34, 48, 62));
           g.FillPath(&brush, &shade);
         }
       } else {
@@ -1226,13 +1226,13 @@ void PageBar::Paint(HDC) {
             Gdiplus::PointF(card_x + card_w, card_y + card_h),
             is_light ? Gdiplus::Color(92, 255, 255, 255)
                      : Gdiplus::Color(112, 255, 255, 255),
-            is_light ? Gdiplus::Color(48, 15, 23, 42)
+            is_light ? Gdiplus::Color(48, 34, 48, 62)
                      : Gdiplus::Color(58, 255, 255, 255));
         Gdiplus::Color rim_colors[4] = {
             is_light ? Gdiplus::Color(120, 255, 255, 255) : Gdiplus::Color(122, 255, 255, 255),
-            is_light ? Gdiplus::Color(42, 15, 23, 42)     : Gdiplus::Color(36, 255, 255, 255),
-            is_light ? Gdiplus::Color(28, 15, 23, 42)     : Gdiplus::Color(22, 255, 255, 255),
-            is_light ? Gdiplus::Color(62, 15, 23, 42)     : Gdiplus::Color(66, 255, 255, 255),
+            is_light ? Gdiplus::Color(42, 34, 48, 62)     : Gdiplus::Color(36, 255, 255, 255),
+            is_light ? Gdiplus::Color(28, 34, 48, 62)     : Gdiplus::Color(22, 255, 255, 255),
+            is_light ? Gdiplus::Color(62, 34, 48, 62)     : Gdiplus::Color(66, 255, 255, 255),
         };
         Gdiplus::REAL rim_pos[4] = {0.0f, 0.38f, 0.74f, 1.0f};
         rim_b.SetInterpolationColors(rim_colors, rim_pos, 4);
@@ -1433,7 +1433,7 @@ void PageBar::Paint(HDC) {
                                         MixChannel(68, ab, 0.36f));
         } else if (hover) {
           fill_c = is_light
-                       ? Gdiplus::Color(22, 15, 23, 42)
+                       ? Gdiplus::Color(22, 34, 48, 62)
                        : Gdiplus::Color(32, 255, 255, 255);
         } else {
           fill_c = Gdiplus::Color(0, 0, 0, 0);
@@ -1567,7 +1567,7 @@ void PageBar::Paint(HDC) {
             make_tab_path(&shadow, tab_cx - ox * 0.6f, tab_cy + oy,
                           tab_bw + ox * 0.6f, tab_bh, rad + ox * 0.2f, true);
             const BYTE sa = static_cast<BYTE>((on ? 15 : 9) * (3 - layer));
-            Gdiplus::SolidBrush shade(Gdiplus::Color(sa, 15, 23, 42));
+            Gdiplus::SolidBrush shade(Gdiplus::Color(sa, 34, 48, 62));
             g.FillPath(&shade, &shadow);
           }
         } else {
@@ -1656,13 +1656,13 @@ void PageBar::Paint(HDC) {
           g.DrawPath(&rim, &border_path);
         } else if (hover) {
           Gdiplus::Pen rim(
-              is_light ? Gdiplus::Color(52, 15, 23, 42)
+              is_light ? Gdiplus::Color(52, 34, 48, 62)
                        : Gdiplus::Color(68, 255, 255, 255),
               1.0f);
           g.DrawPath(&rim, &border_path);
         } else {
           Gdiplus::Pen rim(
-              is_light ? Gdiplus::Color(28, 15, 23, 42)
+              is_light ? Gdiplus::Color(28, 34, 48, 62)
                        : Gdiplus::Color(32, 255, 255, 255),
               1.0f);
           g.DrawPath(&rim, &border_path);
@@ -1736,7 +1736,7 @@ void PageBar::Paint(HDC) {
                                      MixChannel(23, ag, 0.55f),
                                      MixChannel(42, ab, 0.55f));
             } else if (hover) {
-              ink_c = Gdiplus::Color(ink_a, 15, 23, 42);
+              ink_c = Gdiplus::Color(ink_a, 34, 48, 62);
             } else if (utility) {
               ink_c = Gdiplus::Color(static_cast<BYTE>(215.f * text_fade), 71, 85, 105);
             } else {

@@ -508,7 +508,7 @@ bool SearchWindow::Create(HINSTANCE instance) {
     wc.lpfnWndProc = SearchWindow::WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
+    wc.hbrBackground = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
     registered = true;
@@ -540,7 +540,7 @@ bool SearchWindow::CreateWebView() {
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xF4, 0xF6, 0xF9));
+    wc.hbrBackground = CreateSolidBrush(RGB(0xF3, 0xF6, 0xF8));
     wc.lpszClassName = kHostClass;
     RegisterClassExW(&wc);
     host_reg = true;

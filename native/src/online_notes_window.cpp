@@ -472,7 +472,7 @@ bool OnlineNotesWindow::Create(HINSTANCE instance) {
   }
   static bool win_registered = false;
   if (!win_registered) {
-    static HBRUSH bg_brush = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
+    static HBRUSH bg_brush = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = OnlineNotesWindow::WndProc;
@@ -572,7 +572,7 @@ bool OnlineNotesWindow::CreateWebView() {
     wc.lpfnWndProc = OnlineNotesWindow::HostProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xF4, 0xF6, 0xF9));
+    wc.hbrBackground = CreateSolidBrush(RGB(0xF3, 0xF6, 0xF8));
     wc.lpszClassName = kHostClass;
     RegisterClassExW(&wc);
     registered = true;

@@ -5,31 +5,33 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
-  /* Mist palette — mirror src/ui/styles.py get_theme_palette("mist") (360 light rail) */
+  /* 雾白 family defaults — mirror ui_theme.cpp "mica" palette (the host
+     injects the active theme's vars at runtime; these are the fallback).
+     Design tokens: see native/tools/APP_STYLE_PASS.md. */
   :root {
-    --window: #F5F5F7;
-    --sidebar: #FBFBFC;
-    --sidebar-text: #1D1D1F;
-    --sidebar-muted: #6E6E73;
-    --sidebar-hover: rgba(10, 132, 255, 0.08);
-    --sidebar-active: rgba(10, 132, 255, 0.12);
-    --sidebar-line: rgba(29, 29, 31, 0.08);
-    --content: #F5F5F7;
+    --window: #EDF1F4;
+    --sidebar: #F8FAFB;
+    --sidebar-text: #22303E;
+    --sidebar-muted: #71808F;
+    --sidebar-hover: rgba(79, 126, 196, 0.08);
+    --sidebar-active: rgba(79, 126, 196, 0.13);
+    --sidebar-line: rgba(34, 48, 62, 0.09);
+    --content: #F3F6F8;
     --card: #FFFFFF;
-    --card-sub: #F7F7F9;
-    --border: #E1E1E6;
-    --text: #1D1D1F;
-    --muted: #6E6E73;
-    --accent: #0A84FF;
-    --accent-soft: rgba(10, 132, 255, 0.10);
-    --accent-hover: #0070E0;
-    --primary: #0A84FF;
-    --primary-hover: #0070E0;
-    --danger: #FF3B30;
-    --inlay: #0A84FF;
-    --nav-active: #0070E0;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.03), 0 2px 6px rgba(0, 0, 0, 0.04);
-    --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.07);
+    --card-sub: #EDF1F4;
+    --border: #D9E1E8;
+    --text: #22303E;
+    --muted: #5C7185;
+    --accent: #4F7EC4;
+    --accent-soft: rgba(79, 126, 196, 0.12);
+    --accent-hover: #3D68AC;
+    --primary: #4F7EC4;
+    --primary-hover: #3D68AC;
+    --danger: #D83931;
+    --inlay: #4F7EC4;
+    --nav-active: #4F7EC4;
+    --shadow-sm: 0 1px 2px rgba(31, 46, 61, 0.05), 0 2px 6px rgba(31, 46, 61, 0.05);
+    --shadow-md: 0 6px 18px rgba(31, 46, 61, 0.09), 0 2px 6px rgba(31, 46, 61, 0.05);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -72,8 +74,8 @@
     letter-spacing: 0.6px;
     line-height: 1.4;
     color: #fff;
-    background: linear-gradient(135deg, #FB923C, #EA580C);
-    box-shadow: 0 1px 4px rgba(234, 88, 12, 0.38);
+    background: linear-gradient(135deg, #E8A33D, #C98820);
+    box-shadow: 0 1px 4px rgba(201, 136, 32, 0.35);
   }
   .dev-badge[hidden] { display: none !important; }
   .brand-tag {
@@ -161,7 +163,7 @@
   .card-foot {
     display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
     margin-top: 12px; padding-top: 12px;
-    border-top: 1px solid #EEF2F7;
+    border-top: 1px solid var(--border);
   }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
   .list {
@@ -169,7 +171,7 @@
     max-height: 200px; overflow: auto; background: #fff;
   }
   .item {
-    padding: 8px 10px; border-bottom: 1px solid #EEF2F7;
+    padding: 8px 10px; border-bottom: 1px solid var(--border);
     cursor: pointer; color: var(--muted); border-radius: 8px; margin: 1px 4px;
   }
   .item:last-child { border-bottom: 0; }
@@ -211,11 +213,11 @@
   button.btn.primary {
     background: var(--primary); border: 1px solid transparent; color: #fff;
     font-weight: 600; font-size: 13px; padding: 7px 18px; border-radius: 999px;
-    box-shadow: 0 2px 8px rgba(10, 132, 255, 0.24);
+    box-shadow: 0 2px 8px rgba(79, 126, 196, 0.24);
   }
   button.btn.primary:hover {
     background: var(--primary-hover); color: #fff;
-    box-shadow: 0 4px 12px rgba(10, 132, 255, 0.32);
+    box-shadow: 0 4px 12px rgba(79, 126, 196, 0.32);
   }
   button.btn.danger {
     color: var(--danger); border-color: rgba(255, 59, 48, 0.28); background: rgba(255, 59, 48, 0.05);
@@ -242,11 +244,11 @@
     width: 16px; height: 16px; border-radius: 50%; background: #fff;
     box-shadow: 0 1px 3px rgba(0,0,0,0.18); transition: transform 0.15s;
   }
-  .toggle input:checked { background: var(--accent); box-shadow: 0 0 10px rgba(47, 111, 237, 0.45); }
+  .toggle input:checked { background: var(--accent); box-shadow: 0 0 10px rgba(79, 126, 196, 0.45); }
   .toggle input:checked::after { transform: translateX(16px); }
   .preview {
     border: 1px solid var(--border); border-radius: 12px; min-height: 88px;
-    padding: 10px 12px; color: var(--muted); background: #F8FAFC;
+    padding: 10px 12px; color: var(--muted); background: var(--card-sub);
     max-height: 160px; overflow: auto; list-style: none; margin: 0;
   }
   .preview li { margin: 4px 0; }
@@ -297,7 +299,7 @@
   }
   .org-preview-panel .pins li {
     padding: 6px 8px; border-radius: 8px; font-size: 12px; color: var(--text);
-    border-bottom: 1px solid #EEF2F7;
+    border-bottom: 1px solid var(--border);
   }
   .org-preview-panel .pins li:nth-child(even) { background: var(--card); }
   .org-preview-panel .empty-hint { color: var(--muted); font-size: 12px; margin: 0; }
@@ -309,7 +311,7 @@
     padding: 8px 10px; border-bottom: 1px solid var(--border);
   }
   .files-table td {
-    padding: 10px; border-bottom: 1px solid #EEF2F7; color: var(--text);
+    padding: 10px; border-bottom: 1px solid var(--border); color: var(--text);
   }
   .files-table tr:nth-child(even) td { background: var(--card-sub); }
   .files-table tr:hover td { background: var(--accent-soft); }
@@ -377,7 +379,7 @@
     font-weight: 500; font-size: 13px; transition: background .15s, color .15s;
     white-space: nowrap;
   }
-  .subtabs button:hover { background: rgba(47,111,237,0.07); color: var(--text); }
+  .subtabs button:hover { background: rgba(79,126,196,0.07); color: var(--text); }
   .subtabs button.on {
     background: var(--card); color: var(--nav-active); font-weight: 600;
     box-shadow: var(--shadow-sm);
@@ -395,16 +397,16 @@
     background: rgba(255,255,255,0.96); cursor: pointer; text-align: center;
     transition: background .12s, border-color .12s;
   }
-  .pet-char-card:hover { background: #DBEAFE; }
+  .pet-char-card:hover { background: var(--accent-soft); }
   .pet-char-card.on {
-    border: 2px solid var(--accent); background: #DBEAFE;
+    border: 2px solid var(--accent); background: var(--accent-soft);
   }
   .pet-char-card .pc-top {
     display: flex; gap: 10px; align-items: flex-start; text-align: left;
   }
   .pet-char-card .pc-preview {
     width: 108px; height: 148px; flex: 0 0 auto; object-fit: contain;
-    display: block; border-radius: 12px; background: #F8FAFC;
+    display: block; border-radius: 12px; background: var(--card-sub);
   }
   .pet-char-card .pc-actions {
     flex: 1; min-width: 0; display: none; flex-direction: column; gap: 4px;
@@ -472,7 +474,7 @@
   }
   .page-swatch {
     width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
-    background: linear-gradient(135deg, #93C5FD, #1D4ED8);
+    background: linear-gradient(135deg, #A9C3E8, #4F7EC4);
     color: #fff; font-size: 12px; font-weight: 800;
     display: flex; align-items: center; justify-content: center;
   }
@@ -492,7 +494,7 @@
     stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   .icon-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
   .icon-btn.danger { color: var(--danger); }
-  .icon-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: #FEF2F2; }
+  .icon-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: rgba(216, 57, 49, 0.07); }
   .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
   .icon-btn.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
   .page-add-row {
@@ -624,13 +626,13 @@
   .snap-tile.sel { box-shadow: 0 0 0 2px var(--accent) inset; background: var(--accent-soft); }
   .snap-tile .st-thumb {
     height: 118px; border-radius: 10px; border: 1px solid var(--border);
-    background: #E8EEF6; position: relative; overflow: hidden;
+    background: #E7EDF2; position: relative; overflow: hidden;
   }
   /* Shared schematic chrome — cards AND enlarged preview modal. */
   .st-thumb .st-desk {
     position: absolute; inset: 8px; border-radius: 6px;
-    background: linear-gradient(160deg, #DCE5F0 0%, #C5D0DE 100%);
-    border: 1px solid #B8C4D4; overflow: hidden;
+    background: linear-gradient(160deg, #DEE7EF 0%, #C9D6E2 100%);
+    border: 1px solid #B4C3D2; overflow: hidden;
   }
   .st-thumb .st-fence {
     position: absolute; border-radius: 4px; border: 1.5px solid;
@@ -662,7 +664,7 @@
   .snap-preview-card .st-thumb .st-fence .st-pin { width: 14px; height: 14px; }
   .st-thumb .st-empty {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    color: #8B97A8; font-size: 12px; font-weight: 600;
+    color: var(--muted); font-size: 12px; font-weight: 600;
   }
   .snap-preview-overlay {
     display: none; position: fixed; inset: 0; z-index: 80;
@@ -690,7 +692,7 @@
   .snap-preview-card .hint { margin: 0 0 12px; }
   .snap-preview-card .st-thumb {
     height: min(400px, 56vh); border-radius: 12px; border: 1px solid var(--border);
-    background: #E8EEF6; position: relative; overflow: hidden; margin-bottom: 14px;
+    background: #E7EDF2; position: relative; overflow: hidden; margin-bottom: 14px;
   }
   /* desk 尺寸由 JS 按内容/桌面比例 letterbox，避免扁长分区被竖向拉高 */
   .snap-preview-card .st-thumb .st-desk {
@@ -730,7 +732,7 @@
   .pf-row {
     display: flex; align-items: center; gap: 10px;
     border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
-    background: #F8FAFC;
+    background: var(--card-sub);
   }
   .pf-row .pf-body { flex: 1; min-width: 0; }
   .pf-row .pf-name { font-weight: 700; font-size: 13px; }
@@ -754,7 +756,7 @@
     min-height: 140px; max-height: 260px; overflow: auto; margin-top: 8px;
   }
   .wl-item {
-    padding: 8px 12px; border-bottom: 1px solid #EEF2F7; cursor: pointer;
+    padding: 8px 12px; border-bottom: 1px solid var(--border); cursor: pointer;
     font-size: 13px; color: var(--text);
   }
   .wl-item:last-child { border-bottom: 0; }
@@ -763,6 +765,45 @@
   .wl-empty { padding: 28px 12px; text-align: center; color: var(--muted); font-size: 12px; }
   #page-extensions .card .row { margin-top: 10px; }
   #page-extensions .card .toggles + .field-row { margin-top: 10px; }
+  /* Extensions page: card grid. Colours come only from the family tokens
+     (ui_theme vars); the state badge is pure CSS — it mirrors the card's
+     .ext-state-src enable checkbox via :has(), no JS involved. */
+  .ext-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr));
+    gap: 14px; align-items: start;
+  }
+  .ext-grid .card { margin-bottom: 0; }
+  .ext-card {
+    border-radius: 14px;
+    transition: box-shadow 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+  }
+  .ext-card:hover { transform: translateY(-2px); }
+  .ext-card-head { display: flex; align-items: center; gap: 10px; }
+  .ext-card-head h3 { flex: 1; min-width: 0; }
+  .ext-card-head + .hint { margin-top: 8px; }
+  /* The head wrapper costs the first field-row its :first-of-type margin
+     reset (see .card > .field-row:first-of-type); restore it here. */
+  #page-extensions .ext-card > .hint + .field-row { margin-top: 0; }
+  /* Same story for a toggles group right after the hint: it is no longer
+     :first-of-type either, so restore its zero top margin the same way. */
+  #page-extensions .ext-card > .hint + .toggles { margin-top: 0; }
+  .ext-ic {
+    width: 38px; height: 38px; flex-shrink: 0; border-radius: 10px;
+    background: var(--accent-soft); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 17px; font-weight: 700; line-height: 1;
+  }
+  .ext-badge {
+    flex-shrink: 0; padding: 2px 9px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; line-height: 1.5;
+    background: var(--card-sub); color: var(--muted); border: 1px solid var(--border);
+  }
+  .ext-badge .on { display: none; }
+  .ext-card:has(.ext-state-src:checked) .ext-badge {
+    background: var(--accent-soft); color: var(--nav-active); border-color: transparent;
+  }
+  .ext-card:has(.ext-state-src:checked) .ext-badge .on { display: inline; }
+  .ext-card:has(.ext-state-src:checked) .ext-badge .off { display: none; }
   #page-organize .card > .row { margin-top: 0; }
 </style>
 </head>
@@ -775,16 +816,16 @@
         <svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
           <defs>
             <linearGradient id="bm0" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.35"/>
-              <stop offset="100%" stop-color="#1D4ED8" stop-opacity="0.27"/>
+              <stop offset="0%" stop-color="#8FB0E3" stop-opacity="0.35"/>
+              <stop offset="100%" stop-color="#4F7EC4" stop-opacity="0.27"/>
             </linearGradient>
             <linearGradient id="bm1" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.65"/>
-              <stop offset="100%" stop-color="#1D4ED8" stop-opacity="0.55"/>
+              <stop offset="0%" stop-color="#A9C3E8" stop-opacity="0.65"/>
+              <stop offset="100%" stop-color="#4F7EC4" stop-opacity="0.55"/>
             </linearGradient>
             <linearGradient id="bm2" x1="0" y1="0" x2="1" y2="1">
               <stop offset="0%" stop-color="#93C5FD"/>
-              <stop offset="100%" stop-color="#1D4ED8"/>
+              <stop offset="100%" stop-color="#4F7EC4"/>
             </linearGradient>
           </defs>
           <rect x="6" y="10" width="28" height="22" rx="6" fill="url(#bm0)" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
@@ -909,15 +950,13 @@
             <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
               <span class="hint" style="margin:0">页签颜色</span>
               <select id="ext_page_bar_style">
-                <option value="navy">深海蓝</option>
-                <option value="obsidian">曜石黑</option>
-                <option value="mica">云母白</option>
-                <option value="aurora">极光绿</option>
-                <option value="sunset">落霞金</option>
-                <option value="midnight">幻夜紫</option>
-                <option value="rose">暮色红</option>
+                <option value="navy">深海</option>
+                <option value="obsidian">曜石</option>
+                <option value="mica">雾白</option>
+                <option value="celadon">青瓷</option>
+                <option value="sunset">暮金</option>
                 <option value="slate">静谧灰</option>
-                <option value="liquid_glass">液态玻璃</option>
+                <option value="liquid_glass">琉璃</option>
                 <option value="chameleon">跟随壁纸</option>
               </select>
             </label>
@@ -1007,19 +1046,28 @@
         <h1 class="page-title" data-i18n="title_extensions">扩展功能</h1>
         <p class="page-sub" data-i18n="sub_extensions">灵动岛、时钟挂件、纪要、壁纸与录屏</p>
       </div>
-      <div class="card">
-        <h3>右侧灵动岛与时钟挂件</h3>
+      <div class="ext-grid">
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">岛</div>
+          <h3>右侧灵动岛与时钟挂件</h3>
+          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+        </div>
         <p class="hint">纯原生液态玻璃桌面挂件，严格位于桌面层绝不遮挡任务栏。右侧灵动岛已与分页条合并，收起时为右侧纤薄胶囊，悬停展开时间、全部分页与快捷工具，支持上下拖动。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_dynamic_island_card" checked /> 显示右侧桌面灵动岛（合并分页切换 / 时间 / 搜索 / 整理 / 待办 / 笔记）</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_dynamic_island_card" checked /> 显示右侧桌面灵动岛（合并分页切换 / 时间 / 搜索 / 整理 / 待办 / 笔记）</label>
           <label class="toggle"><input type="checkbox" id="ext_clock_widget_card" /> 显示桌面液态玻璃时钟与倒数日挂件（右键挂件可设置倒数日）</label>
         </div>
       </div>
-      <div class="card">
-        <h3>身份验证器（TOTP）</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">钥</div>
+          <h3>身份验证器（TOTP）</h3>
+          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+        </div>
         <p class="hint">桌面两步验证（2FA）悬浮卡片，兼容 Google Authenticator / GitHub / Cloudflare。点击行即可复制验证码，默认本机加密保存；云同步账号与 DeskNote 完全独立。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_totp_widget_card" /> 显示桌面身份验证器悬浮卡片（右键卡片可刷新、隐藏或删除）</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> 显示桌面身份验证器悬浮卡片（右键卡片可刷新、隐藏或删除）</label>
         </div>
         <p class="hint" id="totp_account_status" style="margin-top:8px;margin-bottom:0">云同步账号：未登录（仅本机加密保存）</p>
         <div class="field-row" style="margin-top:10px;gap:8px">
@@ -1028,11 +1076,15 @@
           <button class="btn" id="btn_totp_logout" data-act="totp_logout" hidden>退出登录</button>
         </div>
       </div>
-      <div class="card">
-        <h3>会议纪要</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">纪</div>
+          <h3>会议纪要</h3>
+          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+        </div>
         <p class="hint">开启后，分页栏底部显示「纪要」；双击会在此文件夹生成文档（文件名如 20260803_001）。留空则使用安装目录下的「纪要」文件夹。关闭后分页栏不显示该按钮。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_minutes_enabled" /> 启用会议纪要</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_minutes_enabled" /> 启用会议纪要</label>
         </div>
         <div class="field-row">
           <span class="label">保存文件夹</span>
@@ -1042,11 +1094,15 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>DeskNote</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">记</div>
+          <h3>DeskNote</h3>
+          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+        </div>
         <p class="hint">DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」均可打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_notepad" /> 启用 DeskNote（桌面 + 开始菜单快捷方式）</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_notepad" /> 启用 DeskNote（桌面 + 开始菜单快捷方式）</label>
         </div>
         <div class="field-row">
           <span class="label">默认文件夹</span>
@@ -1055,8 +1111,11 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>桌面壁纸</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">图</div>
+          <h3>桌面壁纸</h3>
+        </div>
         <p class="hint">未配置时不会改动系统壁纸。配置壁纸库后，可在此更换或从库中随机更换。支持 JPG / PNG / BMP。</p>
         <div class="field-row">
           <span class="label">壁纸库文件夹</span>
@@ -1069,8 +1128,11 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>区域截图</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">截</div>
+          <h3>区域截图</h3>
+        </div>
         <p class="hint">框选屏幕区域进行截图。可在下方配置全局快捷键；「显示贴图」/ F2 会按「同时贴图最多」从最近截图一次贴满多张。</p>
         <div class="field-row">
           <span class="label">同时贴图最多</span>
@@ -1089,11 +1151,15 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>桌面录屏</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">录</div>
+          <h3>桌面录屏</h3>
+          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+        </div>
         <p class="hint">关闭「启用」后分页栏不显示「录屏」，快捷键也不响应。开启后可用下方快捷键开始/结束；勾选「在分页栏显示」才会出现按钮。安装版已内置 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_record_enabled" /> 启用录屏功能</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" /> 启用录屏功能</label>
           <label class="toggle"><input type="checkbox" id="ext_record_bar" /> 在分页栏显示「录屏」</label>
         </div>
         <div class="field-row">
@@ -1123,8 +1189,11 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>文件搜索</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">搜</div>
+          <h3>文件搜索</h3>
+        </div>
         <p class="hint">内置 fd，按文件名快速查找；默认包含桌面 / 文档 / 下载，并含当前已打开的资源管理器文件夹。本地搜完后可在弹窗上点「全局搜索」扫全盘。</p>
         <div class="field-row">
           <span class="label">搜索快捷键</span>
@@ -1141,11 +1210,15 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>计算器</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">算</div>
+          <h3>计算器</h3>
+          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+        </div>
         <p class="hint">关闭「启用」后分页栏不显示「计算器」，快捷键也不响应。开启并勾选「在分页栏显示」后出现按钮（打开系统计算器；已在前台时再次操作会最小化）。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_calc_enabled" /> 启用计算器</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" /> 启用计算器</label>
           <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> 在分页栏显示「计算器」</label>
         </div>
         <div class="field-row">
@@ -1155,22 +1228,30 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>桌面待办</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">办</div>
+          <h3>桌面待办</h3>
+          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+        </div>
         <p class="hint">关闭「启用」后不显示桌面便签与分页栏「待办」。开启后可添加/删除/勾选；拖动标题栏可移动；勾选「在分页栏显示」后可用按钮置顶面板。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_todos_enabled" /> 启用桌面待办</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_todos_enabled" /> 启用桌面待办</label>
           <label class="toggle"><input type="checkbox" id="ext_todos_bar" /> 在分页栏显示「待办」</label>
         </div>
       </div>
 
-      <div class="card">
-        <h3>分页栏文件夹</h3>
+      <div class="card ext-card">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true">夹</div>
+          <h3>分页栏文件夹</h3>
+        </div>
         <p class="hint">显示在右侧分页栏下方。双击打开文件夹；右键打开所在位置。</p>
         <div class="row" style="margin-top:0">
           <button class="btn primary" data-act="folders">添加文件夹</button>
         </div>
         <div id="page-folders-list" class="page-folders-list"></div>
+      </div>
       </div>
 
     </section>
@@ -1384,19 +1465,19 @@
   </div>
 </div>
 <script>
-  // 精选 8 款经典通透磨砂高颜值配色（与 C++ 端 100% 精确对齐）
+  // 2026-12 预设重做（与 C++ fence_style.cpp 精确对齐）：低饱和近中性底 +
+  // 单点强调色。极光绿/幻夜紫/暮色红已砍，旧 id 由 C++ Normalize 映射
+  // （aurora→celadon、midnight→obsidian、rose→sunset），不会以原 id 到达这里。
   const STYLE_COLORS = {
-    obsidian: { bg: '#181E2A', chip: 'linear-gradient(135deg, #334155 0%, #0F172A 100%)', accent: '#93C5FD', text: '#FFFFFF', name: '曜石黑' },
-    navy:     { bg: '#183A70', chip: 'linear-gradient(135deg, #2563EB 0%, #0F2A66 100%)', accent: '#38BDF8', text: '#FFFFFF', name: '深海蓝' },
-    mica:     { bg: '#F6F8FC', chip: 'linear-gradient(135deg, #FFFFFF 0%, #CBD5E1 100%)', accent: '#2563EB', text: '#1E293B', name: '云母白' },
-    aurora:   { bg: '#124434', chip: 'linear-gradient(135deg, #10B981 0%, #064E3B 100%)', accent: '#34D399', text: '#FFFFFF', name: '极光绿' },
-    sunset:   { bg: '#4C2A18', chip: 'linear-gradient(135deg, #F97316 0%, #7C2D12 100%)', accent: '#FB923C', text: '#FFFFFF', name: '落霞金' },
-    midnight: { bg: '#381C56', chip: 'linear-gradient(135deg, #8B5CF6 0%, #4C1D95 100%)', accent: '#C084FC', text: '#FFFFFF', name: '幻夜紫' },
-    rose:     { bg: '#4C182A', chip: 'linear-gradient(135deg, #F43F5E 0%, #881337 100%)', accent: '#FB7185', text: '#FFFFFF', name: '暮色红' },
-    slate:    { bg: '#2A3646', chip: 'linear-gradient(135deg, #64748B 0%, #1E293B 100%)', accent: '#94A3B8', text: '#FFFFFF', name: '静谧灰' },
+    obsidian: { bg: '#111419', chip: 'linear-gradient(135deg, #1A1F26 0%, #111419 100%)', accent: '#7AA2F7', text: '#EEF2F7', name: '曜石' },
+    navy:     { bg: '#0A1A28', chip: 'linear-gradient(135deg, #102638 0%, #0A1A28 100%)', accent: '#38BDF8', text: '#EAF4FF', name: '深海' },
+    mica:     { bg: '#F3F6F8', chip: 'linear-gradient(135deg, #FAFCFE 0%, #F3F6F8 100%)', accent: '#4F7EC4', text: '#22303E', name: '雾白' },
+    celadon:  { bg: '#D6E9E0', chip: 'linear-gradient(135deg, #E9F4EF 0%, #D6E9E0 100%)', accent: '#0E7C6B', text: '#14382F', name: '青瓷' },
+    sunset:   { bg: '#1D1510', chip: 'linear-gradient(135deg, #2B2018 0%, #1D1510 100%)', accent: '#E8A33D', text: '#FDF3E3', name: '暮金' },
+    slate:    { bg: '#202834', chip: 'linear-gradient(135deg, #3A4658 0%, #202834 100%)', accent: '#94A3B8', text: '#F8FAFC', name: '静谧灰' },
     // Chameleon: colours are derived from the wallpaper at paint time, so the
     // chip is a neutral preview and the label explains the behaviour.
-    liquid_glass: { bg: '#0F172A', chip: 'linear-gradient(135deg, rgba(255,255,255,0.92) 0%, rgba(96,165,250,0.65) 45%, rgba(15,23,42,0.85) 100%)', accent: '#60A5FA', text: '#FFFFFF', name: '液态玻璃' },
+    liquid_glass: { bg: '#FFFFFF', chip: 'linear-gradient(135deg, rgba(255,255,255,0.95) 0%, rgba(214,231,242,0.75) 55%, rgba(61,126,166,0.35) 100%)', accent: '#3D7EA6', text: '#1D2B38', name: '琉璃' },
     chameleon:{ bg: '#2A3646', chip: 'conic-gradient(from 210deg, #2563EB, #10B981, #F59E0B, #EC4899, #8B5CF6, #2563EB)', accent: '#94A3B8', text: '#FFFFFF', name: '跟随壁纸' }
   };
 
@@ -1478,6 +1559,7 @@
       title_snapshot: '布局快照', sub_snapshot: '保存并复用布局',
       title_pet: '桌面宠物', sub_pet: '形象、互动与桌面显示',
       title_extensions: '扩展功能', sub_extensions: '纪要、壁纸、录屏与文件夹',
+      ext_badge_on: '已启用', ext_badge_off: '未启用',
       title_settings: '设置', sub_settings: '主题、快捷键与应用行为'
     },
     en: {
@@ -1489,6 +1571,7 @@
       title_snapshot: 'Layout snapshots', sub_snapshot: 'Save and restore layouts',
       title_pet: 'Desktop pet', sub_pet: 'Character, actions, and display',
       title_extensions: 'Extensions', sub_extensions: 'Notes, wallpaper, record…',
+      ext_badge_on: 'Enabled', ext_badge_off: 'Disabled',
       title_settings: 'Settings', sub_settings: 'Theme, hotkeys, and behavior'
     }
   };

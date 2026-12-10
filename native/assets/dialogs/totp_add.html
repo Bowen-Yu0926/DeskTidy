@@ -7,17 +7,17 @@
 <style>
   :root {
     --card: #FFFFFF;
-    --border: #E5E6EB;
-    --border-hover: #D0D3D9;
-    --text: #1F2329;
-    --muted: #646A73;
-    --faint: #8F959E;
-    --hover: #F2F3F5;
-    --primary: #1F6BFF;
-    --primary-hover: #1A5FE0;
+    --border: #DCE3E9;
+    --border-hover: #C3CFDA;
+    --text: #22303E;
+    --muted: #5C7185;
+    --faint: #8494A3;
+    --hover: #EDF1F4;
+    --primary: #4F7EC4;
+    --primary-hover: #3D68AC;
     --danger: #D83931;
     --danger-soft: #FDECEC;
-    --shadow: 0 8px 24px rgba(31,35,41,.12), 0 0 0 1px rgba(31,35,41,.04);
+    --shadow: 0 8px 24px rgba(31,46,61,.12), 0 0 0 1px rgba(31,46,61,.04);
     --radius: 12px;
   }
   * { box-sizing: border-box; }
@@ -114,18 +114,18 @@
     display: flex; align-items: center; gap: 10px;
     margin: 0 0 4px; padding: 12px;
     border: 1px dashed var(--border-hover); border-radius: 8px;
-    background: #FAFBFC; cursor: pointer;
+    background: #F3F6F8; cursor: pointer;
     transition: all 120ms;
   }
-  #scan-zone:hover { border-color: var(--primary); background: #F5F8FF; }
+  #scan-zone:hover { border-color: var(--primary); background: #E7EEF7; }
   #scan-zone.dragover {
-    border-color: var(--primary); background: #EDF3FF;
+    border-color: var(--primary); background: #E7EEF7;
     box-shadow: 0 0 0 2px rgba(31,107,255,.12);
   }
   #scan-zone .scan-icon {
     flex: 0 0 auto; width: 34px; height: 34px;
     display: flex; align-items: center; justify-content: center;
-    border-radius: 8px; background: #EDF3FF; color: var(--primary);
+    border-radius: 8px; background: #E7EEF7; color: var(--primary);
     font-size: 17px;
   }
   #scan-zone .scan-text { flex: 1 1 auto; min-width: 0; }
@@ -154,7 +154,7 @@
   #pending-box {
     display: none; margin: 8px 0 0; padding: 8px 10px;
     border: 1px solid var(--border); border-radius: 8px;
-    background: #F7F9FC; max-height: 132px; overflow-y: auto;
+    background: #EDF1F4; max-height: 132px; overflow-y: auto;
   }
   #pending-box.show { display: block; }
   .pending-head {
@@ -173,7 +173,7 @@
   }
   .pending-idx {
     flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
-    background: #E4EBF7; color: var(--primary);
+    background: #DCE9F5; color: var(--primary);
     font-size: 10px; font-weight: 600;
     display: flex; align-items: center; justify-content: center;
   }

@@ -158,9 +158,9 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       GetClientRect(hwnd, &rc);
 
       // Deep space acrylic capsule background with glow border
-      HBRUSH br = CreateSolidBrush(RGB(20, 25, 36));
+      HBRUSH br = CreateSolidBrush(RGB(17, 20, 25));
       HPEN pen = CreatePen(PS_SOLID, 1,
-                           g_clickable ? RGB(59, 130, 246) : RGB(62, 76, 106));
+                           g_clickable ? RGB(122, 162, 247) : RGB(52, 63, 79));
       HGDIOBJ old_br = SelectObject(hdc, br);
       HGDIOBJ old_pen = SelectObject(hdc, pen);
       const int rad = ToastScale(16);
@@ -171,7 +171,7 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       DeleteObject(br);
 
       // Subtle top inner specular rim
-      HPEN glow = CreatePen(PS_SOLID, 1, RGB(78, 96, 132));
+      HPEN glow = CreatePen(PS_SOLID, 1, RGB(70, 84, 110));
       HGDIOBJ old_glow = SelectObject(hdc, glow);
       MoveToEx(hdc, rc.left + rad, rc.top + 1, nullptr);
       LineTo(hdc, rc.right - rad, rc.top + 1);
@@ -185,7 +185,7 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                                L"Microsoft YaHei UI");
       HGDIOBJ old_f = SelectObject(hdc, font);
       SetBkMode(hdc, TRANSPARENT);
-      SetTextColor(hdc, g_clickable ? RGB(96, 165, 250) : RGB(241, 245, 255));
+      SetTextColor(hdc, g_clickable ? RGB(147, 180, 249) : RGB(238, 242, 247));
       RECT text = rc;
       InflateRect(&text, -ToastScale(12), -ToastScale(4));
       DrawTextW(hdc, g_text.c_str(), -1, &text,

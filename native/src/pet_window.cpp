@@ -365,13 +365,13 @@ void DrawRoundChip(Gdiplus::Graphics& g, const Gdiplus::RectF& r, bool active,
   path.AddArc(r.X, r.Y + r.Height - rad * 2, rad * 2, rad * 2, 90, 90);
   path.CloseFigure();
   Gdiplus::SolidBrush fill(
-      active ? Gdiplus::Color(244, 219, 234, 254)
-      : hovered ? Gdiplus::Color(250, 219, 234, 254)
+      active ? Gdiplus::Color(244, 231, 238, 247)
+      : hovered ? Gdiplus::Color(250, 231, 238, 247)
                 : Gdiplus::Color(230, 255, 255, 255));
   g.FillPath(&fill, &path);
   if (active || soft_border || hovered) {
-    Gdiplus::Pen pen(active || hovered ? Gdiplus::Color(220, 37, 99, 235)
-                                       : Gdiplus::Color(150, 213, 220, 231),
+    Gdiplus::Pen pen(active || hovered ? Gdiplus::Color(220, 79, 126, 196)
+                                       : Gdiplus::Color(150, 220, 227, 233),
                      active ? 1.5f : 1.0f);
     g.DrawPath(&pen, &path);
   }
@@ -2673,12 +2673,12 @@ void PetWindow::PaintPages(HDC) {
           {mid - 5.f, body.Y + body.Height - 1.f},
           {mid + 5.f, body.Y + body.Height - 1.f},
       };
-      Gdiplus::SolidBrush tip_br(current ? Gdiplus::Color(244, 219, 234, 254)
+      Gdiplus::SolidBrush tip_br(current ? Gdiplus::Color(244, 231, 238, 247)
                                          : Gdiplus::Color(230, 255, 255, 255));
       g.FillPolygon(&tip_br, tri, 3);
       Gdiplus::SolidBrush text_br(
-          current ? Gdiplus::Color(255, 37, 99, 235)
-                  : Gdiplus::Color(255, 31, 41, 55));
+          current ? Gdiplus::Color(255, 79, 126, 196)
+                  : Gdiplus::Color(255, 34, 48, 62));
       g.DrawString(item.label.c_str(), -1, &font, body, &fmt, &text_br);
     }
   });
@@ -3029,7 +3029,7 @@ void PetWindow::PaintMenu(HDC) {
       path.CloseFigure();
       Gdiplus::SolidBrush fill(Gdiplus::Color(248, 255, 255, 255));
       g.FillPath(&fill, &path);
-      Gdiplus::Pen pen(Gdiplus::Color(200, 213, 220, 231), 1.f);
+      Gdiplus::Pen pen(Gdiplus::Color(200, 220, 227, 233), 1.f);
       g.DrawPath(&pen, &path);
     }
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
@@ -3051,11 +3051,11 @@ void PetWindow::PaintMenu(HDC) {
       const float x = static_cast<float>(rc.left);
       const float y = static_cast<float>(rc.top);
       const float d = static_cast<float>(rc.right - rc.left);
-      Gdiplus::SolidBrush fill(hot ? Gdiplus::Color(255, 219, 234, 254)
+      Gdiplus::SolidBrush fill(hot ? Gdiplus::Color(255, 231, 238, 247)
                                    : Gdiplus::Color(235, 255, 255, 255));
       g.FillEllipse(&fill, x, y, d, d);
-      Gdiplus::Pen pen(hot ? Gdiplus::Color(220, 37, 99, 235)
-                           : Gdiplus::Color(150, 213, 220, 231),
+      Gdiplus::Pen pen(hot ? Gdiplus::Color(220, 79, 126, 196)
+                           : Gdiplus::Color(150, 220, 227, 233),
                        hot ? 1.5f : 1.0f);
       g.DrawEllipse(&pen, x, y, d, d);
       Gdiplus::SolidBrush ink(Gdiplus::Color(255, 55, 65, 81));
@@ -3069,7 +3069,7 @@ void PetWindow::PaintMenu(HDC) {
             static_cast<float>(item.rc.right - item.rc.left),
             static_cast<float>(item.rc.bottom - item.rc.top));
         DrawRoundChip(g, r, item.hot, true);
-        Gdiplus::SolidBrush ink(item.hot ? Gdiplus::Color(255, 37, 99, 235)
+        Gdiplus::SolidBrush ink(item.hot ? Gdiplus::Color(255, 79, 126, 196)
                                          : Gdiplus::Color(255, 55, 65, 81));
         g.DrawString(item.label.c_str(), -1, &pill_font, r, &fmt, &ink);
       } else {

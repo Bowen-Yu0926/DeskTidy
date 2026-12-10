@@ -31,9 +31,9 @@ struct TipCtx {
 };
 
 void DrawMistButton(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) {
-  const COLORREF fill = primary ? RGB(0x16, 0xA3, 0x4A) : RGB(0xFF, 0xFF, 0xFF);
-  const COLORREF border = primary ? RGB(0x16, 0xA3, 0x4A) : RGB(0xC9, 0xD2, 0xDE);
-  const COLORREF fg = primary ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x1A, 0x23, 0x32);
+  const COLORREF fill = primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xFF, 0xFF, 0xFF);
+  const COLORREF border = primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xDC, 0xE3, 0xE9);
+  const COLORREF fg = primary ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x22, 0x30, 0x3E);
   HBRUSH br = CreateSolidBrush(fill);
   HPEN pen = CreatePen(PS_SOLID, 1, border);
   HGDIOBJ oldb = SelectObject(hdc, br);
@@ -64,13 +64,13 @@ LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       HDC hdc = BeginPaint(hwnd, &ps);
       RECT rc{};
       GetClientRect(hwnd, &rc);
-      HBRUSH bg = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
+      HBRUSH bg = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
       FillRect(hdc, &rc, bg);
       DeleteObject(bg);
 
       RECT card{10, 10, rc.right - 10, rc.bottom - 10};
       HBRUSH card_br = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
-      HPEN card_pen = CreatePen(PS_SOLID, 1, RGB(0xC9, 0xD2, 0xDE));
+      HPEN card_pen = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
       HGDIOBJ oldb = SelectObject(hdc, card_br);
       HGDIOBJ oldp = SelectObject(hdc, card_pen);
       RoundRect(hdc, card.left, card.top, card.right, card.bottom, 14, 14);
@@ -80,13 +80,13 @@ LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       DeleteObject(card_pen);
 
       // left inlay
-      HBRUSH inl = CreateSolidBrush(RGB(0x1D, 0x4E, 0xD8));
+      HBRUSH inl = CreateSolidBrush(RGB(0x4F, 0x7E, 0xC4));
       RECT ir{card.left, card.top + 8, card.left + 3, card.bottom - 8};
       FillRect(hdc, &ir, inl);
       DeleteObject(inl);
 
       SetBkMode(hdc, TRANSPARENT);
-      SetTextColor(hdc, RGB(0x1A, 0x23, 0x32));
+      SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
       wchar_t head[64];
       swprintf_s(head, L"DeskTidy 引导  %d / %d", ctx ? ctx->step + 1 : 1,
                  ctx ? ctx->total : 3);
@@ -99,7 +99,7 @@ LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       SelectObject(hdc, oldf);
       DeleteObject(font);
 
-      SetTextColor(hdc, RGB(0x64, 0x74, 0x8B));
+      SetTextColor(hdc, RGB(0x5C, 0x71, 0x85));
       RECT br{card.left + 18, card.top + 48, card.right - 18, card.bottom - 60};
       if (ctx && ctx->body) {
         DrawTextW(hdc, ctx->body, -1, &br, DT_LEFT | DT_WORDBREAK);
@@ -157,7 +157,7 @@ bool ShowTipCard(HWND owner, TipCtx* ctx) {
     wc.lpfnWndProc = TipProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
+    wc.hbrBackground = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
     wc.lpszClassName = kTipClass;
     RegisterClassExW(&wc);
     g_tip_class = true;

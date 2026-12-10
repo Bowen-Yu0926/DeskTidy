@@ -876,8 +876,8 @@ void DockWindow::Paint(HDC hdc) {
     const BYTE top_a = static_cast<BYTE>((std::min)(225, static_cast<int>(base_a) + 14));
     Gdiplus::LinearGradientBrush fill(
         Gdiplus::Point(0, 0), Gdiplus::Point(0, h),
-        Gdiplus::Color(top_a, 28, 34, 46),
-        Gdiplus::Color(base_a, 16, 20, 29));
+        Gdiplus::Color(top_a, 26, 31, 38),
+        Gdiplus::Color(base_a, 17, 20, 25));
     g.FillPath(&fill, &path);
 
     // 顶部微光泽漫射（裁切在胶囊内）

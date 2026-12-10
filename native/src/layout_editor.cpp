@@ -776,10 +776,10 @@ void RenameFence(int idx) {
 // Painting.
 // ---------------------------------------------------------------------------
 void DrawMistBtn(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) {
-  const COLORREF fill = primary ? RGB(0x16, 0xA3, 0x4A) : RGB(0xFF, 0xFF, 0xFF);
+  const COLORREF fill = primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xFF, 0xFF, 0xFF);
   const COLORREF border =
-      primary ? RGB(0x16, 0xA3, 0x4A) : RGB(0xC9, 0xD2, 0xDE);
-  const COLORREF fg = primary ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x1A, 0x23, 0x32);
+      primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xDC, 0xE3, 0xE9);
+  const COLORREF fg = primary ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x22, 0x30, 0x3E);
   HBRUSH br = CreateSolidBrush(fill);
   HPEN pen = CreatePen(PS_SOLID, 1, border);
   HGDIOBJ oldb = SelectObject(hdc, br);
@@ -803,11 +803,11 @@ COLORREF StyleColor(const std::string& style_id) {
 void PaintEditor(HWND hwnd, HDC hdc) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
-  HBRUSH bg = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
+  HBRUSH bg = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
   FillRect(hdc, &rc, bg);
   DeleteObject(bg);
   SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, RGB(0x1A, 0x23, 0x32));
+  SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
   RECT title{12, 6, rc.right - 12, 26};
   DrawTextW(hdc, L"拖动移动 · 右下角缩放 · 双击改名 · Ctrl点选多选 · 页签右键分页管理",
             -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -818,16 +818,16 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   for (size_t i = 0; i < g_page_tabs.size(); ++i) {
     const bool cur = static_cast<int>(i) == g_edit_page;
     const RECT& r = g_page_tabs[i];
-    HBRUSH br = CreateSolidBrush(cur ? RGB(0x16, 0xA3, 0x4A) : RGB(0xFF, 0xFF, 0xFF));
+    HBRUSH br = CreateSolidBrush(cur ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xFF, 0xFF, 0xFF));
     FillRect(hdc, &r, br);
     DeleteObject(br);
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xC9, 0xD2, 0xDE));
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
     HGDIOBJ oldp = SelectObject(hdc, pen);
     SelectObject(hdc, GetStockObject(NULL_BRUSH));
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
     SelectObject(hdc, oldp);
     DeleteObject(pen);
-    SetTextColor(hdc, cur ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x1A, 0x23, 0x32));
+    SetTextColor(hdc, cur ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x22, 0x30, 0x3E));
     const std::wstring label =
         (cur ? L"● " : L"") + g_state->page_names[i];
     RECT tr = r;
@@ -839,23 +839,23 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     HBRUSH br = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
     FillRect(hdc, &r, br);
     DeleteObject(br);
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xC9, 0xD2, 0xDE));
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
     HGDIOBJ oldp = SelectObject(hdc, pen);
     SelectObject(hdc, GetStockObject(NULL_BRUSH));
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
     SelectObject(hdc, oldp);
     DeleteObject(pen);
-    SetTextColor(hdc, RGB(0x1A, 0x23, 0x32));
+    SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
     RECT tr = r;
     DrawTextW(hdc, L"+", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   }
 
   // Canvas background.
   const RECT canvas = CanvasRect(hwnd);
-  HBRUSH desk = CreateSolidBrush(RGB(0xF4, 0xF6, 0xF9));
+  HBRUSH desk = CreateSolidBrush(RGB(0xF3, 0xF6, 0xF8));
   FillRect(hdc, &canvas, desk);
   DeleteObject(desk);
-  HPEN border = CreatePen(PS_SOLID, 1, RGB(0xC9, 0xD2, 0xDE));
+  HPEN border = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
   HGDIOBJ oldp = SelectObject(hdc, border);
   SelectObject(hdc, GetStockObject(NULL_BRUSH));
   Rectangle(hdc, canvas.left, canvas.top, canvas.right, canvas.bottom);
@@ -867,7 +867,7 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     const RECT work = VirtualScreenRect();
     const int vw = (std::max)(1, static_cast<int>(work.right - work.left));
     const int cw = (std::max)(1, static_cast<int>(canvas.right - canvas.left));
-    HPEN gp = CreatePen(PS_DOT, 1, RGB(0xD6, 0xDC, 0xE6));
+    HPEN gp = CreatePen(PS_DOT, 1, RGB(0xD9, 0xE1, 0xE8));
     HGDIOBJ oldg = SelectObject(hdc, gp);
     for (int vx = work.left; vx <= work.right; vx += kGridPx) {
       const int x = canvas.left + (vx - work.left) * cw / vw;
@@ -896,14 +896,14 @@ void PaintEditor(HWND hwnd, HDC hdc) {
       FillRect(hdc, &r, br);
       DeleteObject(br);
       if (IsSelected(idx)) {
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(0x1D, 0x4E, 0xD8));
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(0x4F, 0x7E, 0xC4));
         HGDIOBJ old = SelectObject(hdc, pen);
         SelectObject(hdc, GetStockObject(NULL_BRUSH));
         Rectangle(hdc, r.left, r.top, r.right, r.bottom);
         SelectObject(hdc, old);
         DeleteObject(pen);
         RECT hnd{r.right - kHandle, r.bottom - kHandle, r.right, r.bottom};
-        HBRUSH hb = CreateSolidBrush(RGB(0x1D, 0x4E, 0xD8));
+        HBRUSH hb = CreateSolidBrush(RGB(0x4F, 0x7E, 0xC4));
         FillRect(hdc, &hnd, hb);
         DeleteObject(hb);
       }
@@ -931,7 +931,7 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
     SelectObject(hdc, old);
     DeleteObject(pen);
-    SetTextColor(hdc, st->light ? RGB(0x1A, 0x23, 0x32) : RGB(0xFF, 0xFF, 0xFF));
+    SetTextColor(hdc, st->light ? RGB(0x22, 0x30, 0x3E) : RGB(0xFF, 0xFF, 0xFF));
     RECT tr = r;
     DrawTextW(hdc, st->name, -1, &tr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -941,21 +941,21 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   {
     const RECT& r = g_opacity_slider;
     const int v = SelectedOpacity();
-    HBRUSH track = CreateSolidBrush(RGB(0xD6, 0xDC, 0xE6));
+    HBRUSH track = CreateSolidBrush(RGB(0xD9, 0xE1, 0xE8));
     const RECT trackr{r.left, r.top + 11, r.right, r.top + 15};
     FillRect(hdc, &trackr, track);
     DeleteObject(track);
-    HBRUSH fill = CreateSolidBrush(RGB(0x16, 0xA3, 0x4A));
+    HBRUSH fill = CreateSolidBrush(RGB(0x4F, 0x7E, 0xC4));
     const int fx = r.left + (r.right - r.left) * v / 255;
     const RECT fillr{r.left, r.top + 11, fx, r.top + 15};
     FillRect(hdc, &fillr, fill);
     DeleteObject(fill);
-    HBRUSH knob = CreateSolidBrush(RGB(0x1A, 0x23, 0x32));
+    HBRUSH knob = CreateSolidBrush(RGB(0x22, 0x30, 0x3E));
     HGDIOBJ old_knob = SelectObject(hdc, knob);
     Ellipse(hdc, fx - 5, r.top + 8, fx + 5, r.top + 18);
     SelectObject(hdc, old_knob);
     DeleteObject(knob);
-    SetTextColor(hdc, RGB(0x1A, 0x23, 0x32));
+    SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
     RECT tr{r.left, r.top - 2, r.right, r.top + 8};
     const std::wstring lbl = L"透明度 " + std::to_wstring(v);
     DrawTextW(hdc, lbl.c_str(), -1, &tr, DT_CENTER | DT_TOP | DT_SINGLELINE);
@@ -1258,7 +1258,7 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
     wc.lpfnWndProc = EditorProc;
     wc.hInstance = hinst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xEE, 0xF1, 0xF6));
+    wc.hbrBackground = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
     s_registered = true;

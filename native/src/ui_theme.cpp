@@ -36,35 +36,40 @@ std::string RgbaFromHex(const char* hex, float alpha) {
 }
 
 const Palette& PaletteFor(const std::string& id) {
-  // 6 款 360 风格现代高颜值 UI 配色方案（与桌面分区 100% 对齐，具备极佳文字对比度）
+  // Design tokens (APP_STYLE_PASS.md): every palette is built on the fence
+  // family's neutral skeleton — low-saturation bases, hairline borders, and
+  // colour only in the accent. Light = 雾白 (base #F3F6F8, ink #22303E,
+  // accent #4F7EC4); dark = 曜石 (base #111419/#1A1F26, ink #EEF2F7, accent
+  // #7AA2F7). The other themes keep their hue identity via the matching
+  // fence accent （深海 #38BDF8, 青瓷 #0E7C6B, 暮金 #E8A33D, 琉璃 #3D7EA6）。
   static const Palette kObsidian{
-      "#12151D", "#161B26", "#1F2637", "#171F2D", "#2E3A4E", "#F8FAFC", "#94A3B8",
-      "#38BDF8", "rgba(56, 189, 248, 0.18)", "#0284C7", "#38BDF8", "#0284C7", "#EF4444",
-      "#0F131D", "#F8FAFC", "#94A3B8", "#38BDF8"};
+      "#111419", "#161A20", "#1A1F26", "#141920", "#262D37", "#EEF2F7", "#9AA7B5",
+      "#7AA2F7", "rgba(122, 162, 247, 0.16)", "#93B4F9", "#7AA2F7", "#93B4F9", "#E5484D",
+      "#0C0F12", "#EEF2F7", "#8593A3", "#7AA2F7"};
   static const Palette kNavy{
-      "#0E1726", "#121E33", "#1A2946", "#142138", "#253B61", "#F8FAFC", "#94A3B8",
-      "#38BDF8", "rgba(56, 189, 248, 0.18)", "#0EA5E9", "#38BDF8", "#0284C7", "#EF4444",
-      "#0B1120", "#F8FAFC", "#94A3B8", "#38BDF8"};
+      "#0A1A28", "#0D2133", "#122A40", "#0E2233", "#1F3A4E", "#EAF4FF", "#8FA9C0",
+      "#38BDF8", "rgba(56, 189, 248, 0.16)", "#5CCBF9", "#38BDF8", "#5CCBF9", "#E5484D",
+      "#071521", "#EAF4FF", "#7E99B0", "#38BDF8"};
   static const Palette kMica{
-      "#EEF2F6", "#F4F7FA", "#FFFFFF", "#F1F5F9", "#CBD5E1", "#0F172A", "#475569",
-      "#2563EB", "#DBEAFE", "#1D4ED8", "#2563EB", "#1D4ED8", "#DC2626",
-      "#F8FAFC", "#0F172A", "#64748B", "#2563EB"};
+      "#EDF1F4", "#F3F6F8", "#FFFFFF", "#EDF1F4", "#D9E1E8", "#22303E", "#5C7185",
+      "#4F7EC4", "rgba(79, 126, 196, 0.12)", "#3D68AC", "#4F7EC4", "#3D68AC", "#D83931",
+      "#F8FAFB", "#22303E", "#71808F", "#4F7EC4"};
   static const Palette kAurora{
-      "#0B1B17", "#0F241F", "#15332B", "#102923", "#1F4D41", "#F0FDF4", "#86EFAC",
-      "#34D399", "rgba(52, 211, 153, 0.18)", "#10B981", "#10B981", "#059669", "#EF4444",
-      "#081612", "#F0FDF4", "#86EFAC", "#34D399"};
+      "#0C1712", "#101E18", "#15251E", "#12211B", "#24382E", "#E9F4EF", "#90AFA0",
+      "#3EC6AE", "rgba(62, 198, 174, 0.15)", "#5BD3BC", "#14A085", "#0E7C6B", "#E5484D",
+      "#091310", "#E9F4EF", "#7FA193", "#3EC6AE"};
   static const Palette kSunset{
-      "#1F1511", "#281B16", "#37251E", "#2C1D18", "#52372D", "#FFF7ED", "#FDBA74",
-      "#FB923C", "rgba(251, 146, 60, 0.18)", "#F97316", "#F97316", "#EA580C", "#EF4444",
-      "#18100D", "#FFF7ED", "#FDBA74", "#FB923C"};
+      "#1D1510", "#241A13", "#2B2018", "#211812", "#463626", "#FDF3E3", "#BFA98C",
+      "#E8A33D", "rgba(232, 163, 61, 0.15)", "#F0B45A", "#DE9A2E", "#C98820", "#E5484D",
+      "#17100B", "#FDF3E3", "#A8916F", "#E8A33D"};
   static const Palette kMidnight{
-      "#161021", "#1C142B", "#271C3D", "#201732", "#3F2D60", "#FAF5FF", "#D8B4FE",
-      "#C084FC", "rgba(192, 132, 252, 0.18)", "#A855F7", "#A855F7", "#9333EA", "#EF4444",
-      "#110C1B", "#FAF5FF", "#D8B4FE", "#C084FC"};
+      "#131118", "#181520", "#1F1B2A", "#1A1724", "#2F2A40", "#F1EFF7", "#A49FC0",
+      "#A79BDB", "rgba(167, 155, 219, 0.16)", "#BDB1E6", "#A79BDB", "#9486C9", "#E5484D",
+      "#0F0D14", "#F1EFF7", "#9792B3", "#A79BDB"};
   static const Palette kLiquidGlass{
-      "#0B1422", "#101D30", "#16263E", "#122036", "#3B628A", "#F0F9FF", "#7DD3FC",
-      "#38BDF8", "rgba(56, 189, 248, 0.22)", "#0EA5E9", "#38BDF8", "#0EA5E9", "#F87171",
-      "#09111E", "#F0F9FF", "#7DD3FC", "#38BDF8"};
+      "#0D141C", "#111A24", "#17222E", "#131D28", "#2B3D4F", "#EAF2F8", "#93A9BC",
+      "#6FA8C9", "rgba(111, 168, 201, 0.16)", "#8AB9D6", "#6FA8C9", "#5989AC", "#E5484D",
+      "#0A0F16", "#EAF2F8", "#8299AD", "#6FA8C9"};
 
   if (id == "navy") {
     return kNavy;

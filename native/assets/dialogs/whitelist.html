@@ -6,9 +6,9 @@
 <title>整理白名单</title>
 <style>
   :root {
-    --bg: #F5F6F7; --card: #FFFFFF; --border: #E5E6EB; --text: #1F2329;
-    --muted: #646A73; --accent: #1F6BFF; --accent-soft: #E8F0FF;
-    --primary: #1F6BFF; --primary-hover: #1A5FE0; --danger: #D83931; --row: #F5F6F7;
+    --bg: #F3F6F8; --card: #FFFFFF; --border: #DCE3E9; --text: #22303E;
+    --muted: #5C7185; --accent: #4F7EC4; --accent-soft: #E7EEF7;
+    --primary: #4F7EC4; --primary-hover: #3D68AC; --danger: #D83931; --row: #F3F6F8;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -24,7 +24,7 @@
   .hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
   .panel {
     flex: 1; min-height: 0; display: flex; gap: 12px;
-    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     padding: 12px; overflow: hidden;
   }
   #list {
@@ -34,29 +34,29 @@
     padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px;
     background: var(--row); cursor: pointer; font-family: Consolas, "Cascadia Mono", monospace;
   }
-  .item:hover { background: #F2F3F5; }
-  .item.sel { background: var(--accent-soft); border-color: var(--accent); font-weight: 700; color: #1F2329; }
+  .item:hover { background: #EDF1F4; }
+  .item.sel { background: var(--accent-soft); border-color: var(--accent); font-weight: 700; color: #22303E; }
   .side { width: 108px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; }
   .btn {
     border: 1px solid var(--border); background: #fff; border-radius: 6px;
     padding: 8px 10px; font: inherit; font-weight: 400; cursor: pointer; color: var(--text);
   }
-  .btn:hover { background: #F2F3F5; border-color: #D0D3D9; }
+  .btn:hover { background: #EDF1F4; border-color: #C3CFDA; }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn.primary:hover { background: var(--primary-hover); }
   .btn.danger { color: var(--danger); border-color: #F5C6C2; }
-  .btn.danger:hover { background: #FEF2F2; }
+  .btn.danger:hover { background: rgba(216, 57, 49, 0.07); }
   .foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   #empty { color: var(--muted); text-align: center; padding: 40px 8px; }
   #modal {
-    display: none; position: fixed; inset: 0; background: rgba(31,35,41,0.12);
+    display: none; position: fixed; inset: 0; background: rgba(31,46,61,0.12);
     align-items: center; justify-content: center; z-index: 5;
   }
   #modal.on { display: flex; }
   #form {
     width: min(360px, 92%); background: #fff; border-radius: 12px;
     border: 1px solid var(--border); padding: 14px;
-    box-shadow: 0 12px 32px rgba(31,35,41,0.12);
+    box-shadow: 0 12px 32px rgba(31,46,61,0.12);
   }
   #form h3 { margin: 0 0 8px; font-size: 15px; }
   #form p { margin: 0 0 10px; color: var(--muted); font-size: 12px; }

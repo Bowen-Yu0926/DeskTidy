@@ -9,14 +9,15 @@
   :root {
     --card: #FFFFFF;
     --border: rgba(15, 23, 42, 0.10);
-    --text: #172033;
-    --muted: #66788C;
-    --accent: #2F6FED;
-    --accent-soft: #EAF1FE;
-    --row-hover: rgba(234, 241, 254, 0.5);
-    --primary: #16A34A;
+    --text: #22303E;
+    --muted: #5C7185;
+    --accent: #4F7EC4;
+    --accent-soft: #E7EEF7;
+    --row-hover: rgba(231, 238, 247, 0.5);
+    --primary: #4F7EC4;
     --danger: #E5484D;
-    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.06);
+    --shadow-sm: 0 1px 2px rgba(31, 46, 61, 0.04), 0 1px 3px rgba(31, 46, 61, 0.06);
+    --shadow-md: 0 4px 12px rgba(31, 46, 61, 0.08), 0 2px 4px rgba(31, 46, 61, 0.06);
   }
   * { box-sizing: border-box; }
   html, body {
@@ -42,7 +43,7 @@
     margin-left: auto; width: 28px; height: 28px; border: 0; border-radius: 6px;
     background: transparent; color: var(--muted); font-size: 18px; cursor: pointer;
   }
-  #hide:hover { background: rgba(224, 231, 255, 0.35); color: var(--text); }
+  #hide:hover { background: rgba(231, 238, 247, 0.6); color: var(--text); }
   .toolbar {
     display: flex; gap: 4px; align-items: center; padding: 8px 10px 4px;
   }
@@ -54,42 +55,43 @@
     border: 0; background: transparent; color: var(--muted);
     font: inherit; padding: 2px 8px; border-radius: 6px; cursor: pointer;
   }
-  .tbtn:hover { background: rgba(224, 231, 255, 0.35); color: var(--text); }
+  .tbtn:hover { background: rgba(231, 238, 247, 0.6); color: var(--text); }
   .chip {
-    border: 1px solid var(--accent); background: rgba(224, 231, 255, 0.22);
+    border: 1px solid var(--accent); background: rgba(231, 238, 247, 0.55);
     color: var(--accent); font: inherit; font-weight: 600;
     padding: 4px 10px; border-radius: 6px; cursor: pointer;
   }
-  .chip:hover { background: rgba(47, 111, 237, 0.20); color: var(--text); }
+  .chip:hover { background: rgba(79, 126, 196, 0.16); color: var(--text); }
   .chip.danger { border-color: var(--danger); color: var(--danger); background: transparent; }
   #body {
     flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border);
   }
   #side {
     width: 220px; flex: 0 0 220px; border-right: 1px solid var(--border);
-    overflow: auto; background: #f8fafc;
+    overflow: auto; background: #F3F6F8;
   }
   #list { padding: 6px; }
   #empty { color: var(--muted); text-align: center; padding: 28px 10px; }
   #side-label {
     padding: 8px 10px 2px; font-size: 11px; font-weight: 700;
-    color: #1d4ed8; letter-spacing: 0.04em;
+    color: #4F7EC4; letter-spacing: 0.04em;
   }
   .row {
-    background: linear-gradient(90deg, #dbeafe 0 4px, var(--card) 4px);
-    border: 1px solid #bfdbfe; border-radius: 10px;
+    background: linear-gradient(90deg, #E7EEF7 0 4px, var(--card) 4px);
+    border: 1px solid #C3CFDA; border-radius: 12px;
     padding: 10px 10px 10px 12px; margin-bottom: 8px; cursor: pointer;
     box-shadow: var(--shadow-sm);
+    transition: box-shadow 0.15s ease, border-color 0.15s ease;
   }
-  .row:hover { background: linear-gradient(90deg, #93c5fd 0 4px, var(--row-hover) 4px); border-color: var(--accent); }
-  .row.on { border-color: var(--accent); background: linear-gradient(90deg, #2F6FED 0 4px, var(--accent-soft) 4px); }
+  .row:hover { background: linear-gradient(90deg, #A9C3E8 0 4px, var(--row-hover) 4px); border-color: var(--accent); box-shadow: var(--shadow-md); }
+  .row.on { border-color: var(--accent); background: linear-gradient(90deg, #4F7EC4 0 4px, var(--accent-soft) 4px); }
   .row-title {
     font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     display: flex; align-items: center; gap: 6px;
   }
   .badge-cloud {
-    flex: 0 0 auto; font-size: 10px; font-weight: 700; color: #1d4ed8;
-    background: #dbeafe; border: 1px solid #93c5fd; border-radius: 999px;
+    flex: 0 0 auto; font-size: 10px; font-weight: 700; color: #4F7EC4;
+    background: #E7EEF7; border: 1px solid #A9C3E8; border-radius: 999px;
     padding: 0 6px; line-height: 16px;
   }
   .row-meta { color: var(--muted); font-size: 11px; margin-top: 4px; }

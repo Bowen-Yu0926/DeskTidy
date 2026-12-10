@@ -764,10 +764,10 @@ void TotpWidget::Present() {
   AddRoundRectPath(&card, 0.5f, 0.5f, fw, fh, rad);
 
   const Gdiplus::Color bg = light_theme_ ? Gdiplus::Color(255, 255, 255, 255)
-                                         : Gdiplus::Color(255, 26, 29, 36);
+                                         : Gdiplus::Color(255, 26, 31, 38);
   const Gdiplus::Color border =
-      light_theme_ ? Gdiplus::Color(255, 224, 227, 231)
-                   : Gdiplus::Color(255, 46, 51, 61);
+      light_theme_ ? Gdiplus::Color(255, 220, 227, 233)
+                   : Gdiplus::Color(255, 38, 45, 55);
 
   Gdiplus::SolidBrush bg_brush(bg);
   g.FillPath(&bg_brush, &card);
@@ -777,12 +777,12 @@ void TotpWidget::Present() {
 
   // 标题
   const Gdiplus::Color text_main =
-      light_theme_ ? Gdiplus::Color(255, 32, 33, 36)
-                   : Gdiplus::Color(255, 232, 234, 237);
+      light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
+                   : Gdiplus::Color(255, 238, 242, 247);
   const Gdiplus::Color text_dim =
-      light_theme_ ? Gdiplus::Color(255, 95, 99, 104)
-                   : Gdiplus::Color(255, 154, 160, 166);
-  const Gdiplus::Color accent = Gdiplus::Color(255, 26, 115, 232);
+      light_theme_ ? Gdiplus::Color(255, 92, 113, 133)
+                   : Gdiplus::Color(255, 154, 167, 181);
+  const Gdiplus::Color accent = Gdiplus::Color(255, 79, 126, 196);
 
   Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
   Gdiplus::Font font_title(&ff, static_cast<Gdiplus::REAL>(S(14)),
@@ -875,8 +875,8 @@ void TotpWidget::Present() {
                        static_cast<float>(w - S(16)),
                        static_cast<float>(row_h - S(4)),
                        static_cast<float>(S(8)));
-      Gdiplus::SolidBrush hb(light_theme_ ? Gdiplus::Color(255, 242, 246, 252)
-                                          : Gdiplus::Color(255, 35, 39, 48));
+      Gdiplus::SolidBrush hb(light_theme_ ? Gdiplus::Color(255, 237, 241, 244)
+                                          : Gdiplus::Color(255, 33, 40, 50));
       g.FillPath(&hb, &hover);
     }
 

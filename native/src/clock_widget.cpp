@@ -439,9 +439,9 @@ void ClockWidget::Present() {
     Gdiplus::LinearGradientBrush fill(
         Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
         light_theme_ ? Gdiplus::Color(224, 255, 255, 255)
-                     : Gdiplus::Color(186, 22, 27, 38),
+                     : Gdiplus::Color(186, 26, 31, 38),
         light_theme_ ? Gdiplus::Color(204, 244, 247, 252)
-                     : Gdiplus::Color(168, 14, 18, 27));
+                     : Gdiplus::Color(168, 17, 20, 25));
     g.FillPath(&fill, &card);
 
     const Gdiplus::GraphicsState st = g.Save();
@@ -458,13 +458,13 @@ void ClockWidget::Present() {
         Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
         light_theme_ ? Gdiplus::Color(230, 255, 255, 255)
                      : Gdiplus::Color(200, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(85, 15, 23, 42)
+        light_theme_ ? Gdiplus::Color(85, 34, 48, 62)
                      : Gdiplus::Color(120, 255, 255, 255));
     Gdiplus::Color rim_cols[4] = {
         light_theme_ ? Gdiplus::Color(240, 255, 255, 255) : Gdiplus::Color(205, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(55, 15, 23, 42)     : Gdiplus::Color(48, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(42, 15, 23, 42)     : Gdiplus::Color(36, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(78, 15, 23, 42)     : Gdiplus::Color(130, 255, 255, 255),
+        light_theme_ ? Gdiplus::Color(55, 34, 48, 62)     : Gdiplus::Color(48, 255, 255, 255),
+        light_theme_ ? Gdiplus::Color(42, 34, 48, 62)     : Gdiplus::Color(36, 255, 255, 255),
+        light_theme_ ? Gdiplus::Color(78, 34, 48, 62)     : Gdiplus::Color(130, 255, 255, 255),
     };
     Gdiplus::REAL rim_pos[4] = {0.f, 0.36f, 0.72f, 1.f};
     rim_b.SetInterpolationColors(rim_cols, rim_pos, 4);
@@ -492,12 +492,12 @@ void ClockWidget::Present() {
                         Gdiplus::UnitPixel);
     Gdiplus::Font f_date(face, static_cast<float>(S(13)), Gdiplus::FontStyleRegular,
                          Gdiplus::UnitPixel);
-    Gdiplus::SolidBrush ink_main(light_theme_ ? Gdiplus::Color(255, 29, 29, 31)
+    Gdiplus::SolidBrush ink_main(light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
                                               : Gdiplus::Color(248, 255, 255, 255));
-    Gdiplus::SolidBrush ink_muted(light_theme_ ? Gdiplus::Color(225, 110, 110, 115)
+    Gdiplus::SolidBrush ink_muted(light_theme_ ? Gdiplus::Color(225, 92, 113, 133)
                                                : Gdiplus::Color(196, 226, 232, 240));
-    Gdiplus::SolidBrush accent(light_theme_ ? Gdiplus::Color(255, 10, 132, 255)
-                                            : Gdiplus::Color(245, 96, 175, 255));
+    Gdiplus::SolidBrush accent(light_theme_ ? Gdiplus::Color(255, 79, 126, 196)
+                                            : Gdiplus::Color(245, 122, 162, 247));
 
     Gdiplus::StringFormat fmt_left;
     fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
@@ -519,7 +519,7 @@ void ClockWidget::Present() {
     int days = 0;
     if (!countdown_date_.empty() && CalcCountdownDays(countdown_date_, &days)) {
       const float sep_y = static_cast<float>(S(kBaseH - 4));
-      Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(36, 15, 23, 42)
+      Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(36, 34, 48, 62)
                                     : Gdiplus::Color(42, 255, 255, 255),
                        1.f);
       g.DrawLine(&sep, static_cast<float>(S(18)), sep_y, fw - S(18), sep_y);

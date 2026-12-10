@@ -3,7 +3,7 @@ html, body {
   margin: 0;
   padding: 0;
   background: #ffffff;
-  color: #1f2329;
+  color: #22303E;
   font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
   font-size: 15px;
   line-height: 1.72;
@@ -36,7 +36,7 @@ html, body {
 .markdown-body h3 { font-size: 1.18em; line-height: 1.48; margin: 10px 0 6px; }
 .markdown-body h4 { font-size: 1.07em; line-height: 1.52; margin: 8px 0 6px; }
 .markdown-body h5 { font-size: 1em; line-height: 1.55; margin: 6px 0 4px; }
-.markdown-body h6 { font-size: 0.93em; line-height: 1.55; margin: 6px 0 4px; color: #646a73; }
+.markdown-body h6 { font-size: 0.93em; line-height: 1.55; margin: 6px 0 4px; color: #5C7185; }
 .markdown-body > h1:first-child,
 .markdown-body > h2:first-child,
 .markdown-body > h3:first-child { margin-top: 0; }
@@ -55,17 +55,17 @@ html, body {
 }
 .markdown-body code {
   font-size: 0.88em;
-  background: #f2f4f7;
-  border: 1px solid #e5e7eb;
-  color: #c9342c;
+  background: #EDF1F4;
+  border: 1px solid #DCE3E9;
+  color: #D83931;
   padding: 2px 6px;
   border-radius: 4px;
 }
 .markdown-body pre {
   font-size: 13.5px;
   line-height: 1.65;
-  background: #f6f8fa;
-  border: 1px solid #e1e4e8;
+  background: #F3F6F8;
+  border: 1px solid #DCE3E9;
   color: #24292f;
   padding: 12px 16px;
   border-radius: 8px;
@@ -75,34 +75,34 @@ html, body {
 .markdown-body blockquote {
   margin: 10px 0 12px;
   padding: 10px 16px;
-  border-left: 3px solid #94a3b8;
+  border-left: 3px solid #8494A3;
   border-radius: 6px;
-  color: #4e5969;
-  background: #f6f8fa;
+  color: #5C7185;
+  background: #F3F6F8;
 }
 .markdown-body table { width: auto; max-width: 100%; border-collapse: collapse; margin: 0.8em 0; }
 .markdown-body th,
-.markdown-body td { border: 1px solid #dcdfe6; padding: 8px 12px; min-width: 108px; text-align: left; }
+.markdown-body td { border: 1px solid #DCE3E9; padding: 8px 12px; min-width: 108px; text-align: left; }
 .markdown-body th:first-child,
 .markdown-body td:first-child { min-width: 56px; }
 .markdown-body th {
-  background: linear-gradient(180deg, #f3f7fe 0%, #e8f0fc 100%);
-  border-bottom: 2px solid #b5cef7;
+  background: linear-gradient(180deg, #F3F6F8 0%, #E7EEF7 100%);
+  border-bottom: 2px solid #A9C3E8;
   font-weight: 600;
-  color: #1d3557;
+  color: #22303E;
 }
 .markdown-body img { max-width: 100%; height: auto; }
-.markdown-body a { color: #2563eb; }
+.markdown-body a { color: #4F7EC4; }
 .markdown-body hr {
   border: none;
-  border-top: 1px solid #9ca3af;
+  border-top: 1px solid #D9E1E8;
   margin: 1.2em 0;
 }
 .markdown-body .task-list-item { list-style: none; }
 .markdown-body .task-list-item input { margin-right: 0.4em; }
 .markdown-body .toc {
-  border: 1px solid #e5e7eb;
-  background: #f8fafc;
+  border: 1px solid #DCE3E9;
+  background: #F3F6F8;
   padding: 10px 14px;
   border-radius: 8px;
   margin: 0.8em 0 1.2em;
@@ -114,36 +114,36 @@ html, body {
 .markdown-body .toc ul { margin: 0.2em 0; padding-left: 1.2em; }
 .markdown-body .footnote {
   font-size: 0.9em;
-  color: #4b5563;
-  border-top: 1px solid #e5e7eb;
+  color: #5C7185;
+  border-top: 1px solid #DCE3E9;
   margin-top: 2em;
   padding-top: 0.6em;
 }
 .markdown-body .mermaid {
   text-align: center;
   margin: 1em 0;
-  background: #fafafa;
+  background: #F3F6F8;
   border-radius: 8px;
   padding: 8px;
 }
 body.theme-dark {
-  background: #1e1e1e;
-  color: #e5e7eb;
+  background: #161A20;
+  color: #EEF2F7;
 }
 body.theme-dark .markdown-body blockquote {
-  background: #252526;
-  color: #cbd5e1;
-  border-left-color: #3b82f6;
+  background: #1A1F26;
+  color: #D5DCE5;
+  border-left-color: #7AA2F7;
 }
 body.theme-dark .markdown-body code {
-  background: #2a2e38;
-  border-color: #3a3f4b;
+  background: #1A1F26;
+  border-color: #262D37;
   color: #ff8f85;
 }
 body.theme-dark .markdown-body pre {
-  background: #1c2128;
-  border-color: #30363d;
-  color: #e6edf3;
+  background: #141920;
+  border-color: #262D37;
+  color: #EEF2F7;
 }
 body.theme-dark .markdown-body pre code {
   background: transparent;
@@ -152,18 +152,18 @@ body.theme-dark .markdown-body pre code {
 }
 body.theme-dark .markdown-body .toc,
 body.theme-dark .markdown-body .mermaid {
-  background: #252526;
+  background: #1A1F26;
 }
 body.theme-dark .markdown-body h1,
 body.theme-dark .markdown-body hr,
 body.theme-dark .markdown-body .toc,
 body.theme-dark .markdown-body th,
 body.theme-dark .markdown-body td {
-  border-color: #3a3f4b;
+  border-color: #262D37;
 }
 body.theme-dark .markdown-body th {
-  background: linear-gradient(180deg, #2a3444 0%, #232c3b 100%);
-  border-bottom-color: #46669c;
-  color: #e6eefb;
+  background: linear-gradient(180deg, #1F2733 0%, #1A1F26 100%);
+  border-bottom-color: #4F7EC4;
+  color: #EEF2F7;
 }
-body.theme-dark .markdown-body a { color: #60a5fa; }
+body.theme-dark .markdown-body a { color: #7AA2F7; }

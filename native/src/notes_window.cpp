@@ -1142,10 +1142,10 @@ bool NotesWindow::Create(HINSTANCE instance) {
   // Clean white stage + cool gray library rail.
   content_bg_ = RGB(255, 255, 255);
   card_bg_ = RGB(255, 255, 255);
-  rail_bg_ = RGB(245, 246, 248);
-  text_color_ = RGB(32, 36, 42);
-  muted_color_ = RGB(120, 128, 140);
-  border_color_ = RGB(226, 230, 236);
+  rail_bg_ = RGB(243, 246, 248);
+  text_color_ = RGB(34, 48, 62);
+  muted_color_ = RGB(92, 113, 133);
+  border_color_ = RGB(220, 227, 233);
   if (bg_brush_) {
     DeleteObject(bg_brush_);
   }
@@ -2045,11 +2045,11 @@ void NotesWindow::ApplyUiTheme(const std::string& ui_theme) {
   // DeskNote: white writing stage + cool gray file rail.
   content_bg_ = RGB(255, 255, 255);
   card_bg_ = RGB(255, 255, 255);
-  rail_bg_ = RGB(245, 246, 248);
-  border_color_ = RGB(226, 230, 236);
+  rail_bg_ = RGB(243, 246, 248);
+  border_color_ = RGB(220, 227, 233);
   // DeskNote 保证在白底上始终为深黑清晰字色
-  text_color_ = RGB(32, 36, 42);
-  muted_color_ = RGB(120, 128, 140);
+  text_color_ = RGB(34, 48, 62);
+  muted_color_ = RGB(92, 113, 133);
   ApplyChrome();
   // P2: preview/WYSIWYG follow the product theme (not only OS light/dark).
   // All shipped UI themes use light content panes → "light" chrome.
@@ -3585,10 +3585,10 @@ void DrawTabPushPin(Gdiplus::Graphics& g, float cx, float cy, bool pinned,
 
 // 优化后的现代高质感云朵矢量图标 (天蓝色调，饱满圆润)
 void DrawTabCloudGlyph(Gdiplus::Graphics& g, float cx, float cy, bool on) {
-  Gdiplus::Color pen_color = on ? Gdiplus::Color(255, 37, 99, 235)
-                                : Gdiplus::Color(255, 96, 165, 250);
-  Gdiplus::Color fill_color = on ? Gdiplus::Color(200, 219, 234, 254)
-                                 : Gdiplus::Color(140, 239, 246, 255);
+  Gdiplus::Color pen_color = on ? Gdiplus::Color(255, 79, 126, 196)
+                                : Gdiplus::Color(255, 143, 176, 227);
+  Gdiplus::Color fill_color = on ? Gdiplus::Color(200, 231, 238, 247)
+                                 : Gdiplus::Color(140, 231, 238, 247);
   Gdiplus::Pen pen(pen_color, 1.25f);
   pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
   pen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -3606,10 +3606,10 @@ void DrawTabCloudGlyph(Gdiplus::Graphics& g, float cx, float cy, bool on) {
 
 // 本地文档/便签折角小纸张矢量图标 (极简现代，中性灰/石板蓝)
 void DrawTabDocumentGlyph(Gdiplus::Graphics& g, float cx, float cy, bool on) {
-  Gdiplus::Color pen_color = on ? Gdiplus::Color(255, 100, 116, 139)
-                                : Gdiplus::Color(255, 148, 163, 184);
+  Gdiplus::Color pen_color = on ? Gdiplus::Color(255, 92, 113, 133)
+                                : Gdiplus::Color(255, 132, 148, 163);
   Gdiplus::Color fill_color = on ? Gdiplus::Color(255, 255, 255, 255)
-                                 : Gdiplus::Color(220, 241, 245, 249);
+                                 : Gdiplus::Color(220, 237, 241, 244);
   Gdiplus::Pen pen(pen_color, 1.15f);
   pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
   pen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -3647,19 +3647,19 @@ void DrawTabDocumentGlyph(Gdiplus::Graphics& g, float cx, float cy, bool on) {
 
 // System sticky tab (账号库): padlock where × would be.
 void DrawTabLockGlyph(Gdiplus::Graphics& g, float cx, float cy) {
-  Gdiplus::Pen pen(Gdiplus::Color(255, 100, 116, 139), 1.5f);
+  Gdiplus::Pen pen(Gdiplus::Color(255, 92, 113, 133), 1.5f);
   pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound,
                  Gdiplus::DashCapRound);
   pen.SetLineJoin(Gdiplus::LineJoinRound);
   // Shackle
   g.DrawArc(&pen, cx - 3.4f, cy - 6.2f, 6.8f, 6.8f, 200.f, 140.f);
   // Body
-  Gdiplus::SolidBrush body(Gdiplus::Color(255, 100, 116, 139));
+  Gdiplus::SolidBrush body(Gdiplus::Color(255, 92, 113, 133));
   Gdiplus::GraphicsPath box;
   GpAddRoundRect(&box, cx - 4.2f, cy - 1.2f, 8.4f, 6.6f, 1.6f);
   g.FillPath(&body, &box);
   // Keyhole
-  Gdiplus::SolidBrush hole(Gdiplus::Color(255, 248, 250, 252));
+  Gdiplus::SolidBrush hole(Gdiplus::Color(255, 255, 255, 255));
   g.FillEllipse(&hole, cx - 1.1f, cy + 0.2f, 2.2f, 2.2f);
   g.FillRectangle(&hole, cx - 0.55f, cy + 1.6f, 1.1f, 2.2f);
 }
@@ -3667,13 +3667,13 @@ void DrawTabLockGlyph(Gdiplus::Graphics& g, float cx, float cy) {
 // VS Code / Chrome-class tab dirty: filled disc = unsaved; check = saved.
 void DrawTabSaveGlyph(Gdiplus::Graphics& g, float cx, float cy, bool dirty) {
   if (dirty) {
-    Gdiplus::SolidBrush disc(Gdiplus::Color(255, 71, 85, 105));
+    Gdiplus::SolidBrush disc(Gdiplus::Color(255, 34, 48, 62));
     const float r = 3.4f;
     g.FillEllipse(&disc, cx - r, cy - r, r * 2.f, r * 2.f);
     return;
   }
   // Saved: small check in muted ink (always visible so both states read).
-  Gdiplus::Pen pen(Gdiplus::Color(255, 34, 160, 107), 1.6f);
+  Gdiplus::Pen pen(Gdiplus::Color(255, 14, 124, 107), 1.6f);
   pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound,
                  Gdiplus::DashCapRound);
   pen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -3788,28 +3788,28 @@ void NotesWindow::PaintTabBar(HDC hdc) {
       // Cloud-import tabs (…\云笔记\…) use a blue shell to contrast local tabs.
       const bool cloud = PathLooksCloudNotes(path_s);
       if (cloud) {
-        Gdiplus::SolidBrush fill(on ? Gdiplus::Color(255, 219, 234, 254)
-                                    : hover ? Gdiplus::Color(255, 239, 246, 255)
-                                            : Gdiplus::Color(255, 248, 250, 252));
+        Gdiplus::SolidBrush fill(on ? Gdiplus::Color(255, 231, 238, 247)
+                                    : hover ? Gdiplus::Color(255, 242, 246, 250)
+                                            : Gdiplus::Color(255, 255, 255, 255));
         g.FillPath(&fill, &path);
-        Gdiplus::Pen ring(Gdiplus::Color(255, 96, 165, 250), on ? 1.6f : 1.2f);
+        Gdiplus::Pen ring(Gdiplus::Color(255, 79, 126, 196), on ? 1.6f : 1.2f);
         g.DrawPath(&ring, &path);
-        Gdiplus::SolidBrush bar(Gdiplus::Color(255, 47, 111, 237));
+        Gdiplus::SolidBrush bar(Gdiplus::Color(255, 79, 126, 196));
         g.FillRectangle(&bar, x + 2.f, y + 4.f, 3.f, h - 8.f);
       } else if (on) {
         Gdiplus::SolidBrush fill(Gdiplus::Color(255, 255, 255, 255));
         g.FillPath(&fill, &path);
-        Gdiplus::Pen ring(Gdiplus::Color(255, 180, 188, 200), 1.25f);
+        Gdiplus::Pen ring(Gdiplus::Color(255, 79, 126, 196), 1.25f);
         g.DrawPath(&ring, &path);
       } else if (hover) {
         Gdiplus::SolidBrush fill(Gdiplus::Color(255, 255, 255, 255));
         g.FillPath(&fill, &path);
-        Gdiplus::Pen ring(Gdiplus::Color(255, 198, 204, 214), 1.f);
+        Gdiplus::Pen ring(Gdiplus::Color(255, 195, 207, 218), 1.f);
         g.DrawPath(&ring, &path);
       } else {
-        Gdiplus::SolidBrush fill(Gdiplus::Color(255, 252, 253, 254));
+        Gdiplus::SolidBrush fill(Gdiplus::Color(255, 255, 255, 255));
         g.FillPath(&fill, &path);
-        Gdiplus::Pen ring(Gdiplus::Color(255, 214, 219, 226), 1.f);
+        Gdiplus::Pen ring(Gdiplus::Color(255, 217, 225, 232), 1.f);
         g.DrawPath(&ring, &path);
       }
     }
@@ -3818,7 +3818,7 @@ void NotesWindow::PaintTabBar(HDC hdc) {
     HFONT old_f =
         use ? static_cast<HFONT>(SelectObject(hdc, use)) : nullptr;
     // Idle text a touch stronger so labels don't wash into the bar.
-    SetTextColor(hdc, on ? text_color_ : RGB(72, 80, 92));
+    SetTextColor(hdc, on ? text_color_ : RGB(92, 113, 133));
 
     // Thumbtack control (not ★): click = pin / unpin.
     const bool pin_hot = hover && tab_hover_zone_ == 1;
@@ -3829,7 +3829,7 @@ void NotesWindow::PaintTabBar(HDC hdc) {
                      static_cast<float>(pin_hit.top),
                      static_cast<float>(pin_hit.right - pin_hit.left),
                      static_cast<float>(pin_hit.bottom - pin_hit.top), 5.f);
-      Gdiplus::SolidBrush pbg(Gdiplus::Color(255, 220, 225, 232));
+      Gdiplus::SolidBrush pbg(Gdiplus::Color(255, 231, 238, 247));
       g.FillPath(&pbg, &pp);
     }
     DrawTabPushPin(g,
@@ -3837,7 +3837,7 @@ void NotesWindow::PaintTabBar(HDC hdc) {
                    (static_cast<float>(pin_hit.top + pin_hit.bottom)) * 0.5f +
                        0.5f,
                    pinned, pin_hot);
-    SetTextColor(hdc, on ? text_color_ : RGB(72, 80, 92));
+    SetTextColor(hdc, on ? text_color_ : RGB(92, 113, 133));
     const int text_left = chip.left + 26;
     // Locked tabs (账号库 always; user lock): padlock instead of ×.
     const bool locked = PathIsLocked(path_s);
@@ -3878,7 +3878,7 @@ void NotesWindow::PaintTabBar(HDC hdc) {
                        static_cast<float>(lock_rc.top),
                        static_cast<float>(lock_rc.right - lock_rc.left),
                        static_cast<float>(lock_rc.bottom - lock_rc.top), 6.f);
-        Gdiplus::SolidBrush lbg(Gdiplus::Color(255, 220, 225, 232));
+        Gdiplus::SolidBrush lbg(Gdiplus::Color(255, 231, 238, 247));
         g.FillPath(&lbg, &lp);
       }
       DrawTabLockGlyph(
@@ -3895,12 +3895,12 @@ void NotesWindow::PaintTabBar(HDC hdc) {
                        static_cast<float>(close_rc.top),
                        static_cast<float>(close_rc.right - close_rc.left),
                        static_cast<float>(close_rc.bottom - close_rc.top), 6.f);
-        Gdiplus::SolidBrush cbg(Gdiplus::Color(255, 220, 225, 232));
+        Gdiplus::SolidBrush cbg(Gdiplus::Color(255, 231, 238, 247));
         g.FillPath(&cbg, &cp);
       }
       SetTextColor(hdc,
                    close_hot ? text_color_
-                             : (on ? RGB(120, 128, 140) : RGB(168, 174, 184)));
+                             : (on ? RGB(92, 113, 133) : RGB(132, 148, 163)));
       DrawTextW(hdc, L"×", -1, &close_rc,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
@@ -3918,9 +3918,9 @@ void NotesWindow::PaintTabBar(HDC hdc) {
                    static_cast<float>(nb.right - nb.left),
                    static_cast<float>(nb.bottom - nb.top), 6.f);
     Gdiplus::SolidBrush nfill(Gdiplus::Color(
-        255, hot ? 236 : 245, hot ? 238 : 246, hot ? 242 : 248));
+        255, hot ? 231 : 243, hot ? 238 : 246, hot ? 247 : 248));
     g.FillPath(&nfill, &np);
-    Gdiplus::Pen nring(Gdiplus::Color(255, 220, 225, 232), 1.f);
+    Gdiplus::Pen nring(Gdiplus::Color(255, 217, 225, 232), 1.f);
     g.DrawPath(&nring, &np);
     if (ui_font_) {
       SelectObject(hdc, ui_font_);
@@ -9409,9 +9409,9 @@ LRESULT CALLBACK NotesWindow::GutterProc(HWND hwnd, UINT msg, WPARAM wparam,
       RECT rc{};
       GetClientRect(hwnd, &rc);
       const COLORREF bg = self ? self->content_bg_ : RGB(255, 255, 255);
-      const COLORREF fg = self ? self->muted_color_ : RGB(148, 157, 170);
+      const COLORREF fg = self ? self->muted_color_ : RGB(132, 148, 163);
       const COLORREF edge =
-          self ? self->border_color_ : RGB(226, 230, 236);
+          self ? self->border_color_ : RGB(220, 227, 233);
       HBRUSH brush = CreateSolidBrush(bg);
       FillRect(hdc, &rc, brush);
       DeleteObject(brush);
@@ -9470,7 +9470,7 @@ LRESULT CALLBACK NotesWindow::GutterProc(HWND hwnd, UINT msg, WPARAM wparam,
           if (marked) {
             Gdiplus::Graphics gg(hdc);
             gg.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            Gdiplus::SolidBrush mark(Gdiplus::Color(255, 71, 85, 105));
+            Gdiplus::SolidBrush mark(Gdiplus::Color(255, 34, 48, 62));
             gg.FillEllipse(&mark, 5.f, static_cast<Gdiplus::REAL>(y) + 5.f, 6.f,
                            6.f);
           }
@@ -14077,8 +14077,8 @@ LRESULT CALLBACK NotesWindow::StatusProc(HWND hwnd, UINT msg, WPARAM wparam,
     const COLORREF bg =
         self ? (self->toast_ ? RGB(255, 248, 220) : self->content_bg_)
              : RGB(255, 255, 255);
-    const COLORREF fg = self ? self->muted_color_ : RGB(120, 128, 140);
-    const COLORREF edge = self ? self->border_color_ : RGB(226, 230, 236);
+    const COLORREF fg = self ? self->muted_color_ : RGB(92, 113, 133);
+    const COLORREF edge = self ? self->border_color_ : RGB(220, 227, 233);
     HBRUSH brush = CreateSolidBrush(bg);
     FillRect(hdc, &rc, brush);
     DeleteObject(brush);
@@ -14624,7 +14624,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         if (ui_font_) SelectObject(hdc, ui_font_);
         const std::wstring label =
             logged_in ? (L"● " + VaultHttpSessionLogin()) : L"登录 / 注册";
-        SetTextColor(hdc, logged_in ? RGB(47, 111, 237) : muted_color_);
+        SetTextColor(hdc, logged_in ? RGB(79, 126, 196) : muted_color_);
         RECT text_rc = rc;
         text_rc.left += 14;
         DrawTextW(hdc, label.c_str(), -1, &text_rc,
@@ -14660,21 +14660,21 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       GpAddRoundRect(&path, x, y, w, h, strip ? 8.f : 6.f);
       BYTE br = 255, bg_g = 255, bb = 255;
       if (press) {
-        br = 228;
-        bg_g = 232;
-        bb = 238;
+        br = 220;
+        bg_g = 227;
+        bb = 233;
       } else if (hot) {
-        br = 241;
-        bg_g = 243;
-        bb = 246;
+        br = 237;
+        bg_g = 241;
+        bb = 244;
       } else if (strip || is_mode) {
         br = 248;
-        bg_g = 249;
+        bg_g = 250;
         bb = 251;
       }
       Gdiplus::SolidBrush bg(Gdiplus::Color(255, br, bg_g, bb));
       g.FillPath(&bg, &path);
-      Gdiplus::Pen ring(Gdiplus::Color(255, 220, 225, 232), 1.f);
+      Gdiplus::Pen ring(Gdiplus::Color(255, 217, 225, 232), 1.f);
       g.DrawPath(&ring, &path);
       SetBkMode(hdc, TRANSPARENT);
       SetTextColor(hdc, press || hot ? text_color_ : muted_color_);
@@ -14697,7 +14697,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_NOTIFY: {
       const auto* hdr = reinterpret_cast<LPNMHDR>(lparam);
       if (hdr && hdr->idFrom == kSidebarId && hdr->code == NM_CUSTOMDRAW) {
-        // Soft gray selection — avoid system blue highlight.
+        // Family accent-soft selection — avoid system blue highlight.
         auto* cd = reinterpret_cast<NMTVCUSTOMDRAW*>(lparam);
         if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
           return CDRF_NOTIFYITEMDRAW;
@@ -14721,10 +14721,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           }
           if ((state & TVIS_SELECTED) || multi_on) {
             cd->clrText = text_color_;
-            cd->clrTextBk = RGB(226, 230, 236);
+            cd->clrTextBk = RGB(231, 238, 247);
           } else if (cd->nmcd.uItemState & CDIS_HOT) {
             cd->clrText = text_color_;
-            cd->clrTextBk = RGB(236, 238, 242);
+            cd->clrTextBk = RGB(237, 241, 244);
           } else {
             cd->clrText = text_color_;
             cd->clrTextBk = rail_bg_;
@@ -14758,7 +14758,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
                 if (PathIsCloudSynced(sp)) {
                   const float cx = static_cast<float>(tr.right) + 6.f;
                   const float cy = static_cast<float>(tr.top + tr.bottom) * 0.5f;
-                  Gdiplus::Pen cpen(Gdiplus::Color(255, 47, 111, 237), 1.4f);
+                  Gdiplus::Pen cpen(Gdiplus::Color(255, 79, 126, 196), 1.4f);
                   cpen.SetLineJoin(Gdiplus::LineJoinRound);
                   cpen.SetStartCap(Gdiplus::LineCapRound);
                   cpen.SetEndCap(Gdiplus::LineCapRound);
@@ -15358,7 +15358,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
                          static_cast<float>(sr.bottom - sr.top), 8.f);
           Gdiplus::SolidBrush plate(Gdiplus::Color(255, 255, 255, 255));
           gg.FillPath(&plate, &path);
-          Gdiplus::Pen edge(Gdiplus::Color(255, 220, 225, 232), 1.f);
+          Gdiplus::Pen edge(Gdiplus::Color(255, 217, 225, 232), 1.f);
           gg.DrawPath(&edge, &path);
         }
       }
