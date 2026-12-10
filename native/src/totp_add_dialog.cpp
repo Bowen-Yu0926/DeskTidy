@@ -3,6 +3,9 @@
 #include <commctrl.h>
 
 #include <cctype>
+#include <memory>
+#include <mutex>
+#include <thread>
 
 #include <string>
 
@@ -13,6 +16,15 @@
 #pragma comment(lib, "comctl32.lib")
 
 namespace {
+
+// 后台解锁线程与 UI 线程之间的共享状态。
+struct UnlockState {
+  std::mutex mu;
+  bool busy = false;
+  bool done = false;
+  bool ok = false;
+};
+
 
 constexpr wchar_t kDlgClass[] = L"DeskTidyTotpAddDlg";
 
@@ -795,6 +807,10 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
     bool mist_ui_ok = false;
     bool succeeded = false;
 
+    // 解锁状态：跨线程共享。Argon2id 派生在后台线程跑完后置 done，
+    // 主线程在 on_deferred 里读取并回填 UI。
+    auto unlock = std::make_shared<UnlockState>();
+
     MistWebDialog dlg;
     dlg.owner = (owner && IsWindowVisible(owner)) ? owner : nullptr;
     dlg.frameless = true;
@@ -852,16 +868,41 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       };
 
       if (id == L"unlock") {
-        if (VaultHttpUnlock(pass)) {
-          clear_pass();
-          succeeded = true;
-          return true;
+        // Argon2id 派生要 64MB 内存 + 3 轮混合运算，在低配机器上
+        // 阻塞 UI 线程近一秒，期间整个系统都会卡顿。放后台线程跑，
+        // 主线程只负责显示「正在解锁…」并在完成后回填结果。
+        {
+          std::lock_guard<std::mutex> lk(unlock->mu);
+          if (unlock->busy) {
+            clear_pass();
+            return false;   // 忽略重复提交
+          }
+          unlock->busy = true;
         }
-        clear_pass();
         MistWebDialogPostJson(
-            &dlg,
-            L"{\"type\":\"error\",\"message\":\"密码不正确，或该账号尚未启用金库加密。\"}");
-        return false;
+            &dlg, L"{\"type\":\"busy\",\"message\":\"正在解锁，请稍候…\"}");
+
+        HWND hwnd = dlg.hwnd;
+        std::thread([unlock, pass, hwnd]() mutable {
+          const bool ok = VaultHttpUnlock(pass);
+          if (!pass.empty()) {
+            SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
+          }
+          {
+            std::lock_guard<std::mutex> lk(unlock->mu);
+            unlock->busy = false;
+            unlock->ok = ok;
+            unlock->done = true;
+          }
+          if (hwnd) {
+            // MistWebDialog 内部只在 WM_APP + 81 上派发 on_deferred，
+            // 用别的消息号不会被接收。
+            PostMessageW(hwnd, WM_APP + 81, 1, 0);
+          }
+        }).detach();
+
+        clear_pass();
+        return false;   // 保持对话框打开，等异步结果
       }
 
       if (id == L"login") {
@@ -917,6 +958,26 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
 
       clear_pass();
       return false;
+    };
+
+    // 后台解锁线程完成后回到这里（主线程），把结果回填给 WebView。
+    dlg.on_deferred = [&, unlock](WPARAM op, LPARAM) {
+      if (op != 1) return;
+      bool ok = false;
+      {
+        std::lock_guard<std::mutex> lk(unlock->mu);
+        if (!unlock->done) return;
+        ok = unlock->ok;
+        unlock->done = false;
+      }
+      if (ok) {
+        succeeded = true;
+        MistWebDialogClose(&dlg);
+        return;
+      }
+      MistWebDialogPostJson(
+          &dlg,
+          L"{\"type\":\"error\",\"message\":\"密码不正确，或该账号尚未启用金库加密。\"}");
     };
 
     MistWebDialogRun(&dlg,

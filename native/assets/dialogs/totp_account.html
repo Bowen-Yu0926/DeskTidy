@@ -311,6 +311,11 @@
     if (msg.type === 'state') {
       if (typeof msg.api_base === 'string') $('inp-api').value = msg.api_base;
       applyMode(msg.mode || 'login', msg.login || '');
+    } else if (msg.type === 'busy') {
+      // Argon2id 派生要跑几百毫秒到一秒，期间主线程不阻塞，
+      // 但界面要明确告诉用户正在处理，避免重复点击。
+      setBusy(true);
+      setError(msg.message || '正在处理，请稍候…');
     } else if (msg.type === 'error') {
       setBusy(false);
       setError(msg.message || '操作失败，请重试。');
