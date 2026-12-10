@@ -31,6 +31,8 @@
   #wrap {
     height: 100%; display: flex; align-items: center; justify-content: center;
     padding: 12px; background: transparent;
+    /* 窗口较矮时允许滚动，避免底部按钮被裁出视口 */
+    overflow-y: auto; box-sizing: border-box;
   }
   #card {
     width: 100%; max-width: 440px; position: relative;
@@ -347,11 +349,26 @@
 
   // 返回账号数组；不是迁移链接则返回 null。
   const parseMigrationUri = (uri) => {
-    const m = String(uri).match(/^otpauth-migration:\/\/[^?]*\?data=([A-Za-z0-9_\-+/=]+)/i);
-    if (!m) return null;
+    const str = String(uri).trim();
+    if (!/^otpauth-migration:\/\//i.test(str)) return null;
+
+    // 用 URLSearchParams 取 data，而不是正则。
+    //
+    // GA 导出的链接里 Base64 的 + / = 通常是百分号编码（%2B %2F %3D），
+    // 正则字符集既不含 % 也没有先做解码，会在第一个 % 处截断，
+    // 导致解码失败或只导入前几个账号。
+    let data = '';
+    try {
+      data = new URL(str).searchParams.get('data') || '';
+    } catch (e) {
+      // URL 解析失败时退回宽松正则（兼容个别非标准导出）
+      const m = str.match(/[?&]data=([^&#\s]+)/i);
+      data = m ? decodeURIComponent(m[1]) : '';
+    }
+    if (!data) return null;
 
     let buf;
-    try { buf = b64UrlDecode(m[1]); } catch (e) { return null; }
+    try { buf = b64UrlDecode(data); } catch (e) { return null; }
 
     const r = makeReader(buf);
     const accounts = [];
@@ -369,6 +386,9 @@
   // 迁移条目 → 标准 otpauth URI
   const migrationToOtpauth = (p) => {
     if (!p.secretBytes || !p.secretBytes.length) return '';
+    // HOTP 是计数器型，本应用只支持基于时间的 TOTP。
+    // 若强行拼成 otpauth://totp/ 导入，生成的验证码永远是错的。
+    if (p.type === 'HOTP') return '';
     const secret = b32Encode(p.secretBytes);
     const label = p.issuer ? `${p.issuer}:${p.name}` : p.name;
     let uri = `otpauth://totp/${encodeURIComponent(label)}?secret=${secret}`;
@@ -508,10 +528,14 @@
           return;
         }
         const items = [];
-        let skipped = 0;
+        let skippedHotp = 0;
+        let skippedBad = 0;
         for (const p of migrated) {
           const uri = migrationToOtpauth(p);
-          if (!uri) { skipped++; continue; }
+          if (!uri) {
+            if (p.type === 'HOTP') skippedHotp++; else skippedBad++;
+            continue;
+          }
           items.push({
             uri,
             title: p.name || p.issuer || '未命名',
@@ -519,13 +543,21 @@
           });
         }
         if (!items.length) {
-          setScanStatus('迁移二维码里的账号都无法解析', 'err');
+          setScanStatus(
+            skippedHotp
+              ? `识别到 ${skippedHotp} 个 HOTP 账号，本应用只支持 TOTP，无法导入`
+              : '迁移二维码里的账号都无法解析',
+            'err');
           return;
         }
         pendingItems = items;
         renderPending();
+        const notes = [];
+        if (skippedHotp) notes.push(`${skippedHotp} 个 HOTP 不支持已跳过`);
+        if (skippedBad) notes.push(`${skippedBad} 个无法解析`);
         setScanStatus(
-          `已识别 ${items.length} 个账号` + (skipped ? `（${skipped} 个无法解析已跳过）` : ''),
+          `已识别 ${items.length} 个账号` +
+          (notes.length ? `（${notes.join('，')}）` : ''),
           'ok');
         return;
       }
@@ -632,6 +664,39 @@
     const title = $('inp-title').value.trim();
     const issuer = $('inp-issuer').value.trim();
     const secret = $('inp-secret').value.trim();
+
+    // 手动粘贴 otpauth-migration:// 时自动展开成批量清单。
+    // 否则 C++ 侧只会拿它当普通 otpauth 解析，必然失败。
+    if (uri && /^otpauth-migration:\/\//i.test(uri)) {
+      const migrated = parseMigrationUri(uri);
+      if (!migrated || !migrated.length) {
+        setError('迁移链接无法解析，请检查是否完整复制。');
+        return;
+      }
+      const items = [];
+      let skippedHotp = 0;
+      let skippedBad = 0;
+      for (const p of migrated) {
+        const u = migrationToOtpauth(p);
+        if (!u) { if (p.type === 'HOTP') skippedHotp++; else skippedBad++; continue; }
+        items.push({ uri: u, title: p.name || p.issuer || '未命名', issuer: p.issuer || '' });
+      }
+      if (!items.length) {
+        setError(skippedHotp
+          ? `链接里是 ${skippedHotp} 个 HOTP 账号，本应用只支持 TOTP。`
+          : '迁移链接里的账号都无法解析。');
+        return;
+      }
+      pendingItems = items;
+      renderPending();
+      const notes = [];
+      if (skippedHotp) notes.push(`${skippedHotp} 个 HOTP 不支持`);
+      if (skippedBad) notes.push(`${skippedBad} 个无法解析`);
+      setScanStatus(
+        `已解析 ${items.length} 个账号` + (notes.length ? `（${notes.join('，')}）` : ''),
+        'ok');
+      return;   // 让用户看到清单后再次点确定
+    }
 
     if (!uri && !secret) {
       setError('请上传二维码图片、粘贴 otpauth:// 链接，或填写名称与 Base32 密钥。');

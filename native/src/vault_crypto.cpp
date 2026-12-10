@@ -1,6 +1,7 @@
 #include "vault_crypto.h"
 
 #include "paths_util.h"
+#include "log.h"
 
 #include "argon2.h"
 
@@ -12,6 +13,12 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+namespace {
+// Argon2id time_cost 的合理上限。服务端下发值会被钳制到此范围内，
+// 防止误配置（如把 PBKDF2 的迭代次数当 time_cost）导致 UI 线程长时间阻塞。
+constexpr int kMaxArgon2TimeCost = 20;
+}  // namespace
 
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "crypt32.lib")
@@ -260,9 +267,18 @@ bool VaultDeriveKeyForAlgo(const std::wstring& master_password,
     //
     // memory / parallelism 暂未随参数下发，沿用常量；将来若要一并下发，
     // 需同时扩展 Session 与 kdf 参数字段。
-    const uint32_t time_cost =
-        iterations > 0 ? static_cast<uint32_t>(iterations)
-                       : static_cast<uint32_t>(kVaultArgon2TimeCost);
+    // 上限保护：time_cost 直接来自服务端，若误下发 PBKDF2 级别的值
+    // （如 600000），Argon2 会在 UI 线程跑上几分钟甚至卡死。
+    // 合理范围取 1..20：低于 1 无意义，高于 20 已远超正常调参区间。
+    uint32_t time_cost = static_cast<uint32_t>(kVaultArgon2TimeCost);
+    if (iterations > 0) {
+      time_cost = static_cast<uint32_t>(iterations);
+      if (time_cost > kMaxArgon2TimeCost) {
+        LogLine(L"Argon2id time_cost=%u 超出上限 %d，已钳制",
+                iterations, kMaxArgon2TimeCost);
+        time_cost = kMaxArgon2TimeCost;
+      }
+    }
     const int rc = argon2id_hash_raw(
         time_cost, static_cast<uint32_t>(kVaultArgon2MemoryKiB),
         static_cast<uint32_t>(kVaultArgon2Parallelism), pw.data(), pw.size(),

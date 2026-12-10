@@ -271,7 +271,9 @@ bool TotpAddDialog::Show(HWND owner, HINSTANCE instance,
       return false;
     };
 
-    MistWebDialogRun(&dlg, L"添加身份验证器", 468, 410);
+    // 高度需容纳：标题 + 二维码上传区(68) + 状态栏 + 待导入清单(最高132)
+    // + otpauth 输入 + 名称/服务方 + Base32 + 按钮。留足余量避免按钮被裁。
+    MistWebDialogRun(&dlg, L"添加身份验证器", 468, 720);
     if (mist_ui_ok) {
       if (accepted) *entries = std::move(parsed);
       return accepted;

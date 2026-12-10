@@ -1737,6 +1737,17 @@ bool VaultHttpUnlock(const std::wstring& password) {
     const std::wstring check = VaultMakeKeyCheck(key);
     if (!check.empty()) {
       UploadKeyCheck(check);
+
+      // 同步写回本地会话。不写回的话，在下次重新登录拉到服务端的
+      // key_check 之前，本地一直是空值：
+      //   1. 重启后解锁会跳过密钥校验，输错密码也放行；
+      //   2. 每次解锁都会重复上传同一个 key_check。
+      // 两者都只是「能用但不对」，所以失败也不影响本次解锁。
+      Session s2 = LoadSession();
+      if (!s2.token.empty()) {
+        s2.key_check = check;
+        SaveSession(s2);
+      }
     }
   }
 
