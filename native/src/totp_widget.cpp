@@ -350,7 +350,16 @@ int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
   int ok = 0;
   bool any_local = false;
 
-  for (const auto& entry : entries) {
+  // sort_order 用单调递增基准，而不是每次 entries_.size()。
+  //
+  // 用 size() 的问题：云端失败降级到本地时 entries_ 会变大，导致后续条目
+  // 拿到跳号甚至重复的 sort_order（例：第 1 条失败占位 2，第 2 条云端的
+  // 也会算出 2）。虽然服务端还有 id ASC 兜底不至于乱序，但数值重复会让
+  // 后续「上移/下移」这类操作难以实现。
+  const int base_order = static_cast<int>(entries_.size());
+
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const auto& entry = entries[i];
     if (entry.secret.empty()) continue;
 
     VaultHttpTotp item;
@@ -358,7 +367,7 @@ int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
     item.issuer = entry.issuer;
     item.secret = entry.secret;
     item.params = entry.params;
-    item.sort_order = static_cast<int>(entries_.size());
+    item.sort_order = base_order + static_cast<int>(i);
 
     if (cloud) {
       int new_id = 0;
