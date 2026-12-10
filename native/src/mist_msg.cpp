@@ -44,7 +44,7 @@ const wchar_t* ModeName(MistMsgKind kind) {
 
 MistMsgResult Win32Fallback(HWND owner, const wchar_t* title,
                             const wchar_t* message, MistMsgKind kind,
-                            MistMsgTone tone) {
+                            MistMsgTone tone, bool topmost) {
   UINT type = MB_OK;
   switch (kind) {
     case MistMsgKind::Confirm:
@@ -69,6 +69,9 @@ MistMsgResult Win32Fallback(HWND owner, const wchar_t* title,
     default:
       type |= MB_ICONINFORMATION;
       break;
+  }
+  if (topmost) {
+    type |= MB_TOPMOST | MB_SETFOREGROUND;
   }
   const int r = MessageBoxW(owner, message ? message : L"",
                             title ? title : L"DeskNote", type);
@@ -112,10 +115,10 @@ void MistWarmMessageEnv() {
 
 MistMsgResult MistMessage(HWND owner, const wchar_t* title,
                           const wchar_t* message, MistMsgKind kind,
-                          MistMsgTone tone) {
+                          MistMsgTone tone, bool topmost) {
   const std::wstring html = MistFindAssetHtml(L"dialogs\\confirm.html");
   if (html.empty()) {
-    return Win32Fallback(owner, title, message, kind, tone);
+    return Win32Fallback(owner, title, message, kind, tone, topmost);
   }
 
   MistMsgResult result = MistMsgResult::Cancel;
@@ -125,7 +128,7 @@ MistMsgResult MistMessage(HWND owner, const wchar_t* title,
   MistWebDialog dlg;
   dlg.owner = owner;
   dlg.frameless = true;
-  dlg.topmost = false;  // Keep DeskTidy desktop band stable.
+  dlg.topmost = topmost;  // Default false keeps DeskTidy desktop band stable.
   dlg.user_data_subdir = L"webview2-mist-msg";
   dlg.html_path = html;
   dlg.build_state = [&]() {
@@ -185,7 +188,7 @@ MistMsgResult MistMessage(HWND owner, const wchar_t* title,
     return result;
   }
   if (!mist_ui_ok) {
-    return Win32Fallback(owner, title, message, kind, tone);
+    return Win32Fallback(owner, title, message, kind, tone, topmost);
   }
   return MistMsgResult::Cancel;
 }

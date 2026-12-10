@@ -272,13 +272,23 @@
     const hasPath = !!(it && it.path && !/^online:\/\//i.test(it.path));
     const pinned = !!(it && (it.pinned === true || it.pinned === 'true'));
     const locked = !!(it && (it.locked === true || it.locked === 'true'));
+    const itemPath = (it && it.path) || ((it && it.id && kind === 'online') ? ('online://' + it.id) : '');
+    const isOpenTab = !!(itemPath && Array.isArray(state.tab_order) &&
+      state.tab_order.some((tp) => normKey(tp) === normKey(itemPath)));
     let html = '';
-    if (kind === 'local') {
-      html += '<button type="button" data-act="to_cloud">转云</button>';
-    } else if (kind === 'synced' || kind === 'online') {
-      html += '<button type="button" data-act="to_local">转本地</button>';
+    if (isOpenTab) {
+      html += '<button type="button" data-act="close_tab">关闭</button>';
+      html += '<div class="sep"></div>';
     }
-    if (html) html += '<div class="sep"></div>';
+    let syncHtml = '';
+    if (kind === 'local') {
+      syncHtml += '<button type="button" data-act="to_cloud">转云</button>';
+    } else if (kind === 'synced' || kind === 'online') {
+      syncHtml += '<button type="button" data-act="to_local">转本地</button>';
+    }
+    if (syncHtml) {
+      html += syncHtml + '<div class="sep"></div>';
+    }
     html += '<div class="menu-title">导出为</div>';
     html += '<button type="button" class="menu-sub" data-act="export_docx">Word 文档 (*.docx)</button>';
     html += '<button type="button" class="menu-sub" data-act="export_pdf">PDF 文档 (*.pdf)</button>';

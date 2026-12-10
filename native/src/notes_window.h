@@ -233,6 +233,9 @@ class NotesWindow {
   // 目录映射——否则该目录的文件会被一直占用，Explorer 里无法改名/删除。
   void ReleaseFolderMappingIfUnused(const std::wstring& closed_path);
   void CloseTabOnlyAt(int index);
+  // Make room when tab_paths_.size() >= 12 by silently closing one tab
+  // (preferring the oldest non-active, unpinned tab) without deleting files.
+  void EvictOneTabForLimit();
   // 删文件并移除页签；ask_confirm 为 false 时跳过弹窗（调用方已确认）。
   void DeleteAndCloseTabAt(int index, bool ask_confirm);
   // 账号库.md — fixed system tab (cannot close / delete / rename / unlock).

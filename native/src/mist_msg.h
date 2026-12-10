@@ -28,19 +28,22 @@ enum class MistMsgResult {
 
 MistMsgResult MistMessage(HWND owner, const wchar_t* title,
                           const wchar_t* message, MistMsgKind kind,
-                          MistMsgTone tone = MistMsgTone::Info);
+                          MistMsgTone tone = MistMsgTone::Info,
+                          bool topmost = false);
 
 // Convenience wrappers.
 inline void MistAlert(HWND owner, const wchar_t* title, const wchar_t* message,
-                      MistMsgTone tone = MistMsgTone::Info) {
-  MistMessage(owner, title, message, MistMsgKind::Alert, tone);
+                      MistMsgTone tone = MistMsgTone::Info,
+                      bool topmost = false) {
+  MistMessage(owner, title, message, MistMsgKind::Alert, tone, topmost);
 }
 
 inline bool MistConfirm(HWND owner, const wchar_t* title,
                         const wchar_t* message,
-                        MistMsgTone tone = MistMsgTone::Warn) {
-  return MistMessage(owner, title, message, MistMsgKind::Confirm, tone) ==
-         MistMsgResult::Yes;
+                        MistMsgTone tone = MistMsgTone::Warn,
+                        bool topmost = false) {
+  return MistMessage(owner, title, message, MistMsgKind::Confirm, tone,
+                     topmost) == MistMsgResult::Yes;
 }
 
 // Prefetch WebView2 user-data for mist confirm cards (DeskNote boot).

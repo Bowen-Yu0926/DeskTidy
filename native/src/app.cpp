@@ -5230,9 +5230,13 @@ void App::PromptAvailableUpdate(const std::wstring& latest,
                                 const std::wstring& html_url) {
   const std::wstring msg = L"发现新版本 " + latest + L"（当前 " + current +
                            L"）。\n\n是：下载并静默安装\n否：打开发布页\n取消：稍后";
+  HWND owner =
+      (settings_.Hwnd() && IsWindowVisible(settings_.Hwnd()))
+          ? settings_.Hwnd()
+          : nullptr;
   const MistMsgResult answer =
-      MistMessage(message_hwnd_, L"检查更新", msg.c_str(),
-                  MistMsgKind::YesNoCancel, MistMsgTone::Info);
+      MistMessage(owner, L"检查更新", msg.c_str(), MistMsgKind::YesNoCancel,
+                  MistMsgTone::Info, /*topmost=*/true);
   // Update progress lives beside the 检查更新 button in the settings window —
 // never as a toast/popup over the desktop fences.
 auto updateStatus = [this](const std::wstring& text) {
@@ -5318,11 +5322,15 @@ void App::OnUpdateInstallDone(UpdateInstallResult* r) {
     return;
   }
   settings_.SetUpdateStatus(L"下载完成，准备安装…");
+  HWND owner =
+      (settings_.Hwnd() && IsWindowVisible(settings_.Hwnd()))
+          ? settings_.Hwnd()
+          : nullptr;
   if (!MistConfirm(
-          message_hwnd_, L"下载完成",
+          owner, L"下载完成",
           L"安装包已下载并通过校验。\n\n点击「是」将关闭 DeskTidy 并开始安装"
           L"（安装过程中会显示进度窗口）。\n是否立即安装？",
-          MistMsgTone::Info)) {
+          MistMsgTone::Info, /*topmost=*/true)) {
     return;
   }
   settings_.SetUpdateStatus(L"正在启动安装程序…");

@@ -2972,13 +2972,10 @@ void NotesWindow::OpenOrActivatePath(const std::wstring& path) {
       return;
     }
   }
-  if (tab_paths_.size() >= 12) {
-    MistAlert(hwnd_, L"DeskNote", L"最多 12 个标签。", MistMsgTone::Info);
-    return;
-  }
   if (dirty_) {
     Save(wysiwyg_, /*push_cloud=*/true);
   }
+  EvictOneTabForLimit();
   tab_paths_.push_back(norm);
   EnsureTabStates();
   // Opened .md defaults to editable preview (matches Typora / DeskNote product).
@@ -5544,13 +5541,10 @@ void NotesWindow::ShowNewNoteMenu(POINT screen_pt) {
 }
 
 void NotesWindow::NewTab() {
-  if (tab_paths_.size() >= 12) {
-    MistAlert(hwnd_, L"DeskNote", L"最多 12 个标签。", MistMsgTone::Info);
-    return;
-  }
   if (dirty_) {
     Save(wysiwyg_, /*push_cloud=*/true);
   }
+  EvictOneTabForLimit();
   const std::wstring path = MakeNewNotePath();
   {
     std::ofstream out(path, std::ios::binary);
@@ -5678,6 +5672,44 @@ void NotesWindow::CloseTabOnlyAt(int index) {
     SwitchToTab(index, true);
   }
   CloseTabOnly();
+}
+
+void NotesWindow::EvictOneTabForLimit() {
+  constexpr size_t kMaxTabs = 12;
+  EnsureTabStates();
+  while (tab_paths_.size() >= kMaxTabs) {
+    int victim = -1;
+    // 1. 优先关闭最靠前的「非当前、未置顶、非锁定账号库」页签。
+    for (int i = 0; i < static_cast<int>(tab_paths_.size()); ++i) {
+      if (i != tab_index_ && !IsLockedAccountsTab(i) &&
+          !PathIsPinned(tab_paths_[static_cast<size_t>(i)])) {
+        victim = i;
+        break;
+      }
+    }
+    // 2. 若其余均为置顶页签，则关闭最靠前的「非当前且非锁定」页签。
+    if (victim < 0) {
+      for (int i = 0; i < static_cast<int>(tab_paths_.size()); ++i) {
+        if (i != tab_index_ && !IsLockedAccountsTab(i)) {
+          victim = i;
+          break;
+        }
+      }
+    }
+    if (victim < 0) {
+      victim = 0;
+    }
+    const size_t idx = static_cast<size_t>(victim);
+    tab_paths_.erase(tab_paths_.begin() + static_cast<ptrdiff_t>(idx));
+    if (idx < tab_states_.size()) {
+      tab_states_.erase(tab_states_.begin() + static_cast<ptrdiff_t>(idx));
+    }
+    if (victim < tab_index_) {
+      --tab_index_;
+    } else if (victim == tab_index_) {
+      tab_index_ = -1;
+    }
+  }
 }
 
 void NotesWindow::DeleteAndCloseTabAt(int index, bool ask_confirm) {
@@ -11354,6 +11386,25 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
     OpenOnlineNoteInEditor(LibJsonInt(json, L"note_id"));
     return;
   }
+  if (id == L"close_tab") {
+    std::wstring target = LibJsonString(json, L"path");
+    const int note_id = LibJsonInt(json, L"note_id");
+    if (target.empty() && note_id > 0) {
+      target = OnlineNotePathFromId(note_id);
+    }
+    if (!target.empty()) {
+      const std::wstring target_key = NormalizePathKey(target);
+      for (size_t i = 0; i < tab_paths_.size(); ++i) {
+        if (_wcsicmp(NormalizePathKey(tab_paths_[i]).c_str(),
+                     target_key.c_str()) == 0) {
+          CloseTabOnlyAt(static_cast<int>(i));
+          PushLibraryRailState(false);
+          break;
+        }
+      }
+    }
+    return;
+  }
   if (id == L"open_local") {
     const std::wstring path = LibJsonString(json, L"path");
     if (!path.empty()) {
@@ -12176,13 +12227,10 @@ void NotesWindow::OpenOnlineNoteInEditor(int note_id) {
       return;
     }
   }
-  if (tab_paths_.size() >= 12) {
-    MistAlert(hwnd_, L"DeskNote", L"最多 12 个标签。", MistMsgTone::Info);
-    return;
-  }
   if (dirty_) {
     Save(wysiwyg_, /*push_cloud=*/true);
   }
+  EvictOneTabForLimit();
   tab_paths_.push_back(opath);
   EnsureTabStates();
   tab_states_.back() = TabState{};

@@ -22,6 +22,8 @@ const entry = path.join(here, "crepe_entry.js");
 
 execFileSync(process.execPath, [path.join(here, "patch_milkdown_image_alt.js"),
   path.join(here, "node_modules")], { stdio: "inherit" });
+execFileSync(process.execPath, [path.join(here, "patch_milkdown_codeblock.js"),
+  path.join(here, "node_modules")], { stdio: "inherit" });
 
 let esbuildApi;
 try {

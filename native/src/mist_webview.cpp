@@ -700,6 +700,10 @@ void MistWebDialogRun(MistWebDialog* dlg, const wchar_t* title, int width,
     EnableWindow(dlg->owner, FALSE);
   }
   ShowWindow(hwnd, SW_SHOW);
+  if (dlg->topmost) {
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+  }
   UpdateWindow(hwnd);
   MistFocusDialog(dlg);
 
