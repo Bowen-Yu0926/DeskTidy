@@ -10475,6 +10475,22 @@ std::wstring AdminUsersToJson(const std::vector<VaultAdminUser>& users) {
   return out;
 }
 
+// 作用域结束时清零一段敏感内存（如明文密码）。
+//
+// 比在每个 return 路径手写 SecureZeroMemory 可靠——漏一条路径就漏一次，
+// 而析构一定会跑。
+struct ZeroWstringOnExit {
+  std::wstring* s;
+  explicit ZeroWstringOnExit(std::wstring* target) : s(target) {}
+  ~ZeroWstringOnExit() {
+    if (s && !s->empty()) {
+      SecureZeroMemory(s->data(), s->size() * sizeof(wchar_t));
+    }
+  }
+  ZeroWstringOnExit(const ZeroWstringOnExit&) = delete;
+  ZeroWstringOnExit& operator=(const ZeroWstringOnExit&) = delete;
+};
+
 // 布尔字段。
 //
 // MistJsonStringField 只读带引号的字符串值，而前端 JSON.stringify 出来的是
@@ -10518,7 +10534,10 @@ void App::AdminListUsers() {
 void App::AdminCreateUser(const std::wstring& payload) {
   // payload 是 JSON：{login, password, displayName, is_admin}
   const std::wstring login = MistJsonStringField(payload, L"login");
-  const std::wstring pwd = MistJsonStringField(payload, L"password");
+  std::wstring pwd = MistJsonStringField(payload, L"password");
+  // 主线程这份副本在处理完（含所有提前返回）后清零。
+  // 线程里另有一份按值捕获的副本，由线程自己清。
+  ZeroWstringOnExit zero_pwd(&pwd);
   const std::wstring name = MistJsonStringField(payload, L"displayName");
   const bool isAdmin = AdminJsonBool(payload, L"is_admin");
   if (login.empty() || pwd.empty()) return;
@@ -10553,7 +10572,8 @@ void App::AdminCreateUser(const std::wstring& payload) {
 void App::AdminResetPassword(const std::wstring& payload) {
   // payload 是 JSON：{id, password}
   const int uid = MistJsonIntField(payload, L"id", 0);
-  const std::wstring pwd = MistJsonStringField(payload, L"password");
+  std::wstring pwd = MistJsonStringField(payload, L"password");
+  ZeroWstringOnExit zero_pwd(&pwd);
   if (uid <= 0 || pwd.empty()) return;
 
   HWND target = message_hwnd_;

@@ -1578,7 +1578,7 @@
     exclude_patterns: [],
     category_fence_map: '', filename_rules: '',
     pet_show_bubbles: true, pet_size_scale: 1,
-    pet_character: 'hoodie', pet_characters: ['hoodie', 'voyage', 'xianjian'],
+    pet_character: 'hoodie', pet_characters: ['hoodie', 'voyage', 'xianjian', 'jiaojiao'],
     dock_edge: 0, dock_opacity: 85, dock_items: [],
     check_update_on_startup: true,
     desktop_right_click_menu: true,
@@ -3145,7 +3145,7 @@
     const hidden = document.getElementById('ext_pet_character');
     if (!grid) return;
     const chars = (Array.isArray(state.pet_characters) && state.pet_characters.length
-      ? state.pet_characters : ['hoodie', 'voyage', 'xianjian']).filter(id => id !== 'pixehood');
+      ? state.pet_characters : ['hoodie', 'voyage', 'xianjian', 'jiaojiao']).filter(id => id !== 'pixehood');
     let cur = state.pet_character || 'hoodie';
     if (cur === 'pixehood') cur = 'hoodie';
     state.pet_character = cur;
