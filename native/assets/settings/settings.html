@@ -1072,7 +1072,6 @@
         <p class="hint">点击卡片即可切换形象；桌面点宠物即可互动。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" id="pet3" /> 启用桌面宠物</label>
-          <label class="toggle"><input type="checkbox" id="ext_pet_bubbles" /> 在宠物上显示浮标栏（分页 / 文件夹 / 录屏等；开启后隐藏右侧浮标栏）</label>
         </div>
         <div class="field-row">
           <span class="label">宠物大小</span>
@@ -2432,7 +2431,6 @@
     setVal('ext_dock_items', (Array.isArray(state.dock_items) ? state.dock_items : []).join(', '));
     setVal('ext_category_fence_map', state.category_fence_map || '');
     setVal('ext_filename_rules', state.filename_rules || '');
-    set('ext_pet_bubbles', state.pet_show_bubbles);
     setVal('ext_dock_edge', state.dock_edge);
     setVal('ext_dock_opacity', state.dock_opacity);
     // Path placeholders — resolved install defaults (Python resolve_*).
@@ -3048,7 +3046,7 @@
     const copyNum = (k) => { if (typeof msg[k] === 'number') state[k] = msg[k]; };
     ['minutes_on_bar','notepad_enabled','elevate_hotkey_helper','record_on_bar','calculator_on_bar',
      'todos_on_bar','search_desktop','search_documents',
-     'search_downloads','search_all_drives','pet_show_bubbles',
+     'search_downloads','search_all_drives',
      'check_update_on_startup',
      'desktop_right_click_menu','close_to_tray','show_fences',
      'double_click_hide','enable_public_desktop','show_page_indicator',
@@ -3237,7 +3235,6 @@
     ext_search_all: 'search_all_drives',
     ext_search_open_folders: 'search_include_open_folders',
     ext_search_hidden: 'search_include_hidden',
-    ext_pet_bubbles: 'pet_show_bubbles',
     ext_check_update: 'check_update_on_startup',
     ext_desktop_menu: 'desktop_right_click_menu',
     ext_close_to_tray: 'close_to_tray',

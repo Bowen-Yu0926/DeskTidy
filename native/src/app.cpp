@@ -1322,7 +1322,9 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"search_include_hidden") {
       prefs_.search_include_hidden = value;
     } else if (id == L"pet_show_bubbles") {
-      pet_.SetShowPageBubbles(value);
+      // 宠物气泡已改为固定行为（宠物出现即接管分页），设置页不再提供开关。
+      // 忽略外部请求并强制开启，避免旧配置把它关掉。
+      pet_.SetShowPageBubbles(true);
       SyncPageChrome();
       PushExtensionSettings();
       return;

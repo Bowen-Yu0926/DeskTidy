@@ -830,7 +830,9 @@ void PetWindow::LoadPrefs() {
   if (!pose.empty()) {
     pose_ = WidenUtf8(pose);
   }
-  show_page_bubbles_ = bool_field("show_page_bubbles", true);
+  // 宠物气泡固定开启：宠物出现即接管分页切换，设置页已移除开关。
+  // 强制忽略旧配置里的 false，避免升级后行为不一致。
+  show_page_bubbles_ = true;
   menu_hint_shown_ = bool_field("menu_hint_shown", false);
   const double scale = num_field("size_scale", 1.0);
   if (scale >= 0.5 && scale <= 2.0) {
