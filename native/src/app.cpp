@@ -1371,9 +1371,9 @@ bool App::Init(HINSTANCE instance) {
         prefs_.totp_panel_open = false;
       }
     } else if (id == L"dynamic_island_enabled") {
-      // 灵动岛已改为系统默认组件，忽略外部关闭请求。
+      // 灵动岛与宠物气泡二选一互斥，由 page_display_mode 统一决定显隐。
       prefs_.dynamic_island_enabled = true;
-      dynamic_island_.SetVisible(!icons_visible_intent_ && value);
+      dynamic_island_.SetVisible(!icons_visible_intent_ && !PetHostsPageChrome());
     } else {
       return;
     }
@@ -1585,6 +1585,8 @@ bool App::Init(HINSTANCE instance) {
       } else {
         StartScreenRecord(message_hwnd_);
       }
+    } else if (tool_id == L"totp") {
+      ToggleTotpWidget();
     }
   });
   dynamic_island_.SetOnAnchorChanged([this](int y) {
@@ -2006,6 +2008,9 @@ bool App::Init(HINSTANCE instance) {
   settings_.SetToggles(dock_visible_, pet_visible_, IsNativeAutostartEnabled());
   settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup,
                              prefs_.auto_organize_watch);
+  // 启动时将持久化分页显示模式（宠物气泡 vs 右侧灵动岛）同步到宠物，
+  // 防止 pet.json 旧的 show_page_bubbles=true 导致灵动岛与宠物 Dock 同时出现。
+  pet_.SetShowPageBubbles(prefs_.page_display_mode == "pet");
   SyncPageChrome();
   // Organized mode is the product default: Explorer icons hidden, fences shown.
   // This must be set BEFORE ApplyPageVisibility(), which skips every fence when
@@ -3055,18 +3060,10 @@ void App::ApplyPageDisplayMode() {
   ApplyPageVisibility();
 }
 
-bool App::ShowEdgePageBar(bool pet_hosts) const {
-  // 右侧页签栏该不该显示。集中一处，避免五个调用点各写一遍后不一致。
-  //
-  // 宠物 Dock 条和右侧页签栏是同一个东西的两种摆法，任何时候只显示一个，
-  // 否则用户会看到两排分页。
-  //
-  // 早期这里有一条「验证器启用时强制显示右侧栏」的特例，因为宠物 Dock
-  // 当时没有 totp 位，不强制就会让验证器失去入口。现在 Dock 已支持
-  // totp（SetToolFlags 第五个参数），特例随之删除，重叠也就没有了。
-  if (icons_visible_intent_) return false;
-  if (!prefs_.show_page_indicator) return false;
-  return !pet_hosts;
+bool App::ShowEdgePageBar(bool /*pet_hosts*/) const {
+  // 旧版右侧页签栏（分立页签 / 浮窗卡片）已彻底下线，
+  // 右侧分页样式统一只保留灵动岛（dynamic_island_），避免双条重叠。
+  return false;
 }
 
 bool App::PetHostsPageChrome() const {
@@ -5546,20 +5543,16 @@ void App::OnUpdateProgress(int pct) {
 }
 
 void App::ApplyChromeTheme() {
-  const std::string bar_style_id =
-      prefs_.page_bar_style.empty() ? "navy" : prefs_.page_bar_style;
-  const FenceStylePreset* bar_style = FenceStyleById(bar_style_id);
-  if (!bar_style) {
-    bar_style = &DefaultFenceStyle();
-  }
-  page_bar_.ApplyStyle(bar_style->background, bar_style->accent,
-                       bar_style->title, bar_style_id);
-  pet_.SetPageBarStyle(bar_style);
-
+  // 页签/宠物 Dock 配色直接跟随当前分区主题，不再独立维护页签颜色。
   const FenceStylePreset* style = FenceStyleById(prefs_.theme_id);
   if (!style) {
     style = &DefaultFenceStyle();
   }
+  const std::string style_id =
+      prefs_.theme_id.empty() ? "obsidian" : prefs_.theme_id;
+  page_bar_.ApplyStyle(style->background, style->accent, style->title,
+                       style_id);
+  pet_.SetPageBarStyle(style);
   settings_.ApplyStyle(style->background, style->accent, style->title);
 }
 
@@ -5598,28 +5591,17 @@ void App::SyncPageChrome() {
 
   // Python: pet visible + show_page_bubbles ⇒ float bar on pet; else edge peeks.
   // show_page_indicator gates the right-edge bar (not pet bubbles).
+  // 保证宠物 Dock 开关始终与 page_display_mode 对齐，严格二选一互斥。
+  const bool want_pet_dock = (prefs_.page_display_mode == "pet");
+  if (pet_.ShowPageBubbles() != want_pet_dock) {
+    pet_.SetShowPageBubbles(want_pet_dock);
+  }
   pet_.SetPages(page_names_, current_page_);
   public_host_.SetPageNames(page_names_);
   const bool pet_hosts = PetHostsPageChrome();
-  // 分页指示器与灵动岛是两个独立组件，不再互斥。
-  // 显隐规则统一在 ShowEdgePageBar 里（含验证器必须走右侧栏的特例）。
+  // 旧版右侧页签栏已下线，始终隐藏。
   if (!ShowEdgePageBar(pet_hosts)) {
     page_bar_.Hide();
-  } else {
-    // 走到这里必然是 !pet_hosts，即宠物不可见或未接管分页。
-    page_bar_.SetPageNames(page_names_);
-    page_bar_.SetPageLocks(page_locked_);
-    std::vector<std::wstring> fence_titles;
-    fence_titles.reserve(fences_.size());
-    for (auto& fence : fences_) {
-      fence_titles.push_back(fence ? fence->CurrentLayout().title
-                                   : std::wstring{});
-    }
-    page_bar_.SetFenceTitles(fence_titles);
-    page_bar_.SetPagesVisible(true);
-    page_bar_.SetPage(current_page_);
-    page_bar_.Show();
-    page_bar_.AttachToDesktopLayer();
   }
   dynamic_island_.SetPages(page_names_, current_page_);
   {
@@ -5639,8 +5621,13 @@ void App::SyncPageChrome() {
     if (prefs_.record_enabled && prefs_.record_on_bar) {
       island_tools.push_back({L"record", L"录屏"});
     }
+    if (prefs_.totp_widget_enabled) {
+      island_tools.push_back({L"totp", L"验证器"});
+    }
     dynamic_island_.SetTools(std::move(island_tools));
   }
+  // 严格二选一：宠物 Dock 接管时隐藏灵动岛，否则显示灵动岛。
+  dynamic_island_.SetVisible(!icons_visible_intent_ && !pet_hosts);
   if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
       clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
     clock_widget_.AttachToDesktopLayer();

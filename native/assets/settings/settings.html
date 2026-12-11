@@ -1081,30 +1081,9 @@
             <span class="fence-date" id="fence-date"></span>
             <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
               <span class="hint" style="margin:0">分页显示</span>
-              <select id="ext_page_display_mode" title="分页切换器显示在宠物头顶，还是屏幕右侧">
+              <select id="ext_page_display_mode" title="二选一：在宠物上方显示 Dock，或在屏幕右侧显示灵动岛">
                 <option value="pet">宠物气泡</option>
-                <option value="edge">右侧页签</option>
-              </select>
-            </label>
-            <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
-              <span class="hint" style="margin:0">样式</span>
-              <select id="ext_page_chrome_style">
-                <option value="float">浮窗卡片</option>
-                <option value="tabs">分立页签</option>
-              </select>
-            </label>
-            <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
-              <span class="hint" style="margin:0">页签颜色</span>
-              <select id="ext_page_bar_style">
-                <option value="navy">深海</option>
-                <option value="obsidian">曜石</option>
-                <option value="mica">雾白</option>
-                <option value="celadon">青瓷</option>
-                <option value="sunset">暮金</option>
-                <option value="slate">静谧灰</option>
-                <option value="liquid_glass">琉璃</option>
-                <option value="cream">奶油</option>
-                <option value="chameleon">跟随壁纸</option>
+                <option value="edge">右侧灵动岛</option>
               </select>
             </label>
           </div>
@@ -1209,7 +1188,7 @@
           <h3>身份验证器（TOTP）</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在右侧页签里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 完全独立。</p>
+        <p class="hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在分页栏（宠物气泡 / 右侧灵动岛）里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 完全独立。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> 启用身份验证器</label>
         </div>
@@ -2652,8 +2631,6 @@
     if (totpLogoutBtn) {
       totpLogoutBtn.hidden = !totpLogin;
     }
-    setVal('ext_page_chrome_style', state.page_chrome_style === 'tabs' ? 'tabs' : 'float');
-    setVal('ext_page_bar_style', state.page_bar_style || 'navy');
     setVal('ext_page_display_mode', state.page_display_mode === 'edge' ? 'edge' : 'pet');
     const themeSel = document.getElementById('ext_ui_theme');
     if (themeSel) {
@@ -3653,8 +3630,6 @@
       post({ type: 'field', id: 'lang', value: langSel.value });
     });
   }
-  bindField('ext_page_chrome_style', 'page_chrome_style');
-  bindField('ext_page_bar_style', 'page_bar_style');
   bindField('ext_page_display_mode', 'page_display_mode');
 
   function whitelistAddTyped() {
