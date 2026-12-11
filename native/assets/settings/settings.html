@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
-  /* 雾白 family defaults — mirror ui_theme.cpp "mica" palette (the host
+  /* 浅色界面 family defaults — mirror ui_theme.cpp "mica" palette (界面
+     深/浅两套，与分区成套主题 cloud 云白是两回事；the host
      injects the active theme's vars at runtime; these are the fallback).
      Design tokens: see native/tools/APP_STYLE_PASS.md. */
   :root {
@@ -529,23 +530,62 @@
     padding: 2px 8px; border-radius: 999px; background: var(--card-sub); border: 1px solid var(--border);
   }
   .global-style-row {
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
     padding: 10px 12px; margin: 2px 0 12px;
     border: 1px solid var(--border); border-radius: 12px; background: var(--card-sub);
   }
+  .global-style-head {
+    display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+  }
   .global-style-label { font-size: 13px; font-weight: 700; color: var(--text); }
-  .global-style-row .ft-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .global-style-row .ft-chip {
-    width: 32px; height: 24px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.22);
-    cursor: pointer; padding: 0; transition: transform 140ms ease, box-shadow 140ms ease;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.3);
-  }
-  .global-style-row .ft-chip:hover { transform: translateY(-2px); box-shadow: 0 4px 10px rgba(0,0,0,0.35); }
-  .global-style-row .ft-chip.on {
-    outline: 2px solid var(--accent); outline-offset: 1px;
-    box-shadow: 0 0 0 1px #FFFFFF, 0 2px 6px rgba(0, 0, 0, 0.25);
-  }
   .global-style-row .hint { margin: 0; }
+  /* 成套主题选择器：每套一张三面缩略卡（分区迷你预览 + 灵动岛小样 +
+     Dock 条小样），三面同源读宿主下发字段（回退 STYLE_COLORS）。 */
+  .global-style-row .ft-chips {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(152px, 1fr)); gap: 8px;
+  }
+  .global-style-row .ft-chip.theme-card {
+    cursor: pointer; padding: 6px; text-align: left; font: inherit;
+    border: 1px solid var(--border); border-radius: 12px; background: var(--card);
+    transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+  }
+  .global-style-row .ft-chip.theme-card:hover {
+    transform: translateY(-2px); border-color: var(--accent);
+    box-shadow: 0 6px 16px rgba(0,0,0,0.22);
+  }
+  .global-style-row .ft-chip.theme-card.on {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent) inset, 0 4px 12px rgba(0,0,0,0.18);
+  }
+  .tc-stage {
+    display: flex; flex-direction: column; gap: 6px; padding: 8px;
+    border-radius: 9px; border: 1px solid var(--border); overflow: hidden;
+    background: linear-gradient(150deg, #B9D2E4 0%, #DCE9E2 55%, #EFE6D4 100%);
+  }
+  .tc-fence { height: 66px; }
+  .tc-fence .ft-pv-panel { height: 100%; }
+  .tc-island {
+    align-self: center; width: 72%; height: 21px; box-sizing: border-box;
+    display: flex; align-items: center; gap: 5px; padding: 0 9px;
+    font-size: 9px; font-weight: 700; white-space: nowrap; overflow: hidden;
+  }
+  .tc-island .tc-bar { height: 3px; border-radius: 2px; flex: 1; }
+  .tc-dock {
+    height: 23px; box-sizing: border-box; display: flex; align-items: stretch;
+    gap: 2px; padding: 2px 6px 0; font-size: 9px; font-weight: 600;
+  }
+  .tc-dock i {
+    font-style: normal; display: flex; align-items: center; padding: 0 7px;
+    border-bottom: 2px solid transparent; opacity: 0.72;
+  }
+  .tc-dock i.on { opacity: 1; font-weight: 800; }
+  .tc-name { display: block; margin-top: 7px; font-size: 13px; font-weight: 700; color: var(--text); }
+  .tc-concept { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); line-height: 1.35; }
+  .tc-stage .ft-pv-grid { gap: 4px; }
+  .tc-stage .ft-pv-cell { padding: 3px 3px 2px; gap: 2px; }
+  .tc-stage .ft-pv-glyph { width: 11px; height: 11px; border-radius: 3px; }
+  .tc-stage .ft-pv-line.short { display: none; }
+  .tc-stage .ft-pv-title { font-size: 10px; }
+  .tc-stage .ft-pv-tabs i { font-size: 8px; padding: 2px 5px; }
   .fence-columns {
     display: flex; gap: 12px; flex: 1; min-height: 320px; align-items: stretch;
   }
@@ -616,40 +656,87 @@
   .fence-tile:hover { border-color: var(--accent); }
   .fence-tile.sel { box-shadow: 0 0 0 2px var(--accent) inset; background: var(--card-sub); }
   .fence-tile.hidden-fence { opacity: 0.55; }
+  /* Mini-fence preview: wallpaper-ish backdrop so the preset alpha reads,
+     panel gradient + title/tabs + plated icon cells rendered from the
+     preset fields (host-supplied; STYLE_COLORS is only the fallback). */
   .fence-tile .ft-preview {
-    position: relative; height: 88px; border-radius: 10px; border: 1px solid var(--border);
-    overflow: hidden;
+    position: relative; height: 104px; border-radius: 12px; border: 1px solid var(--border);
+    overflow: hidden; padding: 8px;
+    background: linear-gradient(150deg, #B9D2E4 0%, #DCE9E2 55%, #EFE6D4 100%);
   }
-  .fence-tile .ft-preview .ft-bar {
-    height: 18px; display: flex; align-items: center; padding: 0 6px; gap: 4px;
+  .ft-pv-panel {
+    position: relative; height: 100%; box-sizing: border-box; padding: 7px 9px;
+    border: 1px solid rgba(255,255,255,0.35); overflow: hidden;
+    display: flex; flex-direction: column; gap: 7px;
+    transition: background 160ms ease;
   }
-  .fence-tile .ft-preview .ft-accent {
-    width: 3px; height: 10px; border-radius: 2px; flex-shrink: 0;
+  .ft-pv-tex, .ft-pv-sheen, .ft-pv-decor {
+    position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
   }
-  .fence-tile .ft-preview .ft-icons {
-    display: flex; gap: 8px; padding: 10px 12px;
+  .ft-pv-head, .ft-pv-grid { position: relative; z-index: 1; }
+  .ft-pv-decor i { position: absolute; font-style: normal; }
+  .ft-pv-decor .dc-tl { top: 3px; left: 3px; width: 9px; height: 9px;
+    border-top: 1.5px solid; border-left: 1.5px solid; }
+  .ft-pv-decor .dc-br { bottom: 3px; right: 3px; width: 9px; height: 9px;
+    border-bottom: 1.5px solid; border-right: 1.5px solid; }
+  .ft-pv-decor .dc-rivet { width: 3.5px; height: 3.5px; border-radius: 50%; }
+  .ft-pv-decor .dc-line { left: 9px; right: 9px; top: 24px; height: 1px; }
+  .ft-pv-decor .dc-wave { left: 0; right: 0; bottom: 1px; height: 7px; width: 100%; }
+  .ft-pv-decor .dc-arc { width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid; }
+  .ft-pv-decor .dc-arc-tl { top: -13px; left: -13px; }
+  .ft-pv-decor .dc-arc-br { bottom: -13px; right: -13px; }
+  .ft-pv-decor .dc-seal-wm {
+    right: 4px; bottom: -4px; font-size: 30px; font-weight: 800; line-height: 1;
   }
-  .fence-tile .ft-preview .ft-dot {
-    width: 22px; height: 22px; border-radius: 5px; background: rgba(255,255,255,0.35);
+  .ft-pv-ornament {
+    position: relative; width: 17px; height: 17px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
   }
-  .fence-tile .ft-labels {
-    display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted);
+  .ft-pv-ornament img {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
   }
-  .fence-tile .ft-more {
-    display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted);
+  .tc-island .ft-pv-ornament { width: 14px; height: 14px; }
+  .ft-pv-dot.ring { width: 8px; height: 8px; background: transparent !important;
+    border: 1.5px solid; box-sizing: border-box; position: relative; }
+  .ft-pv-dot.ring::after { content: ''; position: absolute; inset: 2px;
+    border-radius: 50%; background: currentColor; }
+  .ft-pv-dot.seal { width: 13px; height: 13px; border-radius: 3px; color: #fff;
+    font-size: 9px; font-weight: 800; line-height: 13px; text-align: center; }
+  .ft-pv-dot.square { border-radius: 1.5px; }
+  .ft-pv-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .ft-pv-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .ft-pv-title {
+    font-size: 11px; font-weight: 700; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
   }
-  /* Small card selects: override the global select rule (min-width:160px,
-     height:34px) that leaked in, and keep the global chevron image —
-     the old `background:` shorthand here reset it to none. */
-  .fence-tile .ft-labels select, .fence-tile .ft-more select {
-    flex: 1; min-width: 0; height: 24px;
-    font-size: 11px; padding: 0 20px 0 8px; border-radius: 8px;
-    border: 1px solid var(--border); color: var(--text);
-    background-position: right 6px center;
+  .ft-pv-tabs { margin-left: auto; display: flex; gap: 3px; flex-shrink: 0; }
+  .ft-pv-tabs i {
+    font-style: normal; font-size: 9px; line-height: 1; padding: 3px 7px;
+    border-radius: 999px; opacity: 0.75;
   }
-  .fence-tile .ft-labels > span, .fence-tile .ft-more > span { flex-shrink: 0; }
-  .fence-tile .ft-labels .icon-btn, .fence-tile .ft-more .icon-btn {
-    width: 24px; height: 24px; flex-shrink: 0;
+  .ft-pv-tabs i.on { opacity: 1; font-weight: 700; }
+  .ft-pv-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; flex: 1; }
+  .ft-pv-cell {
+    border-radius: 8px; padding: 5px 4px 4px;
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.25);
+  }
+  .ft-pv-glyph { width: 16px; height: 16px; border-radius: 5px; flex-shrink: 0; }
+  .ft-pv-line { height: 3px; border-radius: 2px; width: 82%; }
+  .ft-pv-line.short { width: 54%; }
+  .fence-tile .ft-toggles { display: flex; gap: 6px; flex-wrap: wrap; }
+  .fence-tile .ft-toggle {
+    display: inline-flex; align-items: center; gap: 4px; height: 24px;
+    padding: 0 9px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--card-sub);
+    color: var(--muted); font-size: 11px;
+  }
+  .fence-tile .ft-toggle svg { width: 12px; height: 12px; stroke: currentColor; fill: none;
+    stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .fence-tile .ft-toggle:hover { color: var(--accent); border-color: var(--accent); }
+  .fence-tile .ft-toggle.on {
+    color: var(--accent); border-color: var(--accent); background: var(--accent-soft);
+    font-weight: 700;
   }
   .fence-tile .ft-foot {
     display: flex; align-items: center; gap: 6px; margin-top: auto;
@@ -1074,7 +1161,7 @@
         <div class="card-head">
           <div class="titles">
             <h3>桌面分页与分区</h3>
-            <p class="hint" id="fence-card-hint">分页切换本软件分区（≠ Windows 虚拟桌面）。左列表选分页，右卡片点色块改该分区外观。</p>
+            <p class="hint" id="fence-card-hint">分页切换本软件分区（≠ Windows 虚拟桌面）。左列表选分页，右卡片为各分区预览。</p>
           </div>
           <div class="head-right">
             <button class="btn" data-act="collapse_all" title="一键折叠/展开当前页所有分区">折叠/展开全部</button>
@@ -1089,9 +1176,11 @@
           </div>
         </div>
         <div class="global-style-row">
-          <span class="global-style-label">分区样式</span>
+          <div class="global-style-head">
+            <span class="global-style-label" data-i18n="theme_label">成套主题</span>
+            <p class="hint" data-i18n="theme_hint">六套主题 + 跟随壁纸，一套同时覆盖分区、灵动岛与宠物 Dock；悬停在下方卡片预览，点击应用并同步设置页强调色</p>
+          </div>
           <div id="global-style-chips" class="ft-chips"></div>
-          <p class="hint">点色块应用到所有分区（单分区可在下方卡片单独改）</p>
         </div>
         <div class="fence-columns">
           <div class="fence-col-pages">
@@ -1223,7 +1312,7 @@
           <h3>DeskNote</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」均可打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。</p>
+        <p class="hint">DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。启用后宠物 Dock 显示「笔记」入口；也可双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_notepad" /> 启用 DeskNote（桌面 + 开始菜单快捷方式）</label>
         </div>
@@ -1263,7 +1352,7 @@
           <h3>桌面录屏</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">关闭「启用」后分页栏不显示「录屏」，快捷键也不响应。开启后可用下方快捷键开始/结束；勾选「在分页栏显示」才会出现按钮。安装版已内置 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
+        <p class="hint">关闭「启用」后分页栏不显示「录屏」，快捷键也不响应。开启后宠物 Dock 直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在分页栏显示」才会出现按钮。安装版已内置 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" /> 启用录屏功能</label>
           <label class="toggle"><input type="checkbox" id="ext_record_bar" /> 在分页栏显示「录屏」</label>
@@ -1322,7 +1411,7 @@
           <h3>计算器</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">关闭「启用」后分页栏不显示「计算器」，快捷键也不响应。开启并勾选「在分页栏显示」后出现按钮（打开系统计算器；已在前台时再次操作会最小化）。</p>
+        <p class="hint">关闭「启用」后分页栏不显示「计算器」，快捷键也不响应。开启后宠物 Dock 直接显示「计算器」；右侧灵动岛需再勾选「在分页栏显示」（打开系统计算器；已在前台时再次操作会最小化）。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" /> 启用计算器</label>
           <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> 在分页栏显示「计算器」</label>
@@ -1340,7 +1429,7 @@
           <h3>桌面待办</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">关闭「启用」后不显示桌面便签与分页栏「待办」。开启后可添加/删除/勾选；拖动标题栏可移动；勾选「在分页栏显示」后可用按钮置顶面板。</p>
+        <p class="hint">关闭「启用」后不显示桌面便签与分页栏「待办」。开启后可添加/删除/勾选，宠物 Dock 直接显示「待办」；拖动标题栏可移动；右侧灵动岛需勾选「在分页栏显示」后可用按钮置顶面板。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_todos_enabled" /> 启用桌面待办</label>
           <label class="toggle"><input type="checkbox" id="ext_todos_bar" /> 在分页栏显示「待办」</label>
@@ -1424,8 +1513,8 @@
           </div>
         </div>
         <div class="card">
-          <h3>全局外观主题</h3>
-          <p class="hint">精选 6 款 360 桌面整理经典磨砂质感主题，切换后后台设置界面与桌面页签样式 100% 实时同步（分区与笔记保持独立样式）。</p>
+          <h3>设置界面深浅</h3>
+          <p class="hint">设置页底色只分深色 / 浅色两套保可读；强调色跟随「桌面分区」里选的成套主题（云白 / 曜石 / 青瓷 / 暮金 / 深海 / 琉璃 / 跟随壁纸）。</p>
           <div class="field-row">
             <span class="label">全局主题</span>
             <select id="ext_ui_theme"></select>
@@ -1565,24 +1654,346 @@
   </div>
 </div>
 <script>
-  // 2026-12 预设重做（与 C++ fence_style.cpp 精确对齐）：低饱和近中性底 +
-  // 单点强调色。极光绿/幻夜紫/暮色红已砍，旧 id 由 C++ Normalize 映射
-  // （aurora→celadon、midnight→obsidian、rose→sunset），不会以原 id 到达这里。
-  // alpha 与 C++ FenceStylePreset::alpha 精确对齐：卡片预览的不透明度直接
-  // 取预设值（单分区不透明度微调已下线，预设即唯一真相）。
+  // 成套主题（2026-12-11，规格 desktidy_theme_mockup/DESIGN.md）：6 套
+  // cloud 云白 / obsidian 曜石 / celadon 青瓷 / sunset 暮金 / navy 深海 /
+  // liquid_glass 琉璃 + chameleon 跟随壁纸（自适应，非主题）。静谧灰/奶油
+  // 退役、雾白升级为云白：旧 id 由 normalizeStyleId 归一（与 C++
+  // NormalizeFenceStyleId 同表），存量选择显示归一后的新主题、不空白。
+  // 本表是宿主下发字段缺失时的回退，数值与 fence_style.cpp 预设表对齐
+  // （三停靠渐变/逐停靠 alpha/底衬/材质枚举/饰品/逐面 alpha/阴影）。
+  // 枚举口径同 fence_style.h：texture 0无1噪点2开片3拉丝；sheen 0无
+  // 1柔光2刃光3底辉光4釉带5镜面；edge 0发丝1釉边2金属3辉光4折射5平边；
+  // decor 0无1角刻度2铆钉金线3波纹4角折射弧5瓷瓶水印；titleDot 0圆
+  // 1印章2环3方；ornament 0无1云朵2宝石3如意4怀表5贝壳6水滴。
   const STYLE_COLORS = {
-    obsidian: { bg: '#0D1015', chip: 'linear-gradient(135deg, #232A35 0%, #0D1015 100%)', accent: '#82ACF9', text: '#EEF2F7', name: '曜石', alpha: 172 },
-    navy:     { bg: '#071422', chip: 'linear-gradient(135deg, #14334D 0%, #071422 100%)', accent: '#45C8F5', text: '#EAF4FF', name: '深海', alpha: 172 },
-    mica:     { bg: '#EDF2F6', chip: 'linear-gradient(135deg, #FFFFFF 0%, #EDF2F6 100%)', accent: '#4A7CC2', text: '#22303E', name: '雾白', alpha: 166 },
-    celadon:  { bg: '#CBE3D7', chip: 'linear-gradient(135deg, #EFF7F2 0%, #CBE3D7 100%)', accent: '#0C7563', text: '#14382F', name: '青瓷', alpha: 158 },
-    sunset:   { bg: '#170F0A', chip: 'linear-gradient(135deg, #38271A 0%, #170F0A 100%)', accent: '#F0AC45', text: '#FDF3E3', name: '暮金', alpha: 174 },
-    slate:    { bg: '#232E3D', chip: 'linear-gradient(135deg, #39465A 0%, #232E3D 100%)', accent: '#A8BCD4', text: '#F8FAFC', name: '静谧灰', alpha: 166 },
-    // Chameleon: colours are derived from the wallpaper at paint time, so the
-    // chip is a neutral preview and the label explains the behaviour.
-    liquid_glass: { bg: '#FFFFFF', chip: 'linear-gradient(135deg, rgba(255,255,255,0.95) 0%, rgba(214,231,242,0.75) 55%, rgba(61,126,166,0.35) 100%)', accent: '#35749E', text: '#1D2B38', name: '琉璃', alpha: 52 },
-    cream: { bg:'#F7EBD9', chip:'linear-gradient(135deg,#FFFBF2 0%,#F7EBD9 100%)', accent:'#C07A3E', text:'#43331F', name:'奶油', alpha:168 },
-    chameleon:{ bg: '#2A3646', chip: 'conic-gradient(from 210deg, #2563EB, #10B981, #F59E0B, #EC4899, #8B5CF6, #2563EB)', accent: '#94A3B8', text: '#FFFFFF', name: '跟随壁纸', alpha: 162 }
+    cloud: { id: 'cloud', name: '云白', nameEn: 'Cloud', concept: '纯白玻璃 · 玻璃云朵', conceptEn: 'White glass · glass cloud', bg: '#E4EDF4', bgMid: '#F4F8FB', bgTop: '#FFFFFF', midPos: 50, chip: 'linear-gradient(180deg,#FFFFFF,#E4EDF4)', accent: '#4A7CC2', text: '#22303E', alpha: 142, alphaTop: 158, alphaMid: 142, alphaBottom: 128, radius: 24, tabRadius: 15, plate: 'rgba(255,255,255,0.518)', plateEdge: 'rgba(74,124,194,0.133)', plateRadius: 14, light: true, texture: 1, textureAlpha: 12, sheen: 5, sheenColor: 'rgba(255,255,255,0.259)', edge: 4, edgeColor: 'rgba(255,255,255,0.882)', decor: 4, decorColor: 'rgba(255,255,255,1.000)', titleDot: 2, ornament: 1, ornamentId: 'cloud', islandAlpha: 218, dockAlpha: 212, bubbleAlpha: 232, shadow: 'rgba(31,46,61,0.204)', shadowBlur: 16, shadowDy: 8 },
+    obsidian: { id: 'obsidian', name: '曜石', nameEn: 'Obsidian', concept: '黑玻璃 · 菱形宝石', conceptEn: 'Black glass · gem', bg: '#05070A', bgMid: '#12171F', bgTop: '#262E3A', midPos: 40, chip: 'linear-gradient(180deg,#262E3A,#05070A)', accent: '#82ACF9', text: '#EEF2F7', alpha: 236, alphaTop: 240, alphaMid: 236, alphaBottom: 242, radius: 14, tabRadius: 10, plate: 'rgba(154,184,255,0.129)', plateEdge: 'rgba(154,184,255,0.180)', plateRadius: 8, light: false, texture: 0, textureAlpha: 0, sheen: 2, sheenColor: 'rgba(220,233,255,0.204)', edge: 0, edgeColor: 'rgba(154,184,255,0.412)', decor: 1, decorColor: 'rgba(130,172,249,0.745)', titleDot: 0, ornament: 2, ornamentId: 'obsidian', islandAlpha: 242, dockAlpha: 240, bubbleAlpha: 244, shadow: 'rgba(0,0,0,0.549)', shadowBlur: 9, shadowDy: 4 },
+    celadon: { id: 'celadon', name: '青瓷', nameEn: 'Celadon', concept: '瓷釉开片 · 青玉如意', conceptEn: 'Porcelain glaze · jade ruyi', bg: '#B4D6BF', bgMid: '#DCEDE1', bgTop: '#F3F9F4', midPos: 50, chip: 'linear-gradient(180deg,#F3F9F4,#B4D6BF)', accent: '#0C7563', text: '#14382F', alpha: 180, alphaTop: 190, alphaMid: 180, alphaBottom: 184, radius: 22, tabRadius: 14, plate: 'rgba(224,248,233,0.600)', plateEdge: 'rgba(20,80,64,0.102)', plateRadius: 12, light: true, texture: 2, textureAlpha: 46, sheen: 4, sheenColor: 'rgba(239,255,244,0.227)', edge: 1, edgeColor: 'rgba(127,180,155,0.588)', decor: 5, decorColor: 'rgba(12,117,99,0.141)', titleDot: 1, ornament: 3, ornamentId: 'celadon', islandAlpha: 230, dockAlpha: 226, bubbleAlpha: 236, shadow: 'rgba(20,56,47,0.259)', shadowBlur: 13, shadowDy: 7 },
+    sunset: { id: 'sunset', name: '暮金', nameEn: 'Dusk Gold', concept: '拉丝金属 · 金怀表', conceptEn: 'Brushed metal · pocket watch', bg: '#170E07', bgMid: '#33200F', bgTop: '#6B4A28', midPos: 45, chip: 'linear-gradient(180deg,#6B4A28,#170E07)', accent: '#F0AC45', text: '#FDF3E3', alpha: 202, alphaTop: 208, alphaMid: 202, alphaBottom: 210, radius: 16, tabRadius: 11, plate: 'rgba(255,190,102,0.161)', plateEdge: 'rgba(240,172,69,0.227)', plateRadius: 10, light: false, texture: 3, textureAlpha: 26, sheen: 1, sheenColor: 'rgba(255,217,160,0.188)', edge: 2, edgeColor: 'rgba(232,185,106,0.686)', decor: 2, decorColor: 'rgba(232,185,106,0.863)', titleDot: 0, ornament: 4, ornamentId: 'sunset', islandAlpha: 234, dockAlpha: 230, bubbleAlpha: 238, shadow: 'rgba(24,12,2,0.486)', shadowBlur: 13, shadowDy: 6 },
+    navy: { id: 'navy', name: '深海', nameEn: 'Deep Sea', concept: '深海光晕 · 贝壳', conceptEn: 'Deep-sea glow · shell', bg: '#030D18', bgMid: '#0B2438', bgTop: '#1E4E73', midPos: 50, chip: 'linear-gradient(180deg,#1E4E73,#030D18)', accent: '#45C8F5', text: '#EAF4FF', alpha: 226, alphaTop: 224, alphaMid: 226, alphaBottom: 232, radius: 20, tabRadius: 13, plate: 'rgba(84,204,255,0.169)', plateEdge: 'rgba(84,204,255,0.204)', plateRadius: 12, light: false, texture: 0, textureAlpha: 0, sheen: 3, sheenColor: 'rgba(47,185,232,0.361)', edge: 3, edgeColor: 'rgba(69,200,245,0.361)', decor: 3, decorColor: 'rgba(69,200,245,0.471)', titleDot: 0, ornament: 5, ornamentId: 'navy', islandAlpha: 238, dockAlpha: 234, bubbleAlpha: 240, shadow: 'rgba(2,16,31,0.502)', shadowBlur: 17, shadowDy: 8 },
+    liquid_glass: { id: 'liquid_glass', name: '琉璃', nameEn: 'Liquid Glass', concept: '液态玻璃 · 棱镜水滴', conceptEn: 'Liquid glass · prism drop', bg: '#EAF4FF', bgMid: '#F4FAFF', bgTop: '#FFFFFF', midPos: 50, chip: 'linear-gradient(180deg,#FFFFFF,#EAF4FF)', accent: '#2E6B96', text: '#0E2030', alpha: 45, alphaTop: 58, alphaMid: 45, alphaBottom: 32, radius: 26, tabRadius: 15, plate: 'rgba(240,248,255,0.502)', plateEdge: 'rgba(255,255,255,0.510)', plateRadius: 16, light: true, texture: 0, textureAlpha: 0, sheen: 5, sheenColor: 'rgba(255,255,255,0.314)', edge: 4, edgeColor: 'rgba(255,255,255,0.941)', decor: 4, decorColor: 'rgba(255,255,255,1.000)', titleDot: 2, ornament: 6, ornamentId: 'glass', islandAlpha: 176, dockAlpha: 168, bubbleAlpha: 196, shadow: 'rgba(31,46,61,0.165)', shadowBlur: 19, shadowDy: 10 },
+    // 跟随壁纸：色相/alpha 由宿主按壁纸采样下发（深态借曜石语言、浅态
+    // 借云白语言）；回退值只是中性占位，chip 用彩虹环示意自适应。
+    chameleon: { id: 'chameleon', name: '跟随壁纸', nameEn: 'Wallpaper', concept: '自适应 · 随壁纸明暗', conceptEn: 'Adaptive · follows wallpaper', bg: '#0B141C', bgMid: '#16222E', bgTop: '#24344A', midPos: 50, chip: 'conic-gradient(from 210deg, #2563EB, #10B981, #F59E0B, #EC4899, #8B5CF6, #2563EB)', accent: '#94A3B8', text: '#EEF2F7', alpha: 226, alphaTop: 230, alphaMid: 226, alphaBottom: 232, radius: 18, tabRadius: 12, plate: 'rgba(255,255,255,0.12)', plateEdge: 'rgba(255,255,255,0.18)', plateRadius: 10, light: false, texture: 0, textureAlpha: 0, sheen: 2, sheenColor: 'rgba(220,233,255,0.18)', edge: 0, edgeColor: 'rgba(154,184,255,0.35)', decor: 1, decorColor: 'rgba(148,163,184,0.7)', titleDot: 2, ornament: 0, ornamentId: '', islandAlpha: 232, dockAlpha: 228, bubbleAlpha: 238, shadow: 'rgba(0,0,0,0.4)', shadowBlur: 12, shadowDy: 6 }
   };
+  const STYLE_ORDER = ['cloud', 'obsidian', 'celadon', 'sunset', 'navy',
+    'liquid_glass', 'chameleon'];
+  // 退役/历史 id → 现行主题（与 C++ NormalizeFenceStyleId 同表；未知 id
+  // 回退默认曜石）。注意界面深/浅的 ui_theme 'mica' 不走这里。
+  const STYLE_ALIASES = {
+    mica: 'cloud', mist: 'cloud', light: 'cloud', white: 'cloud',
+    cream: 'cloud',
+    slate: 'obsidian', gray: 'obsidian', grey: 'obsidian',
+    graphite: 'obsidian', dark: 'obsidian', black: 'obsidian',
+    midnight: 'obsidian', lavender: 'obsidian', purple: 'obsidian',
+    glass: 'liquid_glass', liquid: 'liquid_glass',
+    acrylic_glass: 'liquid_glass',
+    cyberpunk: 'navy', sky: 'navy',
+    aurora: 'celadon', matcha: 'celadon', mint: 'celadon',
+    latte: 'sunset', peach: 'sunset', rose: 'sunset', red: 'sunset',
+    crimson: 'sunset'
+  };
+  function normalizeStyleId(id) {
+    const key = String(id || '').trim();
+    if (STYLE_COLORS[key]) return key;
+    return STYLE_ALIASES[key] || 'obsidian';
+  }
+
+  // Preview style resolution: host-supplied preset fields (state.themes,
+  // incl. chameleon's wallpaper-sampled colours) win over the STYLE_COLORS
+  // fallback table, so preset retunes reach the preview without editing
+  // this page. Retired ids are normalised first, so a stored mica/slate/
+  // cream selection renders as cloud/obsidian/cloud instead of blank.
+  function styleFor(id) {
+    const nid = normalizeStyleId(id);
+    const base = STYLE_COLORS[nid];
+    const host = (Array.isArray(state.themes) ? state.themes : [])
+      .find((t) => t && normalizeStyleId(t.id) === nid && t.id !== undefined);
+    const out = Object.assign({}, base);
+    if (host && host.bg) {
+      const num = (v, fb) => (Number.isFinite(Number(v)) && v !== null &&
+        v !== undefined && v !== '' ? Number(v) : fb);
+      out.bg = host.bg;
+      out.bgTop = host.bg_top || base.bgTop;
+      out.bgMid = host.bg_mid || base.bgMid;
+      out.midPos = num(host.mid_pos, base.midPos);
+      out.accent = host.accent || base.accent;
+      out.text = host.text || base.text;
+      out.plate = host.plate || base.plate;
+      out.plateEdge = host.plate_edge || base.plateEdge;
+      out.plateRadius = num(host.plate_radius, base.plateRadius);
+      out.alpha = num(host.alpha, base.alpha);
+      out.alphaTop = num(host.alpha_top, base.alphaTop);
+      out.alphaMid = num(host.alpha_mid, base.alphaMid);
+      out.alphaBottom = num(host.alpha_bottom, base.alphaBottom);
+      out.radius = num(host.radius, base.radius);
+      out.tabRadius = num(host.tab_radius, base.tabRadius);
+      out.light = !!host.light;
+      out.texture = num(host.texture, base.texture);
+      out.textureAlpha = num(host.texture_alpha, base.textureAlpha);
+      out.sheen = num(host.sheen, base.sheen);
+      out.sheenColor = host.sheen_color || base.sheenColor;
+      out.edge = num(host.edge, base.edge);
+      out.edgeColor = host.edge_color || base.edgeColor;
+      out.decor = num(host.decor, base.decor);
+      out.decorColor = host.decor_color || base.decorColor;
+      out.titleDot = num(host.title_dot, base.titleDot);
+      out.ornament = num(host.ornament, base.ornament);
+      out.ornamentId = host.ornament_id !== undefined && host.ornament_id !== null
+        ? String(host.ornament_id) : base.ornamentId;
+      out.islandAlpha = num(host.island_alpha, base.islandAlpha);
+      out.dockAlpha = num(host.dock_alpha, base.dockAlpha);
+      out.bubbleAlpha = num(host.bubble_alpha, base.bubbleAlpha);
+      out.shadowBlur = num(host.shadow_blur, base.shadowBlur);
+      out.shadowDy = num(host.shadow_dy, base.shadowDy);
+      if (host.name && host.id === nid) out.name = host.name;
+    }
+    out.id = nid;
+    return out;
+  }
+  function themeName(st) {
+    return state.lang === 'en' ? (st.nameEn || st.name) : st.name;
+  }
+  function themeConcept(st) {
+    return state.lang === 'en' ? (st.conceptEn || st.concept) : st.concept;
+  }
+  function hexA(hex, alpha255) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return hex;
+    const n = parseInt(m[1], 16);
+    const a = Math.max(0, Math.min(1, (Number(alpha255) || 0) / 255));
+    return 'rgba(' + (n >> 16 & 255) + ',' + (n >> 8 & 255) + ',' +
+      (n & 255) + ',' + a.toFixed(3) + ')';
+  }
+  // 三停靠渐变（逐停靠 alpha）；alphaOverride 给岛/Dock 面抬到逐面 alpha。
+  function panelGradient(st, alphaOverride) {
+    const aT = alphaOverride !== undefined ? alphaOverride : st.alphaTop;
+    const aM = alphaOverride !== undefined ? alphaOverride : st.alphaMid;
+    const aB = alphaOverride !== undefined ? alphaOverride : st.alphaBottom;
+    const mid = Math.max(0, Math.min(100, Number(st.midPos) || 50));
+    return 'linear-gradient(180deg,' + hexA(st.bgTop || st.bg, aT) + ' 0%,' +
+      hexA(st.bgMid || st.bg, aM) + ' ' + mid + '%,' +
+      hexA(st.bg, aB) + ' 100%)';
+  }
+  // 饰品徽记：资产在 assets/ornaments/<stem>_60.png，设置页以 file://
+  // 加载 assets/settings/settings.html，相对路径 ../ornaments/ 可达；
+  // 琉璃 stem 约定 glass、落盘 liquid_glass，两名都探。加载失败（资产
+  // 未随装/路径不可达）移除 img，露出下层 titleDot 环点/印章占位。
+  function ornamentHtml(st) {
+    const dotCls = st.titleDot === 1 ? ' seal' : (st.titleDot === 2 ? ' ring'
+      : (st.titleDot === 3 ? ' square' : ''));
+    const dot = '<span class="ft-pv-dot' + dotCls + '" style="background:' +
+      st.accent + ';border-color:' + st.accent + ';color:' +
+      (st.titleDot === 1 ? '#fff' : st.accent) + '">' +
+      (st.titleDot === 1 ? '瓷' : '') + '</span>';
+    const stem = String(st.ornamentId || '');
+    if (!stem) return '<span class="ft-pv-ornament">' + dot + '</span>';
+    const first = stem === 'glass' ? 'liquid_glass' : stem;
+    const alt = stem === 'glass' ? 'glass' : '';
+    return '<span class="ft-pv-ornament">' + dot +
+      '<img alt="" draggable="false" src="../ornaments/' + first + '_60.png"' +
+      (alt ? ' data-alt="../ornaments/' + alt + '_60.png"' : '') +
+      ' onerror="if(this.dataset.alt){this.src=this.dataset.alt;' +
+      'this.removeAttribute(\'data-alt\')}else{this.remove()}" /></span>';
+  }
+  function textureBg(st) {
+    const a = Math.min(0.4, (Number(st.textureAlpha) || 0) / 255 * 2.5);
+    if (!a) return '';
+    if (st.texture === 1) {  // 细噪点
+      return 'background-image:radial-gradient(rgba(90,110,130,' + a +
+        ') 0.6px,transparent 0.7px);background-size:5px 5px;';
+    }
+    if (st.texture === 2) {  // 开片
+      return 'background-image:repeating-linear-gradient(38deg,rgba(12,80,64,' +
+        a + ') 0 1px,transparent 1px 11px),' +
+        'repeating-linear-gradient(-52deg,rgba(12,80,64,' + a +
+        ') 0 1px,transparent 1px 14px);';
+    }
+    if (st.texture === 3) {  // 横拉丝
+      return 'background-image:repeating-linear-gradient(180deg,rgba(255,220,170,' +
+        a + ') 0 1px,transparent 1px 3px);';
+    }
+    return '';
+  }
+  function sheenBg(st) {
+    const c = st.sheenColor || 'rgba(255,255,255,0.2)';
+    if (st.sheen === 1) return 'background:linear-gradient(180deg,' + c + ',transparent 42%);';
+    if (st.sheen === 2) return 'background:linear-gradient(115deg,transparent 38%,' + c + ' 52%,transparent 66%);';
+    if (st.sheen === 3) return 'background:radial-gradient(120% 70% at 50% 115%,' + c + ',transparent 70%);';
+    if (st.sheen === 4) return 'background:linear-gradient(105deg,transparent 30%,' + c + ' 48%,transparent 62%);';
+    if (st.sheen === 5) return 'background:linear-gradient(112deg,transparent 26%,' + c + ' 44%,transparent 58%);';
+    return '';
+  }
+  function decorHtml(st) {
+    const c = st.decorColor || st.accent;
+    if (st.decor === 1) {  // 角部刻度 L 标
+      return '<span class="ft-pv-decor"><i class="dc-tl" style="border-color:' +
+        c + '"></i><i class="dc-br" style="border-color:' + c + '"></i></span>';
+    }
+    if (st.decor === 2) {  // 四角铆钉 + 金线分隔
+      const rivet = (pos) => '<i class="dc-rivet" style="' + pos +
+        ';background:' + c + '"></i>';
+      return '<span class="ft-pv-decor">' +
+        rivet('top:4px;left:4px') + rivet('top:4px;right:4px') +
+        rivet('bottom:4px;left:4px') + rivet('bottom:4px;right:4px') +
+        '<i class="dc-line" style="background:linear-gradient(90deg,transparent,' +
+        c + ',transparent)"></i></span>';
+    }
+    if (st.decor === 3) {  // 底部波纹线
+      return '<span class="ft-pv-decor"><svg class="dc-wave" ' +
+        'viewBox="0 0 120 8" preserveAspectRatio="none"><path ' +
+        'd="M0 5 Q 10 1 20 5 T 40 5 T 60 5 T 80 5 T 100 5 T 120 5" ' +
+        'fill="none" stroke="' + c + '" stroke-width="1.4"/></svg></span>';
+    }
+    if (st.decor === 4) {  // 角部折射弧
+      return '<span class="ft-pv-decor"><i class="dc-arc dc-arc-tl" ' +
+        'style="border-color:' + c + '"></i><i class="dc-arc dc-arc-br" ' +
+        'style="border-color:' + c + '"></i></span>';
+    }
+    if (st.decor === 5) {  // 瓷瓶水印（以「瓷」字淡印示意）
+      return '<span class="ft-pv-decor"><i class="dc-seal-wm" style="color:' +
+        c + '">瓷</i></span>';
+    }
+    return '';
+  }
+  // Mini-fence preview markup for one theme: three-stop gradient panel
+  // (per-stop alpha over the wallpaper backdrop) + texture/sheen/decor
+  // overlays, ornament + title + tabs, plated icon cells (plate radius /
+  // edge from the preset). Island/Dock samples share panelGradient with
+  // their per-surface alpha (see themeCardHtml).
+  const PV_GLYPHS = ['#5B8DEF', '#34B37A', '#F0A13C', '#E05D6F'];
+  function previewHtml(st, title) {
+    const r = Math.max(5, Math.round((Number(st.radius) || 20) / 2));
+    const tabR = Math.max(4, Math.round((Number(st.tabRadius) || 12) / 2));
+    const plateR = Math.max(3, Math.round((Number(st.plateRadius) || 10) * 0.7));
+    const tabOn = 'background:' + st.plate + ';color:' + st.text +
+      ';border-radius:' + tabR + 'px;box-shadow:inset 0 -2px 0 ' + st.accent;
+    const cells = PV_GLYPHS.map((g) =>
+      '<div class="ft-pv-cell" style="background:' + st.plate +
+      ';border:1px solid ' + (st.plateEdge || 'transparent') +
+      ';border-radius:' + plateR + 'px">' +
+      '<span class="ft-pv-glyph" style="background:' + g + '"></span>' +
+      '<span class="ft-pv-line" style="background:' + hexA(st.text, 140) +
+      '\"></span><span class="ft-pv-line short" style="background:' +
+      hexA(st.text, 90) + '\"></span></div>').join('');
+    const shadow = '0 ' + Math.max(2, Math.round((Number(st.shadowDy) || 6) / 2)) +
+      'px ' + Math.max(4, Math.round((Number(st.shadowBlur) || 9))) + 'px ' +
+      (st.shadow || 'rgba(20,35,55,0.28)');
+    return '<div class="ft-pv-panel" style="background:' + panelGradient(st) +
+      ';border-radius:' + r + 'px;border-color:' + (st.edgeColor || 'transparent') +
+      ';box-shadow:' + shadow + ',inset 0 1px 0 rgba(255,255,255,0.35);color:' +
+      st.text + '">' +
+      '<span class="ft-pv-tex" style="' + textureBg(st) + '"></span>' +
+      '<span class="ft-pv-sheen" style="' + sheenBg(st) + '"></span>' +
+      decorHtml(st) +
+      '<div class="ft-pv-head">' + ornamentHtml(st) +
+      '<span class="ft-pv-title">' + escHtml(title) +
+      '</span><span class="ft-pv-tabs"><i class="on" style="' + tabOn +
+      '\">工作</i><i style="border-radius:' + tabR + 'px">文档</i></span></div>' +
+      '<div class="ft-pv-grid">' + cells + '</div></div>';
+  }
+  // 三面缩略卡：分区迷你预览 + 灵动岛小样（islandAlpha/主题圆角/饰品）+
+  // Dock 条小样（dockAlpha/页签 + accent 下划线）。
+  function themeCardHtml(st, cur) {
+    const islandR = Math.max(6, Math.min(11, Math.round((Number(st.radius) || 20) / 2)));
+    const dockR = Math.max(4, Math.round((Number(st.tabRadius) || 12) / 2));
+    return '<button type="button" class="ft-chip theme-card' +
+      (st.id === cur ? ' on' : '') + '" data-style="' + st.id +
+      '" data-fk="style:' + st.id + '" aria-pressed="' + (st.id === cur) +
+      '" title="' + escHtml(themeName(st) + ' · ' + themeConcept(st)) + '">' +
+      '<span class="tc-stage">' +
+      '<span class="tc-fence">' + previewHtml(st, themeName(st)) + '</span>' +
+      '<span class="tc-island" style="background:' +
+      panelGradient(st, st.islandAlpha) + ';border-radius:' + islandR +
+      'px;border:1px solid ' + (st.edgeColor || 'transparent') + ';color:' +
+      st.text + '">' + ornamentHtml(st) +
+      '<span class="tc-bar" style="background:' + hexA(st.text, 120) +
+      '"></span><span style="color:' + st.accent + '">●</span></span>' +
+      '<span class="tc-dock" style="background:' +
+      panelGradient(st, st.dockAlpha) + ';border-radius:' + dockR +
+      'px;border:1px solid ' + (st.edgeColor || 'transparent') + ';color:' +
+      st.text + '"><i class="on" style="border-bottom-color:' + st.accent +
+      '">工作</i><i>文档</i><i>宠物</i></span>' +
+      '</span>' +
+      '<span class="tc-name">' + escHtml(themeName(st)) + '</span>' +
+      '<span class="tc-concept">' + escHtml(themeConcept(st)) + '</span>' +
+      '</button>';
+  }
+  // Repaint every fence-card preview in place (theme-card hover preview).
+  function paintAllPreviews(styleId) {
+    document.querySelectorAll('#fence-cards .ft-preview').forEach((el) => {
+      const sid = styleId || el.dataset.styleId || state.theme_id || 'obsidian';
+      el.innerHTML = previewHtml(styleFor(sid), el.dataset.title || '分区');
+    });
+  }
+  // 设置页强调色跟随所选成套主题（DESIGN.md：--accent/--accent-soft 由
+  // 主题 accent 注入，页面底仍深/浅两套保可读）。悬停只预览分区卡，
+  // accent 点击应用后才生效。口径与宿主 theme_surface 一致：accent 作
+  // 文字压内容底调整到对比度 >=4.5（AccentForBase），primary 底白字
+  // 恒定、压暗到白字 >=4.5（PrimaryAccent）——金/天青也染，不再
+  // 被深色兜底 #4268B4 盖掉。
+  let _themeAccentReady = false;
+  function applyThemeAccent() {
+    if (!_themeAccentReady) return;
+    const st = styleFor(state.theme_id || 'obsidian');
+    const m = /^#([0-9a-f]{6})$/i.exec(st.accent || '');
+    if (!m) return;
+    const n = parseInt(m[1], 16);
+    const rgb = [n >> 16 & 255, n >> 8 & 255, n & 255];
+    const darkUi = state.ui_theme !== 'mica';
+    const mix = (target, f) => 'rgb(' + rgb.map((v) =>
+      Math.round(v + (target - v) * f)).join(',') + ')';
+    const strong = darkUi ? mix(255, 0.18) : mix(0, 0.22);
+    // WCAG 对比度调整（theme_surface::AccentForBase/PrimaryAccent 移植）
+    const lum = (c) => {
+      const f = (v) => { const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+      return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+    };
+    const contrast = (a, b) => {
+      const la = lum(a), lb = lum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+    const blendTo = (target, f) => rgb.map((v) =>
+      Math.round(v + (target - v) * f));
+    const hexOf = (c) => '#' + c.map((v) =>
+      v.toString(16).padStart(2, '0')).join('').toUpperCase();
+    const content = darkUi ? [0x16, 0x1A, 0x20] : [0xF3, 0xF6, 0xF8];
+    let accentRgb = rgb;
+    if (contrast(rgb, content) < 4.5) {
+      const target = lum(content) > 0.18 ? 0 : 255;
+      for (let step = 2; step <= 90; step += 2) {
+        accentRgb = blendTo(target, step / 100);
+        if (contrast(accentRgb, content) >= 4.5) break;
+      }
+    }
+    let primaryRgb = rgb;
+    if (contrast([255, 255, 255], rgb) < 4.5) {
+      for (let step = 2; step <= 90; step += 2) {
+        primaryRgb = blendTo(0, step / 100);
+        if (contrast([255, 255, 255], primaryRgb) >= 4.5) break;
+      }
+    }
+    const root = document.documentElement;
+    root.style.setProperty('--accent', hexOf(accentRgb));
+    root.style.setProperty('--primary', hexOf(primaryRgb));
+    root.style.setProperty('--primary-hover',
+      hexOf(primaryRgb.map((v) => Math.round(v * 0.9))));
+    root.style.setProperty('--accent-soft',
+      'rgba(' + rgb.join(',') + ',' + (darkUi ? 0.16 : 0.12) + ')');
+    root.style.setProperty('--accent-hover', strong);
+    root.style.setProperty('--nav-active', hexOf(accentRgb));
+    root.style.setProperty('--inlay', st.accent);
+    root.style.setProperty('--sidebar-hover',
+      'rgba(' + rgb.join(',') + ',0.12)');
+    root.style.setProperty('--sidebar-active',
+      'rgba(' + rgb.join(',') + ',0.18)');
+    root.style.setProperty('--sidebar-line',
+      'rgba(' + rgb.join(',') + ',0.18)');
+    root.style.setProperty('--info', hexOf(accentRgb));
+    root.style.setProperty('--info-soft',
+      'rgba(' + rgb.join(',') + ',' + (darkUi ? 0.16 : 0.12) + ')');
+  }
 
   // Built-in fallback labels for the 全局外观主题 dropdown, mirroring
   // ui_theme.cpp AllUiThemes(). Used only until the backend state arrives (or
@@ -1664,7 +2075,9 @@
       title_pet: '桌面宠物', sub_pet: '形象、互动与桌面显示',
       title_extensions: '扩展功能', sub_extensions: '纪要、录屏与文件夹',
       ext_badge_on: '已启用', ext_badge_off: '未启用',
-      title_settings: '设置', sub_settings: '主题、快捷键与应用行为'
+      title_settings: '设置', sub_settings: '主题、快捷键与应用行为',
+      theme_label: '成套主题',
+      theme_hint: '六套主题 + 跟随壁纸，一套同时覆盖分区、灵动岛与宠物 Dock；悬停在下方卡片预览，点击应用并同步设置页强调色'
     },
     en: {
       nav_organize: 'Organize', nav_fences: 'Fences', nav_snapshot: 'Snapshots',
@@ -1676,7 +2089,9 @@
       title_pet: 'Desktop pet', sub_pet: 'Character, actions, and display',
       title_extensions: 'Extensions', sub_extensions: 'Notes, recording, folders…',
       ext_badge_on: 'Enabled', ext_badge_off: 'Disabled',
-      title_settings: 'Settings', sub_settings: 'Theme, hotkeys, and behavior'
+      title_settings: 'Settings', sub_settings: 'Theme, hotkeys, and behavior',
+      theme_label: 'Theme bundle',
+      theme_hint: 'Six themes + Wallpaper; one bundle covers fences, the island and the pet Dock. Hover to preview below, click to apply (settings accent follows)'
     }
   };
   function applyI18n() {
@@ -1702,7 +2117,7 @@
     }
     return state.fences.map((name, i) => ({
       index: i, title: (name.split('·')[0] || name).trim(),
-      page: 0, style_id: state.theme_id || 'navy', opacity_pct: 70
+      page: 0, style_id: normalizeStyleId(state.theme_id || 'obsidian'), opacity_pct: 70
     }));
   }
 
@@ -1946,13 +2361,11 @@
       const i = typeof c.index === 'number' ? c.index : 0;
       const el = document.createElement('div');
       const title = c.title || ('分区 ' + (i + 1));
-      const sid = c.style_id || state.theme_id || 'navy';
-      const baseColors = STYLE_COLORS[sid] || STYLE_COLORS.navy;
-      const colors = { bg: baseColors.bg, accent: baseColors.accent };
-      // 预览不透明度 = 预设自身 alpha。单分区色块/不透明度/圆角微调已下线：
-      // 卡上不再有这些控件，样式只由预设决定（全局色块行统一套用、或在
-      // 分区右键菜单里逐个切换预设）。
-      const alpha = Math.min(1, (Number(baseColors.alpha) || 179) / 255);
+      const sid = normalizeStyleId(c.style_id || state.theme_id || 'obsidian');
+      // 样式只由预设决定：预览按预设字段渲染迷你分区（全局色块行悬停
+      // 即时预览、点击统一套用；单分区可在分区右键菜单里切换预设）。
+      // 标签 2 行 / 间距标准 / 排序手动均为预设值，卡上不再有选择控件。
+      const st = styleFor(sid);
       const isSystem = !!c.system;
       const isVisible = c.visible !== false;
       el.tabIndex = 0;
@@ -1960,48 +2373,23 @@
       el.className = 'fence-tile' + (i === state.selected ? ' sel' : '') +
         (isVisible ? '' : ' hidden-fence');
       el.innerHTML =
-        '<div class="ft-preview" style="background:' + colors.bg +
-        '; opacity:' + alpha + '">' +
-        '<div class="ft-bar" style="background:rgba(0,0,0,0.12)">' +
-        '<span class="ft-accent" style="background:' + colors.accent + '"></span></div>' +
-        '<div class="ft-icons"><span class="ft-dot"></span><span class="ft-dot"></span>' +
-        '<span class="ft-dot"></span></div></div>' +
-        '<div class="ft-labels"><span>标签</span><select data-fc-lines>' +
-        [1, 2, 3].map((n) => '<option value="' + n + '"' +
-          ((Number(c.label_lines) || 2) === n ? ' selected' : '') + '>' +
-          n + ' 行</option>').join('') +
-        '</select><button type="button" class="icon-btn' +
+        '<div class="ft-preview"></div>' +
+        '<div class="ft-toggles">' +
+        '<button type="button" class="ft-toggle' +
         (c.show_labels === false ? '' : ' on') +
         '" data-fc-slabels title="' +
         (c.show_labels === false ? '显示文件名' : '隐藏文件名') + '">' +
-        (c.show_labels === false ? ICO.eyeOff : ICO.eye) + '</button></div>' +
-        '<div class="ft-more"><span>间距</span><select data-fc-scale>' +
-        [[85, '紧凑'], [100, '标准'], [125, '宽松'], [150, '超宽']]
-          .map(([v, label]) => '<option value="' + v + '"' +
-            ((Number(c.cell_scale) || 100) === v ? ' selected' : '') + '>' +
-            label + '</option>').join('') +
-        '</select><button type="button" class="icon-btn' +
+        (c.show_labels === false ? ICO.eyeOff : ICO.eye) + '文件名</button>' +
+        '<button type="button" class="ft-toggle' +
         (c.show_title === false ? '' : ' on') +
         '" data-fc-title title="' +
         (c.show_title === false ? '显示标题栏' : '隐藏标题栏') + '">' +
-        ICO.bar + '</button><button type="button" class="icon-btn' +
+        ICO.bar + '标题栏</button>' +
+        '<button type="button" class="ft-toggle' +
         (c.fade_on_idle ? ' on' : '') +
         '" data-fc-fade title="' +
         (c.fade_on_idle ? '关闭离开淡化' : '离开时淡化') + '">' +
-        ICO.fade + '</button></div>' +
-        '<div class="ft-more"><span>排序</span><select data-fc-sort>' +
-        [['name', '名称'], ['date', '修改日期'], ['created', '创建日期'],
-         ['size', '大小'], ['type', '类型'], ['manual', '手动']]
-          .map(([v, label]) => '<option value="' + v + '"' +
-            ((c.sort_by || 'name') === v ? ' selected' : '') + '>' +
-            label + '</option>').join('') +
-        '</select><button type="button" class="icon-btn' +
-        (c.sort_desc ? ' on' : '') +
-        '" data-fc-sortdesc title="' +
-        ((c.sort_by || 'name') === 'manual' ? '手动排序无方向' :
-          (c.sort_desc ? '当前降序，点击切升序' : '当前升序，点击切降序')) +
-        '"' + ((c.sort_by || 'name') === 'manual' ? ' disabled' : '') + '>' +
-        (c.sort_desc ? '↓' : '↑') + '</button></div>' +
+        ICO.fade + '离开淡化</button></div>' +
         '<div class="ft-kinds"></div>' +
         '<div class="ft-foot"><div class="ft-title"></div>' +
         '<button type="button" class="icon-btn' + (isVisible ? '' : ' on') +
@@ -2011,6 +2399,12 @@
         '<button type="button" class="icon-btn danger" data-fc-del title="' +
         (isSystem ? '系统分区不可删除' : '删除') + '"' +
         (isSystem ? ' disabled' : '') + '>' + ICO.del + '</button></div>';
+      const pv = el.querySelector('.ft-preview');
+      if (pv) {
+        pv.dataset.styleId = sid;
+        pv.dataset.title = title;
+        pv.innerHTML = previewHtml(st, title);
+      }
       el.querySelector('.ft-title').textContent = title;
       const kindsEl = el.querySelector('.ft-kinds');
       if (kindsEl) {
@@ -2035,48 +2429,13 @@
           post({ type: 'action', id: 'fence_toggle_visible', index: i });
         });
       }
-      const linesSel = el.querySelector('[data-fc-lines]');
-      if (linesSel) {
-        linesSel.addEventListener('change', (e) => {
-          e.stopPropagation();
-          post({ type: 'action', id: 'fence_set_labels', index: i,
-                 lines: Number(linesSel.value),
-                 show: c.show_labels === false ? 0 : 1 });
-        });
-      }
       const slabelsBtn = el.querySelector('[data-fc-slabels]');
       if (slabelsBtn) {
         slabelsBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           post({ type: 'action', id: 'fence_set_labels', index: i,
-                 lines: Number(c.label_lines) || 2,
+                 lines: 2,
                  show: c.show_labels === false ? 1 : 0 });
-        });
-      }
-      const scaleSel = el.querySelector('[data-fc-scale]');
-      if (scaleSel) {
-        scaleSel.addEventListener('change', (e) => {
-          e.stopPropagation();
-          post({ type: 'action', id: 'fence_set_scale', index: i,
-                 value: Number(scaleSel.value) });
-        });
-      }
-      const sortSel = el.querySelector('[data-fc-sort]');
-      if (sortSel) {
-        sortSel.addEventListener('change', (e) => {
-          e.stopPropagation();
-          post({ type: 'action', id: 'fence_set_sort', index: i,
-                 by: sortSel.value,
-                 desc: c.sort_desc ? 1 : 0 });
-        });
-      }
-      const sortDescBtn = el.querySelector('[data-fc-sortdesc]');
-      if (sortDescBtn) {
-        sortDescBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          post({ type: 'action', id: 'fence_set_sort', index: i,
-                 by: c.sort_by || 'name',
-                 desc: c.sort_desc ? 0 : 1 });
         });
       }
       const titleBtn = el.querySelector('[data-fc-title]');
@@ -2126,25 +2485,34 @@
     const box = document.getElementById('global-style-chips');
     if (!box) return;
     const fk = captureFocusKey(box);
-    const styles = Array.isArray(state.themes) && state.themes.length
-      ? state.themes
-      : Object.keys(STYLE_COLORS).map((id) => ({ id, name: id }));
-    const cur = state.theme_id || 'navy';
-    box.innerHTML = styles.map((t) => {
-      const id = t.id || '';
-      const col = STYLE_COLORS[id] || STYLE_COLORS.navy;
-      return '<button type="button" class="ft-chip' + (id === cur ? ' on' : '') +
-        '" data-style="' + id + '" data-fk="style:' + id + '" title="' + (col.name || t.name || id) +
-        '" style="background:' + (col.chip || col.bg) + '"></button>';
-    }).join('');
+    // 宿主下发顺序为准（六套 + 跟随壁纸）；退役 id 归一去重。宿主未到时
+    // 用 STYLE_ORDER 回退，卡片照样三面渲染。
+    let ids = [];
+    if (Array.isArray(state.themes) && state.themes.length) {
+      state.themes.forEach((t) => {
+        const nid = normalizeStyleId(t && t.id);
+        if (ids.indexOf(nid) < 0) ids.push(nid);
+      });
+    }
+    if (!ids.length) ids = STYLE_ORDER.slice();
+    const cur = normalizeStyleId(state.theme_id || 'obsidian');
+    box.innerHTML = ids.map((id) => themeCardHtml(styleFor(id), cur)).join('');
     box.querySelectorAll('[data-style]').forEach((chip) => {
+      // Hover = live preview on the fence cards below; leave = restore
+      // each card's own theme. Accent follows only after click-apply.
+      chip.addEventListener('mouseenter', () => paintAllPreviews(chip.dataset.style));
+      chip.addEventListener('mouseleave', () => paintAllPreviews(null));
+      chip.addEventListener('focus', () => paintAllPreviews(chip.dataset.style));
+      chip.addEventListener('blur', () => paintAllPreviews(null));
       chip.addEventListener('click', () => {
-        const sid = chip.dataset.style;
+        const sid = normalizeStyleId(chip.dataset.style);
         post({ type: 'action', id: 'fence_set_style_all', value: sid });
         state.theme_id = sid;
         if (Array.isArray(state.fence_cards)) {
           state.fence_cards.forEach((f) => { if (f && typeof f === 'object') f.style_id = sid; });
         }
+        _themeAccentReady = true;
+        applyThemeAccent();
         renderGlobalStyle();
         renderFenceCards();
       });
@@ -2287,7 +2655,7 @@
       desk.style.height = 'auto';
       const n = pageBoxes.length;
       pageBoxes.forEach((b, idx) => {
-        const colors = STYLE_COLORS[b.style_id] || STYLE_COLORS.navy;
+        const colors = styleFor(b.style_id);
         const el = document.createElement('div');
         el.className = 'st-fence';
         const top = idx * (100 / n) + 2;
@@ -2332,7 +2700,7 @@
       h: Math.max(40, Number(b.h) || 80),
     }));
     pageBoxes.forEach((b, bi) => {
-      const colors = STYLE_COLORS[b.style_id] || STYLE_COLORS.navy;
+      const colors = styleFor(b.style_id);
       const r = fenceRects[bi];
       const el = document.createElement('div');
       el.className = 'st-fence';
@@ -3314,16 +3682,19 @@
       }
     }
     if (dark !== null) root.style.colorScheme = dark ? 'dark' : 'light';
-    if (dark) {
-      // Host dark --primary #7AA2F7 under white filled-button text is
-      // only 2.52:1. Deepen the filled-button tones in dark only;
-      // the accent identity colour is untouched.
+    if (dark && typeof vars.primary !== 'string') {
+      // Fallback only: host-injected --primary (theme accent darkened
+      // to white-text >=4.5 by PrimaryAccent, or applyThemeAccent below)
+      // must win. Without it, host dark --primary #7AA2F7 under white
+      // filled-button text is only 2.52:1, so deepen in dark only.
       root.style.setProperty('--primary', '#4268B4');        // white text 5.43:1
       root.style.setProperty('--primary-hover', '#4A6FC0');  // white text 4.85:1
     } else if (dark === false && typeof vars.primary !== 'string') {
       root.style.removeProperty('--primary');
       root.style.removeProperty('--primary-hover');
     }
+    // 宿主 ui_theme 变量会盖掉 accent 家族；成套主题 accent 随后重注入。
+    applyThemeAccent();
   }
   window.applyUiTheme = applyUiTheme;
 
@@ -3399,6 +3770,22 @@
     if (Array.isArray(msg.ui_themes)) state.ui_themes = msg.ui_themes;
     if (Array.isArray(msg.fence_cards)) {
       state.fence_cards = msg.fence_cards;
+    }
+    // 存量退役主题（雾白/静谧灰/奶油等）显示归一后的新主题，不空白；
+    // 宿主已归一时这里是幂等 no-op。
+    if (typeof msg.theme_id === 'string' && msg.theme_id) {
+      state.theme_id = normalizeStyleId(msg.theme_id);
+    }
+    if (Array.isArray(state.fence_cards)) {
+      state.fence_cards.forEach((f) => {
+        if (f && typeof f === 'object' && f.style_id) {
+          f.style_id = normalizeStyleId(f.style_id);
+        }
+      });
+    }
+    if (typeof msg.theme_id === 'string' || Array.isArray(msg.themes)) {
+      _themeAccentReady = true;
+      applyThemeAccent();
     }
     // Recover blank 分页 when cards arrived but pages[] was empty in an early push.
     if ((!Array.isArray(state.pages) || !state.pages.length) &&
