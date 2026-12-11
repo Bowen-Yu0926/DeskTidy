@@ -28,9 +28,22 @@
 
 namespace {
 
-constexpr wchar_t kTotpClass[] = L"DeskTidyTotpCard";
+// DeskTidyNative* like every other overlay: the desktop-blank mouse hook
+// recognizes our chrome by class prefix, and the old DeskTidyTotpCard
+// name fell outside it (clicks on the card hid the card).
+constexpr wchar_t kTotpClass[] = L"DeskTidyNativeTotpCard";
 constexpr UINT_PTR kTimerTick = 0x7A01;
 constexpr UINT kMsgRemoteLoaded = WM_APP + 0x51;
+constexpr UINT kMsgAddDone = WM_APP + 0x52;
+
+// 本地条目文件锁：后台导入线程的降级落盘（AppendLocal 读-合并-写）
+// 与 UI 线程的 SaveLocal/LoadLocal 必须串行，否则两边同时写
+// totp_local.json 会互相覆盖丢条目。recursive：AppendLocal 持锁
+// 期间还会调同样持锁的 ReadLocalFile/WriteLocalFile。
+std::recursive_mutex& LocalFileMutex() {
+  static std::recursive_mutex mu;
+  return mu;
+}
 
 constexpr int kBaseW = 340;
 constexpr int kRowH = 56;
@@ -186,7 +199,9 @@ bool TotpWidget::Create(HINSTANCE instance) {
   const int w = S(kBaseW);
   const int h = ContentHeight();
   int x = has_saved_pos_ ? saved_x_ : (work.right - w - S(36));
-  int y = has_saved_pos_ ? saved_y_ : (work.top + S(160));
+  // Default: bottom-right above the taskbar, near the tray/pet
+  // entries - not up at the top of the screen.
+  int y = has_saved_pos_ ? saved_y_ : (work.bottom - h - S(24));
   x = (std::max)(static_cast<int>(work.left),
                  (std::min)(x, static_cast<int>(work.right) - w));
   y = (std::max)(static_cast<int>(work.top),
@@ -206,6 +221,22 @@ void TotpWidget::Destroy() {
     std::lock_guard<std::mutex> lk(async_state_->mu);
     async_state_->alive = false;
   }
+  {
+    std::lock_guard<std::mutex> lk(add_state_->mu);
+    add_state_->alive = false;
+    if (!add_state_->key.empty()) {
+      SecureZeroMemory(add_state_->key.data(), add_state_->key.size());
+      add_state_->key.clear();
+    }
+  }
+  for (auto& job : pending_adds_) {
+    if (!job.key.empty()) {
+      SecureZeroMemory(job.key.data(), job.key.size());
+    }
+  }
+  pending_adds_.clear();
+  add_done_ = nullptr;
+  importing_ = false;
   if (hwnd_) {
     KillTimer(hwnd_, kTimerTick);
     DestroyWindow(hwnd_);
@@ -216,6 +247,52 @@ void TotpWidget::Destroy() {
 
 void TotpWidget::Show() { SetVisible(true); }
 void TotpWidget::Hide() { SetVisible(false); }
+
+bool TotpWidget::RecentlyShown(ULONGLONG within_ms) const {
+  return want_visible_ && shown_tick_ != 0 &&
+         GetTickCount64() - shown_tick_ <= within_ms;
+}
+
+void TotpWidget::ShowNear(const RECT& anchor) {
+  if (!hwnd_) {
+    Show();
+    return;
+  }
+  const POINT anchor_center{(anchor.left + anchor.right) / 2,
+                            (anchor.top + anchor.bottom) / 2};
+  dpi_ = (std::max)(96, DpiAtPoint(anchor_center));
+  const int w = S(kBaseW);
+  const int h = ContentHeight();
+  const RECT work = WorkAreaAtPoint(anchor_center);
+  const int gap = S(14);
+  const int margin = S(8);
+  // Beside the anchor: right if it fits, else left, else overlap the
+  // anchor's right edge (anchor wider than the free space either side).
+  int x;
+  if (anchor.right + gap + w <= work.right - margin) {
+    x = anchor.right + gap;
+  } else if (anchor.left - gap - w >= work.left + margin) {
+    x = anchor.left - gap - w;
+  } else {
+    x = anchor.right - w;
+  }
+  x = (std::max)(static_cast<int>(work.left) + margin,
+                 (std::min)(x, static_cast<int>(work.right) - margin - w));
+  // Bottom-aligned with the anchor (pet feet / island foot / cursor),
+  // clamped into the work area so the card never opens half off-screen
+  // or up against the top edge away from the entry that opened it.
+  int y = anchor.bottom - h;
+  y = (std::max)(static_cast<int>(work.top) + margin,
+                 (std::min)(y, static_cast<int>(work.bottom) - margin - h));
+  // Position while still hidden so the card never flashes at its old
+  // (top-of-screen) spot before jumping next to the entry.
+  SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
+  saved_x_ = x;
+  saved_y_ = y;
+  has_saved_pos_ = true;
+  if (on_moved_) on_moved_(x, y);
+  SetVisible(true);
+}
 
 void TotpWidget::SetVisible(bool on) {
   want_visible_ = on;
@@ -232,6 +309,7 @@ void TotpWidget::SetVisible(bool on) {
     return;
   }
   if (!IsWindowVisible(hwnd_)) {
+    shown_tick_ = GetTickCount64();
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   }
   AttachToDesktopLayer();
@@ -273,7 +351,7 @@ void TotpWidget::SetPosition(int x, int y) {
   const RECT work = has_saved_pos_ ? WorkAreaAtPoint({saved_x_, saved_y_})
                                    : PrimaryWorkArea();
   int nx = has_saved_pos_ ? saved_x_ : (work.right - w - S(36));
-  int ny = has_saved_pos_ ? saved_y_ : (work.top + S(160));
+  int ny = has_saved_pos_ ? saved_y_ : (work.bottom - h - S(24));
   nx = (std::max)(static_cast<int>(work.left),
                   (std::min)(nx, static_cast<int>(work.right) - w));
   ny = (std::max)(static_cast<int>(work.top),
@@ -478,6 +556,161 @@ int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
   return ok;
 }
 
+void TotpWidget::AddEntriesAsync(
+    const std::vector<totp::OtpauthEntry>& entries,
+    const std::vector<BYTE>& master_key, AddDoneFn done) {
+  const bool cloud = !master_key.empty() && VaultHttpLoggedIn() && hwnd_;
+  if (!cloud) {
+    // 纯本地：只有一次 DPAPI 加密写盘，毫秒级，同步完成即可。
+    int degraded = 0;
+    const int saved = AddEntries(entries, master_key, &degraded);
+    if (done) done(saved, degraded);
+    return;
+  }
+  PendingAdd job;
+  job.entries = entries;
+  job.key = master_key;
+  job.done = std::move(done);
+  pending_adds_.push_back(std::move(job));
+  if (!importing_) StartNextAdd();
+}
+
+void TotpWidget::StartNextAdd() {
+  // OnAddDone 的回调可能弹 MessageBox 并泵消息，期间用户新发起的
+  // 导入会先启动；这里再被调用时不能把 importing_ 误清掉。
+  if (importing_) return;
+  if (pending_adds_.empty()) {
+    importing_ = false;
+    return;
+  }
+  PendingAdd job = std::move(pending_adds_.front());
+  pending_adds_.erase(pending_adds_.begin());
+  importing_ = true;
+  add_done_ = std::move(job.done);
+
+  // 与同步 AddEntries 同口径组装条目（sort_order 单调基准、空 secret
+  // 跳过不计数），组装在 UI 线程做，后台只跑网络上传。
+  std::vector<VaultHttpTotp> items;
+  const int base_order = static_cast<int>(entries_.size());
+  for (size_t i = 0; i < job.entries.size(); ++i) {
+    const auto& entry = job.entries[i];
+    if (entry.secret.empty()) continue;
+    VaultHttpTotp item;
+    item.title = entry.title;
+    item.issuer = entry.issuer;
+    item.secret = entry.secret;
+    item.params = entry.params;
+    item.sort_order = base_order + static_cast<int>(i);
+    items.push_back(std::move(item));
+  }
+
+  uint64_t gen = 0;
+  {
+    std::lock_guard<std::mutex> lk(add_state_->mu);
+    gen = ++add_state_->latest_gen;
+  }
+  Present();  // 标题区显示「导入中…」
+
+  auto state = add_state_;
+  HWND target = hwnd_;
+  std::thread([state, target, gen, items = std::move(items),
+               key = std::move(job.key)]() mutable {
+    int saved = 0;
+    int degraded = 0;
+    std::vector<VaultHttpTotp> fallback;
+    for (auto& item : items) {
+      int new_id = 0;
+      if (VaultHttpTotpCreate(item, key, &new_id)) {
+        ++saved;
+        continue;
+      }
+      LogLine(L"%s", L"TOTP: 云端保存失败，降级存本地");
+      ++degraded;
+      ++saved;
+      fallback.push_back(item);
+    }
+    // 降级条目在后台直接合并落盘：即使用户随即退出程序、UI 回调
+    // 不再执行，这些条目也已在磁盘上，不会丢。AppendLocal 持文件
+    // 锁与 UI 线程的 SaveLocal/LoadLocal 串行。
+    if (!fallback.empty()) {
+      AppendLocal(fallback);
+    }
+    bool should_post = false;
+    {
+      std::lock_guard<std::mutex> lk(state->mu);
+      if (state->alive && gen == state->latest_gen) {
+        state->completed_gen = gen;
+        state->saved = saved;
+        state->degraded = degraded;
+        state->fallback = std::move(fallback);
+        state->key = std::move(key);
+        should_post = true;
+      }
+    }
+    if (!key.empty()) {
+      SecureZeroMemory(key.data(), key.size());
+    }
+    if (should_post) {
+      PostMessageW(target, kMsgAddDone, static_cast<WPARAM>(gen), 0);
+    }
+  }).detach();
+}
+
+void TotpWidget::OnAddDone(uint64_t gen) {
+  int saved = 0;
+  int degraded = 0;
+  std::vector<VaultHttpTotp> fallback;
+  std::vector<BYTE> key;
+  bool mismatch = false;
+  {
+    std::lock_guard<std::mutex> lk(add_state_->mu);
+    if (gen != add_state_->latest_gen || gen != add_state_->completed_gen) {
+      mismatch = true;
+    } else {
+      saved = add_state_->saved;
+      degraded = add_state_->degraded;
+      fallback = std::move(add_state_->fallback);
+      key = std::move(add_state_->key);
+    }
+  }
+  if (mismatch) {
+    // Stale/duplicate completion: still release importing_ and drain
+    // the queue, or one mismatched callback wedges every later import
+    // behind a permanently-set importing_. (Outside the lock:
+    // StartNextAdd re-locks add_state_->mu.)
+    importing_ = false;
+    StartNextAdd();
+    return;
+  }
+  importing_ = false;
+
+  // 降级条目已落盘；并入内存让 Reload 回来之前也看得到。已在内存
+  // 的同条目不重复追加（重复导入同一账号时避免双行）。
+  for (auto& item : fallback) {
+    const bool dup = std::any_of(
+        entries_.begin(), entries_.end(), [&](const VaultHttpTotp& e) {
+          return e.id <= 0 && e.title == item.title &&
+                 e.issuer == item.issuer && e.secret == item.secret;
+        });
+    if (!dup) entries_.push_back(std::move(item));
+  }
+  ClampScrollOffset();
+  UpdateSizeForContent();
+  Present();
+
+  // 与同步路径一致：最后统一 Reload 一次拉回云端列表（异步，
+  // OnRemoteLoaded 合并保留 id==0 的降级条目）。
+  Reload(key);
+  if (!key.empty()) {
+    SecureZeroMemory(key.data(), key.size());
+  }
+
+  AddDoneFn done = std::move(add_done_);
+  add_done_ = nullptr;
+  if (done) done(saved, degraded);
+  StartNextAdd();
+}
+
 bool TotpWidget::RemoveAt(size_t index) {
   if (index >= entries_.size()) return false;
 
@@ -503,6 +736,8 @@ bool TotpWidget::RemoveAt(size_t index) {
 // ── 本地存储 ──────────────────────────────────────────────────────────────
 
 void TotpWidget::LoadLocal() {
+  // 与后台导入线程的降级落盘串行，避免读到写一半的文件。
+  std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   entries_.clear();
   const std::wstring path = LocalDataPath();
   if (path.empty()) return;
@@ -629,6 +864,7 @@ void TotpWidget::EnsureLocalLoaded() {
 // 完成时内存里的本地条目可能不全（如冷启动直接走云端路径），覆写会
 // 把磁盘上离线保存的验证器清空——宁可这次不落盘，也不能丢数据。
 void TotpWidget::SaveLocal() {
+  std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   if (!local_loaded_) {
     LogLine(L"%s", L"TOTP: 本地条目尚未加载完成，跳过 SaveLocal 全量覆写");
     return;
@@ -642,6 +878,8 @@ void TotpWidget::SaveLocal() {
 // 直接覆盖会丢失。所以先读出磁盘内容，与要追加的条目合并去重后再写。
 // 注意：这个函数不能用于删除，否则被删条目会从磁盘读回来。
 void TotpWidget::AppendLocal(const std::vector<VaultHttpTotp>& extra) {
+  // 读-合并-写全程持锁：后台导入线程与 UI 线程并发调用时不丢条目。
+  std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   // 入参是内存条目类型，先转成本地文件的条目类型（字段一一对应，
   // 与 CollectLocalFromMemory 的转换口径一致）。
   std::vector<totp::OtpauthEntry> extra_local;
@@ -688,7 +926,8 @@ std::vector<totp::OtpauthEntry> TotpWidget::CollectLocalFromMemory() const {
   return out;
 }
 
-std::vector<totp::OtpauthEntry> TotpWidget::ReadLocalFile() const {
+std::vector<totp::OtpauthEntry> TotpWidget::ReadLocalFile() {
+  std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   std::vector<totp::OtpauthEntry> out;
   const std::wstring path = LocalDataPath();
   if (path.empty()) return out;
@@ -728,7 +967,8 @@ std::vector<totp::OtpauthEntry> TotpWidget::ReadLocalFile() const {
 }
 
 void TotpWidget::WriteLocalFile(
-    const std::vector<totp::OtpauthEntry>& items) const {
+    const std::vector<totp::OtpauthEntry>& items) {
+  std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   const std::wstring path = LocalDataPath();
   if (path.empty()) return;
 
@@ -960,8 +1200,23 @@ void TotpWidget::Present() {
                               static_cast<float>(HeaderHeight())),
                &sf_left, &title_brush);
 
-  // 超过 6 条时在标题右侧提示页码/滚轮可翻页
-  if (entries_.size() > static_cast<size_t>(kMaxRows)) {
+  // 后台导入进行中：标题右侧显示忙碌态（导入不再冻 UI，
+  // 但要让用户知道还在同步，别以为没导进去）。
+  if (importing_) {
+    Gdiplus::Font font_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
+                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush dim_brush(text_dim);
+    Gdiplus::StringFormat sf_right;
+    sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
+    sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    g.DrawString(L"导入中…", -1, &font_cnt,
+                 Gdiplus::RectF(static_cast<float>(w - S(96)),
+                                static_cast<float>(S(2)),
+                                static_cast<float>(S(78)),
+                                static_cast<float>(HeaderHeight())),
+                 &sf_right, &dim_brush);
+  } else if (entries_.size() > static_cast<size_t>(kMaxRows)) {
+    // 超过 6 条时在标题右侧提示页码/滚轮可翻页
     Gdiplus::Font font_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
                            Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
@@ -987,7 +1242,9 @@ void TotpWidget::Present() {
                              Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
     const wchar_t* msg =
-        loading_remote_ ? L"正在同步云端验证器…" : L"还没有绑定验证器";
+        importing_ ? L"正在导入验证器…"
+                   : (loading_remote_ ? L"正在同步云端验证器…"
+                                      : L"还没有绑定验证器");
     g.DrawString(msg, -1, &font_empty,
                  Gdiplus::RectF(static_cast<float>(S(16)),
                                 static_cast<float>(HeaderHeight()),
@@ -1285,6 +1542,10 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   }
   if (msg == kMsgRemoteLoaded) {
     OnRemoteLoaded(static_cast<uint64_t>(wparam));
+    return 0;
+  }
+  if (msg == kMsgAddDone) {
+    OnAddDone(static_cast<uint64_t>(wparam));
     return 0;
   }
 

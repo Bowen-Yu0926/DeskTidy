@@ -46,13 +46,18 @@ bool IsPointOnWin32Menu(POINT pt) {
 
 bool IsOwnOverlay(HWND hwnd) {
   wchar_t cls[128]{};
-  while (hwnd) {
+  // GA_PARENT, not GetParent: for a top-level popup GetParent returns the
+  // OWNER. Our desktop-band overlays are owned by Progman/WorkerW, so
+  // walking GetParent from e.g. the TOTP card reaches Progman and the
+  // click gets misread as a desktop-blank click (which hid the card the
+  // moment it was clicked). The class prefix is "DeskTidy", not
+  // "DeskTidyNative": DeskTidyTotpCard broke the narrower convention.
+  for (HWND cur = hwnd; cur; cur = GetAncestor(cur, GA_PARENT)) {
     cls[0] = 0;
-    GetClassNameW(hwnd, cls, 128);
-    if (wcsncmp(cls, L"DeskTidyNative", 14) == 0) {
+    GetClassNameW(cur, cls, 128);
+    if (wcsncmp(cls, L"DeskTidy", 8) == 0) {
       return true;
     }
-    hwnd = GetParent(hwnd);
   }
   return false;
 }
@@ -194,14 +199,14 @@ bool ForegroundIsDesktopShell() {
     return false;
   }
   wchar_t cls[128]{};
-  HWND cur = fg;
-  while (cur) {
+  // GA_PARENT: GetParent of an owned popup yields its owner (Progman for
+  // desktop-band overlays), which would misread our own chrome as desktop.
+  for (HWND cur = fg; cur; cur = GetAncestor(cur, GA_PARENT)) {
     cls[0] = 0;
     GetClassNameW(cur, cls, 128);
     if (ClassIsDesktop(cls)) {
       return true;
     }
-    cur = GetParent(cur);
   }
   HWND root = GetAncestor(fg, GA_ROOT);
   if (root) {
@@ -261,9 +266,12 @@ bool IsDesktopBlankPoint(int screen_x, int screen_y) {
   if (IsOwnOverlay(hwnd)) {
     return false;
   }
-  HWND cur = hwnd;
   wchar_t cls[128]{};
-  while (cur) {
+  // GA_PARENT, not GetParent: an owned popup's GetParent is its owner.
+  // Desktop-band overlays are owned by Progman/WorkerW, so a click on one
+  // (e.g. the TOTP card) used to walk straight into Progman and count as
+  // a desktop-blank click, hiding the card on the click meant for it.
+  for (HWND cur = hwnd; cur; cur = GetAncestor(cur, GA_PARENT)) {
     cls[0] = 0;
     GetClassNameW(cur, cls, 128);
     if (ClassIsTaskbarHost(cls)) {
@@ -272,7 +280,6 @@ bool IsDesktopBlankPoint(int screen_x, int screen_y) {
     if (ClassIsDesktop(cls)) {
       return true;
     }
-    cur = GetParent(cur);
   }
   HWND root = GetAncestor(hwnd, GA_ROOT);
   if (root) {

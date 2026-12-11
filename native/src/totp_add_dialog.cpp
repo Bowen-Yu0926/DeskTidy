@@ -17,12 +17,13 @@
 
 namespace {
 
-// 后台解锁线程与 UI 线程之间的共享状态。
+// 后台解锁/登录线程与 UI 线程之间的共享状态。
 struct UnlockState {
   std::mutex mu;
   bool busy = false;
   bool done = false;
   bool ok = false;
+  VaultLoginError login_err = VaultLoginError::None;
 };
 
 
@@ -837,6 +838,10 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       }
       mist_ui_ok = true;
       if (id == L"cancel") {
+        // 后台登录/解锁进行中不关窗：前端 busy 时已禁用取消按钮，
+        // 这里挡住 Esc 绕过，避免结果回来时对话框已不存在。
+        std::lock_guard<std::mutex> lk(unlock->mu);
+        if (unlock->busy) return false;
         return true;
       }
 
@@ -910,21 +915,43 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
           clear_pass();
           return false;
         }
-        VaultLoginError err = VaultLoginError::None;
-        if (VaultHttpLoginEx(login, pass, &err)) {
-          clear_pass();
-          succeeded = true;
-          return true;
+        // 登录 = 一次网络往返 + 登录成功后立即派生主密钥
+        // （Argon2id 64MiB×3 轮 / PBKDF2 60 万次，见 VaultHttpLoginEx
+        // 内的 VaultHttpUnlock）。同步跑在 UI 线程会冻住整个程序
+        // 一秒上下、网络差时数秒，前端 setBusy 的「登录中…」都画
+        // 不出来。与解锁同口径放后台线程，结果经 on_deferred 回填。
+        {
+          std::lock_guard<std::mutex> lk(unlock->mu);
+          if (unlock->busy) {
+            clear_pass();
+            return false;   // 忽略重复提交
+          }
+          unlock->busy = true;
         }
-        clear_pass();
-        const wchar_t* msg =
-            (err == VaultLoginError::Network)
-                ? L"无法连接到同步服务器，请检查网络或服务器地址。"
-                : L"账号或密码不正确，请重试。";
         MistWebDialogPostJson(
-            &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") + msg +
-                      L"\"}");
-        return false;
+            &dlg, L"{\"type\":\"busy\",\"message\":\"正在登录，请稍候…\"}");
+
+        HWND hwnd = dlg.hwnd;
+        std::thread([unlock, login, pass, hwnd]() mutable {
+          VaultLoginError err = VaultLoginError::None;
+          const bool ok = VaultHttpLoginEx(login, pass, &err);
+          if (!pass.empty()) {
+            SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
+          }
+          {
+            std::lock_guard<std::mutex> lk(unlock->mu);
+            unlock->busy = false;
+            unlock->ok = ok;
+            unlock->login_err = err;
+            unlock->done = true;
+          }
+          if (hwnd) {
+            PostMessageW(hwnd, WM_APP + 81, 2, 0);
+          }
+        }).detach();
+
+        clear_pass();
+        return false;   // 保持对话框打开，等异步结果
       }
 
       if (id == L"register") {
@@ -943,12 +970,14 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
 
     // 后台解锁线程完成后回到这里（主线程），把结果回填给 WebView。
     dlg.on_deferred = [&, unlock](WPARAM op, LPARAM) {
-      if (op != 1) return;
+      if (op != 1 && op != 2) return;
       bool ok = false;
+      VaultLoginError login_err = VaultLoginError::None;
       {
         std::lock_guard<std::mutex> lk(unlock->mu);
         if (!unlock->done) return;
         ok = unlock->ok;
+        login_err = unlock->login_err;
         unlock->done = false;
       }
       if (ok) {
@@ -956,9 +985,27 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         MistWebDialogClose(&dlg);
         return;
       }
+      if (op == 2) {
+        const wchar_t* msg =
+            (login_err == VaultLoginError::Network)
+                ? L"无法连接到同步服务器，请检查网络或服务器地址。"
+                : L"账号或密码不正确，请重试。";
+        MistWebDialogPostJson(
+            &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") + msg +
+                      L"\"}");
+        return;
+      }
       MistWebDialogPostJson(
           &dlg,
           L"{\"type\":\"error\",\"message\":\"密码不正确，或该账号尚未启用金库加密。\"}");
+    };
+
+    // Alt+F4 / × 走 WM_CLOSE，不经前端 cancel：busy 时同样否决关窗，
+    // 与 cancel 分支同口径。成功路径 MistWebDialogClose 时 busy 已清，
+    // 不受影响。
+    dlg.on_close_request = [unlock]() {
+      std::lock_guard<std::mutex> lk(unlock->mu);
+      return !unlock->busy;
     };
 
     MistWebDialogRun(&dlg,

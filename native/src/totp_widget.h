@@ -36,7 +36,16 @@ class TotpWidget {
   bool Create(HINSTANCE instance);
   void Destroy();
   void Show();
+  // Open next to an entry anchor (pet + bubble cluster / island / cursor):
+  // beside the anchor on whichever side fits, bottom-aligned with it,
+  // clamped into the anchor's work area. The old default (top-right,
+  // work.top+160) read as "pops up somewhere up there" when the entry
+  // sits at the pet's feet. Anchored position becomes the saved position.
+  void ShowNear(const RECT& anchor);
   void Hide();
+  // True shortly after the card became visible; lets the desktop-blank
+  // handler ignore the tail of the very click that opened the card.
+  bool RecentlyShown(ULONGLONG within_ms) const;
   void SetVisible(bool on);
   bool IsVisible() const { return want_visible_; }
   HWND Hwnd() const { return hwnd_; }
@@ -64,6 +73,17 @@ class TotpWidget {
                  const std::vector<BYTE>& master_key,
                  int* degraded = nullptr);
 
+  using AddDoneFn = std::function<void(int saved, int degraded)>;
+  // 异步批量追加：云端路径逐条 POST 是 N 次网络往返，同步跑在 UI
+  // 线程会把整个程序冻住 N×RTT（网络差时每条重试最长数十秒）。
+  // 云端上传移后台线程串行执行，降级条目由后台线程直接合并落盘
+  //（程序中途退出也不丢），完成后回 UI 线程合并内存、刷新列表并
+  // 回调 done（UI 线程）。纯本地路径无网络，仍同步完成并立即回调。
+  // 并发调用排队串行，不交错上传。
+  void AddEntriesAsync(const std::vector<totp::OtpauthEntry>& entries,
+                       const std::vector<BYTE>& master_key,
+                       AddDoneFn done);
+
   // 删除指定下标。
   bool RemoveAt(size_t index);
 
@@ -84,6 +104,26 @@ class TotpWidget {
     std::vector<VaultHttpTotp> items;
   };
 
+  // 后台导入线程与 UI 线程之间的共享状态（与 AsyncLoadState 同口径：
+  // 线程只捕获 shared_ptr + HWND，Destroy 后 alive=false 只丢回调，
+  // 云端已上传/本地已落盘的数据不受影响）。
+  struct AsyncAddState {
+    std::mutex mu;
+    bool alive = true;
+    uint64_t latest_gen = 0;
+    uint64_t completed_gen = 0;
+    int saved = 0;
+    int degraded = 0;
+    std::vector<VaultHttpTotp> fallback;  // 云端失败降级、已落盘的条目
+    std::vector<BYTE> key;                // 完成回 UI 后 Reload 用，用后清零
+  };
+
+  struct PendingAdd {
+    std::vector<totp::OtpauthEntry> entries;
+    std::vector<BYTE> key;
+    AddDoneFn done;
+  };
+
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   void Present();
@@ -102,6 +142,8 @@ class TotpWidget {
   void ClampScrollOffset();
   int HitTest(POINT client) const;
   void OnRemoteLoaded(uint64_t gen);
+  void StartNextAdd();
+  void OnAddDone(uint64_t gen);
 
   void LoadLocal();
   // 确保磁盘上的本地条目已并入 entries_（云端路径不读本地文件，
@@ -111,15 +153,18 @@ class TotpWidget {
   // local_loaded_ 为假时拒绝覆写，防止把磁盘上离线条目清空。
   void SaveLocal();
   // 追加合并写：仅用于云端失败降级，避免覆盖磁盘上已有的本地条目。
-  void AppendLocal(const std::vector<VaultHttpTotp>& extra);
+  // static：后台导入线程也要调用（降级条目先落盘再回 UI），内部
+  // 只碰文件基元并持本地文件锁，不碰 entries_ 等 UI 线程状态。
+  static void AppendLocal(const std::vector<VaultHttpTotp>& extra);
 
-  // 文件读写基元
+  // 文件读写基元（static + 文件锁，可从后台线程调用）
   std::vector<totp::OtpauthEntry> CollectLocalFromMemory() const;
-  std::vector<totp::OtpauthEntry> ReadLocalFile() const;
-  void WriteLocalFile(const std::vector<totp::OtpauthEntry>& items) const;
+  static std::vector<totp::OtpauthEntry> ReadLocalFile();
+  static void WriteLocalFile(const std::vector<totp::OtpauthEntry>& items);
 
   HWND hwnd_ = nullptr;
   bool want_visible_ = false;
+  ULONGLONG shown_tick_ = 0;
   bool light_theme_ = true;
   const FenceStylePreset* preset_ = nullptr;
   uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
@@ -140,6 +185,11 @@ class TotpWidget {
   bool local_loaded_ = false;
   std::shared_ptr<AsyncLoadState> async_state_ =
       std::make_shared<AsyncLoadState>();
+  std::shared_ptr<AsyncAddState> add_state_ =
+      std::make_shared<AsyncAddState>();
+  bool importing_ = false;
+  std::vector<PendingAdd> pending_adds_;
+  AddDoneFn add_done_;
 
   MovedFn on_moved_;
   HideFn on_hide_;
