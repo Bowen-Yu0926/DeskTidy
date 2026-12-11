@@ -273,7 +273,7 @@ Gdiplus::Bitmap* TextureTile(FenceTexture kind, BYTE alpha, COLORREF tint,
     cache.clear();
   }
   constexpr int kTile = 128;
-  auto* bmp = new Gdiplus::Bitmap(kTile, kTile, PixelFormat32bppARGB);
+  auto* bmp = new Gdiplus::Bitmap(kTile, kTile, PixelFormat32bppPARGB);
   if (bmp->GetLastStatus() != Gdiplus::Ok) {
     delete bmp;
     return nullptr;
@@ -285,7 +285,7 @@ Gdiplus::Bitmap* TextureTile(FenceTexture kind, BYTE alpha, COLORREF tint,
     Gdiplus::BitmapData data{};
     Gdiplus::Rect rect(0, 0, kTile, kTile);
     if (bmp->LockBits(&rect, Gdiplus::ImageLockModeWrite,
-                      PixelFormat32bppARGB, &data) == Gdiplus::Ok) {
+                      PixelFormat32bppPARGB, &data) == Gdiplus::Ok) {
       const BYTE tr = light ? GetRValue(tint) : 255;
       const BYTE tg = light ? GetGValue(tint) : 255;
       const BYTE tb = light ? GetBValue(tint) : 255;
