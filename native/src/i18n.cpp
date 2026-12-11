@@ -165,13 +165,13 @@ const std::unordered_map<std::string, std::wstring>& MapZh() {
       // 角色专属等待（始终显示专属名，休息中选中实底；待机承担
       // 回待机/叫醒）。角色名与设置页 PET_META 一致；角色切换在
       // 设置页，菜单不再放角色圈与鼠标直达姿态。
-      {"pet_char_hoodie", L"卫衣少年"},
-      {"pet_char_voyage", L"出海少女"},
-      {"pet_char_xianjian", L"白衣剑仙"},
+      {"pet_char_hoodie", L"贝贝"},
+      {"pet_char_voyage", L"小美"},
+      {"pet_char_xianjian", L"剑仙"},
       {"pet_char_jiaojiao", L"蕉蕉"},
       {"pet_char_blackcat", L"墨墨"},
       {"pet_char_philosopher", L"老哲"},
-      {"pet_char_mech", L"大铁"},
+      {"pet_char_mech", L"布里茨"},
       {"pet_char_gufeng", L"古风"},
       {"pet_menu_idle", L"待机"},
       {"pet_menu_close", L"关闭"},
@@ -336,13 +336,13 @@ const std::unordered_map<std::string, std::wstring>& MapEn() {
       // header + Idle + the character's own rest activity (always
       // its own name, accent-filled while resting; Idle doubles as
       // wake). Character switching lives in Settings.
-      {"pet_char_hoodie", L"Hoodie"},
-      {"pet_char_voyage", L"Voyage"},
-      {"pet_char_xianjian", L"Swordsman"},
+      {"pet_char_hoodie", L"Beibei"},
+      {"pet_char_voyage", L"Xiaomei"},
+      {"pet_char_xianjian", L"Jianxian"},
       {"pet_char_jiaojiao", L"Jiaojiao"},
       {"pet_char_blackcat", L"Momo"},
       {"pet_char_philosopher", L"Philosopher"},
-      {"pet_char_mech", L"Mech"},
+      {"pet_char_mech", L"Blitz"},
       {"pet_char_gufeng", L"Gufeng"},
       {"pet_menu_idle", L"Idle"},
       {"pet_menu_close", L"Close"},

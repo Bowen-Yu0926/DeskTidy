@@ -139,7 +139,7 @@ bool PoseSkipsMotion(const std::wstring& character, const std::wstring& pose) {
            pose == L"dizzy" || pose == L"trash";
   }
   if (character == L"mech") {
-    // 绿色机甲（大铁）v3 真帧自带完整表演（拎头悬空蹬腿/眼灯扫描
+    // 绿色机甲（布里茨）v3 真帧自带完整表演（拎头悬空蹬腿/眼灯扫描
     // 泄压/重砸撑起），与 hoodie 同口径：运行时 bob/sway 不要叠加。
     return pose == L"wait" || pose == L"hold" || pose == L"fall" ||
            pose == L"dizzy" || pose == L"trash";
@@ -664,8 +664,10 @@ void SortFrameFilesNumeric(std::vector<std::wstring>* files) {
 // fractions of the sprite window (W for x/width, H for y/arc); launch_s
 // is anchored to the release cel at 60ms/cel (hoodie cel38, voyage cel41,
 // xianjian cel14 slash, jiaojiao cel40, blackcat cel34, philosopher
-// cel39, mech cel32). Facing mirror: start_x -> 1-x, dx -> -dx (mech's
-// dx is already negative, i.e. opposite the facing sign). xianjian's
+// cel39, mech cel32). Facing mirror: start_x -> 1-x, dx -> -dx.
+// mech （布里茨） frames were mirrored in place 2026-12-11 to face left
+// like the rest of the cast, so his spec below is already the flipped
+// one (hand on the right, throws right). xianjian's
 // start is the slash point his paper flies into; his flight_s is the
 // halves' flutter time.
 struct TrashPropSpec {
@@ -703,7 +705,7 @@ TrashPropSpec TrashPropSpecFor(const std::wstring& character, bool dense) {
     return {2.34f, 0.84f, 0.60f, 0.30f, 0.30f, 0.11f, 1.4f};
   }
   if (character == L"mech") {
-    return {1.92f, 0.14f, 0.52f, -0.38f, 0.22f, 0.11f, 1.1f};
+    return {1.92f, 0.86f, 0.52f, 0.38f, 0.22f, 0.11f, 1.1f};
   }
   return {0.55f, 0.50f, 0.45f, 0.58f, 0.34f, 0.11f, 1.4f};
 }

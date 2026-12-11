@@ -140,19 +140,19 @@ const wchar_t* PhilosopherLine(const char* action) {
   return L"";
 }
 
-// 大铁（绿色机甲）：机械腔，句句带“哔”，沉稳里透着憨。
+// 布里茨（绿色机甲）：机械腔，句句带“哔”，沉稳里透着憨。
 const wchar_t* MechLine(const char* action) {
   if (std::strcmp(action, "pet") == 0) {
     return Pick({L"哔——装甲温度上升，好舒服。", L"哔哔！眼灯都弯了。", L"检测到快乐，哔，继续摸。"});
   }
   if (std::strcmp(action, "wake") == 0) {
-    return Pick({L"哔——系统启动，眼灯亮起。", L"休眠结束，哔，大铁报到。"});
+    return Pick({L"哔——系统启动，眼灯亮起。", L"休眠结束，哔，布里茨报到。"});
   }
   if (std::strcmp(action, "wait") == 0) {
     return Pick({L"哔，扫描中……一切正常。", L"站岗模式，蒸汽阀泄压，哔——", L"哔哔，正在等你下令。"});
   }
   if (std::strcmp(action, "hold") == 0) {
-    return Pick({L"哔？！脚、脚离地了！", L"警告：大铁被拎起来了，哔哔哔！"});
+    return Pick({L"哔？！脚、脚离地了！", L"警告：布里茨被拎起来了，哔哔哔！"});
   }
   if (std::strcmp(action, "fall") == 0) {
     return Pick({L"哔……眼灯转圈了，正在重启。", L"重砸完毕，装甲完好，哔。"});
@@ -163,7 +163,7 @@ const wchar_t* MechLine(const char* action) {
   return L"";
 }
 
-// 白衣剑仙：清冷、从容、仙气，非可爱挂。
+// 剑仙：清冷、从容、仙气，非可爱挂。
 const wchar_t* XianjianLine(const char* action) {
   if (std::strcmp(action, "pet") == 0) {
     return Pick({L"……多谢。", L"有礼了。", L"嗯，甚好。"});
