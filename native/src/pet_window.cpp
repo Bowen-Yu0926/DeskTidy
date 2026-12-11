@@ -3171,7 +3171,9 @@ void PetWindow::PaintPages(HDC) {
       }
       if (chrome_[static_cast<size_t>(i)].kind ==
           ChromeItem::Kind::Tool) {
-        tool_top = tool_top < 0 ? r.top : (std::min)(tool_top, r.top);
+        tool_top = tool_top < 0
+                       ? static_cast<int>(r.top)
+                       : (std::min)(tool_top, static_cast<int>(r.top));
       } else {
         upper_bottom = (std::max)(upper_bottom, static_cast<int>(r.bottom));
       }
