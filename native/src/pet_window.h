@@ -214,11 +214,12 @@ class PetWindow {
   static LRESULT CALLBACK MenuProc(HWND, UINT, WPARAM, LPARAM);
   void RebuildChromeItems();
   void LayoutChrome(std::vector<RECT>* out_rects, int* out_w, int* out_h) const;
-  // Floating-dock geometry: one segment rect per chrome item (the hit
-  // rects, exactly) plus the bar rect(s) containing them — one bar in
-  // the normal case, stacked bars only when many items overflow the
-  // max bar width. All in pages-window coordinates, shadow margins
-  // included in out_w/out_h.
+  // Floating-dock geometry (方案 C 双行): one segment rect per chrome
+  // item (the hit rects, exactly; zero rect = past the row cap) plus
+  // the single bar rect containing them — pages/folders on the upper
+  // row(s), tools on the lower row, bar width = the wider row, rows
+  // centred, one group alone degenerates to a single row. All in
+  // pages-window coordinates, shadow margins included in out_w/out_h.
   void LayoutDock(std::vector<RECT>* out_segs, std::vector<RECT>* out_bars,
                   int* out_w, int* out_h) const;
   // Current selected-capsule rect for a layout: the selected page's

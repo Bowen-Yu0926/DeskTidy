@@ -34,35 +34,46 @@ constexpr int kSize = 72;
 // Soft pets cap width so HiDPI bitmaps stay light. Pixel pets skip this cap
 // (integer-cell art must not be resampled down before nearest upscale).
 constexpr int kSpriteMaxW = 220;
-// ---- Floating dock page chrome (design A refined, approved 2026-12-10) ----
-// One frosted pill bar above the pet's head holds every chrome item as a
-// segment; the selected page is a white (dark presets: lifted) capsule
-// inside the bar with a theme-accent underline (成套主题联动). This
-// replaced the hanging-tag design, whose strings/holes read as fiddly
-// small parts at resident size. Geometry mirrors mockup2.html scheme A:
-// 5px bar padding, 2px segment gap, 13px labels with 18px side padding.
+// ---- Floating dock page chrome (scheme C two-row, approved 2026-12-11) ----
+// One frosted bar above the pet's head holds every chrome item, in two
+// grouped rows (方案 C 双行, approved 2026-12-11): pages + folders on
+// the upper row (no fill; folders carry a line folder icon), tools on
+// the lower, shorter row (plate fill + small line icon), a hairline
+// between the groups, and the bar as wide as the wider row — so the
+// bar no longer grows sideways with the tool count. The selected page
+// is a white (dark presets: lifted) capsule sliding on the upper row
+// only, with a theme-accent underline (成套主题联动). With only one
+// group present the bar degenerates to that single row (no divider,
+// no empty row). Geometry mirrors the scheme-C mockup
+// (desktidy_dock_mockup/render_dock.py): 5px bar padding, 2px segment
+// gap, 30px page row, 26px tool row, 4px divider gap, 20px bar radius.
 constexpr int kDockPad = 5;        // bar inner padding (all sides)
-constexpr int kDockSegH = 30;      // segment / capsule height
-constexpr int kDockSegGap = 2;     // horizontal gap between segments
-constexpr int kDockSegPadX = 18;   // label side padding inside a segment
+constexpr int kDockSegH = 30;      // page/folder segment + capsule height
+constexpr int kDockToolSegH = 26;  // tool segment height (矮一档)
+constexpr int kDockSegGap = 2;     // gap between segments / wrapped rows
+constexpr int kDockDividerGap = 4;  // page row ↔ tool row (hairline centred)
+constexpr int kDockSegPadX = 18;   // page label side padding in a segment
 constexpr int kDockSegMinW = 56;   // natural segment width floor
 constexpr int kDockSegMinCompressW = 44;  // floor when squeezing one row
-constexpr int kDockBarGap = 6;     // gap between stacked bars (overflow)
-constexpr int kDockMaxBarW = 460;  // one bar never grows past this
-// Window margins around the bar(s) so the soft shadow can fall off
+constexpr int kDockMaxBarW = 460;  // the bar never grows past this
+constexpr float kDockBarRadius = 20.f;  // two rows: no longer a pill
+// Window margins around the bar so the soft shadow can fall off
 // inside the layered window instead of clipping at its edge.
 constexpr int kDockShadowX = 16;
 constexpr int kDockShadowTop = 8;
 constexpr int kDockShadowBottom = 18;
-constexpr int kDockBarH = kDockSegH + 2 * kDockPad;
-// Stacked-bar cap: pages (<=12) + folders + tools can otherwise stack
-// without bound (folders are uncapped), growing the dock window until
-// it covers the pet and spills past the work-area top. Three bars hold
-// ~21 segments at natural widths; items past the cap stay reachable
-// from settings / the fence page bar instead of the pet dock.
-constexpr int kDockMaxBars = 3;
-constexpr int kDockMaxH = kDockShadowTop + kDockMaxBars * kDockBarH +
-                          (kDockMaxBars - 1) * kDockBarGap +
+constexpr int kDockBarH = kDockSegH + 2 * kDockPad;  // single page row
+// Row cap: pages (<=12) + folders (uncapped) wrap inside the upper
+// group, tools compress/wrap inside theirs, but the total segment
+// rows never pass 4 — otherwise the dock window grows until it covers
+// the pet and spills past the work-area top. The tool row is reserved
+// first (tools are a fixed set of <=6 and always fit one row), so
+// folder overflow can never push the tools out; items past the cap
+// keep zero rects and stay reachable from settings / the island.
+constexpr int kDockMaxRows = 4;
+constexpr int kDockMaxH = kDockShadowTop +
+                          (2 * kDockPad + kDockMaxRows * kDockSegH +
+                           (kDockMaxRows - 1) * kDockSegGap) +
                           kDockShadowBottom;
 constexpr int kDockFallbackH =
     kDockShadowTop + kDockBarH + kDockShadowBottom;  // empty / initial
@@ -465,13 +476,86 @@ Gdiplus::Color LerpColor(Gdiplus::Color a, Gdiplus::Color b, float t) {
 
 // Natural dock segment width for a label. The caller selects the bold
 // 13px label font into `hdc` first: segments are measured bold so the
-// selected capsule's width never changes as selection moves.
-int MeasureDockSegWidth(HDC hdc, const std::wstring& label) {
+// selected capsule's width never changes as selection moves. `extra_w`
+// is everything around the text: 2*kDockSegPadX for a page, the line
+// icon + its gap + side padding for a folder/tool segment.
+int MeasureDockSegWidth(HDC hdc, const std::wstring& label, int extra_w) {
   SIZE sz{};
   GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()),
                         &sz);
-  return (std::max)(kDockSegMinW,
-                    static_cast<int>(sz.cx) + 2 * kDockSegPadX);
+  return (std::max)(kDockSegMinW, static_cast<int>(sz.cx) + extra_w);
+}
+
+// Line folder icon (same polygon as the island's folder rows), drawn
+// in a 13px box at (x, y) — the folder segment's only fill-free mark.
+void DrawDockFolderIcon(Gdiplus::Graphics& g, float x, float y,
+                        Gdiplus::Color color) {
+  constexpr float kIsz = 13.f;
+  Gdiplus::Pen pen(color, 1.35f);
+  pen.SetLineJoin(Gdiplus::LineJoinRound);
+  const Gdiplus::PointF pts[6] = {
+      {x, y + kIsz * 0.22f},
+      {x + kIsz * 0.38f, y + kIsz * 0.22f},
+      {x + kIsz * 0.50f, y + kIsz * 0.36f},
+      {x + kIsz, y + kIsz * 0.36f},
+      {x + kIsz, y + kIsz * 0.88f},
+      {x, y + kIsz * 0.88f},
+  };
+  g.DrawPolygon(&pen, pts, 6);
+}
+
+// Small line icon per tool, in a 12px box at (x, y). One stroke weight
+// and round caps throughout so the set reads as one family next to the
+// folder icon; colour is the caller's (accent, or on-accent on hover).
+void DrawDockToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id,
+                      float x, float y, Gdiplus::Color color) {
+  Gdiplus::Pen pen(color, 1.4f);
+  pen.SetStartCap(Gdiplus::LineCapRound);
+  pen.SetEndCap(Gdiplus::LineCapRound);
+  pen.SetLineJoin(Gdiplus::LineJoinRound);
+  Gdiplus::SolidBrush fill(color);
+  auto round_rect = [&](float rx, float ry, float rw, float rh, float rad) {
+    Gdiplus::GraphicsPath path;
+    AddRoundRectPath(path, Gdiplus::RectF(x + rx, y + ry, rw, rh), rad);
+    g.DrawPath(&pen, &path);
+  };
+  if (tool_id == L"note") {  // page with two text lines
+    round_rect(2.f, 0.5f, 8.f, 11.f, 1.5f);
+    g.DrawLine(&pen, x + 4.f, y + 4.f, x + 8.f, y + 4.f);
+    g.DrawLine(&pen, x + 4.f, y + 7.5f, x + 8.f, y + 7.5f);
+  } else if (tool_id == L"record") {  // ring + record dot
+    g.DrawEllipse(&pen, x + 1.f, y + 1.f, 10.f, 10.f);
+    g.FillEllipse(&fill, x + 4.f, y + 4.f, 4.f, 4.f);
+  } else if (tool_id == L"minutes") {  // speech bubble + line
+    round_rect(0.5f, 1.f, 11.f, 8.f, 2.5f);
+    const Gdiplus::PointF tail[3] = {{x + 3.5f, y + 9.f},
+                                     {x + 3.5f, y + 11.5f},
+                                     {x + 6.5f, y + 9.f}};
+    g.DrawLines(&pen, tail, 3);
+    g.DrawLine(&pen, x + 3.f, y + 5.f, x + 9.f, y + 5.f);
+  } else if (tool_id == L"calculator") {  // body, display, key dots
+    round_rect(2.f, 0.5f, 8.f, 11.f, 1.5f);
+    g.DrawLine(&pen, x + 4.f, y + 3.5f, x + 8.f, y + 3.5f);
+    for (int r = 0; r < 2; ++r) {
+      for (int c = 0; c < 2; ++c) {
+        g.FillEllipse(&fill, x + 3.8f + c * 3.4f, y + 5.8f + r * 3.2f, 1.6f,
+                      1.6f);
+      }
+    }
+  } else if (tool_id == L"todo") {  // checkbox + tick
+    round_rect(1.f, 1.f, 10.f, 10.f, 2.5f);
+    const Gdiplus::PointF tick[3] = {{x + 3.5f, y + 6.2f},
+                                     {x + 5.5f, y + 8.2f},
+                                     {x + 8.8f, y + 3.8f}};
+    g.DrawLines(&pen, tick, 3);
+  } else if (tool_id == L"totp") {  // key: bow + stem + teeth
+    g.DrawEllipse(&pen, x + 0.5f, y + 3.5f, 5.5f, 5.5f);
+    g.DrawLine(&pen, x + 5.5f, y + 5.f, x + 11.f, y + 1.5f);
+    g.DrawLine(&pen, x + 9.f, y + 2.8f, x + 10.2f, y + 5.f);
+    g.DrawLine(&pen, x + 11.f, y + 1.5f, x + 11.f, y + 4.2f);
+  } else {
+    g.FillEllipse(&fill, x + 4.f, y + 4.f, 4.f, 4.f);
+  }
 }
 
 std::wstring ChipLabel(const std::wstring& page_name, int index) {
@@ -2615,120 +2699,175 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
 
   const int n = static_cast<int>(chrome_.size());
   std::vector<int> widths(static_cast<size_t>(n));
+  // Two groups: pages + folders share the upper row, tools the lower.
+  // chrome_ is already built in that order; partition stably anyway so
+  // the grouping never depends on build order.
+  std::vector<int> upper;
+  std::vector<int> lower;
   for (int i = 0; i < n; ++i) {
+    const ChromeItem& item = chrome_[static_cast<size_t>(i)];
+    // Extra width around the label: page = side padding; folder/tool =
+    // line icon + gap + side padding (paint insets match these).
+    const int extra = item.kind == ChromeItem::Kind::Page
+                          ? 2 * kDockSegPadX
+                          : (item.kind == ChromeItem::Kind::Folder ? 44 : 36);
     widths[static_cast<size_t>(i)] =
-        MeasureDockSegWidth(hdc, chrome_[static_cast<size_t>(i)].label);
+        MeasureDockSegWidth(hdc, item.label, extra);
+    (item.kind == ChromeItem::Kind::Tool ? lower : upper).push_back(i);
   }
   SelectObject(hdc, old);
   DeleteObject(font);
   ReleaseDC(pages_ ? pages_ : nullptr, hdc);
 
-  // One bar growing sideways is the design (5 page tabs sit in a single
-  // row). Only when the natural width passes the cap do we squeeze —
-  // first by compressing segment widths toward the floor (labels then
-  // ellipsize at paint; ChipLabel already truncates long page names),
-  // and only for many-item chrome (pages + folders + tools) by
-  // stacking a second bar under the first.
   const int inner_max = kDockMaxBarW - 2 * kDockPad;
-  auto inner_width = [](const std::vector<int>& ws, int begin, int end) {
+  auto row_width = [&](const std::vector<int>& idx) {
     int w = 0;
-    for (int i = begin; i < end; ++i) {
-      w += ws[static_cast<size_t>(i)];
-      if (i + 1 < end) {
+    for (size_t k = 0; k < idx.size(); ++k) {
+      w += widths[static_cast<size_t>(idx[k])];
+      if (k + 1 < idx.size()) {
         w += kDockSegGap;
       }
     }
     return w;
   };
-  // Rows as [begin, end) chrome-index ranges sharing `widths`.
-  std::vector<std::pair<int, int>> rows;
-  if (inner_width(widths, 0, n) <= inner_max) {
-    rows.push_back({0, n});
-  } else if (n <= 7) {
-    const int avail = inner_max - kDockSegGap * (n - 1);
-    const int natural = inner_width(widths, 0, n) - kDockSegGap * (n - 1);
-    int sum = 0;
-    for (int i = 0; i < n; ++i) {
-      int& w = widths[static_cast<size_t>(i)];
-      w = (std::max)(kDockSegMinCompressW, w * avail / natural);
-      sum += w;
+
+  struct Row {
+    std::vector<int> idx;
+    int seg_h = kDockSegH;
+    bool tool = false;
+  };
+  // Lay one group into rows. A group that fits the width cap is one
+  // row; a small group over the cap squeezes toward the segment floor
+  // (labels then ellipsize at paint; ChipLabel already truncates long
+  // page names); a large group wraps greedily. Rows past max_rows are
+  // dropped — those segments keep zero rects (paint/hit-test skip
+  // them), exactly like the old stacked-bar cap.
+  auto layout_group = [&](const std::vector<int>& group, int seg_h,
+                          bool tool, int max_rows) {
+    std::vector<Row> rows;
+    if (group.empty() || max_rows <= 0) {
+      return rows;
     }
-    while (sum > avail) {  // rounding drift: trim the widest segment
-      int widest = 0;
-      for (int i = 1; i < n; ++i) {
-        if (widths[static_cast<size_t>(i)] >
-            widths[static_cast<size_t>(widest)]) {
-          widest = i;
+    if (row_width(group) <= inner_max) {
+      rows.push_back(Row{group, seg_h, tool});
+      return rows;
+    }
+    if (static_cast<int>(group.size()) <= 7) {
+      const int avail =
+          inner_max - kDockSegGap * (static_cast<int>(group.size()) - 1);
+      const int natural = row_width(group) -
+                          kDockSegGap * (static_cast<int>(group.size()) - 1);
+      int sum = 0;
+      for (int i : group) {
+        int& w = widths[static_cast<size_t>(i)];
+        w = (std::max)(kDockSegMinCompressW, w * avail / natural);
+        sum += w;
+      }
+      while (sum > avail) {  // rounding drift: trim the widest segment
+        int widest = group[0];
+        for (int i : group) {
+          if (widths[static_cast<size_t>(i)] >
+              widths[static_cast<size_t>(widest)]) {
+            widest = i;
+          }
         }
-      }
-      if (widths[static_cast<size_t>(widest)] <= kDockSegMinCompressW) {
-        break;
-      }
-      --widths[static_cast<size_t>(widest)];
-      --sum;
-    }
-    rows.push_back({0, n});
-  } else {
-    int begin = 0;
-    while (begin < n &&
-           static_cast<int>(rows.size()) < kDockMaxBars) {
-      int end = begin;
-      int w = 0;
-      while (end < n) {
-        const int seg_w = (std::min)(widths[static_cast<size_t>(end)],
-                                     inner_max);
-        const int need = (end == begin) ? seg_w : w + kDockSegGap + seg_w;
-        if (end > begin && need > inner_max) {
+        if (widths[static_cast<size_t>(widest)] <=
+            kDockSegMinCompressW) {
           break;
         }
-        widths[static_cast<size_t>(end)] = seg_w;
-        w = need;
-        ++end;
+        --widths[static_cast<size_t>(widest)];
+        --sum;
       }
-      rows.push_back({begin, end});
-      begin = end;
+      rows.push_back(Row{group, seg_h, tool});
+      return rows;
+    }
+    size_t begin = 0;
+    while (begin < group.size() &&
+           static_cast<int>(rows.size()) < max_rows) {
+      Row row;
+      row.seg_h = seg_h;
+      row.tool = tool;
+      int w = 0;
+      while (begin < group.size()) {
+        const int i = group[begin];
+        const int seg_w =
+            (std::min)(widths[static_cast<size_t>(i)], inner_max);
+        const int need =
+            row.idx.empty() ? seg_w : w + kDockSegGap + seg_w;
+        if (!row.idx.empty() && need > inner_max) {
+          break;
+        }
+        widths[static_cast<size_t>(i)] = seg_w;
+        w = need;
+        row.idx.push_back(i);
+        ++begin;
+      }
+      rows.push_back(std::move(row));
+    }
+    return rows;
+  };
+
+  // Reserve the tool row(s) first: tools are a fixed set of <=6 and
+  // compress into one row, so in practice this reserves exactly one
+  // row and the upper group wraps in the remaining budget. Only one
+  // group present ⇒ it may use the whole row budget (single-group
+  // bars stay one row unless that group itself overflows).
+  const int lower_max = upper.empty() ? kDockMaxRows : 2;
+  std::vector<Row> lower_rows =
+      layout_group(lower, kDockToolSegH, true, lower_max);
+  const int upper_max =
+      kDockMaxRows - static_cast<int>(lower_rows.size());
+  std::vector<Row> rows =
+      layout_group(upper, kDockSegH, false, upper_max);
+  for (auto& row : lower_rows) {
+    rows.push_back(std::move(row));
+  }
+
+  // Bar width = the wider row (mockup scheme C); narrower rows centre.
+  int inner_w = 0;
+  int bar_h = 2 * kDockPad;
+  for (size_t r = 0; r < rows.size(); ++r) {
+    inner_w = (std::max)(inner_w, row_width(rows[r].idx));
+    bar_h += rows[r].seg_h;
+    if (r + 1 < rows.size()) {
+      bar_h += (rows[r].tool != rows[r + 1].tool) ? kDockDividerGap
+                                                  : kDockSegGap;
     }
   }
+  const int bar_w = inner_w + 2 * kDockPad;
+  const int bar_x = kDockShadowX;
+  const int bar_y = kDockShadowTop;
 
-  int bars_w = 0;
-  for (const auto& row : rows) {
-    bars_w = (std::max)(bars_w, inner_width(widths, row.first, row.second) +
-                                    2 * kDockPad);
-  }
-
-  std::vector<RECT> segs(static_cast<size_t>(n));
-  std::vector<RECT> bars;
-  int bar_y = kDockShadowTop;
-  for (const auto& row : rows) {
-    const int bar_w =
-        inner_width(widths, row.first, row.second) + 2 * kDockPad;
-    const int bar_x = kDockShadowX + (bars_w - bar_w) / 2;
-    bars.push_back(RECT{bar_x, bar_y, bar_x + bar_w, bar_y + kDockBarH});
-    int x = bar_x + kDockPad;
-    for (int i = row.first; i < row.second; ++i) {
+  std::vector<RECT> segs(static_cast<size_t>(n));  // zero = not laid out
+  int y = bar_y + kDockPad;
+  for (size_t r = 0; r < rows.size(); ++r) {
+    const Row& row = rows[r];
+    int x = bar_x + kDockPad + (inner_w - row_width(row.idx)) / 2;
+    for (int i : row.idx) {
       const int w = widths[static_cast<size_t>(i)];
       segs[static_cast<size_t>(i)] =
-          RECT{x, bar_y + kDockPad, x + w, bar_y + kDockPad + kDockSegH};
+          RECT{x, y, x + w, y + row.seg_h};
       x += w + kDockSegGap;
     }
-    bar_y += kDockBarH + kDockBarGap;
+    y += row.seg_h;
+    if (r + 1 < rows.size()) {
+      y += (row.tool != rows[r + 1].tool) ? kDockDividerGap : kDockSegGap;
+    }
   }
-
   if (out_segs) {
     *out_segs = std::move(segs);
   }
   if (out_bars) {
-    *out_bars = std::move(bars);
+    out_bars->push_back(
+        RECT{bar_x, bar_y, bar_x + bar_w, bar_y + bar_h});
   }
   if (out_w) {
-    *out_w = bars_w + 2 * kDockShadowX;
+    *out_w = bar_w + 2 * kDockShadowX;
   }
   if (out_h) {
-    // Belt-and-braces with kDockMaxBars: window height never exceeds
-    // the cap even if row packing changes. Segments past the cap keep
-    // zero rects — paint/hit-test skip empty rects.
-    *out_h = (std::min)(bar_y - kDockBarGap + kDockShadowBottom,
-                        kDockMaxH);
+    // Belt-and-braces with kDockMaxRows: window height never exceeds
+    // the cap even if row packing changes.
+    *out_h = (std::min)(bar_y + bar_h + kDockShadowBottom, kDockMaxH);
   }
 }
 
@@ -2756,7 +2895,7 @@ bool PetWindow::DockCapsuleRect(const std::vector<RECT>& segs, float* x,
   }
   const RECT& r = segs[static_cast<size_t>(sel)];
   if (r.right <= r.left || r.bottom <= r.top) {
-    return false;  // selected segment past the kDockMaxBars cap
+    return false;  // selected segment past the kDockMaxRows cap
   }
   float cx = static_cast<float>(r.left);
   float cy = static_cast<float>(r.top);
@@ -2876,9 +3015,14 @@ void PetWindow::PlacePages() {
                                      static_cast<LONG>(pos_y_) + pet_h / 2});
   int x = static_cast<int>(pos_x_) + (pet_w - w) / 2;
   // While a speech line is up, the pet window grows upward by the bubble
-  // height — the dock steps up by the same amount so it never sits on
-  // the bubble. The window's bottom shadow margin is transparent, so
-  // the bar's visual bottom (h - kDockShadowBottom) is what clears the
+  // height — the dock steps up by the same BubbleExtraH() so it never
+  // sits on the bubble. The bar's visual bottom is the anchor: it sits
+  // head_clear above the head (or above the bubble while one is up),
+  // whatever the bar height — the two-row bar (70px, vs 40px single
+  // row) only extends further up, so the step amount and the bottom
+  // clearance are unchanged and the bubble swap cannot overlap or
+  // jump. The window's bottom shadow margin is transparent, so the
+  // bar's visual bottom (h - kDockShadowBottom) is what clears the
   // head / bubble; the shadow itself may fall into the clearance zone.
   int y = static_cast<int>(pos_y_) - BubbleExtraH() -
           (h - kDockShadowBottom) - head_clear;
@@ -2886,7 +3030,9 @@ void PetWindow::PlacePages() {
                  (std::min)(x, static_cast<int>(work.right) - w));
   // Pin to the work-area top rather than sliding off-screen when the
   // pet sits near the top edge (h is capped by kDockMaxH, so the bar
-  // stack always fits a normal work area).
+  // always fits a normal work area; a pet hugging the very top leaves
+  // no room above its head and the pinned bar overlaps the crown —
+  // pre-existing trade-off, the taller two-row bar overlaps more).
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
   const bool was_visible = IsWindowVisible(pages_) != FALSE;
@@ -2943,7 +3089,10 @@ void PetWindow::PaintPages(HDC) {
   // 条体 = 三停靠渐变抬到 dock_alpha（下止点 −14；云白 212 / 曜石
   // 240 / 青瓷 226 / 暮金 230 / 深海 234 / 琉璃 168 逐套不同），
   // 边 = edge_color，内高光 = sheen_color；未选中字 = muted（title
-  // 弱化 32%），悬停 = title，悬停晕 = plate（α 下限 70）。
+  // 弱化 32%），悬停 = title，悬停晕 = plate（α 下限 70）。工具段
+  // 常态 plate 底（同 α 下限，与岛工具槽同源）、悬停 accent 实底 +
+  // on_accent 字（岛工具 hover 语言），与分页的淡晕悬停明确区分；
+  // 分隔线 = accent α90 发丝线（效果图口径）。
   // 选中胶囊：浅主题白胶囊 + accent 字，深主题提亮面板色胶囊 +
   // title 白字（DESIGN）；胶囊圆角 = tab_radius。下划线由常驻琥珀
   // #E8A33D 改为主题 accent（成套感最便宜的一笔）。
@@ -2961,6 +3110,11 @@ void PetWindow::PaintPages(HDC) {
   const Gdiplus::Color ink = CrColor(pal.muted, 255);
   const Gdiplus::Color ink_hover = ttl;
   const Gdiplus::Color hover_fill = ArgbColor(pal.PlateArgb(70));
+  const Gdiplus::Color tool_plate = hover_fill;
+  const Gdiplus::Color tool_plate_edge = ArgbColor(pal.plate_edge);
+  const Gdiplus::Color tool_hover_fill = CrColor(st.accent, 235);
+  const Gdiplus::Color on_accent = CrColor(pal.on_accent, 255);
+  const Gdiplus::Color divider_ink = CrColor(st.accent, 90);
   Gdiplus::Color capsule_fill, capsule_ring, capsule_ink;
   if (st.light) {
     capsule_fill = Gdiplus::Color(255, 255, 255, 255);
@@ -3001,6 +3155,31 @@ void PetWindow::PaintPages(HDC) {
   const bool sliding = have_capsule && slide_e < 1.f;
   const int cur = current_page_;
   const int hover = chrome_hover_;
+  // Divider between the groups, derived from the laid-out rects: only
+  // when an upper segment and a tool segment are both on the bar
+  // (single-group bars have no divider and no empty row).
+  float divider_y = -1.f;
+  {
+    int upper_bottom = -1;
+    int tool_top = -1;
+    for (int i = 0; i < static_cast<int>(chrome_.size()) &&
+                    i < static_cast<int>(segs.size());
+         ++i) {
+      const RECT& r = segs[static_cast<size_t>(i)];
+      if (r.right <= r.left || r.bottom <= r.top) {
+        continue;
+      }
+      if (chrome_[static_cast<size_t>(i)].kind ==
+          ChromeItem::Kind::Tool) {
+        tool_top = tool_top < 0 ? r.top : (std::min)(tool_top, r.top);
+      } else {
+        upper_bottom = (std::max)(upper_bottom, static_cast<int>(r.bottom));
+      }
+    }
+    if (upper_bottom >= 0 && tool_top > upper_bottom) {
+      divider_y = (upper_bottom + tool_top) * 0.5f;
+    }
+  }
   PresentTransparent(pages_, [&](Gdiplus::Graphics& g, int, int) {
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
     const Gdiplus::FontFamily* font_face =
@@ -3014,6 +3193,11 @@ void PetWindow::PaintPages(HDC) {
     fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
     fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    Gdiplus::StringFormat fmt_left;
+    fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
+    fmt_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    fmt_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    fmt_left.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
     g.TranslateTransform(0.f, dy);
 
     // Soft shadow: stacked expanding rounded rects (ULW has no blur),
@@ -3026,7 +3210,7 @@ void PetWindow::PaintPages(HDC) {
                              static_cast<float>(bar.top),
                              static_cast<float>(bar.right - bar.left),
                              static_cast<float>(bar.bottom - bar.top));
-      const float rad = r.Height * 0.5f;
+      const float rad = (std::min)(kDockBarRadius, r.Height * 0.5f);
       for (int i = 0; i < 5; ++i) {
         const float ex = kShadowExpand[i];
         Gdiplus::GraphicsPath path;
@@ -3067,13 +3251,48 @@ void PetWindow::PaintPages(HDC) {
       g.DrawPath(&highlight, &inset);
     }
 
-    // Hover wash under the capsule so the selected segment stays clean.
+    // Tool segments: plate fill at rest, accent fill on hover (the
+    // island's tool language) — deliberately stronger than the page
+    // row's hover wash so the two groups never read as one.
+    for (int i = 0; i < static_cast<int>(chrome_.size()) &&
+                    i < static_cast<int>(segs.size());
+         ++i) {
+      const ChromeItem& item = chrome_[static_cast<size_t>(i)];
+      const RECT& r = segs[static_cast<size_t>(i)];
+      if (item.kind != ChromeItem::Kind::Tool || r.right <= r.left ||
+          r.bottom <= r.top) {
+        continue;
+      }
+      Gdiplus::GraphicsPath path;
+      AddRoundRectPath(
+          path,
+          Gdiplus::RectF(static_cast<float>(r.left),
+                         static_cast<float>(r.top),
+                         static_cast<float>(r.right - r.left),
+                         static_cast<float>(r.bottom - r.top)),
+          (std::min)(static_cast<float>(pal.tab_radius),
+                     kDockToolSegH * 0.5f));
+      const bool hov = (i == hover);
+      Gdiplus::SolidBrush fill(
+          WithAlphaF(hov ? tool_hover_fill : tool_plate, alpha_s));
+      g.FillPath(&fill, &path);
+      Gdiplus::Pen edge(WithAlphaF(
+                            hov ? Gdiplus::Color(180, 255, 255, 255)
+                                : tool_plate_edge,
+                            alpha_s),
+                        1.f);
+      g.DrawPath(&edge, &path);
+    }
+
+    // Page/folder hover wash under the capsule so the selected
+    // segment stays clean. (Tools paint their own hover above.)
     if (hover >= 0 && hover < static_cast<int>(segs.size())) {
       const ChromeItem& item = chrome_[static_cast<size_t>(hover)];
       const bool current =
           item.kind == ChromeItem::Kind::Page && item.page_index == cur;
-      if (!current && segs[static_cast<size_t>(hover)].right >
-                          segs[static_cast<size_t>(hover)].left) {
+      if (!current && item.kind != ChromeItem::Kind::Tool &&
+          segs[static_cast<size_t>(hover)].right >
+              segs[static_cast<size_t>(hover)].left) {
         const RECT& r = segs[static_cast<size_t>(hover)];
         Gdiplus::GraphicsPath path;
         AddRoundRectPath(
@@ -3130,6 +3349,15 @@ void PetWindow::PaintPages(HDC) {
       g.FillPath(&accent_br, &under);
     }
 
+    // Group hairline, inset 14px from the bar edges (mockup). Drawn
+    // after the capsule so its soft shadow cannot wash the line out.
+    if (divider_y >= 0.f && !bars.empty()) {
+      const RECT& bar = bars[0];
+      Gdiplus::Pen line(WithAlphaF(divider_ink, alpha_s), 1.f);
+      g.DrawLine(&line, static_cast<float>(bar.left) + 14.f, divider_y,
+                 static_cast<float>(bar.right) - 14.f, divider_y);
+    }
+
     // Labels. During a slide the outgoing/incoming inks crossfade so
     // the accent never sits on the wrong segment; both stay bold
     // (segments were measured bold, so nothing shifts).
@@ -3139,11 +3367,19 @@ void PetWindow::PaintPages(HDC) {
       const ChromeItem& item = chrome_[static_cast<size_t>(i)];
       const RECT& r = segs[static_cast<size_t>(i)];
       if (r.right <= r.left || r.bottom <= r.top) {
-        continue;  // past the kDockMaxBars cap — not laid out
+        continue;  // past the kDockMaxRows cap — not laid out
       }
       const bool current =
           item.kind == ChromeItem::Kind::Page && item.page_index == cur;
-      Gdiplus::Color item_ink = (i == hover) ? ink_hover : ink;
+      const bool hov = (i == hover);
+      // Page ink is muted at rest; folder/tool ink is full title so
+      // the groups separate by ink weight as well as fill. Tool hover
+      // sits on the accent fill, so it flips to on-accent.
+      Gdiplus::Color item_ink =
+          item.kind == ChromeItem::Kind::Page
+              ? (hov ? ink_hover : ink)
+              : (item.kind == ChromeItem::Kind::Tool && hov ? on_accent
+                                                            : ink_hover);
       const Gdiplus::Font* item_font = &font;
       if (current) {
         item_font = &font_bold;
@@ -3153,13 +3389,36 @@ void PetWindow::PaintPages(HDC) {
         item_font = &font_bold;
         item_ink = LerpColor(capsule_ink, ink, slide_e);
       }
-      const Gdiplus::RectF text_rc(
-          static_cast<float>(r.left), static_cast<float>(r.top),
-          static_cast<float>(r.right - r.left),
-          static_cast<float>(r.bottom - r.top));
       Gdiplus::SolidBrush ink_br(WithAlphaF(item_ink, alpha_s));
-      g.DrawString(item.label.c_str(), -1, item_font, text_rc, &fmt,
-                   &ink_br);
+      const float seg_x = static_cast<float>(r.left);
+      const float seg_y = static_cast<float>(r.top);
+      const float seg_w = static_cast<float>(r.right - r.left);
+      const float seg_h = static_cast<float>(r.bottom - r.top);
+      if (item.kind == ChromeItem::Kind::Folder) {
+        // Line folder icon + label, no fill (upper-row language).
+        // Insets match the +44 width allowance in LayoutDock.
+        DrawDockFolderIcon(
+            g, seg_x + 10.f, seg_y + (seg_h - 13.f) * 0.5f,
+            WithAlphaF(CrColor(st.accent, hov ? 255 : 220), alpha_s));
+        const Gdiplus::RectF text_rc(seg_x + 28.f, seg_y,
+                                     (std::max)(1.f, seg_w - 36.f), seg_h);
+        g.DrawString(item.label.c_str(), -1, item_font, text_rc,
+                     &fmt_left, &ink_br);
+      } else if (item.kind == ChromeItem::Kind::Tool) {
+        // Small line icon + label on the plate (lower-row language).
+        // Insets match the +36 width allowance in LayoutDock.
+        DrawDockToolIcon(
+            g, item.tool_id, seg_x + 9.f, seg_y + (seg_h - 12.f) * 0.5f,
+            WithAlphaF(hov ? on_accent : acc, alpha_s));
+        const Gdiplus::RectF text_rc(seg_x + 25.f, seg_y,
+                                     (std::max)(1.f, seg_w - 33.f), seg_h);
+        g.DrawString(item.label.c_str(), -1, item_font, text_rc,
+                     &fmt_left, &ink_br);
+      } else {
+        const Gdiplus::RectF text_rc(seg_x, seg_y, seg_w, seg_h);
+        g.DrawString(item.label.c_str(), -1, item_font, text_rc, &fmt,
+                     &ink_br);
+      }
     }
   });
 }
@@ -3189,8 +3448,8 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
     if (!PtInRect(&work, pt)) {
       return HTTRANSPARENT;
     }
-    // Only segment rects and the bar bodies are clickable. The
-    // transparent shadow margins around the bar(s) must not swallow
+    // Only segment rects and the bar body are clickable. The
+    // transparent shadow margins around the bar must not swallow
     // clicks meant for the desktop / fences underneath — the window
     // is ~32px wider and ~26px taller than the visible bar.
     POINT local = pt;
