@@ -1,5 +1,6 @@
 #include "app_prefs.h"
 
+#include "fence_style.h"
 #include "paths_util.h"
 
 #include <Windows.h>
@@ -305,6 +306,11 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   if (!fence_preset.empty()) {
     prefs.theme_id = fence_preset;
   }
+  // 成套主题迁移：退役 id（mica/slate/cream…）加载即归一到后继主题，
+  // 下次 SaveAppPrefs 落盘新 id，存量配置无痛升级。
+  if (!prefs.theme_id.empty()) {
+    prefs.theme_id = NormalizeFenceStyleId(prefs.theme_id);
+  }
   const std::string ui = ParseStringField(json, "ui_theme");
   if (!ui.empty()) {
     prefs.ui_theme = ui;
@@ -423,7 +429,7 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   {
     const std::string bar_style = ParseStringField(json, "page_bar_style");
     if (!bar_style.empty()) {
-      prefs.page_bar_style = bar_style;
+      prefs.page_bar_style = NormalizeFenceStyleId(bar_style);
     } else {
       prefs.page_bar_style = "navy";
     }

@@ -69,11 +69,9 @@ struct FenceLayout {
   bool position_locked = false;
   // Freezes icon set + order (no reorder / drop in-out / delete / rename).
   bool content_locked = false;
-  // name | date | size | type | manual
-  std::string sort_by = "name";
-  // Sort direction for sort_by. Default false matches the pre-toggle render
-  // (name/type ascending), and is overridden per key on load so date/size
-  // keep their "newest/largest first" default for existing layouts.
+  // 【预设化】排序固定手动（拖动即排序）：存量 sort_by 解析后一律归一为
+  // "manual"（见 layout.cpp），自动排序代码保留但不可达。字段继续回写。
+  std::string sort_by = "manual";
   bool sort_desc = false;
   // grid | list
   std::string view_mode = "grid";
@@ -96,12 +94,10 @@ struct FenceLayout {
   std::map<int, FencePageGeometry> page_geometries;
   // Per-fence icon zoom percent (70..160). Persisted (H1).
   int icon_zoom = 100;
-  // Fences-style caption controls: how many lines an idle (unselected) label
-  // shows, and whether captions are drawn at all. Selected items always show
-  // the full name regardless of label_lines.
+  // 【预设化】标签固定 2 行、间距固定标准 100%：存量值解析后归一（见
+  // layout.cpp），设置页/右键菜单不再提供选择。show_labels 仍可切换。
   int label_lines = 2;
   bool show_labels = true;
-  // Grid pitch as a percent of the desktop's own cell metrics (100 = follow).
   int cell_scale = 100;
   // Dim the panel while the pointer is away (Fences "fade when not in use").
   bool fade_on_idle = false;

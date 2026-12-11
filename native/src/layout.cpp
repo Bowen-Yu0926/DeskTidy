@@ -1,6 +1,7 @@
 #include "layout.h"
 
 #include "display_geom.h"
+#include "fence_style.h"
 #include "log.h"
 #include "paths_util.h"
 
@@ -685,14 +686,21 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
         fl.page = fl.pages[0];
       }
     }
-    fl.style_id = style_id.empty() ? "navy" : style_id;
+    // 成套主题迁移：mica→cloud / slate→obsidian / cream→cloud 等退役
+    // id 加载即归一，下次回写落盘新 id。
+    fl.style_id =
+        NormalizeFenceStyleId(style_id.empty() ? "navy" : style_id);
     fl.portal_path = Widen(portal);
     fl.collapsed = collapsed;
     fl.auto_hide = auto_hide;
     fl.position_locked = position_locked;
     fl.content_locked = content_locked;
-    fl.sort_by = sort_by.empty() ? "name" : sort_by;
-    fl.sort_desc = sort_desc;
+    // 【预设化】排序固定手动：存量 sort_by/sort_desc 解析但忽略，下次回写
+    // 即落盘为 manual/false（与样式覆盖字段同口径）。
+    (void)sort_by;
+    (void)sort_desc;
+    fl.sort_by = "manual";
+    fl.sort_desc = false;
     fl.view_mode = (view_mode == "list") ? "list" : "grid";
     if (opacity >= 0 && opacity <= 255) {
       fl.opacity = opacity;
@@ -709,17 +717,19 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
     if (FindNumber(obj, "icon_zoom", &icon_zoom)) {
       fl.icon_zoom = (std::min)(160, (std::max)(70, icon_zoom));
     }
+    // 【预设化】标签固定 2 行：存量值解析但忽略。
     int label_lines = 2;
-    if (FindNumber(obj, "label_lines", &label_lines)) {
-      fl.label_lines = (std::min)(3, (std::max)(1, label_lines));
-    }
+    FindNumber(obj, "label_lines", &label_lines);
+    (void)label_lines;
+    fl.label_lines = 2;
     bool show_labels = true;
     FindBool(obj, "show_labels", &show_labels);
     fl.show_labels = show_labels;
+    // 【预设化】间距固定标准 100%：存量值解析但忽略。
     int cell_scale = 100;
-    if (FindNumber(obj, "cell_scale", &cell_scale)) {
-      fl.cell_scale = (std::min)(150, (std::max)(85, cell_scale));
-    }
+    FindNumber(obj, "cell_scale", &cell_scale);
+    (void)cell_scale;
+    fl.cell_scale = 100;
     bool fade_on_idle = false;
     FindBool(obj, "fade_on_idle", &fade_on_idle);
     fl.fade_on_idle = fade_on_idle;
@@ -1107,7 +1117,7 @@ bool SaveAppState(const AppState& state) {
         << "\"content_locked\":"
         << (f.content_locked ? "true" : "false") << ","
         << "\"sort_by\":\""
-        << EscapeJson(f.sort_by.empty() ? "name" : f.sort_by) << "\","
+        << EscapeJson(f.sort_by.empty() ? "manual" : f.sort_by) << "\","
         << "\"sort_desc\":" << (f.sort_desc ? "true" : "false") << ","
         << "\"view_mode\":\""
         << EscapeJson(f.view_mode == "list" ? "list" : "grid") << "\","

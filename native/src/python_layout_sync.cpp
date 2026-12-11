@@ -671,11 +671,10 @@ bool ParseAndWrite(const std::string& json) {
     FindBool(obj, "position_locked", &fl.position_locked);
     FindBool(obj, "visible", &fl.visible);
 
-    // R6: sort_by / view_mode / organize_kinds / icon_zoom per fence.
-    std::string sort_by;
-    if (FindString(obj, "sort_by", &sort_by) && !sort_by.empty()) {
-      fl.sort_by = sort_by;
-    }
+    // R6: view_mode / organize_kinds / icon_zoom per fence.
+    // 【预设化】sort_by 固定手动，Python 侧存量值忽略。
+    fl.sort_by = "manual";
+    fl.sort_desc = false;
     std::string view_mode;
     if (FindString(obj, "view_mode", &view_mode) && !view_mode.empty()) {
       fl.view_mode = (view_mode == "list") ? "list" : "grid";
