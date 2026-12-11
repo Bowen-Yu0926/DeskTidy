@@ -1374,7 +1374,7 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"dynamic_island_enabled") {
       // 灵动岛与宠物气泡二选一互斥，由 page_display_mode 统一决定显隐。
       prefs_.dynamic_island_enabled = true;
-      dynamic_island_.SetVisible(!icons_visible_intent_ && !PetHostsPageChrome());
+      dynamic_island_.SetVisible(IslandShouldShow());
     } else {
       return;
     }
@@ -2012,7 +2012,7 @@ bool App::Init(HINSTANCE instance) {
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   }
   // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
-  dynamic_island_.SetVisible(!PetHostsPageChrome());
+  dynamic_island_.SetVisible(IslandShouldShow());
   pet_.SetVisible(pet_visible_);
   public_host_.SetVisible(public_visible_);
   RebuildDockItems();
@@ -3045,6 +3045,15 @@ bool App::PetHostsPageChrome() const {
   return pet_visible_ && pet_.ShowPageBubbles();
 }
 
+bool App::IslandShouldShow() const {
+  // page_display_mode 是唯一权威（dynamic_island_enabled 为存量字段，
+  // 设置入口已强制 true）：宠物接管分页或桌面图标意图为显示时，
+  // 灵动岛必须让位。启动后桌面层恢复（RestoreDesktopChrome 的
+  // reattach 会 ShowWindow 隐藏窗）此前只看 dynamic_island_enabled，
+  // 宠物模式下把已隐藏的岛重新拉出，与宠物 Dock 双显。
+  return !icons_visible_intent_ && !PetHostsPageChrome();
+}
+
 void App::DispatchSettingsCommand(const std::wstring& id) {
   const HWND owner = settings_.Hwnd();
 
@@ -3704,8 +3713,7 @@ void App::ReloadFencesFromState(const AppState& state, bool heal_geometry,
   ApplyPageVisibility();
   dock_.SetVisible(!icons_visible_intent_ && dock_visible_);
   clock_widget_.SetVisible(false);   // 时钟挂件已移除
-  dynamic_island_.SetVisible(!icons_visible_intent_ &&
-                             prefs_.dynamic_island_enabled);
+  dynamic_island_.SetVisible(IslandShouldShow());
   pet_.SetVisible(!icons_visible_intent_ && pet_visible_);
   NudgePetClearOfFences(pet_, fences_, current_page_);
 }
@@ -4974,7 +4982,7 @@ void App::ShowOrganizedDesktopView() {
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   }
   // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
-  dynamic_island_.SetVisible(!PetHostsPageChrome());
+  dynamic_island_.SetVisible(IslandShouldShow());
   pet_.SetVisible(pet_visible_);
   SyncPageChrome();
   RefreshDesktopIcons();
@@ -4991,8 +4999,7 @@ void App::ApplyLoadedGeneralPrefs() {
   clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
   clock_widget_.SetVisible(false);   // 时钟挂件已移除
-  dynamic_island_.SetVisible(!icons_visible_intent_ &&
-                             prefs_.dynamic_island_enabled);
+  dynamic_island_.SetVisible(IslandShouldShow());
   SyncNativeShellVerbs(prefs_.desktop_right_click_menu);
   // Public/loose visibility is derived in RefreshDesktopIcons (pin-only + floats).
   RefreshDesktopIcons();
@@ -5204,8 +5211,7 @@ void App::SeatAllFencesUnderApps() {
       totp_widget_.RefreshLayer();
     }
   }
-  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
-      dynamic_island_.Hwnd()) {
+  if (IslandShouldShow() && dynamic_island_.Hwnd()) {
     if (seat(dynamic_island_.Hwnd()) &&
         IsWindowVisible(dynamic_island_.Hwnd())) {
       dynamic_island_.RefreshLayer();
@@ -5618,7 +5624,6 @@ void App::SyncPageChrome() {
   }
   pet_.SetPages(page_names_, current_page_);
   public_host_.SetPageNames(page_names_);
-  const bool pet_hosts = PetHostsPageChrome();
   dynamic_island_.SetPages(page_names_, current_page_);
   {
     std::vector<DynamicIsland::ToolEntry> island_tools;
@@ -5643,13 +5648,13 @@ void App::SyncPageChrome() {
     dynamic_island_.SetTools(std::move(island_tools));
   }
   // 严格二选一：宠物 Dock 接管时隐藏灵动岛，否则显示灵动岛。
-  dynamic_island_.SetVisible(!icons_visible_intent_ && !pet_hosts);
+  dynamic_island_.SetVisible(IslandShouldShow());
   if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
       clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
     clock_widget_.AttachToDesktopLayer();
   }
-  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
-      dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+  if (IslandShouldShow() && dynamic_island_.Hwnd() &&
+      IsWindowVisible(dynamic_island_.Hwnd())) {
     dynamic_island_.AttachToDesktopLayer();
   }
   if (!icons_visible_intent_ && totp_widget_.IsVisible() &&
@@ -8003,7 +8008,7 @@ void App::ApplyPageVisibility() {
   // 时钟挂件功能已移除，永不显示。
   clock_widget_.SetVisible(false);
   // 灵动岛为系统默认组件：始终显示，仅当宠物接管分页时让位。
-  dynamic_island_.SetVisible(!icons_visible_intent_ && !PetHostsPageChrome());
+  dynamic_island_.SetVisible(IslandShouldShow());
   if (!icons_visible_intent_ && dock_visible_ && dock_.HasItems() &&
       (!dock_.Hwnd() || !IsWindowVisible(dock_.Hwnd()))) {
     dock_.Show();
@@ -8069,8 +8074,8 @@ void App::SetPage(int page) {
       clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
     clock_widget_.AttachToDesktopLayer();
   }
-  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
-      dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+  if (IslandShouldShow() && dynamic_island_.Hwnd() &&
+      IsWindowVisible(dynamic_island_.Hwnd())) {
     dynamic_island_.AttachToDesktopLayer();
   }
   if (!icons_visible_intent_ && totp_widget_.IsVisible() &&
@@ -8448,7 +8453,7 @@ bool App::DesktopChromeHealthy() const {
        !IsOverlayAboveDefView(clock_widget_.Hwnd(), &host))) {
     return false;
   }
-  if (prefs_.dynamic_island_enabled && dynamic_island_.Hwnd() &&
+  if (IslandShouldShow() && dynamic_island_.Hwnd() &&
       (!mapped_attached(dynamic_island_.Hwnd()) ||
        !IsOverlayAboveDefView(dynamic_island_.Hwnd(), &host))) {
     return false;
@@ -8649,8 +8654,7 @@ void App::RestoreDesktopChrome() {
   } else if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
     clock_widget_.SetVisible(false);
   }
-  if (!icons_visible_intent_ && prefs_.dynamic_island_enabled &&
-      dynamic_island_.Hwnd()) {
+  if (IslandShouldShow() && dynamic_island_.Hwnd()) {
     const bool need_present = reattach(dynamic_island_.Hwnd());
     if (need_present && IsWindowVisible(dynamic_island_.Hwnd())) {
       dynamic_island_.RefreshLayer();
@@ -10029,7 +10033,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       self->RebuildDockItems();
       self->RebuildPublicItems();
       self->pet_.SetPages(self->page_names_, self->current_page_);
-      if (self->prefs_.dynamic_island_enabled && self->dynamic_island_.Hwnd()) {
+      if (self->IslandShouldShow() && self->dynamic_island_.Hwnd()) {
         self->dynamic_island_.SetPages(self->page_names_, self->current_page_);
         self->dynamic_island_.RefreshLayer();
       }
@@ -10052,7 +10056,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
     case WM_SETTINGCHANGE: {
       if (wparam == SPI_SETWORKAREA) {
         InvalidateDisplayGeomCache();
-        if (self->prefs_.dynamic_island_enabled && self->dynamic_island_.Hwnd()) {
+        if (self->IslandShouldShow() && self->dynamic_island_.Hwnd()) {
           self->dynamic_island_.SetPages(self->page_names_, self->current_page_);
           self->dynamic_island_.RefreshLayer();
         }

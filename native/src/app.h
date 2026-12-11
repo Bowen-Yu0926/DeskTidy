@@ -221,6 +221,10 @@ class App {
   // 由 prefs_.page_display_mode 决定，且要求宠物确实可见。
   // 集中成一处，避免「气泡和页签同时出现」这类判断散落各处后不一致。
   bool PetHostsPageChrome() const;
+  // 灵动岛是否应显示：与宠物 Dock 严格二选一的唯一判据。所有显隐/
+  // 落座/健康检查路径都走这里，避免某条恢复路径只看
+  // dynamic_island_enabled 把岛重新拉出来与宠物 Dock 双显。
+  bool IslandShouldShow() const;
   void ApplyPageDisplayMode();
 
   void AdminListUsers();
