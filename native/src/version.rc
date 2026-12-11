@@ -4,8 +4,8 @@
 LANGUAGE 0x09, 0x01
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 5,0,2,0
- PRODUCTVERSION 5,0,2,0
+ FILEVERSION 5,0,3,0
+ PRODUCTVERSION 5,0,3,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -18,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "DeskTidy"
             VALUE "FileDescription", "DeskTidy Native"
-            VALUE "FileVersion", "5.0.2"
+            VALUE "FileVersion", "5.0.3"
             VALUE "InternalName", "desktidy_native"
             VALUE "LegalCopyright", "DeskTidy"
             VALUE "OriginalFilename", "desktidy_native.exe"
             VALUE "ProductName", "DeskTidy Native"
-            VALUE "ProductVersion", "5.0.2"
+            VALUE "ProductVersion", "5.0.3"
         END
     END
     BLOCK "VarFileInfo"
