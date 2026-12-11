@@ -56,7 +56,14 @@ python scripts/update_signing.py genkey
 
 > 密钥泄露 = 任何人可伪造更新。轮换流程：生成新密钥对 → 发布带新公钥的版本 → 销毁旧私钥。
 
-> 站点上传（Cloudflare Pages / ByetHost）仍由本地 `python scripts/release.py` 执行，未放进 CI：这需要你的私有部署凭据，避免把 token 交给 Actions。
+> **官网自动部署**：Cloudflare Pages 项目 `desktidy` 已绑定本仓库的 `main` 分支
+> （source = GitHub，destination dir = `docs/`，无构建命令）。改完 `docs/` 下的
+> 文件直接 push 到 main 即可，Cloudflare 会自动构建并发布到
+> <https://desktidy.bowenyu.kdns.fr/>，不需要手动跑上传脚本、也不需要把
+> 任何 token 交给 Actions。
+>
+> 只有上传 **ByetHost**（备用镜像）时才需要本地 `python scripts/release.py`，
+> 因为那用 FTP 凭据，无法放进 CI。
 
 ## 本地一键发版（可选）
 

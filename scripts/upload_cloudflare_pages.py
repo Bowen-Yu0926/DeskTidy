@@ -7,10 +7,15 @@ must live on a **separate Pages project** (custom domain or *.pages.dev).
 
 Credentials: Desktidy/.env.cloudflare (gitignored) — see .env.cloudflare.example.
 
+NOTE: the `desktidy` Pages project is already wired to the repo's `main`
+branch (destination dir = docs/), so editing docs/ and pushing to main
+deploys automatically. This script is only needed to force a deploy
+outside that flow.
+
 Examples:
   python scripts/upload_cloudflare_pages.py
   python scripts/upload_cloudflare_pages.py --dry-run
-  python scripts/upload_cloudflare_pages.py --project desktidy-site
+  python scripts/upload_cloudflare_pages.py
 """
 from __future__ import annotations
 
@@ -63,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--project",
         default="",
-        help="Pages project name (default: CF_PAGES_PROJECT or desktidy-site)",
+        help="Pages project name (default: CF_PAGES_PROJECT or desktidy)",
     )
     parser.add_argument(
         "--dry-run",
@@ -73,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     load_env_file(ENV_FILE)
-    project = args.project or cfg("CF_PAGES_PROJECT", "desktidy-site")
+    project = args.project or cfg("CF_PAGES_PROJECT", "desktidy")
     token = cfg("CLOUDFLARE_API_TOKEN")
     account = cfg("CLOUDFLARE_ACCOUNT_ID")
     site = cfg("CF_SITE_URL", f"https://{project}.pages.dev/")
