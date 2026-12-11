@@ -213,6 +213,47 @@ int main() {
            "defaults above mins");
   }
 
+  // 11) FitContainBottomCenter: aspect preserved, centred, bottom-aligned.
+  {
+    auto rect_eq = [](const RECT& r, int l, int t, int rr, int b) {
+      return r.left == l && r.top == t && r.right == rr && r.bottom == b;
+    };
+    // Wide source into a narrow box: width-limited, letterbox top/bottom.
+    Expect(rect_eq(FitContainBottomCenter(400, 200, 100, 200), 0, 150, 100, 200),
+           "fit wide->narrow keeps aspect, bottom-aligned");
+    // Narrow source into a wide box: height-limited, centred horizontally.
+    Expect(rect_eq(FitContainBottomCenter(100, 400, 400, 100), 187, 0, 212, 100),
+           "fit narrow->wide keeps aspect, centred");
+    // Same aspect: fills the box exactly (up or down).
+    Expect(rect_eq(FitContainBottomCenter(200, 100, 100, 50), 0, 0, 100, 50),
+           "fit equal aspect fills box");
+    Expect(rect_eq(FitContainBottomCenter(200, 100, 400, 200), 0, 0, 400, 200),
+           "fit equal aspect upscales to fill");
+    // Odd remainder: lround on the free dimension, still bottom-aligned.
+    Expect(rect_eq(FitContainBottomCenter(223, 401, 100, 220), 0, 40, 100, 220),
+           "fit hoodie-wait canvas 223x401 into 100x220");
+    // 1px extremes clamp to 1, never 0 or past the box.
+    Expect(rect_eq(FitContainBottomCenter(1, 1000, 10, 10), 4, 0, 5, 10),
+           "fit 1px-wide source");
+    Expect(rect_eq(FitContainBottomCenter(1000, 1, 10, 10), 0, 9, 10, 10),
+           "fit 1px-tall source");
+    Expect(rect_eq(FitContainBottomCenter(400, 200, 1, 1), 0, 0, 1, 1),
+           "fit into 1x1 box");
+    // allow_upscale=false: a fitting source keeps its own size...
+    Expect(rect_eq(FitContainBottomCenter(100, 110, 200, 220, false), 50, 110,
+                   150, 220),
+           "fit no-upscale keeps own size, letterboxed");
+    // ...but an overflowing one still shrinks to fit, aspect intact.
+    Expect(rect_eq(FitContainBottomCenter(400, 200, 100, 200, false), 0, 150,
+                   100, 200),
+           "fit no-upscale still shrinks overflow");
+    // Degenerate inputs yield an empty rect.
+    Expect(rect_eq(FitContainBottomCenter(0, 100, 100, 100), 0, 0, 0, 0),
+           "fit zero source is empty");
+    Expect(rect_eq(FitContainBottomCenter(100, 100, 0, 100), 0, 0, 0, 0),
+           "fit zero box is empty");
+  }
+
   if (g_fails) {
     std::fprintf(stderr, "%d assertion(s) failed\n", g_fails);
     return 1;

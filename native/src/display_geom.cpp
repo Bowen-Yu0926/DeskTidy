@@ -725,3 +725,34 @@ void ScaleDialogSizeForPoint(POINT at, int* width, int* height) {
     *height = 120;
   }
 }
+
+RECT FitContainBottomCenter(int src_w, int src_h, int dst_w, int dst_h,
+                            bool allow_upscale) {
+  RECT out{0, 0, 0, 0};
+  if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+    return out;
+  }
+  int w = src_w;
+  int h = src_h;
+  if (allow_upscale || src_w > dst_w || src_h > dst_h) {
+    // Cross-multiply (int64: cel sizes are small, but stay overflow-proof)
+    // to find the limiting dimension without floating point.
+    if (static_cast<long long>(dst_w) * src_h <=
+        static_cast<long long>(dst_h) * src_w) {
+      w = dst_w;
+      h = static_cast<int>(std::lround(static_cast<double>(src_h) * dst_w /
+                                        src_w));
+    } else {
+      h = dst_h;
+      w = static_cast<int>(std::lround(static_cast<double>(src_w) * dst_h /
+                                        src_h));
+    }
+    w = (std::max)(1, (std::min)(w, dst_w));
+    h = (std::max)(1, (std::min)(h, dst_h));
+  }
+  out.left = (dst_w - w) / 2;
+  out.top = dst_h - h;
+  out.right = out.left + w;
+  out.bottom = dst_h;
+  return out;
+}

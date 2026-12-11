@@ -67,3 +67,18 @@ int MinFenceHeightForIconRows(int rows, const IconGridMetrics* metrics = nullptr
 int ScalePxForDpi(int px, int dpi = 0);
 // Scale a dialog design size for the monitor under `at`, then clamp to ~90% work.
 void ScaleDialogSizeForPoint(POINT at, int* width, int* height);
+
+// ---------------------------------------------------------------------------
+// Aspect-preserving fit (pet cels must never stretch to fill a rect).
+// ---------------------------------------------------------------------------
+// Largest rect with the source's aspect ratio that fits inside a
+// dst_w x dst_h box, horizontally centred and bottom-aligned (feet stay
+// planted), in destination coordinates (origin 0,0). One dimension touches
+// the box; the other is lround'ed, so aspect error stays within half a
+// pixel. With allow_upscale=false a source that already fits keeps its own
+// size (letterboxed, never enlarged) and only shrinks when it overflows —
+// for cels whose on-screen size is already decided (mixed-canvas pose
+// frames, the outgoing dissolve ghost). Any non-positive dimension yields
+// an empty rect {0,0,0,0}.
+RECT FitContainBottomCenter(int src_w, int src_h, int dst_w, int dst_h,
+                            bool allow_upscale = true);
