@@ -2038,7 +2038,6 @@
     fence_cards: [], snapshots: [], snap_selected: -1,
     show_page_indicator: true,
     page_display_mode: 'pet',
-    page_chrome_style: 'float',
     // Defaults mirror hotkey_store.cpp — always paint a list even before host push.
     hotkeys: [
       {id:'organize', label:'一键整理', chord:'Ctrl+Shift+O'},
@@ -3754,7 +3753,7 @@
      'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled'].forEach(copyBool);
     ['minutes_folder','notepad_folder','record_dir','record_mic',
      'minutes_folder_default','notepad_folder_default','record_dir_default',
-     'pet_character','theme_id','ui_theme','page_chrome_style','page_bar_style','page_display_mode','lang','app_version','totp_account_login'].forEach(copyStr);
+     'pet_character','theme_id','ui_theme','page_bar_style','page_display_mode','lang','app_version','totp_account_login'].forEach(copyStr);
     if (Array.isArray(msg.record_mics)) state.record_mics = msg.record_mics;
     if (Array.isArray(msg.page_folders)) state.page_folders = msg.page_folders;
     if (Array.isArray(msg.whitelist)) state.whitelist = msg.whitelist;

@@ -223,8 +223,6 @@ class App {
   // 集中成一处，避免「气泡和页签同时出现」这类判断散落各处后不一致。
   bool PetHostsPageChrome() const;
   void ApplyPageDisplayMode();
-  // 右侧页签栏是否应显示（含「验证器启用时必须显示」这条特例）。
-  bool ShowEdgePageBar(bool pet_hosts) const;
 
   void AdminListUsers();
   void AdminCreateUser(const std::wstring& payload);

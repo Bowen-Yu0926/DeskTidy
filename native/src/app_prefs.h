@@ -93,13 +93,11 @@ struct AppPrefs {
   int public_icon_zoom = 100;
   // Right-edge page bar when pet does not host pages (Python show_page_indicator).
   bool show_page_indicator = true;
-  // Edge page chrome: "float" = mist card peek; "tabs" = discrete bookmark chips.
-  std::string page_chrome_style = "float";
-  // 分页切换器由谁显示：
-  //   "pet"  —— 宠物头顶的浮动气泡（默认，宠物可见时接管）
-  //   "edge" —— 屏幕右侧的页签栏（无论宠物是否可见都用它）
-  // 二选一，不能同时出现。page_chrome_style 只决定"右侧栏长什么样"，
-  // 与本项无关——之前把两件事混在一起，导致气泡和页签同时出现。
+  // 分页切换器由谁承载：
+  //   "pet"  —— 宠物头顶的悬浮 Dock 条（默认）
+  //   "edge" —— 屏幕右侧的灵动岛
+  // 二选一，严格互斥。旧版右侧页签栏（float/tabs 两种外观）已下线，
+  // 因此 page_chrome_style 一并移除。
   std::string page_display_mode = "pet";
   // Page bar independent color style preset (navy / obsidian / aurora / sunset / etc.)
   std::string page_bar_style = "navy";

@@ -865,10 +865,7 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += ext_.is_admin ? L"true" : L"false";
   json += L",\"dynamic_island_enabled\":";
   json += flag(ext_.dynamic_island_enabled);
-  json += L",\"page_chrome_style\":\"";
-  json += JsonEscape(WidenUtf8(
-      ext_.page_chrome_style == "tabs" ? "tabs" : "float"));
-  json += L"\",\"page_display_mode\":\"";
+  json += L",\"page_display_mode\":\"";
   json += JsonEscape(WidenUtf8(
       ext_.page_display_mode == "edge" ? "edge" : "pet"));
   json += L"\",\"page_bar_style\":\"";

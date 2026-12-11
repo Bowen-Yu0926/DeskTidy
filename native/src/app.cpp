@@ -1481,13 +1481,6 @@ bool App::Init(HINSTANCE instance) {
       prefs_.page_display_mode = (mode == "edge") ? "edge" : "pet";
       SaveAppPrefs(prefs_);
       ApplyPageDisplayMode();
-    } else if (id == L"page_chrome_style") {
-      const std::string style = NarrowUtf8(value);
-      prefs_.page_chrome_style =
-          (style == "tabs" || style == "tab" || style == "chips") ? "tabs"
-                                                                 : "float";
-      SaveAppPrefs(prefs_);
-      SyncPageChrome();
     } else if (id == L"page_bar_style") {
       SetPageBarStyle(value);
       return;
@@ -3063,14 +3056,8 @@ void App::ApplyPageDisplayMode() {
     // 切回宠物：让气泡按当前分页立刻重排
     pet_.SetPages(page_names_, current_page_);
   }
-  // 右侧栏：pet_hosts 变了，统一走一次可见性刷新
+  // 分页承载者变了（宠物 Dock ↔ 灵动岛），统一走一次可见性刷新。
   ApplyPageVisibility();
-}
-
-bool App::ShowEdgePageBar(bool /*pet_hosts*/) const {
-  // 旧版右侧页签栏（分立页签 / 浮窗卡片）已彻底下线，
-  // 右侧分页样式统一只保留灵动岛（dynamic_island_），避免双条重叠。
-  return false;
 }
 
 bool App::PetHostsPageChrome() const {
@@ -4174,7 +4161,6 @@ void App::PushExtensionSettings() {
   ext.is_admin = VaultHttpLoggedIn() && VaultHttpSessionIsAdmin();
   ext.totp_account_unlocked = VaultHttpHasMasterKey();
   ext.dynamic_island_enabled = prefs_.dynamic_island_enabled;
-  ext.page_chrome_style = prefs_.page_chrome_style == "tabs" ? "tabs" : "float";
   ext.page_display_mode = prefs_.page_display_mode == "edge" ? "edge" : "pet";
   ext.lang = CurrentLang() ? CurrentLang() : "zh";
   ext.app_version = NativeDisplayVersion();
@@ -5264,14 +5250,6 @@ void App::SeatAllFencesUnderApps() {
       pet_.RefreshLayer();
     }
   }
-  const bool pet_hosts = PetHostsPageChrome();
-  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
-  if (show_page_bar && page_bar_.Hwnd()) {
-    if (seat(page_bar_.Hwnd()) && IsWindowVisible(page_bar_.Hwnd()) &&
-        !IsIconic(page_bar_.Hwnd())) {
-      page_bar_.RefreshLayer();
-    }
-  }
   // Honor the user's show/hide-icons intent (Ctrl+Shift+H). Do not force
   // Explorer icons off on every seat — that undid the hotkey (Fences: seat
   // restacks chrome; it does not thrash the user's icon visibility).
@@ -5662,9 +5640,6 @@ void App::SyncPageChrome() {
                     tool_totp, prefs_.notepad_enabled);
   page_bar_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo,
                          false, tool_totp);
-  page_bar_.SetChromeStyle(prefs_.page_chrome_style == "tabs"
-                               ? PageBar::ChromeStyle::Tabs
-                               : PageBar::ChromeStyle::Float);
 
   std::vector<PageBar::FolderChip> folders;
   std::vector<PetWindow::FolderChip> pet_folders;
@@ -5690,9 +5665,7 @@ void App::SyncPageChrome() {
   public_host_.SetPageNames(page_names_);
   const bool pet_hosts = PetHostsPageChrome();
   // 旧版右侧页签栏已下线，始终隐藏。
-  if (!ShowEdgePageBar(pet_hosts)) {
-    page_bar_.Hide();
-  }
+  page_bar_.Hide();
   dynamic_island_.SetPages(page_names_, current_page_);
   {
     std::vector<DynamicIsland::ToolEntry> island_tools;
@@ -8075,18 +8048,9 @@ void App::ApplyPageVisibility() {
       fence->HideTransient();
     }
   }
-  const bool pet_hosts = PetHostsPageChrome();
-  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
-  if (show_page_bar) {
-    page_bar_.SetPage(current_page_);
-    page_bar_.Show();
-    if (page_bar_.Hwnd()) {
-      RaiseOverlayInDesktopBand(page_bar_.Hwnd());
-      page_bar_.RefreshLayer();
-    }
-  } else {
-    page_bar_.Hide();
-  }
+  // 旧版右侧页签栏已下线：宠物 Dock 与右侧灵动岛二选一，
+  // 页签栏窗口永远隐藏（对象保留，仅作为页码数据与主题配色的承载）。
+  page_bar_.Hide();
   dynamic_island_.SetPages(page_names_, current_page_);
   // 时钟挂件功能已移除，永不显示。
   clock_widget_.SetVisible(false);
@@ -8118,13 +8082,7 @@ void App::SetPage(int page) {
   if (page > max_page) {
     page = max_page;
   }
-  const bool pet_hosts = PetHostsPageChrome();
-  // 分页指示器与灵动岛解耦：只受宠物气泡接管影响。
-  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
   if (page == current_page_) {
-    if (show_page_bar) {
-      page_bar_.SetPage(current_page_);
-    }
     dynamic_island_.SetCurrentPage(current_page_);
     // AIGC START
     // Re-click current page (esp.「文档」): lift fences buried under DefView
@@ -8136,10 +8094,6 @@ void App::SetPage(int page) {
     return;
   }
   current_page_ = page;
-  // Selection paint only — do not Attach/Relayout the edge bar (page flash).
-  if (show_page_bar) {
-    page_bar_.SetPage(current_page_);
-  }
   dynamic_island_.SetPages(page_names_, current_page_);
   {
     std::vector<DynamicIsland::ToolEntry> island_tools;
@@ -8229,13 +8183,8 @@ void App::SetPage(int page) {
     if (pet_visible_ && pet_.Hwnd() && !IsWindowVisible(pet_.Hwnd())) {
       pet_.Show();
     }
-    if (show_page_bar) {
-      if (!page_bar_.Hwnd() || !IsWindowVisible(page_bar_.Hwnd())) {
-        page_bar_.Show();
-      }
-    } else {
-      page_bar_.Hide();
-    }
+    // 旧版右侧页签栏已下线，这里只需确保它保持隐藏。
+    page_bar_.Hide();
   }
 
   if (message_hwnd_) {
@@ -8565,13 +8514,6 @@ bool App::DesktopChromeHealthy() const {
       !mapped_attached(pet_.PagesHwnd())) {
     return false;
   }
-  const bool pet_hosts = PetHostsPageChrome();
-  // 分页指示器与灵动岛解耦：只受宠物气泡接管影响。
-  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
-  if (show_page_bar && page_bar_.Hwnd() &&
-      !mapped_attached(page_bar_.Hwnd())) {
-    return false;
-  }
   if (public_visible_ && public_host_.Hwnd() && public_host_.HasItems() &&
       !mapped_attached(public_host_.Hwnd())) {
     return false;
@@ -8781,15 +8723,6 @@ void App::RestoreDesktopChrome() {
     if (need_present && IsWindowVisible(pet_.Hwnd()) &&
         !IsIconic(pet_.Hwnd())) {
       pet_.RefreshLayer();
-    }
-  }
-  const bool pet_hosts = PetHostsPageChrome();
-  const bool show_page_bar = ShowEdgePageBar(pet_hosts);
-  if (show_page_bar && page_bar_.Hwnd()) {
-    const bool need_present = reattach(page_bar_.Hwnd());
-    if (need_present && IsWindowVisible(page_bar_.Hwnd()) &&
-        !IsIconic(page_bar_.Hwnd())) {
-      page_bar_.RefreshLayer();
     }
   }
   show_desktop_seated_ = show_desktop;

@@ -414,14 +414,6 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   prefs.show_page_indicator =
       ParseBoolField(json, "show_page_indicator", true);
   {
-    const std::string chrome = ParseStringField(json, "page_chrome_style");
-    if (chrome == "tabs" || chrome == "tab" || chrome == "chips") {
-      prefs.page_chrome_style = "tabs";
-    } else {
-      prefs.page_chrome_style = "float";
-    }
-  }
-  {
     const std::string mode = ParseStringField(json, "page_display_mode");
     // 只接受两个明确取值，其余（含旧配置缺字段）一律回默认 pet。
     prefs.page_display_mode = (mode == "edge") ? "edge" : "pet";
@@ -581,8 +573,6 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << ",\n  \"public_icon_zoom\": " << prefs.public_icon_zoom
       << ",\n  \"show_page_indicator\": "
       << (prefs.show_page_indicator ? "true" : "false")
-      << ",\n  \"page_chrome_style\": \""
-      << EscapeJson(prefs.page_chrome_style) << "\""
       << ",\n  \"page_display_mode\": \""
       << EscapeJson(prefs.page_display_mode) << "\""
       << ",\n  \"page_bar_style\": \""
