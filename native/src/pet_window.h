@@ -46,7 +46,8 @@ class PetWindow {
     on_tool_ = std::move(fn);
   }
   // Python float_bar_tool_flags: record / minutes / calculator / todo.
-  void SetToolFlags(bool record, bool minutes, bool calculator, bool todo);
+  void SetToolFlags(bool record, bool minutes, bool calculator, bool todo,
+                    bool totp = false);
   void SetPages(const std::vector<std::wstring>& names, int current);
   struct FolderChip {
     std::wstring name;
@@ -277,6 +278,8 @@ class PetWindow {
   bool tool_minutes_ = false;
   bool tool_calculator_ = false;
   bool tool_todo_ = false;
+  // 验证器入口：Dock 条支持它之后，宠物模式不再需要强制显示右侧栏。
+  bool tool_totp_ = false;
   bool show_page_bubbles_ = true;
   float size_scale_ = 1.f;
   HBITMAP sprite_ = nullptr;

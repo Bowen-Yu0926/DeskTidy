@@ -2405,11 +2405,12 @@ void PetWindow::CreateBuoy(HINSTANCE instance) {
 }
 
 void PetWindow::SetToolFlags(bool record, bool minutes, bool calculator,
-                             bool todo) {
+                             bool todo, bool totp) {
   tool_record_ = record;
   tool_minutes_ = minutes;
   tool_calculator_ = calculator;
   tool_todo_ = todo;
+  tool_totp_ = totp;
   RebuildChromeItems();
   if (pages_) {
     PlacePages();
@@ -2572,6 +2573,8 @@ void PetWindow::RebuildChromeItems() {
   add_tool(tool_minutes_, L"minutes", L"纪要");
   add_tool(tool_calculator_, L"calculator", L"计算");
   add_tool(tool_todo_, L"todo", L"待办");
+  // 验证器入口。Dock 支持它之后，宠物模式不必再靠右侧栏承载。
+  add_tool(tool_totp_, L"totp", L"验证器");
 }
 
 void PetWindow::CreatePages(HINSTANCE instance) {

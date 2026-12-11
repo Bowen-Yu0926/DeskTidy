@@ -3053,14 +3053,15 @@ void App::ApplyPageDisplayMode() {
 bool App::ShowEdgePageBar(bool pet_hosts) const {
   // 右侧页签栏该不该显示。集中一处，避免五个调用点各写一遍后不一致。
   //
-  // 两种情况必须显示：
-  //   1) 宠物没接管分页
-  //   2) 身份验证器已启用——它的入口只存在于右侧栏，
-  //      宠物气泡的 SetToolFlags 没有 totp 位，此时若隐藏右侧栏，
-  //      验证器就等于没有入口。
+  // 宠物 Dock 条和右侧页签栏是同一个东西的两种摆法，任何时候只显示一个，
+  // 否则用户会看到两排分页。
+  //
+  // 早期这里有一条「验证器启用时强制显示右侧栏」的特例，因为宠物 Dock
+  // 当时没有 totp 位，不强制就会让验证器失去入口。现在 Dock 已支持
+  // totp（SetToolFlags 第五个参数），特例随之删除，重叠也就没有了。
   if (icons_visible_intent_) return false;
   if (!prefs_.show_page_indicator) return false;
-  return !pet_hosts || prefs_.totp_widget_enabled;
+  return !pet_hosts;
 }
 
 bool App::PetHostsPageChrome() const {
@@ -5567,7 +5568,8 @@ void App::SyncPageChrome() {
   // 验证器入口：只要浮窗处于启用状态就在左侧标签里显示，
   // 点击后打开/收起浮窗（ToggleTotpWidget）。
   const bool tool_totp = prefs_.totp_widget_enabled;
-  pet_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo);
+  pet_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo,
+                    tool_totp);
   page_bar_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo,
                          false, tool_totp);
   page_bar_.SetChromeStyle(prefs_.page_chrome_style == "tabs"
