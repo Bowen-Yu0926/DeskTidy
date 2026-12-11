@@ -52,9 +52,24 @@ constexpr int kCellW0 = 96;
 constexpr int kCellH0 = 102;
 constexpr int kIconSize0 = 40;  // match Python FenceIconItem.DEFAULT_ICON_SIZE
 constexpr int kListRowH0 = 28;
-constexpr int kListIcon0 = 20;
+constexpr int kListIcon0 = 22;
 constexpr int kDragThreshold = 6;
 constexpr int kEdge = 6;
+// Compact grid-cell rhythm @96dpi. The old Explorer pitch reserved a full
+// 2-line shelf plus generous plate/cell padding in every row, so a one-line
+// caption sat over roughly two blank text lines. Rows now size to the
+// tallest caption actually in the row (see LayoutCellsTo).
+constexpr int kGridLabelGap0 = 4;    // icon -> caption
+constexpr int kGridPlatePadY0 = 5;   // plate padding above/below content
+constexpr int kGridRowGap0 = 4;      // breathing room between plate rows
+
+void EnsureGdiplusStarted() {
+  static ULONG_PTR token = 0;
+  if (!token) {
+    Gdiplus::GdiplusStartupInput input;
+    Gdiplus::GdiplusStartup(&token, &input, nullptr);
+  }
+}
 // DeskTidy extras prepended to the hosted shell menu (ids 1..99).
 constexpr int kExtFenceRefresh = 1;
 constexpr int kExtFenceHide = 2;
@@ -500,22 +515,71 @@ Gdiplus::Bitmap* BuildPremultipliedIcon(HICON icon, int dest, BYTE opacity) {
       p[3] = static_cast<BYTE>((a * opacity) / 255);
     }
   }
+  // Visible-content bbox: source icons carry very different transparent
+  // padding (folder glyph wide/short, document narrow/tall, app tiles full
+  // bleed), so drawing the full square made glyphs look off-centre and
+  // unevenly sized inside the plate. Fit the visible content into the dest
+  // box, centred, with the upscale capped at 1.3x nominal so intentionally
+  // small glyphs do not balloon past full-bleed neighbours.
+  int bx0 = src, by0 = src, bx1 = -1, by1 = -1;
+  for (int yy = 0; yy < src; ++yy) {
+    const BYTE* row = px + static_cast<size_t>(yy) * src * 4;
+    for (int xx = 0; xx < src; ++xx) {
+      const BYTE* p = row + xx * 4;
+      int a = p[3];
+      if (a == 0 && (p[0] | p[1] | p[2])) {
+        a = 255;  // legacy 24bpp source with bogus 0 alpha
+      }
+      if (a > 20) {
+        if (xx < bx0) bx0 = xx;
+        if (xx > bx1) bx1 = xx;
+        if (yy < by0) by0 = yy;
+        if (yy > by1) by1 = yy;
+      }
+    }
+  }
   Gdiplus::Bitmap* out = new Gdiplus::Bitmap(dest, dest, PixelFormat32bppPARGB);
   {
     Gdiplus::Graphics g2(out);
     g2.Clear(Gdiplus::Color(0, 0, 0, 0));
-    if (src == dest) {
+    const bool has_content = bx1 >= bx0 && by1 >= by0;
+    const int bw = has_content ? (bx1 - bx0 + 1) : src;
+    const int bh = has_content ? (by1 - by0 + 1) : src;
+    const float nominal = static_cast<float>(dest) / static_cast<float>(src);
+    float scale = nominal;
+    if (has_content && (bw < src || bh < src)) {
+      const float fit = (std::min)(static_cast<float>(dest) / bw,
+                                   static_cast<float>(dest) / bh);
+      scale = (std::min)(fit, nominal * 1.3f);
+    }
+    const float dw = bw * scale;
+    const float dh = bh * scale;
+    const Gdiplus::RectF dst((dest - dw) / 2.f, (dest - dh) / 2.f, dw, dh);
+    if (src == dest && scale == nominal && bw == src && bh == src) {
       Gdiplus::Bitmap ref(src, src, src * 4, PixelFormat32bppPARGB,
                           static_cast<BYTE*>(bits));
       g2.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
       g2.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
       g2.DrawImage(&ref, 0, 0, dest, dest);
+    } else if (src == dest) {
+      // PARGB pixels, resampled only for the bbox fit.
+      Gdiplus::Bitmap ref(src, src, src * 4, PixelFormat32bppPARGB,
+                          static_cast<BYTE*>(bits));
+      g2.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+      g2.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+      g2.DrawImage(&ref, dst, static_cast<Gdiplus::REAL>(bx0),
+                   static_cast<Gdiplus::REAL>(by0),
+                   static_cast<Gdiplus::REAL>(bw),
+                   static_cast<Gdiplus::REAL>(bh), Gdiplus::UnitPixel);
     } else {
       Gdiplus::Bitmap ref(src, src, src * 4, PixelFormat32bppARGB,
                           static_cast<BYTE*>(bits));
       g2.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
       g2.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-      g2.DrawImage(&ref, 0, 0, dest, dest);
+      g2.DrawImage(&ref, dst, static_cast<Gdiplus::REAL>(bx0),
+                   static_cast<Gdiplus::REAL>(by0),
+                   static_cast<Gdiplus::REAL>(bw),
+                   static_cast<Gdiplus::REAL>(bh), Gdiplus::UnitPixel);
     }
   }
   SelectObject(mem, old);
@@ -1024,11 +1088,7 @@ void FenceWindow::PresentLayered() {
   // after a desktop watch / organize refresh (blank body,「共 N 项」left).
   LayoutCellsTo(w, h);
 
-  static ULONG_PTR gdi_token = 0;
-  if (!gdi_token) {
-    Gdiplus::GdiplusStartupInput input;
-    Gdiplus::GdiplusStartup(&gdi_token, &input, nullptr);
-  }
+  EnsureGdiplusStarted();
 
   if (!EnsureLayerBuffer(w, h)) {
     return;
@@ -2045,7 +2105,97 @@ int FenceWindow::IconSizePx() const {
   // grid_metrics_ is already physical px (queried from the DPI-aware desktop
   // ListView / registry). Re-scaling by DPI/96 double-counts and inflates icons
   // on scaled displays (150% laptops showed oversized / clipped icons).
-  return MulDiv(grid_metrics_.icon_size, icon_zoom_percent_, 100);
+  const int base = MulDiv(grid_metrics_.icon_size, icon_zoom_percent_, 100);
+  // The desktop icon size alone left glyphs small inside the wide comfort
+  // cell (icon ≈40% of cell width, plate mostly empty). Size the glyph to
+  // the cell instead: ~46% of cell width. Row height is derived from this
+  // size (GridRowHeightPx), not the other way round, so there is no cap
+  // against the old inflated Explorer pitch; a soft 64px@96dpi ceiling
+  // (never below the desktop size itself) keeps very wide cells sane.
+  const int desired = MulDiv(CellWidthPx(), 46, 100);
+  const int target = (std::max)(base, desired);
+  const int cap = (std::max)(base, MulDiv(S(64), icon_zoom_percent_, 100));
+  return (std::max)(16, (std::min)(target, cap));
+}
+
+int FenceWindow::GridLabelLinePx() const {
+  return S(12) + S(5);
+}
+
+int FenceWindow::GridRowHeightPx(int label_lines) const {
+  const int lines = show_labels_ ? (std::max)(0, label_lines) : 0;
+  const int caption =
+      lines > 0 ? S(kGridLabelGap0) + lines * GridLabelLinePx() : 0;
+  return IconSizePx() + caption + S(kGridPlatePadY0) * 2 + S(kGridRowGap0);
+}
+
+int FenceWindow::GridLabelLines(Cell& cell, int label_width) {
+  if (!show_labels_) {
+    return 0;
+  }
+  if (label_lines_ <= 1 || cell.item.path.empty() || cell.item.name.empty()) {
+    return 1;
+  }
+  const int font_px = S(12);
+  if (cell.label_lines_cached > 0 &&
+      cell.label_lines_name == cell.item.name &&
+      cell.label_lines_width == label_width &&
+      cell.label_lines_font_px == font_px) {
+    return cell.label_lines_cached;
+  }
+  EnsureGdiplusStarted();
+  EnsureFonts(S(14), font_px, S(11));
+  Gdiplus::Graphics graphics(hwnd_);
+  Gdiplus::StringFormat fmt;
+  fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+  fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
+  fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  fmt.SetFormatFlags(Gdiplus::StringFormatFlagsLineLimit);
+  const int line_h = GridLabelLinePx();
+  Gdiplus::RectF measure(
+      0.f, 0.f, static_cast<Gdiplus::REAL>((std::max)(1, label_width)),
+      static_cast<Gdiplus::REAL>(line_h * label_lines_ + S(2)));
+  Gdiplus::RectF bound;
+  graphics.MeasureString(cell.item.name.c_str(), -1, caption_font_, measure,
+                         &fmt, &bound);
+  int lines = static_cast<int>(bound.Height / line_h + 0.5f);
+  lines = (std::max)(1, (std::min)(label_lines_, lines));
+  cell.label_lines_name = cell.item.name;
+  cell.label_lines_width = label_width;
+  cell.label_lines_font_px = font_px;
+  cell.label_lines_cached = lines;
+  return lines;
+}
+
+FenceWindow::GridCellGeom FenceWindow::GridGeom(const RECT& b) const {
+  GridCellGeom g;
+  const int cell_w = static_cast<int>(b.right - b.left);
+  const int cell_h = static_cast<int>(b.bottom - b.top);
+  const int line_h = GridLabelLinePx();
+  g.icon_sz = IconSizePx();
+  const int gap = show_labels_ ? S(kGridLabelGap0) : 0;
+  // The row height encodes how many caption lines this row reserved
+  // (LayoutCellsTo sizes each row to its tallest caption), so recover the
+  // shelf from the cell instead of always reserving the preset 2 lines.
+  int lines = 0;
+  if (show_labels_) {
+    const int shelf_cap = cell_h - g.icon_sz - gap -
+                          S(kGridPlatePadY0) * 2 - S(kGridRowGap0);
+    lines = (std::max)(1, (std::min)(label_lines_, shelf_cap / line_h));
+  }
+  g.label_h = lines * line_h;
+  const int content_h = g.icon_sz + gap + g.label_h;
+  // Plate hugs the content with even padding and is centred in the cell.
+  const int plate_h = (std::min)(content_h + S(kGridPlatePadY0) * 2,
+                                 (std::max)(1, cell_h - S(kGridRowGap0)));
+  const int plate_top = b.top + (std::max)(0, (cell_h - plate_h) / 2);
+  const int inset_x = (std::min)(S(5), (std::max)(0, cell_w / 4));
+  g.plate = RECT{b.left + inset_x, plate_top, b.right - inset_x,
+                 plate_top + plate_h};
+  g.icon_x = b.left + (cell_w - g.icon_sz) / 2;
+  g.icon_y = plate_top + (std::max)(0, (plate_h - content_h) / 2);
+  g.label_top = g.icon_y + g.icon_sz + gap;
+  return g;
 }
 
 int FenceWindow::CellWidthPx() const {
@@ -2054,8 +2204,10 @@ int FenceWindow::CellWidthPx() const {
 }
 
 int FenceWindow::CellHeightPx() const {
-  return MulDiv(MulDiv(grid_metrics_.cell_h, cell_scale_, 100),
-                icon_zoom_percent_, 100);
+  // Maximum (preset-line) grid row height. Individual rows may be shorter
+  // when every caption in the row fits on one line; the old Explorer pitch
+  // (grid_metrics_.cell_h) is no longer the row height.
+  return GridRowHeightPx(label_lines_);
 }
 
 void FenceWindow::SetCellScale(int percent) {
@@ -3018,7 +3170,9 @@ bool FenceWindow::CaptionFitsLabel(const std::wstring& text,
   if (!hdc) {
     return true;
   }
-  const int font_px = S(11);
+  // Match Paint's caption size (grid 12 / list 13); measuring at 11px
+  // under-reported truncation, so borderline names got no tooltip.
+  const int font_px = S(view_mode_ == "list" ? 13 : 12);
   static int s_cached_px = 0;
   static HFONT s_cached_font = nullptr;
   if (s_cached_px != font_px || !s_cached_font) {
@@ -3038,7 +3192,13 @@ bool FenceWindow::CaptionFitsLabel(const std::wstring& text,
     SelectObject(hdc, old);
   }
   ReleaseDC(hwnd_, hdc);
-  const int lines = (view_mode_ == "list") ? 1 : (std::max)(1, label_lines_);
+  // Shelf lines actually reserved for this row (dynamic row heights: a
+  // one-line row must not claim the preset two lines of caption room).
+  const int lines =
+      (view_mode_ == "list")
+          ? 1
+          : (std::max)(1, static_cast<int>(label.bottom - label.top) /
+                              (std::max)(1, GridLabelLinePx()));
   return sz.cx <= box_w * lines;
 }
 
@@ -3975,23 +4135,43 @@ void FenceWindow::LayoutCellsTo(int w, int h) {
   // Measure → clamp scroll → place (never place then clamp: that left bounds
   // at the old offset while scroll_y_ shrank, and Paint skipped every cell).
   int cell_w = 0;
-  int cell_h = 0;
   int cols = 1;
   int row_h = 0;
+  std::vector<int> row_heights;
   if (view_mode_ == "list") {
     row_h = S(kListRowH0);
     content_h_ = static_cast<int>(cells_.size()) * row_h;
   } else {
     cell_w = (std::max)(1, CellWidthPx());
-    cell_h = (std::max)(1, CellHeightPx());
     cols = (std::max)(1, (inner_r - inner_l) / cell_w);
     const int rows =
         cells_.empty()
             ? 0
             : static_cast<int>((cells_.size() + static_cast<size_t>(cols) - 1) /
                                static_cast<size_t>(cols));
-    content_h_ = rows * cell_h;
+    // Per-row height: a row whose captions all fit on one line is one
+    // caption line shorter, instead of every row reserving the preset
+    // 2-line shelf (the blank band under one-line names). Plates within a
+    // row stay equal-height with a shared icon baseline; a mixed row keeps
+    // the 2-line shelf so two-line names are never clipped.
+    const int inset_x = (std::min)(S(5), (std::max)(0, cell_w / 4));
+    const int label_w = (std::max)(1, cell_w - inset_x * 2 - S(6));
+    row_heights.reserve(static_cast<size_t>(rows));
+    content_h_ = 0;
+    for (int row = 0; row < rows; ++row) {
+      int lines = show_labels_ ? 1 : 0;
+      const size_t begin = static_cast<size_t>(row * cols);
+      const size_t end =
+          (std::min)(cells_.size(), begin + static_cast<size_t>(cols));
+      for (size_t i = begin; i < end; ++i) {
+        lines = (std::max)(lines, GridLabelLines(cells_[i], label_w));
+      }
+      const int row_height = GridRowHeightPx(lines);
+      row_heights.push_back(row_height);
+      content_h_ += row_height;
+    }
   }
+  grid_row_heights_ = row_heights;
   const int footer_h =
       (!collapsed_ && (inner_r - inner_l) >= S(180) && !cells_.empty())
           ? S(24)
@@ -4010,14 +4190,20 @@ void FenceWindow::LayoutCellsTo(int w, int h) {
       b.bottom = b.top + row_h;
     }
   } else {
-    for (size_t i = 0; i < cells_.size(); ++i) {
-      const int col = static_cast<int>(i % static_cast<size_t>(cols));
-      const int row = static_cast<int>(i / static_cast<size_t>(cols));
-      RECT& b = cells_[i].bounds;
-      b.left = inner_l + col * cell_w;
-      b.top = inner_t + row * cell_h;
-      b.right = b.left + cell_w;
-      b.bottom = b.top + cell_h;
+    int row_top = inner_t;
+    for (size_t row = 0; row < row_heights.size(); ++row) {
+      const size_t begin = row * static_cast<size_t>(cols);
+      const size_t end =
+          (std::min)(cells_.size(), begin + static_cast<size_t>(cols));
+      for (size_t i = begin; i < end; ++i) {
+        const int col = static_cast<int>(i - begin);
+        RECT& b = cells_[i].bounds;
+        b.left = inner_l + col * cell_w;
+        b.top = row_top;
+        b.right = b.left + cell_w;
+        b.bottom = b.top + row_heights[row];
+      }
+      row_top += row_heights[row];
     }
   }
 }
@@ -4028,25 +4214,20 @@ bool FenceWindow::IconLabelRect(size_t index, RECT* out) const {
   }
   const RECT& b = cells_[index].bounds;
   if (view_mode_ == "list") {
-    // List: text starts after the glyph — approximate right of icon + pad.
+    // List: text starts after the fixed icon slot (see Paint list branch).
     const int icon = IconSizePx();
-    out->left = b.left + icon + S(8);
+    out->left = b.left + S(6) + icon + S(8);
     out->top = b.top;
-    out->right = b.right;
+    out->right = b.right - S(4);
     out->bottom = b.bottom;
     return out->right > out->left;
   }
-  const int icon = IconSizePx();
-  const int font_px = S(11);
-  const int line_h = font_px + S(5);
-  const int idle_label_h = line_h * label_lines_ + S(4);
-  const int iy = b.top + 4;
-  const int label_top = iy + icon + 2;
-  const int label_bottom = label_top + idle_label_h + S(2);
-  out->left = b.left + 2;
-  out->top = label_top;
-  out->right = b.right - 2;
-  out->bottom = (std::min)(label_bottom, static_cast<int>(b.bottom) - 2);
+  const GridCellGeom g = GridGeom(b);
+  out->left = g.plate.left + S(3);
+  out->top = g.label_top;
+  out->right = g.plate.right - S(3);
+  out->bottom = (std::min)(g.label_top + g.label_h,
+                           static_cast<int>(g.plate.bottom) - S(2));
   return out->bottom > out->top;
 }
 
@@ -4064,20 +4245,11 @@ bool FenceWindow::IconContentRect(size_t index, RECT* out) const {
     *out = b;
     return true;
   }
-  const int icon = IconSizePx();
-  const int font_px = S(11);
-  const int line_h = font_px + S(5);
-  const int idle_label_h = line_h * label_lines_ + S(4);
-  const int iy = b.top + 4;
-  const int label_top = iy + icon + 2;
-  // Glyph + idle caption shelf. Selected paint may grow taller, but
-  // expanding the hit box to the cell bottom made "blank" clicks inside the
-  // same cell re-hit the icon (rename) instead of clearing selection.
-  const int label_bottom = label_top + idle_label_h + S(2);
-  out->left = b.left + 2;
-  out->top = iy - 2;
-  out->right = b.right - 2;
-  out->bottom = (std::min)(label_bottom, static_cast<int>(b.bottom) - 2);
+  // Hit box = the plate (glyph + caption shelf). Selected paint may grow
+  // taller, but expanding the hit box to the cell bottom made "blank"
+  // clicks inside the same cell re-hit the icon (rename) instead of
+  // clearing selection.
+  *out = GridGeom(b).plate;
   return true;
 }
 
@@ -4835,7 +5007,15 @@ void FenceWindow::HandleFenceHotkey(int vk, bool ctrl, bool shift) {
     const int header = S(kHeaderH0);
     const int view_h = (std::max)(1, static_cast<int>(rc.bottom) - header);
     int cell_h = 48;
-    if (!cells_.empty()) {
+    if (!grid_row_heights_.empty()) {
+      // Rows vary (1-line vs 2-line captions); page by the average row.
+      int sum = 0;
+      for (int h : grid_row_heights_) {
+        sum += h;
+      }
+      cell_h = (std::max)(
+          1, sum / static_cast<int>(grid_row_heights_.size()));
+    } else if (!cells_.empty()) {
       const RECT& b = cells_[0].bounds;
       cell_h = (std::max)(1, static_cast<int>(b.bottom - b.top));
     }
@@ -7898,15 +8078,40 @@ if (wparam == kTimerDragScroll) {
             // Snap to full icon row height to avoid cutting icons horizontally
             const int header = S(kHeaderH0);
             const int pad = S(kPad0);
-            const int footer_h = S(24);
-            const int cell_h = CellHeightPx();
-            if (cell_h > 0) {
-              const int content_h = nh - header - pad * 2 - footer_h;
-              const int rows = (std::max)(1, (content_h + cell_h / 2) / cell_h);
-              const int snapped_h = header + pad * 2 + footer_h + rows * cell_h;
-              if (std::abs(nh - snapped_h) <= 24) {
-                nh = snapped_h;
+            // Same footer condition as LayoutCellsTo; narrow/empty fences
+            // have no footer band, so snapping must not reserve one.
+            const int footer_h =
+                (!collapsed_ && (nw - pad * 2) >= S(180) && !cells_.empty())
+                    ? S(24)
+                    : 0;
+            // Snap to the nearest actual row boundary: rows vary with
+            // caption lines, so a uniform pitch would overshoot one-line
+            // rows. Beyond the laid-out rows, extrapolate at the maximum
+            // row height. Chrome is header + content + pad + footer
+            // (LayoutCellsTo view height), not pad on both ends.
+            const int target = nh - header - pad - footer_h;
+            int best_cum = 0;
+            int cum = 0;
+            const int max_row = view_mode_ == "list"
+                                    ? S(kListRowH0)
+                                    : (std::max)(1, CellHeightPx());
+            const int est_rows =
+                (std::max)(1, (target + max_row / 2) / max_row);
+            const int total_rows = (std::max)(
+                est_rows, static_cast<int>(grid_row_heights_.size()));
+            for (int row = 0; row < total_rows; ++row) {
+              cum += (view_mode_ != "list" &&
+                      row < static_cast<int>(grid_row_heights_.size()))
+                         ? grid_row_heights_[static_cast<size_t>(row)]
+                         : max_row;
+              if (best_cum == 0 ||
+                  std::abs(cum - target) < std::abs(best_cum - target)) {
+                best_cum = cum;
               }
+            }
+            const int snapped_h = header + pad + footer_h + best_cum;
+            if (best_cum > 0 && std::abs(nh - snapped_h) <= 24) {
+              nh = snapped_h;
             }
           }
           if (ev & static_cast<int>(Edge::Left)) {
@@ -7983,6 +8188,7 @@ if (wparam == kTimerDragScroll) {
             // selection made by another means) must not arm rename.
             RECT label{};
             const bool on_label =
+                show_labels_ &&
                 IconLabelRect(static_cast<size_t>(idx), &label) &&
                 x >= label.left && x < label.right && y >= label.top &&
                 y < label.bottom;
@@ -8704,7 +8910,6 @@ void FenceWindow::Paint(HDC hdc) {
   sel_fmt.SetTrimming(Gdiplus::StringTrimmingNone);
 
   const int line_h = font_px + S(5);
-  const int idle_label_h = line_h * label_lines_ + S(4);
   const int max_sel_lines = 8;
 
   // Cut ghost opacity matches Python _CUT_GHOST_OPACITY ≈ 0.42.
@@ -8875,11 +9080,12 @@ void FenceWindow::Paint(HDC hdc) {
       }
       const int iy = b.top + ((b.bottom - b.top) - icon) / 2;
       if (cell.icon) {
-        DrawIconCached(g, cell.icon, b.left + 4, iy, icon, icon_op);
+        DrawIconCached(g, cell.icon, b.left + S(6), iy, icon, icon_op);
       }
+      const int label_x = b.left + S(6) + icon + S(8);
       const int lw =
-          (std::max)(1, static_cast<int>(b.right - b.left) - icon - 12);
-      Gdiplus::RectF label(static_cast<Gdiplus::REAL>(b.left + 8 + icon),
+          (std::max)(1, static_cast<int>(b.right - S(4) - label_x));
+      Gdiplus::RectF label(static_cast<Gdiplus::REAL>(label_x),
                            static_cast<Gdiplus::REAL>(b.top),
                            static_cast<Gdiplus::REAL>(lw),
                            static_cast<Gdiplus::REAL>(b.bottom - b.top));
@@ -8888,23 +9094,19 @@ void FenceWindow::Paint(HDC hdc) {
       return;
     }
 
-    const int label_w = (std::max)(1, static_cast<int>(b.right - b.left) - 6);
-    const int label_top = b.top + 4 + icon + 2;
-    int label_h = idle_label_h;
-    int ink_h = idle_label_h;
-    // Plate hugs icon + idle caption shelf (same rect the focus/hover
-    // chrome uses); a selected cell's expanded caption paints over the
-    // plate's bottom edge instead of stretching it over the row below.
-    // Bottom clamped to the cell (b.bottom - S(2), same bound as the
-    // IconLabelRect/IconContentRect hit rects) so a short cell / large
-    // label_lines cannot bleed the plate into the row below; with
-    // labels hidden the shelf collapses so no empty plate frame hangs
-    // under the icon.
-    const int shelf_h = show_labels_ ? idle_label_h : 0;
-    const int plate_b =
-        (std::min)(label_top + shelf_h + S(2),
-                   static_cast<int>(b.bottom) - S(2));
-    draw_plate(b.left + 3, b.top + 2, b.right - 3, plate_b,
+    // One geometry source for plate / icon / caption / chrome / hit-test:
+    // plate hugs icon + caption shelf, centred in the cell; a selected
+    // cell's expanded caption paints over the plate's bottom edge instead
+    // of stretching it over the row below.
+    const GridCellGeom geom = GridGeom(b);
+    const int label_w =
+        (std::max)(1, static_cast<int>(geom.plate.right - geom.plate.left) -
+                          S(6));
+    const int label_top = geom.label_top;
+    int label_h = geom.label_h;
+    int ink_h = geom.label_h;
+    const int plate_b = geom.plate.bottom;
+    draw_plate(geom.plate.left, geom.plate.top, geom.plate.right, plate_b,
                S(plate_radius_));
     if (is_sel) {
       ink_h = cached_sel_ink(i, cell.item.name, label_w, font_px, g);
@@ -8912,8 +9114,8 @@ void FenceWindow::Paint(HDC hdc) {
         ink_h = line_h;
       }
       label_h = ink_h;
-      if (label_h < idle_label_h) {
-        label_h = idle_label_h;
+      if (label_h < geom.label_h) {
+        label_h = geom.label_h;
       }
       const int cap = line_h * max_sel_lines + S(8);
       if (label_h > cap) {
@@ -8925,28 +9127,29 @@ void FenceWindow::Paint(HDC hdc) {
       // Hug glyph + caption ink (not empty 2-line shelf). Translucent
       // accent. Labels hidden: no caption ink either — hug the plate.
       const int chrome_b =
-          show_labels_ ? label_top + ink_h + S(3) : plate_b;
+          show_labels_ ? (std::max)(plate_b, label_top + ink_h + S(3))
+                       : plate_b;
       PaintSelectionChrome(g, chrome_sel_brush, &chrome_sel_pen,
-                           b.left + 3, b.top + 2, b.right - 3, chrome_b,
-                           S(6));
+                           geom.plate.left, geom.plate.top, geom.plate.right,
+                           chrome_b, S(6));
     } else if (is_focus) {
       const int chrome_b = plate_b;  // same clamp as the plate (R3)
       PaintSelectionChrome(g, chrome_focus_brush, &chrome_focus_pen,
-                           b.left + 3, b.top + 2, b.right - 3, chrome_b,
-                           S(6));
+                           geom.plate.left, geom.plate.top, geom.plate.right,
+                           chrome_b, S(6));
     } else if (is_hover) {
       const int chrome_b = plate_b;  // same clamp as the plate (R3)
       PaintSelectionChrome(g, chrome_hover_brush, &chrome_hover_pen,
-                           b.left + 3, b.top + 2, b.right - 3, chrome_b,
-                           S(6));
+                           geom.plate.left, geom.plate.top, geom.plate.right,
+                           chrome_b, S(6));
     }
 
     if (cell.icon) {
-      const int ix = b.left + (cell_w - icon) / 2;
-      const int iy = b.top + 4;
-      DrawIconCached(g, cell.icon, ix, iy, icon, icon_op);
+      DrawIconCached(g, cell.icon, geom.icon_x, geom.icon_y, geom.icon_sz,
+                     icon_op);
     }
-    Gdiplus::RectF label(static_cast<Gdiplus::REAL>(b.left + 3),
+    Gdiplus::RectF label(
+        static_cast<Gdiplus::REAL>(geom.plate.left + S(3)),
                          static_cast<Gdiplus::REAL>(label_top),
                          static_cast<Gdiplus::REAL>(label_w),
                          static_cast<Gdiplus::REAL>(label_h));
@@ -9060,7 +9263,7 @@ void FenceWindow::Paint(HDC hdc) {
       const int x = ref ? (insert < static_cast<int>(cells_.size()) ? ref->left
                                                                    : ref->right)
                         : (rc.left + pad);
-      int mid_y = ref ? (ref->top + 4 + icon / 2)
+      int mid_y = ref ? (GridGeom(*ref).icon_y + icon / 2)
                       : (header + pad + icon / 2);
       if (tip.y > header) {
         mid_y = tip.y;

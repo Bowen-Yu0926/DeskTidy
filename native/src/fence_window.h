@@ -361,6 +361,14 @@ class FenceWindow {
     DesktopItem item;
     HICON icon = nullptr;
     RECT bounds{};
+    // Cached idle-caption wrap count for dynamic grid row heights. The
+    // name/width/font key makes rename, resize, zoom and DPI changes miss
+    // naturally; LayoutCellsTo runs on every Present, so measuring every
+    // caption there without this cache would be needlessly expensive.
+    std::wstring label_lines_name;
+    int label_lines_width = 0;
+    int label_lines_font_px = 0;
+    int label_lines_cached = 0;
   };
 
   enum class Edge : int {
@@ -408,6 +416,24 @@ class FenceWindow {
   bool IconContentRect(size_t index, RECT* out) const;
   // Caption shelf only (Explorer: second click on name starts rename).
   bool IconLabelRect(size_t index, RECT* out) const;
+  // Compact grid metrics: a row is only as tall as its tallest idle caption
+  // (1 line vs the preset 2), while every plate in that row keeps the same
+  // height and icon baseline. CellHeightPx() is the 2-line maximum.
+  int GridLabelLinePx() const;
+  int GridRowHeightPx(int label_lines) const;
+  int GridLabelLines(Cell& cell, int label_width);
+  // Single source of grid-cell geometry (plate / icon / caption) so paint,
+  // hit-test and rename all agree: plate hugs icon + the row's caption shelf
+  // and is centred in the cell; icon is centred in the plate.
+  struct GridCellGeom {
+    RECT plate{};
+    int icon_x = 0;
+    int icon_y = 0;
+    int icon_sz = 0;
+    int label_top = 0;
+    int label_h = 0;  // idle caption shelf height (0 when labels hidden)
+  };
+  GridCellGeom GridGeom(const RECT& cell) const;
   Edge HitTestEdge(int x, int y) const;
   bool IsSystemFence() const;
   // Ornament badge box edge (device px) for a fence of client width w:
@@ -662,6 +688,7 @@ class FenceWindow {
   std::vector<DesktopItem> all_items_;
   WNDPROC rename_proc_ = nullptr;
   std::vector<Cell> cells_;
+  std::vector<int> grid_row_heights_;
   std::vector<char> selected_;
   // Explorer ListView: mark (anchor) stays during Shift-extend; focus moves.
   int selection_anchor_ = -1;

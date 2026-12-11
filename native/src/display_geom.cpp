@@ -680,7 +680,15 @@ int MinFenceHeightForIconRows(int rows, const IconGridMetrics* metrics) {
   const int header = MulDiv(32, dpi, 96);
   const int pad = MulDiv(10, dpi, 96);
   const int footer = MulDiv(24, dpi, 96);
-  const int cell = (std::max)(48, local.cell_h);
+  // Compact grid row (fence_window GridRowHeightPx): icon sized to the
+  // cell (~46% of cell width, soft 64px ceiling) + 4 gap + 2 caption lines
+  // (17px each) + 5+5 plate padding + 4 row gap, all @96dpi scaled. The
+  // Explorer pitch (local.cell_h) over-reserves and forced fences tall.
+  const int desired_icon = MulDiv(local.cell_w, 46, 100);
+  const int icon_cap = (std::max)(local.icon_size, MulDiv(64, dpi, 96));
+  const int icon = (std::max)(
+      16, (std::min)((std::max)(local.icon_size, desired_icon), icon_cap));
+  const int cell = icon + MulDiv(4 + 17 * 2 + 5 * 2 + 4, dpi, 96);
   return header + pad + n * cell + footer;
 }
 
