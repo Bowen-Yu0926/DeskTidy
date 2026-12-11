@@ -191,6 +191,11 @@ class PetWindow {
   void CreatePages(HINSTANCE instance);
   void CreateMenu(HINSTANCE instance);
   void PlacePages();
+  // Dock appear/slide animation drive: 16ms WM_TIMER on pages_ itself
+  // (decoupled from the pet Tick, which stays as fallback).
+  void StartDockAnimTimer();
+  void StopDockAnimTimer();
+  void HidePages();
   void PlaceMenu();
   void PaintMenu(HDC hdc);
   void RunMenuAction(int index);
@@ -214,18 +219,22 @@ class PetWindow {
   static LRESULT CALLBACK MenuProc(HWND, UINT, WPARAM, LPARAM);
   void RebuildChromeItems();
   void LayoutChrome(std::vector<RECT>* out_rects, int* out_w, int* out_h) const;
-  // Floating-dock geometry (方案 C 双行): one segment rect per chrome
-  // item (the hit rects, exactly; zero rect = past the row cap) plus
-  // the single bar rect containing them — pages/folders on the upper
-  // row(s), tools on the lower row, bar width = the wider row, rows
-  // centred, one group alone degenerates to a single row. All in
-  // pages-window coordinates, shadow margins included in out_w/out_h.
+  // Bubble-cluster dock geometry (概念 B 气泡簇, approved 2026-12-11,
+  // no bubble tails): one rect per chrome item (the hit rects exactly;
+  // zero rect = past the visible cap) — page/folder bubbles cascade
+  // down the pet's side on a dotted trail, tool buttons sit in a row
+  // at its feet. Coordinates are pages-window local; the pet anchor
+  // (centre-x / feet-y) inside the window is recorded in
+  // dock_anchor_x_/dock_anchor_y_ so PlacePages can seat the window
+  // on the pet. dock_mirror_ flips the cluster to the pet's left.
   void LayoutDock(std::vector<RECT>* out_segs, std::vector<RECT>* out_bars,
                   int* out_w, int* out_h) const;
-  // Current selected-capsule rect for a layout: the selected page's
-  // segment, or its eased position mid-slide. False when no page item
-  // is selected. *slide_e (when given) is the eased slide progress,
-  // 1 when settled.
+  // True while the cluster should fade out of the way (fall / trash /
+  // hold / dragging) so big pet motions never fight the bubbles.
+  bool DockAvoiding() const;
+  // Current selected-bubble rect for a layout, or its eased position
+  // mid-transition on a page switch. False when no page is selected.
+  // *slide_e (when given) is the eased progress, 1 when settled.
   bool DockCapsuleRect(const std::vector<RECT>& segs, float* x, float* y,
                        float* w, float* h, float* slide_e) const;
   // True while the dock's appear fade/rise or capsule slide is running
@@ -236,7 +245,9 @@ class PetWindow {
   static LRESULT CALLBACK BuoyProc(HWND, UINT, WPARAM, LPARAM);
   static LRESULT CALLBACK PagesProc(HWND, UINT, WPARAM, LPARAM);
   void PaintBuoy(HDC hdc);
-  void PaintPages(HDC hdc);
+  // target_rect: paint at that screen rect via ULW (atomic move+resize+
+  // pixels), including into a still-hidden window before reveal.
+  void PaintPages(HDC hdc, const RECT* target_rect = nullptr);
   void PersistPrefs();
   void LoadPrefs();
   std::vector<int> VisibleMenuIndices() const;
@@ -372,21 +383,17 @@ class PetWindow {
   // GetTickCount when the dock last transitioned hidden → shown;
   // drives the one-shot fade/rise in PaintPages. 0 = settled / never.
   DWORD pages_show_tick_ = 0;
-  // Capsule slide on page switch: start tick (0 = settled) and the
-  // capsule rect it slides from, in pages-window coordinates. The
-  // target is always the current layout's selected segment, so a
-  // relayout mid-slide still lands correctly.
-  // 命中测试用的布局缓存。
-  //
-  // WM_NCHITTEST 是高频消息（鼠标每在窗口上移动一次就发一次），
-  // 而 LayoutDock 要 GetDC + CreateFontW + 逐段 MeasureDockSegWidth，
-  // 每次重算代价不小。几何只在 chrome_ 重建时变，因此缓存一份
-  // bar 矩形，由 RebuildChromeItems 失效。
-  //
-  // 只缓存 bars：命中测试里 segment 走 HitTestChrome（另算），
-  // 这里只补「点在条体上但也算命中」的部分。
-  mutable std::vector<RECT> dock_hit_bars_;
-  mutable bool dock_hit_valid_ = false;
+  // Selected-bubble transition on page switch: start tick (0 =
+  // settled) and the rect it eases from, in pages-window coordinates.
+  // Bubble-cluster placement state, written by LayoutDock/PlacePages:
+  // mirror = cluster on the pet's left; anchor = pet centre-x/feet-y
+  // in window coordinates; fade = avoidance opacity 0..1 (animated by
+  // the dock timer toward DockAvoiding()'s target).
+  mutable bool dock_mirror_ = false;
+  mutable int dock_anchor_x_ = 0;
+  mutable int dock_anchor_y_ = 0;
+  float dock_fade_ = 1.f;
+  DWORD dock_fade_tick_ = 0;
 
   DWORD dock_slide_tick_ = 0;
   float dock_slide_from_x_ = 0.f;

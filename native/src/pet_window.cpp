@@ -6,6 +6,7 @@
 #include "theme_surface.h"
 #include "pet_lines.h"
 #include "display_geom.h"
+#include "i18n.h"
 #include "paths_util.h"
 #include "tool_paths.h"
 #include "log.h"
@@ -34,53 +35,38 @@ constexpr int kSize = 72;
 // Soft pets cap width so HiDPI bitmaps stay light. Pixel pets skip this cap
 // (integer-cell art must not be resampled down before nearest upscale).
 constexpr int kSpriteMaxW = 220;
-// ---- Floating dock page chrome (scheme C two-row, approved 2026-12-11) ----
-// One frosted bar above the pet's head holds every chrome item, in two
-// grouped rows (方案 C 双行, approved 2026-12-11): pages + folders on
-// the upper row (no fill; folders carry a line folder icon), tools on
-// the lower, shorter row (plate fill + small line icon), a hairline
-// between the groups, and the bar as wide as the wider row — so the
-// bar no longer grows sideways with the tool count. The selected page
-// is a white (dark presets: lifted) capsule sliding on the upper row
-// only, with a theme-accent underline (成套主题联动). With only one
-// group present the bar degenerates to that single row (no divider,
-// no empty row). Geometry mirrors the scheme-C mockup
-// (desktidy_dock_mockup/render_dock.py): 5px bar padding, 2px segment
-// gap, 30px page row, 26px tool row, 4px divider gap, 20px bar radius.
-constexpr int kDockPad = 5;        // bar inner padding (all sides)
-constexpr int kDockSegH = 30;      // page/folder segment + capsule height
-constexpr int kDockToolSegH = 26;  // tool segment height (矮一档)
-constexpr int kDockSegGap = 2;     // gap between segments / wrapped rows
-constexpr int kDockDividerGap = 4;  // page row ↔ tool row (hairline centred)
-constexpr int kDockSegPadX = 18;   // page label side padding in a segment
-constexpr int kDockSegMinW = 56;   // natural segment width floor
-constexpr int kDockSegMinCompressW = 44;  // floor when squeezing one row
-constexpr int kDockMaxBarW = 460;  // the bar never grows past this
-constexpr float kDockBarRadius = 20.f;  // two rows: no longer a pill
-// Window margins around the bar so the soft shadow can fall off
+// ---- Bubble-cluster dock (概念 B 气泡簇, approved 2026-12-11) ----
+// Page/folder bubbles cascade down one side of the pet on a dotted
+// accent trail (no bubble tails — user asked the little arrows off),
+// tool buttons sit in a row at its feet. The cluster is part of the
+// pet composition instead of a bar hovering over its head. Geometry
+// is design px @96dpi, scaled by DPI and (clamped) pet size in
+// LayoutDock. Bubble rect height is the selected height for every
+// bubble so selection/hover never shifts layout; paint insets the
+// resting bubble inside its rect.
+constexpr int kBubbleH = 34;       // bubble rect (selected) height
+constexpr int kBubbleRestInset = 2;  // resting bubble inset in rect
+constexpr int kBubblePadX = 14;    // label side padding
+constexpr int kBubbleIconW = 19;   // folder icon + gap allowance
+constexpr int kBubbleMinW = 64;
+constexpr int kBubbleMaxW = 150;
+constexpr int kToolBtnD = 46;      // tool circle diameter
+constexpr int kToolBtnGap = 10;
+// Visible upper bubbles cap: pages (<=12) then folders; past the cap
+// items keep zero rects (reachable from settings / island), like the
+// old row cap. 6 pages + 6 tools is the designed extension point.
+constexpr int kClusterMaxUpper = 12;
+// Window margins around the cluster so soft shadows/glow fall off
 // inside the layered window instead of clipping at its edge.
-constexpr int kDockShadowX = 16;
-constexpr int kDockShadowTop = 8;
+constexpr int kDockShadowX = 18;
+constexpr int kDockShadowTop = 16;
 constexpr int kDockShadowBottom = 18;
-constexpr int kDockBarH = kDockSegH + 2 * kDockPad;  // single page row
-// Row cap: pages (<=12) + folders (uncapped) wrap inside the upper
-// group, tools compress/wrap inside theirs, but the total segment
-// rows never pass 4 — otherwise the dock window grows until it covers
-// the pet and spills past the work-area top. The tool row is reserved
-// first (tools are a fixed set of <=6 and always fit one row), so
-// folder overflow can never push the tools out; items past the cap
-// keep zero rects and stay reachable from settings / the island.
-constexpr int kDockMaxRows = 4;
-constexpr int kDockMaxH = kDockShadowTop +
-                          (2 * kDockPad + kDockMaxRows * kDockSegH +
-                           (kDockMaxRows - 1) * kDockSegGap) +
-                          kDockShadowBottom;
-constexpr int kDockFallbackH =
-    kDockShadowTop + kDockBarH + kDockShadowBottom;  // empty / initial
-// Animations: 180ms ease-out, the speech bubble's pop-in curve — the
-// whole bar fades/rises in on appear, and the selected capsule slides
-// between segments on a page switch. One-shot only: no continuous
-// repaint (a settled dock paints on events, as before).
+// pages_ WM_TIMER id driving dock animation (appear fade, selected
+// transition, avoidance fade, float micro-motion), decoupled from
+// the pet Tick cadence (Tick remains the fallback).
+constexpr UINT_PTR kDockAnimTimerId = 7;
+constexpr int kDockFallbackH = 120;  // empty / initial window height
+// Animations: 180ms ease-out, the speech bubble's pop-in curve.
 constexpr DWORD kDockAnimMs = 180;
 // Extra tick window after an animation ends so the final, fully settled
 // frame is guaranteed a repaint before the dock goes quiet.
@@ -364,12 +350,23 @@ void EnsureGdiplus() {
   }
 }
 
-bool PresentTransparent(HWND hwnd, std::function<void(Gdiplus::Graphics&, int, int)> paint) {
+// target_rect (when given) is the window rect the ULW blit must land on:
+// UpdateLayeredWindow moves + resizes + swaps pixels atomically, so the
+// caller never SetWindowPos-es first and lets DWM composite an
+// intermediate frame (old pixels at the new rect / size). Only valid for
+// non-child windows — UpdateOverlayLayered drops the origin for WS_CHILD
+// (desktop_shell.cpp), so callers must assert that first.
+bool PresentTransparent(HWND hwnd, const RECT* target_rect,
+                        std::function<void(Gdiplus::Graphics&, int, int)> paint) {
   if (!hwnd) {
     return false;
   }
   RECT wr{};
-  GetWindowRect(hwnd, &wr);
+  if (target_rect) {
+    wr = *target_rect;
+  } else {
+    GetWindowRect(hwnd, &wr);
+  }
   const int w = (std::max)(1, static_cast<int>(wr.right - wr.left));
   const int h = (std::max)(1, static_cast<int>(wr.bottom - wr.top));
   EnsureGdiplus();
@@ -425,6 +422,11 @@ bool PresentTransparent(HWND hwnd, std::function<void(Gdiplus::Graphics&, int, i
   return true;
 }
 
+bool PresentTransparent(HWND hwnd,
+                        std::function<void(Gdiplus::Graphics&, int, int)> paint) {
+  return PresentTransparent(hwnd, nullptr, std::move(paint));
+}
+
 void AddRoundRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r,
                       float rad) {
   path.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
@@ -477,13 +479,15 @@ Gdiplus::Color LerpColor(Gdiplus::Color a, Gdiplus::Color b, float t) {
 // Natural dock segment width for a label. The caller selects the bold
 // 13px label font into `hdc` first: segments are measured bold so the
 // selected capsule's width never changes as selection moves. `extra_w`
-// is everything around the text: 2*kDockSegPadX for a page, the line
-// icon + its gap + side padding for a folder/tool segment.
+// is everything around the text: side padding + folder-icon allowance.
 int MeasureDockSegWidth(HDC hdc, const std::wstring& label, int extra_w) {
   SIZE sz{};
   GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()),
                         &sz);
-  return (std::max)(kDockSegMinW, static_cast<int>(sz.cx) + extra_w);
+  // +4px safety margin: GDI measurement vs GDI+ DrawString advance can
+  // differ by a couple of px (bold overhang / rounding), and an exact-fit
+  // rect made DrawString ellipsize labels that actually fit.
+  return (std::max)(kBubbleMinW, static_cast<int>(sz.cx) + extra_w + 4);
 }
 
 // Line folder icon (same polygon as the island's folder rows), drawn
@@ -558,15 +562,50 @@ void DrawDockToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id,
   }
 }
 
-std::wstring ChipLabel(const std::wstring& page_name, int index) {
-  // Prefer the real page name (truncate with ellipsis); empty → 1-based index.
+// Segment width cap for page/folder chips: a label is only ellipsized
+// when its measured width would push the segment past this (the old
+// hard 8-character cut truncated short Latin names that fit easily and
+// let wide CJK names overflow). `extra_w` is the non-text part of the
+// segment (padding / icon allowance, as in LayoutDock).
+constexpr int kDockSegMaxW = kBubbleMaxW;
+std::wstring ChipLabel(const std::wstring& page_name, int index, int extra_w) {
+  // Prefer the real page name; empty → 1-based index.
   if (page_name.empty()) {
     return std::to_wstring(index + 1);
   }
-  if (page_name.size() <= 8) {
+  // -4: MeasureDockSegWidth's safety margin counts toward the cap.
+  const int max_text_w = kDockSegMaxW - extra_w - 4;
+  HDC hdc = GetDC(nullptr);
+  if (!hdc) {
     return page_name;
   }
-  return page_name.substr(0, 7) + L"…";
+  // Measure bold, like LayoutDock: the selected capsule is bold and the
+  // segment width must not change with selection.
+  HFONT font = CreateFontW(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                           DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+  HGDIOBJ old = SelectObject(hdc, font);
+  auto text_w = [&](const std::wstring& t) {
+    SIZE sz{};
+    GetTextExtentPoint32W(hdc, t.c_str(), static_cast<int>(t.size()), &sz);
+    return static_cast<int>(sz.cx);
+  };
+  std::wstring label = page_name;
+  if (text_w(label) > max_text_w) {
+    while (label.size() > 1 && text_w(label + L"…") > max_text_w) {
+      label.pop_back();
+      // Never leave a dangling high surrogate behind.
+      if (!label.empty() && label.back() >= 0xD800 && label.back() <= 0xDBFF) {
+        label.pop_back();
+      }
+    }
+    label += L"…";
+  }
+  SelectObject(hdc, old);
+  DeleteObject(font);
+  ReleaseDC(nullptr, hdc);
+  return label;
 }
 
 // Numeric frame index of a {stem}_{N}.png filename; -1 when no numbered suffix
@@ -612,6 +651,53 @@ void SortFrameFilesNumeric(std::vector<std::wstring>* files) {
                      }
                      return a < b;
                    });
+}
+
+// Per-character trash prop parameters (2026-12-11 audit): the prop used
+// to spawn from one hard-coded point (0.50W, 0.45H) for every character,
+// visibly detached from the hands that threw it. start/dx/arc/ball_w are
+// fractions of the sprite window (W for x/width, H for y/arc); launch_s
+// is anchored to the release cel at 60ms/cel (hoodie cel38, voyage cel41,
+// xianjian cel14 slash, jiaojiao cel40, blackcat cel34, philosopher
+// cel39, mech cel32). Facing mirror: start_x -> 1-x, dx -> -dx (mech's
+// dx is already negative, i.e. opposite the facing sign). xianjian's
+// start is the slash point his paper flies into; his flight_s is the
+// halves' flutter time.
+struct TrashPropSpec {
+  float launch_s;
+  float start_x;
+  float start_y;
+  float dx;
+  float arc;
+  float ball_w;
+  float flight_s;
+};
+TrashPropSpec TrashPropSpecFor(const std::wstring& character, bool dense) {
+  if (!dense) {
+    return {0.55f, 0.50f, 0.45f, 0.58f, 0.34f, 0.11f, 1.4f};  // legacy pack
+  }
+  if (character == L"hoodie") {
+    return {2.28f, 0.82f, 0.36f, 0.55f, 0.22f, 0.20f, 1.4f};
+  }
+  if (_wcsicmp(character.c_str(), L"voyage") == 0) {
+    return {2.46f, 0.66f, 0.50f, 0.42f, 0.30f, 0.11f, 0.95f};
+  }
+  if (character == L"xianjian") {
+    return {0.84f, 0.60f, 0.42f, 0.f, 0.f, 0.23f, 0.95f};
+  }
+  if (character == L"jiaojiao") {
+    return {2.40f, 0.86f, 0.34f, 0.34f, 0.20f, 0.15f, 1.4f};
+  }
+  if (character == L"blackcat") {
+    return {2.04f, 0.74f, 0.58f, 0.36f, 0.28f, 0.11f, 1.4f};
+  }
+  if (character == L"philosopher") {
+    return {2.34f, 0.84f, 0.60f, 0.30f, 0.30f, 0.11f, 1.4f};
+  }
+  if (character == L"mech") {
+    return {1.92f, 0.14f, 0.52f, -0.38f, 0.22f, 0.11f, 1.1f};
+  }
+  return {0.55f, 0.50f, 0.45f, 0.58f, 0.34f, 0.11f, 1.4f};
 }
 
 }  // namespace
@@ -712,7 +798,11 @@ void PetWindow::TryLoadSprite() {
     sprite_w_ = static_cast<int>(src.GetWidth());
     sprite_h_ = static_cast<int>(src.GetHeight());
     if (sprite_w_ > kSpriteMaxW) {
-      sprite_h_ = sprite_h_ * kSpriteMaxW / sprite_w_;
+      // lround, not truncating division: the integer form shaved up to a
+      // full pixel off the height and skewed the aspect on short sprites.
+      sprite_h_ = (std::max)(
+          1, static_cast<int>(std::lround(static_cast<double>(sprite_h_) *
+                                          kSpriteMaxW / sprite_w_)));
       sprite_w_ = kSpriteMaxW;
     }
     base_sprite_h_ = sprite_h_;
@@ -1134,6 +1224,7 @@ void PetWindow::LoadPosePacks() {
       pose_files_.push_back(std::move(files));
     }
   };
+  std::wstring matched_root;
   for (const auto& root : roots) {
     // Prefer pets/<character>/<pose>/
     const std::wstring char_root = JoinPath(root, character_);
@@ -1147,6 +1238,7 @@ void PetWindow::LoadPosePacks() {
       }
     }
     if (!pose_names_.empty()) {
+      matched_root = root;
       break;
     }
     // Flat pets/<pose>/
@@ -1154,6 +1246,7 @@ void PetWindow::LoadPosePacks() {
       scan_pose_dir(JoinPath(root, pose), pose);
     }
     if (!pose_names_.empty()) {
+      matched_root = root;
       break;
     }
   }
@@ -1175,6 +1268,15 @@ void PetWindow::LoadPosePacks() {
       }
     }
   }
+  // Diagnostic (aspect audit): which root actually supplied this character
+  // — a user pack under LOCALAPPDATA\...\pets shadows the built-in
+  // assets\pets pack, and a deformed-looking pet on a real machine is
+  // indistinguishable from a geometry bug without this line.
+  LogLine(L"[pet] load character=%s root=%s idle_canvas_h=%d "
+          L"char_scale_factor=%.6f poses=%zu",
+          character_.c_str(),
+          matched_root.empty() ? L"(none)" : matched_root.c_str(),
+          idle_canvas_h_, char_scale_factor_, pose_names_.size());
   // P1 self-check: log pose → numeric frame order (base image excluded).
   for (size_t i = 0; i < pose_names_.size(); ++i) {
     std::wstring joined;
@@ -1256,6 +1358,73 @@ void PetWindow::SetPose(const std::wstring& pose) {
       trans_active_ = false;
     }
   }
+  // Horizontal seam compensation (2026-12-11 audit): pose packs have
+  // different canvas widths and figure placements, and the window's left
+  // edge is fixed across a pose switch, so the figure's alpha centroid
+  // jumped sideways at seams (入 trash up to 47 source px for
+  // philosopher, trash→enter up to 70 for blackcat). Align the incoming
+  // first cel's centroid onto the outgoing cel's by shifting pos_x_ at
+  // the trash seams (into trash from any calm pose, trash→enter/idle,
+  // and the post-trash enter→wait landing) — the generic form of the
+  // audit's offset table, which only fits idle entry. Scoped to the
+  // trash chain on purpose: aligning every idle↔enter↔wait rest cycle
+  // would random-walk pos_x_ by the packs' centroid wander. Drag/fall/
+  // hold (position owned by mouse/physics), sleep (tree in frame) and
+  // pet (designed lunge) are excluded.
+  auto calm_ground = [](const std::wstring& p) {
+    return p == L"idle" || p == L"wait" || p == L"enter" || p == L"trash";
+  };
+  const bool trash_seam =
+      pose_ == L"trash" || pose == L"trash" ||
+      (post_trash_wait_ && pose_ == L"enter" &&
+       (pose == L"wait" || pose == L"idle"));
+  const bool align_centroid = !dragging_ && !falling_ && pose != pose_ &&
+                              trash_seam && calm_ground(pose_) &&
+                              calm_ground(pose);
+  float old_centroid_disp = 0.f;
+  bool have_old_centroid = false;
+  auto cel_centroid_disp = [this](float* out) {
+    if (frame_i_ < 0 ||
+        static_cast<size_t>(frame_i_) >= frames_pargb_.size() ||
+        sprite_w_ <= 0 || sprite_h_ <= 0) {
+      return false;
+    }
+    const std::vector<BYTE>& cel =
+        frames_pargb_[static_cast<size_t>(frame_i_)];
+    if (static_cast<int>(cel.size()) < sprite_w_ * sprite_h_ * 4) {
+      return false;
+    }
+    double sum_a = 0.0;
+    double sum_ax = 0.0;
+    for (int y = 0; y < sprite_h_; ++y) {
+      const BYTE* row = cel.data() + static_cast<size_t>(y) * sprite_w_ * 4;
+      for (int x = 0; x < sprite_w_; ++x) {
+        const double a = row[x * 4 + 3];
+        sum_a += a;
+        sum_ax += a * x;
+      }
+    }
+    if (sum_a <= 0.0) {
+      return false;
+    }
+    double cx = sum_ax / sum_a;
+    if (facing_ < 0) {
+      cx = (sprite_w_ - 1) - cx;
+    }
+    // Map through the same fit EnsureScaledCel applies (canvas ->
+    // display rect): when the 24px floor / per-dimension rounding skews
+    // the display aspect, the cel letterboxes with a fit.left offset
+    // and a scale narrower than ScaledW()/sprite_w_ — ignoring that
+    // misplaces the compensation by the letterbox amount.
+    const RECT fit =
+        FitContainBottomCenter(sprite_w_, sprite_h_, ScaledW(), ScaledH());
+    const double fit_w = static_cast<double>(fit.right - fit.left);
+    *out = static_cast<float>(fit.left + cx * fit_w / sprite_w_);
+    return true;
+  };
+  if (align_centroid) {
+    have_old_centroid = cel_centroid_disp(&old_centroid_disp);
+  }
   // Park the outgoing pose's decoded cels in the cache before
   // ClearFrames() wipes them — the next switch back is then a memcpy,
   // not a full PNG re-decode.
@@ -1319,6 +1488,36 @@ void PetWindow::SetPose(const std::wstring& pose) {
   } else {
     frame_i_ = 0;
     frame_pos_ = 0.f;
+  }
+  // Diagnostic (aspect audit): first displayed cel + the full geometry
+  // chain that sizes it, so a real-machine report can be split into
+  // shadow-pack vs decode vs display scaling from the log alone. The path
+  // lives in active_pose_files_ on a fresh decode and in `files` on a
+  // cache restore (which clears active_pose_files_).
+  {
+    const std::wstring* first_file = nullptr;
+    if (frame_i_ >= 0 &&
+        static_cast<size_t>(frame_i_) < active_pose_files_.size()) {
+      first_file = &active_pose_files_[static_cast<size_t>(frame_i_)];
+    } else if (frame_i_ >= 0 &&
+               static_cast<size_t>(frame_i_) < files.size()) {
+      first_file = &files[static_cast<size_t>(frame_i_)];
+    }
+    LogLine(L"[pet] pose character=%s pose=%s sprite=%dx%d scaled=%dx%d "
+            L"dpi=%d size_scale=%.3f cached=%d first=%s",
+            character_.c_str(), pose.c_str(), sprite_w_, sprite_h_,
+            ScaledW(), ScaledH(), current_dpi_ > 0 ? current_dpi_ : 96,
+            static_cast<double>(size_scale_), restored ? 1 : 0,
+            first_file ? first_file->c_str() : L"(none)");
+  }
+  if (have_old_centroid) {
+    float new_centroid_disp = 0.f;
+    if (cel_centroid_disp(&new_centroid_disp)) {
+      const float comp = old_centroid_disp - new_centroid_disp;
+      if (std::fabs(comp) >= 2.f) {
+        pos_x_ += comp;  // work-area clamp below keeps it on-screen
+      }
+    }
   }
   present_dirty_ = true;
   chrome_dirty_ = true;
@@ -1906,8 +2105,10 @@ void PetWindow::SayText(const std::wstring& line) {
   bubble_until_ms_ = now + 2200;
   bubble_pargb_.clear();  // force a re-render for the new text
   present_dirty_ = true;
-  // The window just grew upward: page chips step up above the bubble, and
-  // an open menu panel re-seats against the unchanged sprite box.
+  // Present first (bubble drawn, window grown upward), then step the
+  // dock above the bubble — the reverse order left one frame with the
+  // dock already stepped up over an absent bubble.
+  Present();
   PlacePages();
   PlaceMenu();
 }
@@ -2022,8 +2223,30 @@ void PetWindow::AdvanceFrames(DWORD elapsed_ms, DWORD, bool* frame_changed) {
     // pet packs (摸摸反应) are one-shot too: the reaction plays once and
     // settles on its final stance until EnterPet's timer returns to idle
     // — looping it would re-play the reaction, which reads as a glitch.
-    frame_pos_ = (std::min)(static_cast<float>(n - 1), frame_pos_ + delta);
-    frame_i_ = static_cast<int>(std::floor(frame_pos_));
+    if (pose_ == L"trash" && n >= 12 &&
+        _wcsicmp(character_.c_str(), L"voyage") == 0) {
+      // Voyage's ball leaves on her last cel (cel41): holding that
+      // follow-through stance read as a freeze, so reflect back 5 cels
+      // (cel41→36) as a settle （收势） and hold there. sleep_anim_dir_
+      // is reset to +1 by SetPose and unused by trash otherwise.
+      const float max_pos = static_cast<float>(n - 1);
+      const float floor_pos = (std::max)(0.f, max_pos - 5.f);
+      if (sleep_anim_dir_ < 0) {
+        frame_pos_ = (std::max)(floor_pos, frame_pos_ - delta);
+      } else {
+        frame_pos_ += delta;
+        if (frame_pos_ >= max_pos) {
+          frame_pos_ =
+              (std::max)(floor_pos, 2.f * max_pos - frame_pos_);
+          sleep_anim_dir_ = -1;
+        }
+      }
+      frame_i_ = (std::min)(n - 1,
+                            static_cast<int>(std::floor(frame_pos_)));
+    } else {
+      frame_pos_ = (std::min)(static_cast<float>(n - 1), frame_pos_ + delta);
+      frame_i_ = static_cast<int>(std::floor(frame_pos_));
+    }
   } else if (pose_ == L"sleep" || pose_ == L"lie" || pose_ == L"idle" ||
              pose_ == L"wait" ||
              (pose_ == L"hold" && n >= 12)) {
@@ -2442,7 +2665,7 @@ bool PetWindow::Create(HINSTANCE instance) {
   if (!menu_hint_shown_) {
     menu_hint_shown_ = true;
     PersistPrefs();
-    SayText(L"右键我可以打开菜单哦");
+    SayText(Tr("pet_menu_hint"));
   }
   return true;
 }
@@ -2537,6 +2760,9 @@ void PetWindow::SetPages(const std::vector<std::wstring>& names, int current) {
       dock_slide_tick_ = GetTickCount();
     }
     PaintPages(nullptr);
+    if (dock_slide_tick_ != 0) {
+      StartDockAnimTimer();
+    }
   }
 }
 
@@ -2585,11 +2811,13 @@ void PetWindow::SetSizeScale(float scale) {
     ApplyScaledWindowSize();
     present_dirty_ = true;
     chrome_dirty_ = true;
-    PlacePages();
-    PlaceMenu();
     // SetWindowPos on a layered window clears its surface; repaint now instead
     // of waiting up to a second for the next idle tick (the pet blinked out).
+    // Present before PlacePages so the dock never sits at the new scale's
+    // offset over the old-size pet for a frame.
     Present();
+    PlacePages();
+    PlaceMenu();
   }
 }
 
@@ -2602,9 +2830,6 @@ void PetWindow::RebuildChromeItems() {
   chrome_hover_ = -1;
   dock_slide_tick_ = 0;
   dock_slide_from_index_ = -1;
-  // 几何即将变化，命中缓存作废。
-  dock_hit_valid_ = false;
-  dock_hit_bars_.clear();
   if (!show_page_bubbles_) {
     return;
   }
@@ -2614,7 +2839,8 @@ void PetWindow::RebuildChromeItems() {
     ChromeItem item;
     item.kind = ChromeItem::Kind::Page;
     item.page_index = i;
-    item.label = ChipLabel(page_names_[static_cast<size_t>(i)], i);
+    item.label = ChipLabel(page_names_[static_cast<size_t>(i)], i,
+                           2 * kBubblePadX + kBubbleIconW);
     chrome_.push_back(std::move(item));
   }
   for (const auto& f : folders_) {
@@ -2624,28 +2850,31 @@ void PetWindow::RebuildChromeItems() {
     ChromeItem item;
     item.kind = ChromeItem::Kind::Folder;
     item.folder_path = f.path;
-    item.label = ChipLabel(f.name.empty() ? L"文件夹" : f.name, 0);
+    item.label =
+        ChipLabel(f.name.empty() ? Tr("pet_dock_folder") : f.name, 0,
+                          2 * kBubblePadX + kBubbleIconW);
     chrome_.push_back(std::move(item));
   }
   // Enabled feature entries. Search/organize/screenshot remain island /
   // hotkey actions; note and enabled extensions must survive pet mode.
-  auto add_tool = [&](bool on, const wchar_t* id, const wchar_t* label) {
+  auto add_tool = [&](bool on, const wchar_t* id, std::wstring label) {
     if (!on) {
       return;
     }
     ChromeItem item;
     item.kind = ChromeItem::Kind::Tool;
     item.tool_id = id;
-    item.label = label;
+    item.label = std::move(label);
     chrome_.push_back(std::move(item));
   };
-  add_tool(tool_note_, L"note", L"笔记");
-  add_tool(tool_record_, L"record", L"录屏");
-  add_tool(tool_minutes_, L"minutes", L"纪要");
-  add_tool(tool_calculator_, L"calculator", L"计算");
-  add_tool(tool_todo_, L"todo", L"待办");
+  // 工具位短标签走 i18n（此前写死中文，英文 locale 下 Dock 仍是中文）。
+  add_tool(tool_note_, L"note", Tr("pet_dock_note"));
+  add_tool(tool_record_, L"record", Tr("pet_dock_record"));
+  add_tool(tool_minutes_, L"minutes", Tr("pet_dock_minutes"));
+  add_tool(tool_calculator_, L"calculator", Tr("pet_dock_calculator"));
+  add_tool(tool_todo_, L"todo", Tr("pet_dock_todo"));
   // 验证器入口。Dock 支持它之后，宠物模式不必再靠右侧栏承载。
-  add_tool(tool_totp_, L"totp", L"验证器");
+  add_tool(tool_totp_, L"totp", Tr("pet_dock_totp"));
 }
 
 void PetWindow::CreatePages(HINSTANCE instance) {
@@ -2671,6 +2900,11 @@ void PetWindow::CreatePages(HINSTANCE instance) {
   SetWindowLongPtrW(pages_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 }
 
+bool PetWindow::DockAvoiding() const {
+  return dragging_ || falling_ || pose_ == L"fall" || pose_ == L"trash" ||
+         pose_ == L"hold";
+}
+
 void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
                            std::vector<RECT>* out_bars, int* out_w,
                            int* out_h) const {
@@ -2678,7 +2912,7 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
     out_segs->clear();
   }
   if (out_bars) {
-    out_bars->clear();
+    out_bars->clear();  // no bar body anymore; kept for signature parity
   }
   if (chrome_.empty()) {
     if (out_w) {
@@ -2687,187 +2921,142 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
     if (out_h) {
       *out_h = 48;
     }
+    dock_anchor_x_ = 20;
+    dock_anchor_y_ = 32;
     return;
   }
 
+  // Design px scale: DPI plus a clamped slice of the pet size scale,
+  // so the cluster stays in proportion to the pet without ballooning.
+  const float dpi_s = (current_dpi_ > 0 ? current_dpi_ : 96) / 96.f;
+  const float s = dpi_s * (std::max)(0.85f, (std::min)(1.2f, size_scale_));
+  auto S = [s](float v) { return static_cast<int>(std::lround(v * s)); };
+  const int pet_h = (std::max)(120, ScaledH());
+  const int pet_w = (std::max)(60, ScaledW());
+
   HDC hdc = pages_ ? GetDC(pages_) : GetDC(nullptr);
-  HFONT font = CreateFontW(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+  HFONT font = CreateFontW(-S(13.f), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
   HGDIOBJ old = SelectObject(hdc, font);
 
   const int n = static_cast<int>(chrome_.size());
-  std::vector<int> widths(static_cast<size_t>(n));
-  // Two groups: pages + folders share the upper row, tools the lower.
-  // chrome_ is already built in that order; partition stably anyway so
-  // the grouping never depends on build order.
+  std::vector<int> widths(static_cast<size_t>(n), 0);
   std::vector<int> upper;
-  std::vector<int> lower;
+  std::vector<int> tools;
+  const int bubble_extra = S(2.f * kBubblePadX + kBubbleIconW);
   for (int i = 0; i < n; ++i) {
     const ChromeItem& item = chrome_[static_cast<size_t>(i)];
-    // Extra width around the label: page = side padding; folder/tool =
-    // line icon + gap + side padding (paint insets match these).
-    const int extra = item.kind == ChromeItem::Kind::Page
-                          ? 2 * kDockSegPadX
-                          : (item.kind == ChromeItem::Kind::Folder ? 44 : 36);
-    widths[static_cast<size_t>(i)] =
-        MeasureDockSegWidth(hdc, item.label, extra);
-    (item.kind == ChromeItem::Kind::Tool ? lower : upper).push_back(i);
+    if (item.kind == ChromeItem::Kind::Tool) {
+      widths[static_cast<size_t>(i)] = S(kToolBtnD);
+      tools.push_back(i);
+    } else if (static_cast<int>(upper.size()) < kClusterMaxUpper) {
+      widths[static_cast<size_t>(i)] = (std::min)(
+          S(kBubbleMaxW), MeasureDockSegWidth(hdc, item.label, bubble_extra));
+      upper.push_back(i);
+    }
+    // Past the cap: zero rect (paint/hit-test skip), as before.
   }
   SelectObject(hdc, old);
   DeleteObject(font);
   ReleaseDC(pages_ ? pages_ : nullptr, hdc);
 
-  const int inner_max = kDockMaxBarW - 2 * kDockPad;
-  auto row_width = [&](const std::vector<int>& idx) {
-    int w = 0;
-    for (size_t k = 0; k < idx.size(); ++k) {
-      w += widths[static_cast<size_t>(idx[k])];
-      if (k + 1 < idx.size()) {
-        w += kDockSegGap;
-      }
-    }
-    return w;
-  };
-
-  struct Row {
-    std::vector<int> idx;
-    int seg_h = kDockSegH;
-    bool tool = false;
-  };
-  // Lay one group into rows. A group that fits the width cap is one
-  // row; a small group over the cap squeezes toward the segment floor
-  // (labels then ellipsize at paint; ChipLabel already truncates long
-  // page names); a large group wraps greedily. Rows past max_rows are
-  // dropped — those segments keep zero rects (paint/hit-test skip
-  // them), exactly like the old stacked-bar cap.
-  auto layout_group = [&](const std::vector<int>& group, int seg_h,
-                          bool tool, int max_rows) {
-    std::vector<Row> rows;
-    if (group.empty() || max_rows <= 0) {
-      return rows;
-    }
-    if (row_width(group) <= inner_max) {
-      rows.push_back(Row{group, seg_h, tool});
-      return rows;
-    }
-    if (static_cast<int>(group.size()) <= 7) {
-      const int avail =
-          inner_max - kDockSegGap * (static_cast<int>(group.size()) - 1);
-      const int natural = row_width(group) -
-                          kDockSegGap * (static_cast<int>(group.size()) - 1);
-      int sum = 0;
-      for (int i : group) {
-        int& w = widths[static_cast<size_t>(i)];
-        w = (std::max)(kDockSegMinCompressW, w * avail / natural);
-        sum += w;
-      }
-      while (sum > avail) {  // rounding drift: trim the widest segment
-        int widest = group[0];
-        for (int i : group) {
-          if (widths[static_cast<size_t>(i)] >
-              widths[static_cast<size_t>(widest)]) {
-            widest = i;
-          }
-        }
-        if (widths[static_cast<size_t>(widest)] <=
-            kDockSegMinCompressW) {
-          break;
-        }
-        --widths[static_cast<size_t>(widest)];
-        --sum;
-      }
-      rows.push_back(Row{group, seg_h, tool});
-      return rows;
-    }
-    size_t begin = 0;
-    while (begin < group.size() &&
-           static_cast<int>(rows.size()) < max_rows) {
-      Row row;
-      row.seg_h = seg_h;
-      row.tool = tool;
-      int w = 0;
-      while (begin < group.size()) {
-        const int i = group[begin];
-        const int seg_w =
-            (std::min)(widths[static_cast<size_t>(i)], inner_max);
-        const int need =
-            row.idx.empty() ? seg_w : w + kDockSegGap + seg_w;
-        if (!row.idx.empty() && need > inner_max) {
-          break;
-        }
-        widths[static_cast<size_t>(i)] = seg_w;
-        w = need;
-        row.idx.push_back(i);
-        ++begin;
-      }
-      rows.push_back(std::move(row));
-    }
-    return rows;
-  };
-
-  // Reserve the tool row(s) first: tools are a fixed set of <=6 and
-  // compress into one row, so in practice this reserves exactly one
-  // row and the upper group wraps in the remaining budget. Only one
-  // group present ⇒ it may use the whole row budget (single-group
-  // bars stay one row unless that group itself overflows).
-  const int lower_max = upper.empty() ? kDockMaxRows : 2;
-  std::vector<Row> lower_rows =
-      layout_group(lower, kDockToolSegH, true, lower_max);
-  const int upper_max =
-      kDockMaxRows - static_cast<int>(lower_rows.size());
-  std::vector<Row> rows =
-      layout_group(upper, kDockSegH, false, upper_max);
-  for (auto& row : lower_rows) {
-    rows.push_back(std::move(row));
+  // Canonical (right-side) geometry relative to the pet anchor:
+  // anchor = pet centre-x, feet-y. Bubbles cascade from beside the
+  // head down to beside the knees, bowing outward then back in —
+  // the v4 B diagonal. Tools row along the ground to the pet's side.
+  const int bubble_h = S(kBubbleH);
+  const int nu = static_cast<int>(upper.size());
+  const int nt = static_cast<int>(tools.size());
+  // Vertical span of bubble centres, relative to feet (negative up).
+  const float top_cy = -(pet_h - S(26.f));       // beside the head
+  const float bot_cy = -(S(64.f));               // beside the knees
+  float step = S(52.f);
+  if (nu > 1) {
+    step = (bot_cy - top_cy) / static_cast<float>(nu - 1);
+    // Many bubbles: compress the step but never overlap rects; the
+    // cascade then extends above the head instead of crushing.
+    step = (std::max)(static_cast<float>(bubble_h + S(4.f)),
+                      (std::min)(step, static_cast<float>(S(56.f))));
   }
-
-  // Bar width = the wider row (mockup scheme C); narrower rows centre.
-  int inner_w = 0;
-  int bar_h = 2 * kDockPad;
-  for (size_t r = 0; r < rows.size(); ++r) {
-    inner_w = (std::max)(inner_w, row_width(rows[r].idx));
-    bar_h += rows[r].seg_h;
-    if (r + 1 < rows.size()) {
-      bar_h += (rows[r].tool != rows[r + 1].tool) ? kDockDividerGap
-                                                  : kDockSegGap;
-    }
-  }
-  const int bar_w = inner_w + 2 * kDockPad;
-  const int bar_x = kDockShadowX;
-  const int bar_y = kDockShadowTop;
-
   std::vector<RECT> segs(static_cast<size_t>(n));  // zero = not laid out
-  int y = bar_y + kDockPad;
-  for (size_t r = 0; r < rows.size(); ++r) {
-    const Row& row = rows[r];
-    int x = bar_x + kDockPad + (inner_w - row_width(row.idx)) / 2;
-    for (int i : row.idx) {
-      const int w = widths[static_cast<size_t>(i)];
-      segs[static_cast<size_t>(i)] =
-          RECT{x, y, x + w, y + row.seg_h};
-      x += w + kDockSegGap;
-    }
-    y += row.seg_h;
-    if (r + 1 < rows.size()) {
-      y += (row.tool != rows[r + 1].tool) ? kDockDividerGap : kDockSegGap;
+  float min_x = 0.f, max_x = 0.f, min_y = 0.f;
+  for (int k = 0; k < nu; ++k) {
+    const int i = upper[static_cast<size_t>(k)];
+    const float t = nu > 1 ? static_cast<float>(k) / (nu - 1) : 0.f;
+    // Outward bow: nearest the pet at both ends, furthest mid-cascade.
+    const float bow = std::sin(t * 3.14159265f);
+    const float cx = pet_w * 0.5f + S(30.f) + bow * S(34.f) +
+                     widths[static_cast<size_t>(i)] * 0.5f;
+    const float cy = (nu == 1) ? top_cy + S(10.f)
+                               : bot_cy - step * static_cast<float>(nu - 1 - k);
+    const int w = widths[static_cast<size_t>(i)];
+    RECT r{static_cast<LONG>(std::lround(cx - w * 0.5f)),
+           static_cast<LONG>(std::lround(cy - bubble_h * 0.5f)),
+           static_cast<LONG>(std::lround(cx + w * 0.5f)),
+           static_cast<LONG>(std::lround(cy + bubble_h * 0.5f))};
+    segs[static_cast<size_t>(i)] = r;
+    min_x = (std::min)(min_x, static_cast<float>(r.left));
+    max_x = (std::max)(max_x, static_cast<float>(r.right));
+    min_y = (std::min)(min_y, static_cast<float>(r.top));
+  }
+  // Tool buttons at the feet. With bubbles present they start beside
+  // the pet and run outward; tools alone centre under the pet.
+  const int tool_d = S(kToolBtnD);
+  const int tool_gap = S(kToolBtnGap);
+  if (nt > 0) {
+    const int row_w = nt * tool_d + (nt - 1) * tool_gap;
+    int x = nu > 0 ? static_cast<int>(pet_w * 0.5f) + S(16.f) : -row_w / 2;
+    const int y = -tool_d + S(4.f);  // circle bottom ~at the feet line
+    for (int i : tools) {
+      segs[static_cast<size_t>(i)] = RECT{x, y, x + tool_d, y + tool_d};
+      min_x = (std::min)(min_x, static_cast<float>(x));
+      max_x = (std::max)(max_x, static_cast<float>(x + tool_d));
+      min_y = (std::min)(min_y, static_cast<float>(y));
+      x += tool_d + tool_gap;
     }
   }
+  if (nu == 0 && nt == 0) {
+    if (out_w) *out_w = 40;
+    if (out_h) *out_h = 48;
+    dock_anchor_x_ = 20;
+    dock_anchor_y_ = 32;
+    if (out_segs) *out_segs = std::move(segs);
+    return;
+  }
+  // Window = cluster bounds + shadow margins; anchor recorded inside.
+  const int win_w = static_cast<int>(std::ceil(max_x - min_x)) +
+                    2 * S(kDockShadowX);
+  const int win_h = static_cast<int>(std::ceil(-min_y)) + S(kDockShadowTop) +
+                    S(kDockShadowBottom);
+  const int off_x = S(kDockShadowX) - static_cast<int>(std::floor(min_x));
+  const int off_y = S(kDockShadowTop) - static_cast<int>(std::floor(min_y));
+  for (RECT& r : segs) {
+    if (r.right <= r.left || r.bottom <= r.top) {
+      continue;
+    }
+    r.left += off_x;
+    r.right += off_x;
+    r.top += off_y;
+    r.bottom += off_y;
+    if (dock_mirror_) {
+      const LONG l = win_w - r.right;
+      const LONG rr = win_w - r.left;
+      r.left = l;
+      r.right = rr;
+    }
+  }
+  dock_anchor_x_ = dock_mirror_ ? win_w - off_x : off_x;
+  dock_anchor_y_ = off_y;
   if (out_segs) {
     *out_segs = std::move(segs);
   }
-  if (out_bars) {
-    out_bars->push_back(
-        RECT{bar_x, bar_y, bar_x + bar_w, bar_y + bar_h});
-  }
   if (out_w) {
-    *out_w = bar_w + 2 * kDockShadowX;
+    *out_w = win_w;
   }
   if (out_h) {
-    // Belt-and-braces with kDockMaxRows: window height never exceeds
-    // the cap even if row packing changes.
-    *out_h = (std::min)(bar_y + bar_h + kDockShadowBottom, kDockMaxH);
+    *out_h = win_h;
   }
 }
 
@@ -2895,7 +3084,7 @@ bool PetWindow::DockCapsuleRect(const std::vector<RECT>& segs, float* x,
   }
   const RECT& r = segs[static_cast<size_t>(sel)];
   if (r.right <= r.left || r.bottom <= r.top) {
-    return false;  // selected segment past the kDockMaxRows cap
+    return false;  // selected bubble past the visible cap
   }
   float cx = static_cast<float>(r.left);
   float cy = static_cast<float>(r.top);
@@ -2933,6 +3122,10 @@ bool PetWindow::DockAnimInProgress() const {
     return true;
   }
   if (dock_slide_tick_ != 0 && (now - dock_slide_tick_) < window) {
+    return true;
+  }
+  const float fade_target = DockAvoiding() ? 0.f : 1.f;
+  if (std::fabs(dock_fade_ - fade_target) > 0.01f) {
     return true;
   }
   return false;
@@ -2975,6 +3168,29 @@ void PetWindow::ActivateChrome(int index) {
   }
 }
 
+void PetWindow::StartDockAnimTimer() {
+  if (pages_) {
+    SetTimer(pages_, kDockAnimTimerId, 33, nullptr);
+  }
+}
+
+void PetWindow::StopDockAnimTimer() {
+  if (pages_) {
+    KillTimer(pages_, kDockAnimTimerId);
+  }
+  // Next start must not inherit a stale tick: a minutes-old dt would
+  // snap dock_fade_ straight to its target instead of fading.
+  dock_fade_tick_ = 0;
+}
+
+void PetWindow::HidePages() {
+  if (!pages_) {
+    return;
+  }
+  StopDockAnimTimer();
+  ShowWindow(pages_, SW_HIDE);
+}
+
 void PetWindow::PlacePages() {
   if (!pages_ || !hwnd_) {
     return;
@@ -2983,69 +3199,111 @@ void PetWindow::PlacePages() {
   // 上层 app.cpp 已按 page_display_mode 决定是否把 pet_hosts 算作接管方，
   // 这里再兜一层：只要本窗口还在被调用，开关关闭就不能显示任何东西。
   if (!show_page_bubbles_) {
-    ShowWindow(pages_, SW_HIDE);
+    HidePages();
     return;
   }
   // Pet hidden ⇒ chrome bubbles must disappear (Python mutual exclusion).
   if (!IsWindowVisible(hwnd_)) {
-    ShowWindow(pages_, SW_HIDE);
+    HidePages();
     return;
   }
   // P5: bubbles hidden while dragging (Python _paint_page_bubbles).
   if (dragging_) {
-    ShowWindow(pages_, SW_HIDE);
+    HidePages();
     return;
   }
   if (chrome_.empty()) {
     RebuildChromeItems();
   }
   if (chrome_.empty()) {
-    ShowWindow(pages_, SW_HIDE);
+    HidePages();
     return;
   }
   // Use pos_/Scaled* — GetWindowRect lags ULW-only moves and left bubbles
   // stranded where the pet used to be after a blanking drop (see recording).
   const int pet_w = ScaledW();
   const int pet_h = ScaledH();
+  const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + pet_w / 2,
+                                     static_cast<LONG>(pos_y_) + pet_h / 2});
+  const int pet_cx = static_cast<int>(pos_x_) + pet_w / 2;
+  const int feet_y = static_cast<int>(pos_y_) + pet_h;
+  // Mirror decision: cluster on the right unless it would spill past
+  // the work-area right edge and the left side fits it better (pet
+  // body itself never mirrors). Layout width is mirror-invariant, so
+  // measure once, decide, then re-layout only if the side flips.
   int w = 80;
   int h = kDockFallbackH;
   LayoutChrome(nullptr, &w, &h);
-  const int head_clear = PageHeadClearancePx(pet_h);
-  const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + pet_w / 2,
-                                     static_cast<LONG>(pos_y_) + pet_h / 2});
-  int x = static_cast<int>(pos_x_) + (pet_w - w) / 2;
-  // While a speech line is up, the pet window grows upward by the bubble
-  // height — the dock steps up by the same BubbleExtraH() so it never
-  // sits on the bubble. The bar's visual bottom is the anchor: it sits
-  // head_clear above the head (or above the bubble while one is up),
-  // whatever the bar height — the two-row bar (70px, vs 40px single
-  // row) only extends further up, so the step amount and the bottom
-  // clearance are unchanged and the bubble swap cannot overlap or
-  // jump. The window's bottom shadow margin is transparent, so the
-  // bar's visual bottom (h - kDockShadowBottom) is what clears the
-  // head / bubble; the shadow itself may fall into the clearance zone.
-  int y = static_cast<int>(pos_y_) - BubbleExtraH() -
-          (h - kDockShadowBottom) - head_clear;
+  const int right_room = static_cast<int>(work.right) - pet_cx;
+  const int left_room = pet_cx - static_cast<int>(work.left);
+  const int need = dock_mirror_ ? dock_anchor_x_ : w - dock_anchor_x_;
+  const bool want_mirror =
+      dock_mirror_ ? (left_room < need && right_room >= need)
+                   : (right_room < need && left_room > right_room);
+  if (want_mirror != dock_mirror_) {
+    dock_mirror_ = want_mirror;
+    dock_slide_tick_ = 0;  // geometry flipped under any transition
+    LayoutChrome(nullptr, &w, &h);
+  }
+  // Seat the window so its recorded pet anchor (centre-x / feet-y)
+  // lands on the pet. The speech bubble grows above the head on the
+  // pet's own surface; the cluster hangs beside the body, so the two
+  // never stack — no BubbleExtraH step (that was the old bar's rule).
+  int x = pet_cx - dock_anchor_x_;
+  int y = feet_y - dock_anchor_y_;
   x = (std::max)(static_cast<int>(work.left),
                  (std::min)(x, static_cast<int>(work.right) - w));
-  // Pin to the work-area top rather than sliding off-screen when the
-  // pet sits near the top edge (h is capped by kDockMaxH, so the bar
-  // always fits a normal work area; a pet hugging the very top leaves
-  // no room above its head and the pinned bar overlaps the crown —
-  // pre-existing trade-off, the taller two-row bar overlaps more).
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
+  const RECT target{x, y, x + w, y + h};
   const bool was_visible = IsWindowVisible(pages_) != FALSE;
-  SetWindowPos(pages_, nullptr, x, y, w, h,
-               SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+  // Atomic placement: PaintPages blits with UpdateLayeredWindow at the
+  // target rect, which moves + resizes + swaps pixels in one DWM step.
+  // The old SetWindowPos-then-paint order let DWM composite the
+  // intermediate frame (stale pixels stretched at the new rect) — the
+  // dock's abnormal animation frames. ULW origin is honoured only for
+  // non-child windows (UpdateOverlayLayered drops it for WS_CHILD);
+  // pages_ is a WS_POPUP seated by owner (AttachOverlayToDesktop), so
+  // assert that here and fall back if it ever becomes a child.
+  const bool is_child =
+      (GetWindowLongPtrW(pages_, GWL_STYLE) & WS_CHILD) != 0;
+  if (is_child) {
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      LogLine(L"[pet] pages window unexpectedly WS_CHILD; ULW rect "
+              L"placement disabled");
+    }
+    SetWindowPos(pages_, nullptr, x, y, w, h,
+                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+    if (!was_visible) {
+      pages_show_tick_ = GetTickCount();
+      dock_slide_tick_ = 0;
+    }
+    PaintPages(nullptr);
+    StartDockAnimTimer();
+    return;
+  }
   if (!was_visible) {
-    // Dock just appeared: start the one-shot fade/rise (Tick repaints
-    // the pages window while it settles, then it goes quiet). The
+    // Hidden → shown: arm the fade/rise first, paint the first frame
+    // into the still-hidden window at the target rect, then reveal —
+    // the first composited frame is already the correct one. The
     // capsule starts settled on the selected segment — no slide.
     pages_show_tick_ = GetTickCount();
     dock_slide_tick_ = 0;
+    PaintPages(nullptr, &target);
+    ShowWindow(pages_, SW_SHOWNOACTIVATE);
+    StartDockAnimTimer();
+    return;
   }
-  PaintPages(nullptr);
+  RECT cur{};
+  GetWindowRect(pages_, &cur);
+  if (!EqualRect(&cur, &target)) {
+    PaintPages(nullptr, &target);
+  } else {
+    PaintPages(nullptr);  // rect unchanged: repaint only, no move
+  }
+  StartDockAnimTimer();
 }
 
 void PetWindow::SetPageBarStyle(const FenceStylePreset* preset) {
@@ -3069,83 +3327,66 @@ void PetWindow::SetPageBarStyle(const FenceStylePreset* preset) {
   }
 }
 
-void PetWindow::PaintPages(HDC) {
-  if (!pages_ || !IsWindowVisible(pages_)) {
+void PetWindow::PaintPages(HDC, const RECT* target_rect) {
+  // target_rect paints into a hidden window at its reveal rect (see
+  // PlacePages); without one, only a visible window repaints.
+  if (!pages_ || (!target_rect && !IsWindowVisible(pages_))) {
     return;
   }
   if (chrome_.empty()) {
     RebuildChromeItems();
   }
   std::vector<RECT> segs;
-  std::vector<RECT> bars;
-  LayoutDock(&segs, &bars, nullptr, nullptr);
-  if (segs.empty() || bars.empty()) {
+  LayoutDock(&segs, nullptr, nullptr, nullptr);
+  if (segs.empty()) {
     return;
   }
   const FenceStylePreset& st =
       page_bar_preset_ ? *page_bar_preset_ : DefaultFenceStyle();
 
   // ---- Palette derived from the preset (theme_surface 同源派生) ----
-  // 条体 = 三停靠渐变抬到 dock_alpha（下止点 −14；云白 212 / 曜石
-  // 240 / 青瓷 226 / 暮金 230 / 深海 234 / 琉璃 168 逐套不同），
-  // 边 = edge_color，内高光 = sheen_color；未选中字 = muted（title
-  // 弱化 32%），悬停 = title，悬停晕 = plate（α 下限 70）。工具段
-  // 常态 plate 底（同 α 下限，与岛工具槽同源）、悬停 accent 实底 +
-  // on_accent 字（岛工具 hover 语言），与分页的淡晕悬停明确区分；
-  // 分隔线 = accent α90 发丝线（效果图口径）。
-  // 选中胶囊：浅主题白胶囊 + accent 字，深主题提亮面板色胶囊 +
-  // title 白字（DESIGN）；胶囊圆角 = tab_radius。下划线由常驻琥珀
-  // #E8A33D 改为主题 accent（成套感最便宜的一笔）。
+  // Bubbles are the dock surface cut into pills: preset three-stop
+  // gradient at dock_alpha, edge hairline, sheen top arc. Selected =
+  // accent gradient + glow + on-accent ink; hover lifts with an
+  // accent rim. Tools are glass circles at the feet, accent icon,
+  // hover rim + lift. All six themes + chameleon derive from the
+  // same preset fields as fences/island — no per-theme constants.
   const theme_surface::Palette pal = theme_surface::Derive(st);
   const Gdiplus::Color acc = CrColor(st.accent, 255);
   const Gdiplus::Color ttl = CrColor(st.title, 255);
-  const Gdiplus::Color bar_top = CrColor(
+  const Gdiplus::Color glass_top = CrColor(
       pal.bg_top, static_cast<BYTE>(pal.AlphaTop(pal.dock_alpha)));
-  const Gdiplus::Color bar_mid = CrColor(
+  const Gdiplus::Color glass_mid = CrColor(
       pal.bg_mid, static_cast<BYTE>(pal.AlphaMid(pal.dock_alpha)));
-  const Gdiplus::Color bar_bot = CrColor(
+  const Gdiplus::Color glass_bot = CrColor(
       pal.bg_bottom, static_cast<BYTE>(pal.AlphaBottom(pal.dock_alpha)));
-  const Gdiplus::Color bar_border = ArgbColor(pal.edge);
-  const Gdiplus::Color bar_highlight = ArgbColor(pal.sheen);
-  const Gdiplus::Color ink = CrColor(pal.muted, 255);
-  const Gdiplus::Color ink_hover = ttl;
-  const Gdiplus::Color hover_fill = ArgbColor(pal.PlateArgb(70));
-  const Gdiplus::Color tool_plate = hover_fill;
-  const Gdiplus::Color tool_plate_edge = ArgbColor(pal.plate_edge);
-  const Gdiplus::Color tool_hover_fill = CrColor(st.accent, 235);
+  const Gdiplus::Color edge = ArgbColor(pal.edge);
+  const Gdiplus::Color sheen = ArgbColor(pal.sheen);
   const Gdiplus::Color on_accent = CrColor(pal.on_accent, 255);
-  const Gdiplus::Color divider_ink = CrColor(st.accent, 90);
-  Gdiplus::Color capsule_fill, capsule_ring, capsule_ink;
-  if (st.light) {
-    capsule_fill = Gdiplus::Color(255, 255, 255, 255);
-    capsule_ring = ArgbColor(theme_surface::WithAlpha(
-        pal.plate_edge, (std::max)(theme_surface::AlphaOf(pal.plate_edge),
-                                   120)));
-    // 白胶囊上的 accent 字调到 >=4.5（云白原色 4.24）。
-    capsule_ink = CrColor(theme_surface::AccentForBase(
-                              pal.accent, RGB(255, 255, 255)),
-                          255);
-  } else {
-    capsule_fill = BlendCr(pal.bg_mid, RGB(255, 255, 255), 0.16f, 255);
-    capsule_ring = BlendCr(pal.bg_mid, RGB(255, 255, 255), 0.28f, 255);
-    capsule_ink = ttl;
-  }
   const Gdiplus::Color shadow_ink = CrColor(theme_surface::RgbOf(pal.shadow),
                                             255);
+  const Gdiplus::Color acc_hi = BlendCr(st.accent, RGB(255, 255, 255), 0.22f,
+                                        255);
+  const Gdiplus::Color acc_lo = BlendCr(st.accent, RGB(0, 0, 0), 0.12f, 255);
 
-  // ---- One-shot appear animation: whole-bar fade + rise ----
-  // Same 180ms ease-out curve, alpha ramp (110→235) and 5px rise as
-  // the speech bubble's pop-in. Settled bars paint on events only.
-  float alpha_s = 1.f;
+  // ---- Appear fade/rise + avoidance fade (one alpha for all) ----
+  float alpha_s = dock_fade_;
   float dy = 0.f;
   if (pages_show_tick_ != 0) {
     const DWORD el = GetTickCount() - pages_show_tick_;
     if (el < kDockAnimMs) {
       const float t = el / static_cast<float>(kDockAnimMs);
       const float e = 1.f - (1.f - t) * (1.f - t);
-      alpha_s = (110.f + 125.f * e) / 235.f;
+      alpha_s *= (110.f + 125.f * e) / 235.f;
       dy = (1.f - e) * kDockRisePx;
     }
+  }
+  if (alpha_s <= 0.01f) {
+    // Fully avoided: paint an empty surface (window stays seated so
+    // the fade back in is one atomic present, no reveal frame).
+    PresentTransparent(pages_, target_rect,
+                       [](Gdiplus::Graphics&, int, int) {});
+    return;
   }
 
   float cap_x = 0.f, cap_y = 0.f, cap_w = 0.f, cap_h = 0.f;
@@ -3155,42 +3396,31 @@ void PetWindow::PaintPages(HDC) {
   const bool sliding = have_capsule && slide_e < 1.f;
   const int cur = current_page_;
   const int hover = chrome_hover_;
-  // Divider between the groups, derived from the laid-out rects: only
-  // when an upper segment and a tool segment are both on the bar
-  // (single-group bars have no divider and no empty row).
-  float divider_y = -1.f;
-  {
-    int upper_bottom = -1;
-    int tool_top = -1;
-    for (int i = 0; i < static_cast<int>(chrome_.size()) &&
-                    i < static_cast<int>(segs.size());
-         ++i) {
-      const RECT& r = segs[static_cast<size_t>(i)];
-      if (r.right <= r.left || r.bottom <= r.top) {
-        continue;
-      }
-      if (chrome_[static_cast<size_t>(i)].kind ==
-          ChromeItem::Kind::Tool) {
-        // RECT 成员是 LONG，与 int 是不同类型，std::min 无法推导
-        // （同函数里 upper_bottom 那行已做 static_cast，这里漏了）。
-        const int top = static_cast<int>(r.top);
-        tool_top = tool_top < 0 ? top : (std::min)(tool_top, top);
-      } else {
-        upper_bottom = (std::max)(upper_bottom, static_cast<int>(r.bottom));
-      }
-    }
-    if (upper_bottom >= 0 && tool_top > upper_bottom) {
-      divider_y = (upper_bottom + tool_top) * 0.5f;
-    }
-  }
-  PresentTransparent(pages_, [&](Gdiplus::Graphics& g, int, int) {
+  const float dpi_s = (current_dpi_ > 0 ? current_dpi_ : 96) / 96.f;
+  const float s = dpi_s * (std::max)(0.85f, (std::min)(1.2f, size_scale_));
+  // Float micro-motion: ±1.6px sine per bubble, phase-staggered down
+  // the cascade. Frozen under reduced-motion / game suspension.
+  BOOL client_anim = TRUE;
+  SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0);
+  const bool float_on = client_anim && !IsBalancedGameModeSuspended();
+  const float phase = float_on ? anim_time_s_ * 1.6f : 0.f;
+  auto float_dy = [&](int order) {
+    return float_on ? std::sin(phase + order * 0.7f) * 1.6f * s : 0.f;
+  };
+
+  PresentTransparent(pages_, target_rect,
+                     [&](Gdiplus::Graphics& g, int, int) {
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
     const Gdiplus::FontFamily* font_face =
         family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif();
-    Gdiplus::Font font(font_face, 13.f, Gdiplus::FontStyleRegular,
+    Gdiplus::Font font(font_face, 13.f * s, Gdiplus::FontStyleRegular,
                        Gdiplus::UnitPixel);
-    Gdiplus::Font font_bold(font_face, 13.f, Gdiplus::FontStyleBold,
+    Gdiplus::Font font_bold(font_face, 13.f * s, Gdiplus::FontStyleBold,
                             Gdiplus::UnitPixel);
+    Gdiplus::Font font_small(font_face, 10.f * s, Gdiplus::FontStyleRegular,
+                             Gdiplus::UnitPixel);
+    Gdiplus::Font font_small_bold(font_face, 10.f * s,
+                                  Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::StringFormat fmt;
     fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
     fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -3199,229 +3429,242 @@ void PetWindow::PaintPages(HDC) {
     Gdiplus::StringFormat fmt_left;
     fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
     fmt_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    fmt_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    fmt_left.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    fmt_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                            Gdiplus::StringFormatFlagsNoClip);
+    fmt_left.SetTrimming(Gdiplus::StringTrimmingNone);
+    Gdiplus::StringFormat fmt_left_clip;
+    fmt_left_clip.SetAlignment(Gdiplus::StringAlignmentNear);
+    fmt_left_clip.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    fmt_left_clip.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    fmt_left_clip.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    auto left_fmt_for = [&](const std::wstring& label,
+                            const Gdiplus::Font* f, float avail_w) {
+      Gdiplus::RectF bounds;
+      g.MeasureString(label.c_str(), -1, f, Gdiplus::PointF(0.f, 0.f),
+                      &fmt_left, &bounds);
+      return bounds.Width > avail_w + 2.f ? &fmt_left_clip : &fmt_left;
+    };
     g.TranslateTransform(0.f, dy);
 
-    // Soft shadow: stacked expanding rounded rects (ULW has no blur),
-    // alphas combining to the mockup's ~20% ink under the bar and
-    // fading to nothing inside the window's shadow margins.
-    static const float kShadowExpand[5] = {12.f, 9.f, 6.f, 3.f, 0.f};
-    static const BYTE kShadowAlpha[5] = {8, 10, 12, 14, 16};
-    for (const RECT& bar : bars) {
-      const Gdiplus::RectF r(static_cast<float>(bar.left),
-                             static_cast<float>(bar.top),
-                             static_cast<float>(bar.right - bar.left),
-                             static_cast<float>(bar.bottom - bar.top));
-      const float rad = (std::min)(kDockBarRadius, r.Height * 0.5f);
-      for (int i = 0; i < 5; ++i) {
-        const float ex = kShadowExpand[i];
+    auto shadow_pill = [&](const Gdiplus::RectF& r, float rad,
+                           Gdiplus::Color ink, float strength) {
+      static const float kExpand[4] = {9.f, 6.f, 3.f, 0.f};
+      static const BYTE kAlpha[4] = {10, 14, 18, 22};
+      for (int i = 0; i < 4; ++i) {
+        const float ex = kExpand[i] * s;
         Gdiplus::GraphicsPath path;
         AddRoundRectPath(
             path,
-            Gdiplus::RectF(r.X - ex, r.Y - ex + 3.f + ex * 0.2f,
+            Gdiplus::RectF(r.X - ex, r.Y - ex + 3.f * s + ex * 0.25f,
                            r.Width + 2.f * ex, r.Height + 2.f * ex),
             rad + ex);
         Gdiplus::SolidBrush sh(WithAlphaF(
-            Gdiplus::Color(kShadowAlpha[i], shadow_ink.GetR(),
-                           shadow_ink.GetG(), shadow_ink.GetB()),
+            Gdiplus::Color(static_cast<BYTE>(kAlpha[i] * strength), ink.GetR(),
+                           ink.GetG(), ink.GetB()),
             alpha_s));
         g.FillPath(&sh, &path);
       }
-      // Bar body: preset gradient at dock_alpha, edge, inset sheen.
+    };
+    auto glass_fill = [&](const Gdiplus::RectF& r, float rad,
+                          Gdiplus::Color top, Gdiplus::Color mid,
+                          Gdiplus::Color bot) {
       Gdiplus::GraphicsPath body;
       AddRoundRectPath(body, r, rad);
-      {
-        Gdiplus::LinearGradientBrush fill(
-            Gdiplus::PointF(r.X, r.Y), Gdiplus::PointF(r.X, r.Y + r.Height),
-            WithAlphaF(bar_top, alpha_s), WithAlphaF(bar_bot, alpha_s));
-        Gdiplus::Color stops[3] = {WithAlphaF(bar_top, alpha_s),
-                                   WithAlphaF(bar_mid, alpha_s),
-                                   WithAlphaF(bar_bot, alpha_s)};
-        Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
-        fill.SetInterpolationColors(stops, pos, 3);
-        g.FillPath(&fill, &body);
-      }
-      Gdiplus::Pen border(WithAlphaF(bar_border, alpha_s), 1.f);
-      g.DrawPath(&border, &body);
-      Gdiplus::GraphicsPath inset;
-      AddRoundRectPath(
-          inset,
-          Gdiplus::RectF(r.X + 1.f, r.Y + 1.f, r.Width - 2.f,
-                         r.Height - 2.f),
-          rad - 1.f);
-      Gdiplus::Pen highlight(WithAlphaF(bar_highlight, alpha_s), 1.f);
-      g.DrawPath(&highlight, &inset);
-    }
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(r.X, r.Y), Gdiplus::PointF(r.X, r.Y + r.Height),
+          WithAlphaF(top, alpha_s), WithAlphaF(bot, alpha_s));
+      Gdiplus::Color stops[3] = {WithAlphaF(top, alpha_s),
+                                 WithAlphaF(mid, alpha_s),
+                                 WithAlphaF(bot, alpha_s)};
+      Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+      fill.SetInterpolationColors(stops, pos, 3);
+      g.FillPath(&fill, &body);
+      // Specular top gloss, clipped to the pill.
+      Gdiplus::Region clip(&body);
+      Gdiplus::Region old_clip;
+      g.GetClip(&old_clip);
+      g.SetClip(&clip, Gdiplus::CombineModeIntersect);
+      Gdiplus::SolidBrush gloss(WithAlphaF(
+          Gdiplus::Color(st.light ? 90 : 60, 255, 255, 255), alpha_s));
+      g.FillEllipse(&gloss, r.X + r.Width * 0.08f, r.Y + 1.5f * s,
+                    r.Width * 0.84f, r.Height * 0.52f);
+      g.SetClip(&old_clip, Gdiplus::CombineModeReplace);
+    };
 
-    // Tool segments: plate fill at rest, accent fill on hover (the
-    // island's tool language) — deliberately stronger than the page
-    // row's hover wash so the two groups never read as one.
-    for (int i = 0; i < static_cast<int>(chrome_.size()) &&
-                    i < static_cast<int>(segs.size());
-         ++i) {
-      const ChromeItem& item = chrome_[static_cast<size_t>(i)];
-      const RECT& r = segs[static_cast<size_t>(i)];
-      if (item.kind != ChromeItem::Kind::Tool || r.right <= r.left ||
-          r.bottom <= r.top) {
-        continue;
+    // Dotted trail through the bubble centres (and from the pet's
+    // face side to the first bubble), accent dots fading down the
+    // cascade. No tails on the bubbles themselves.
+    {
+      std::vector<Gdiplus::PointF> pts;
+      pts.push_back(Gdiplus::PointF(static_cast<float>(dock_anchor_x_),
+                                    static_cast<float>(dock_anchor_y_) -
+                                        ScaledH() * 0.78f));
+      int order = 0;
+      for (int i = 0; i < static_cast<int>(chrome_.size()) &&
+                      i < static_cast<int>(segs.size());
+           ++i) {
+        if (chrome_[static_cast<size_t>(i)].kind ==
+            ChromeItem::Kind::Tool) {
+          continue;
+        }
+        const RECT& r = segs[static_cast<size_t>(i)];
+        if (r.right <= r.left || r.bottom <= r.top) {
+          continue;
+        }
+        pts.push_back(Gdiplus::PointF((r.left + r.right) * 0.5f,
+                                      (r.top + r.bottom) * 0.5f +
+                                          float_dy(order++)));
       }
-      Gdiplus::GraphicsPath path;
-      AddRoundRectPath(
-          path,
-          Gdiplus::RectF(static_cast<float>(r.left),
-                         static_cast<float>(r.top),
-                         static_cast<float>(r.right - r.left),
-                         static_cast<float>(r.bottom - r.top)),
-          (std::min)(static_cast<float>(pal.tab_radius),
-                     kDockToolSegH * 0.5f));
-      const bool hov = (i == hover);
-      Gdiplus::SolidBrush fill(
-          WithAlphaF(hov ? tool_hover_fill : tool_plate, alpha_s));
-      g.FillPath(&fill, &path);
-      Gdiplus::Pen edge(WithAlphaF(
-                            hov ? Gdiplus::Color(180, 255, 255, 255)
-                                : tool_plate_edge,
-                            alpha_s),
-                        1.f);
-      g.DrawPath(&edge, &path);
-    }
-
-    // Page/folder hover wash under the capsule so the selected
-    // segment stays clean. (Tools paint their own hover above.)
-    if (hover >= 0 && hover < static_cast<int>(segs.size())) {
-      const ChromeItem& item = chrome_[static_cast<size_t>(hover)];
-      const bool current =
-          item.kind == ChromeItem::Kind::Page && item.page_index == cur;
-      if (!current && item.kind != ChromeItem::Kind::Tool &&
-          segs[static_cast<size_t>(hover)].right >
-              segs[static_cast<size_t>(hover)].left) {
-        const RECT& r = segs[static_cast<size_t>(hover)];
-        Gdiplus::GraphicsPath path;
-        AddRoundRectPath(
-            path,
-            Gdiplus::RectF(static_cast<float>(r.left),
-                           static_cast<float>(r.top),
-                           static_cast<float>(r.right - r.left),
-                           static_cast<float>(r.bottom - r.top)),
-            (std::min)(static_cast<float>(pal.tab_radius),
-                       kDockSegH * 0.5f));
-        Gdiplus::SolidBrush wash(WithAlphaF(hover_fill, alpha_s));
-        g.FillPath(&wash, &path);
+      for (size_t k = 0; k + 1 < pts.size(); ++k) {
+        const float dx = pts[k + 1].X - pts[k].X;
+        const float dyy = pts[k + 1].Y - pts[k].Y;
+        const float dist = std::sqrt(dx * dx + dyy * dyy);
+        const int steps = static_cast<int>(dist / (11.f * s));
+        for (int j = 1; j < steps; ++j) {
+          const float t = static_cast<float>(j) / steps;
+          // Skip dots hidden under the bubbles at both ends.
+          if (t < 0.22f || t > 0.82f) {
+            continue;
+          }
+          const float x = pts[k].X + dx * t;
+          const float y = pts[k].Y + dyy * t;
+          const float rad = (1.6f + 0.8f * std::sin(t * 3.14159265f)) * s;
+          Gdiplus::SolidBrush dot(WithAlphaF(
+              CrColor(st.accent, 130), alpha_s));
+          g.FillEllipse(&dot, x - rad, y - rad, rad * 2.f, rad * 2.f);
+        }
       }
     }
 
-    // Selected capsule (slides between segments on a page switch).
-    if (have_capsule) {
-      const Gdiplus::RectF cap(cap_x, cap_y, cap_w, cap_h);
-      const float rad = (std::min)(static_cast<float>(pal.tab_radius),
-                                   cap.Height * 0.5f);
-      static const float kCapExpand[3] = {3.f, 1.5f, 0.f};
-      static const BYTE kCapAlpha[3] = {8, 12, 16};
-      for (int i = 0; i < 3; ++i) {
-        const float ex = kCapExpand[i];
-        Gdiplus::GraphicsPath path;
-        AddRoundRectPath(
-            path,
-            Gdiplus::RectF(cap.X - ex, cap.Y - ex + 1.5f + ex * 0.35f,
-                           cap.Width + 2.f * ex, cap.Height + 2.f * ex),
-            rad + ex);
-        Gdiplus::SolidBrush sh(WithAlphaF(
-            Gdiplus::Color(kCapAlpha[i], shadow_ink.GetR(),
-                           shadow_ink.GetG(), shadow_ink.GetB()),
-            alpha_s));
-        g.FillPath(&sh, &path);
-      }
-      Gdiplus::GraphicsPath path;
-      AddRoundRectPath(path, cap, rad);
-      Gdiplus::SolidBrush fill(WithAlphaF(capsule_fill, alpha_s));
-      g.FillPath(&fill, &path);
-      Gdiplus::Pen ring(WithAlphaF(capsule_ring, alpha_s), 1.f);
-      g.DrawPath(&ring, &path);
-      // Theme-accent underline (was constant amber #E8A33D), centred,
-      // 3.5px off the capsule's bottom edge.
-      const float uw = 12.f;
-      const float uh = 2.5f;
-      Gdiplus::GraphicsPath under;
-      AddRoundRectPath(
-          under,
-          Gdiplus::RectF(cap.X + (cap.Width - uw) * 0.5f,
-                         cap.Y + cap.Height - 3.5f - uh, uw, uh),
-          uh * 0.5f);
-      Gdiplus::SolidBrush accent_br(WithAlphaF(acc, alpha_s));
-      g.FillPath(&accent_br, &under);
-    }
-
-    // Group hairline, inset 14px from the bar edges (mockup). Drawn
-    // after the capsule so its soft shadow cannot wash the line out.
-    if (divider_y >= 0.f && !bars.empty()) {
-      const RECT& bar = bars[0];
-      Gdiplus::Pen line(WithAlphaF(divider_ink, alpha_s), 1.f);
-      g.DrawLine(&line, static_cast<float>(bar.left) + 14.f, divider_y,
-                 static_cast<float>(bar.right) - 14.f, divider_y);
-    }
-
-    // Labels. During a slide the outgoing/incoming inks crossfade so
-    // the accent never sits on the wrong segment; both stay bold
-    // (segments were measured bold, so nothing shifts).
+    // Bubbles + tool circles.
+    int order = 0;
     for (int i = 0; i < static_cast<int>(chrome_.size()) &&
                     i < static_cast<int>(segs.size());
          ++i) {
       const ChromeItem& item = chrome_[static_cast<size_t>(i)];
       const RECT& r = segs[static_cast<size_t>(i)];
       if (r.right <= r.left || r.bottom <= r.top) {
-        continue;  // past the kDockMaxRows cap — not laid out
+        continue;  // past the visible cap — not laid out
       }
       const bool current =
           item.kind == ChromeItem::Kind::Page && item.page_index == cur;
       const bool hov = (i == hover);
-      // Page ink is muted at rest; folder/tool ink is full title so
-      // the groups separate by ink weight as well as fill. Tool hover
-      // sits on the accent fill, so it flips to on-accent.
-      Gdiplus::Color item_ink =
-          item.kind == ChromeItem::Kind::Page
-              ? (hov ? ink_hover : ink)
-              : (item.kind == ChromeItem::Kind::Tool && hov ? on_accent
-                                                            : ink_hover);
+      const float lift = hov && !current ? -2.f * s : 0.f;
+      if (item.kind == ChromeItem::Kind::Tool) {
+        const float d = static_cast<float>(r.right - r.left);
+        Gdiplus::RectF c(static_cast<float>(r.left),
+                         static_cast<float>(r.top) + lift, d, d);
+        shadow_pill(c, d * 0.5f, shadow_ink, hov ? 1.3f : 1.f);
+        glass_fill(c, d * 0.5f, glass_top, glass_mid, glass_bot);
+        Gdiplus::Pen rim(WithAlphaF(hov ? CrColor(st.accent, 230) : edge,
+                                    alpha_s),
+                         (hov ? 1.8f : 1.1f) * s);
+        g.DrawEllipse(&rim, c);
+        Gdiplus::Pen arc(WithAlphaF(sheen, alpha_s), 1.4f * s);
+        g.DrawArc(&arc, c.X + 2.f * s, c.Y + 2.f * s, c.Width - 4.f * s,
+                  c.Height - 4.f * s, 185.f, 170.f);
+        {
+          const Gdiplus::GraphicsState gs = g.Save();
+          g.TranslateTransform(c.X + (d - 12.f * s) * 0.5f,
+                               c.Y + d * 0.5f - 13.f * s);
+          g.ScaleTransform(s, s);
+          DrawDockToolIcon(g, item.tool_id, 0.f, 0.f,
+                           WithAlphaF(hov ? acc : CrColor(pal.muted, 255),
+                                      alpha_s));
+          g.Restore(gs);
+        }
+        Gdiplus::SolidBrush ink_br(WithAlphaF(ttl, alpha_s));
+        const Gdiplus::RectF text_rc(c.X - 4.f * s, c.Y + d * 0.5f + 1.f * s,
+                                     d + 8.f * s, 14.f * s);
+        g.DrawString(item.label.c_str(), -1,
+                     hov ? &font_small_bold : &font_small, text_rc, &fmt,
+                     &ink_br);
+        continue;
+      }
+      // Page / folder bubble. During a switch transition the accent
+      // fill is the travelling capsule rect; the two bubbles' inks
+      // crossfade so accent never sits on the wrong label.
+      const float fdy = float_dy(order++);
+      const float inset = current ? 0.f : kBubbleRestInset * s;
+      Gdiplus::RectF b(static_cast<float>(r.left) + inset * 0.5f,
+                       static_cast<float>(r.top) + inset + fdy + lift,
+                       static_cast<float>(r.right - r.left) - inset,
+                       static_cast<float>(r.bottom - r.top) - inset * 2.f);
+      const float rad = b.Height * 0.5f;
+      if (current && !sliding) {
+        shadow_pill(b, rad, acc, 1.6f);  // accent glow
+        glass_fill(b, rad, acc_hi, acc, acc_lo);
+        Gdiplus::Pen rim(WithAlphaF(
+                             Gdiplus::Color(st.light ? 150 : 110, 255, 255,
+                                            255),
+                             alpha_s),
+                         1.2f * s);
+        Gdiplus::GraphicsPath path;
+        AddRoundRectPath(path, b, rad);
+        g.DrawPath(&rim, &path);
+      } else {
+        shadow_pill(b, rad, shadow_ink, hov ? 1.35f : 1.f);
+        glass_fill(b, rad, glass_top, glass_mid, glass_bot);
+        Gdiplus::GraphicsPath path;
+        AddRoundRectPath(path, b, rad);
+        Gdiplus::Pen rim(WithAlphaF(
+                             hov ? CrColor(st.accent, 225) : edge, alpha_s),
+                         (hov ? 1.8f : 1.1f) * s);
+        g.DrawPath(&rim, &path);
+        Gdiplus::Pen arc(WithAlphaF(sheen, alpha_s), 1.4f * s);
+        g.DrawArc(&arc, b.X + 3.f * s, b.Y + 2.f * s, b.Width - 6.f * s,
+                  b.Height - 4.f * s, 180.f, 180.f);
+      }
+      Gdiplus::Color item_ink = ttl;
       const Gdiplus::Font* item_font = &font;
       if (current) {
         item_font = &font_bold;
-        item_ink = sliding ? LerpColor(ink, capsule_ink, slide_e)
-                           : capsule_ink;
+        item_ink = sliding ? LerpColor(ttl, on_accent, slide_e) : on_accent;
       } else if (sliding && i == dock_slide_from_index_) {
         item_font = &font_bold;
-        item_ink = LerpColor(capsule_ink, ink, slide_e);
+        item_ink = LerpColor(on_accent, ttl, slide_e);
+      } else if (hov) {
+        item_font = &font_bold;
+      }
+      const Gdiplus::Color icon_ink =
+          current && !sliding
+              ? on_accent
+              : (sliding && (current || i == dock_slide_from_index_)
+                     ? item_ink
+                     : acc);
+      {
+        const Gdiplus::GraphicsState gs = g.Save();
+        g.TranslateTransform(b.X + 11.f * s,
+                             b.Y + (b.Height - 13.f * s) * 0.5f);
+        g.ScaleTransform(s, s);
+        DrawDockFolderIcon(g, 0.f, 0.f, WithAlphaF(icon_ink, alpha_s));
+        g.Restore(gs);
       }
       Gdiplus::SolidBrush ink_br(WithAlphaF(item_ink, alpha_s));
-      const float seg_x = static_cast<float>(r.left);
-      const float seg_y = static_cast<float>(r.top);
-      const float seg_w = static_cast<float>(r.right - r.left);
-      const float seg_h = static_cast<float>(r.bottom - r.top);
-      if (item.kind == ChromeItem::Kind::Folder) {
-        // Line folder icon + label, no fill (upper-row language).
-        // Insets match the +44 width allowance in LayoutDock.
-        DrawDockFolderIcon(
-            g, seg_x + 10.f, seg_y + (seg_h - 13.f) * 0.5f,
-            WithAlphaF(CrColor(st.accent, hov ? 255 : 220), alpha_s));
-        const Gdiplus::RectF text_rc(seg_x + 28.f, seg_y,
-                                     (std::max)(1.f, seg_w - 36.f), seg_h);
-        g.DrawString(item.label.c_str(), -1, item_font, text_rc,
-                     &fmt_left, &ink_br);
-      } else if (item.kind == ChromeItem::Kind::Tool) {
-        // Small line icon + label on the plate (lower-row language).
-        // Insets match the +36 width allowance in LayoutDock.
-        DrawDockToolIcon(
-            g, item.tool_id, seg_x + 9.f, seg_y + (seg_h - 12.f) * 0.5f,
-            WithAlphaF(hov ? on_accent : acc, alpha_s));
-        const Gdiplus::RectF text_rc(seg_x + 25.f, seg_y,
-                                     (std::max)(1.f, seg_w - 33.f), seg_h);
-        g.DrawString(item.label.c_str(), -1, item_font, text_rc,
-                     &fmt_left, &ink_br);
-      } else {
-        const Gdiplus::RectF text_rc(seg_x, seg_y, seg_w, seg_h);
-        g.DrawString(item.label.c_str(), -1, item_font, text_rc, &fmt,
-                     &ink_br);
-      }
+      const float text_x = b.X + (11.f + kBubbleIconW) * s;
+      const Gdiplus::RectF text_rc(
+          text_x, b.Y, (std::max)(1.f, b.X + b.Width - text_x -
+                                           (kBubblePadX - 4.f) * s),
+          b.Height);
+      g.DrawString(item.label.c_str(), -1, item_font, text_rc,
+                   left_fmt_for(item.label, item_font, text_rc.Width),
+                   &ink_br);
+    }
+
+    // Travelling accent fill during a page-switch transition.
+    if (sliding) {
+      const Gdiplus::RectF cap(cap_x, cap_y, cap_w, cap_h);
+      shadow_pill(cap, cap.Height * 0.5f, acc, 1.6f * slide_e);
+      // Painted under the labels would need a second label pass; the
+      // fill is translucent mid-flight so labels stay readable.
+      Gdiplus::GraphicsPath path;
+      AddRoundRectPath(path, cap, cap.Height * 0.5f);
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(cap.X, cap.Y),
+          Gdiplus::PointF(cap.X, cap.Y + cap.Height),
+          WithAlphaF(CrColor(st.accent, 150), alpha_s),
+          WithAlphaF(CrColor(st.accent, 150), alpha_s));
+      g.FillPath(&fill, &path);
     }
   });
 }
@@ -3451,31 +3694,60 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
     if (!PtInRect(&work, pt)) {
       return HTTRANSPARENT;
     }
-    // Only segment rects and the bar body are clickable. The
-    // transparent shadow margins around the bar must not swallow
-    // clicks meant for the desktop / fences underneath — the window
-    // is ~32px wider and ~26px taller than the visible bar.
+    // Only bubble / tool-button rects are clickable. The transparent
+    // cluster window overlaps the pet and desktop; everything else
+    // must fall through. While the cluster is faded out for a big
+    // pet motion it is not clickable either.
     POINT local = pt;
     ScreenToClient(hwnd, &local);
-    if (self->HitTestChrome(local.x, local.y) >= 0) {
+    if (self->dock_fade_ > 0.5f &&
+        self->HitTestChrome(local.x, local.y) >= 0) {
       return HTCLIENT;
-    }
-    // 缓存 bars：WM_NCHITTEST 在鼠标移动时高频触发，而 LayoutDock
-    // 要建 GDI 字体逐段估宽，重算代价不低。几何只在 chrome_ 变化时变。
-    if (!self->dock_hit_valid_) {
-      self->LayoutDock(nullptr, &self->dock_hit_bars_, nullptr, nullptr);
-      self->dock_hit_valid_ = true;
-    }
-    for (const RECT& bar : self->dock_hit_bars_) {
-      if (local.x >= bar.left && local.x < bar.right &&
-          local.y >= bar.top && local.y < bar.bottom) {
-        return HTCLIENT;
-      }
     }
     return HTTRANSPARENT;
   }
   if (msg == WM_MOUSEACTIVATE) {
     return MA_NOACTIVATE;
+  }
+  if (msg == WM_TIMER && wparam == kDockAnimTimerId) {
+    // Dock animation drive: appear fade, selected-bubble transition,
+    // avoidance fade (fall/trash/hold), float micro-motion. Float
+    // stops under reduced-motion / game suspension; the timer then
+    // only runs while a one-shot transition is in flight.
+    const DWORD now = GetTickCount();
+    const float target = self->DockAvoiding() ? 0.f : 1.f;
+    if (self->dock_fade_tick_ == 0) {
+      self->dock_fade_tick_ = now;
+    }
+    const float dt =
+        (std::min)(0.05f, (now - self->dock_fade_tick_) / 1000.f);
+    self->dock_fade_tick_ = now;
+    if (self->dock_fade_ < target) {
+      self->dock_fade_ = (std::min)(target, self->dock_fade_ + dt / 0.22f);
+    } else if (self->dock_fade_ > target) {
+      self->dock_fade_ = (std::max)(target, self->dock_fade_ - dt / 0.16f);
+      if (target == 0.f && self->chrome_hover_ >= 0) {
+        self->chrome_hover_ = -1;
+      }
+    }
+    if (IsWindowVisible(hwnd)) {
+      self->PaintPages(nullptr);
+    }
+    BOOL client_anim = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0);
+    const bool float_on = client_anim && !IsBalancedGameModeSuspended();
+    if (!float_on && !self->DockAnimInProgress()) {
+      self->pages_show_tick_ = 0;
+      self->dock_slide_tick_ = 0;
+      self->dock_slide_from_index_ = -1;
+      self->dock_fade_tick_ = 0;
+      self->StopDockAnimTimer();
+    } else if (!self->DockAnimInProgress()) {
+      self->pages_show_tick_ = 0;
+      self->dock_slide_tick_ = 0;
+      self->dock_slide_from_index_ = -1;
+    }
+    return 0;
   }
   if (msg == WM_PAINT) {
     PAINTSTRUCT ps{};
@@ -3627,12 +3899,14 @@ void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
   int y = pad;
   if (items) {
     items->clear();
-    const bool xj = _wcsicmp(character_.c_str(), L"xianjian") == 0;
-    const wchar_t* glyphs[kMenuActions] = {
-        L"摸",
-        pose_ == L"wait" ? L"起" : L"游",
-        pose_ == L"sleep" ? L"起" : (xj ? L"眠" : L"睡"),
-        L"落",
+    // 动作圈文案走 i18n：中文单字（摸/游/眠/起/落），英文短词
+    // （Pet/Wait/Nap/Up/Fall，30px 圈内 10px 字号可容）。睡眠圈仅
+    // 剑仙可见（VisibleMenuIndices），故统一用「眠/Nap」。
+    const std::wstring glyphs[kMenuActions] = {
+        Tr("pet_action_pet"),
+        pose_ == L"wait" ? Tr("pet_action_wake") : Tr("pet_action_wait"),
+        pose_ == L"sleep" ? Tr("pet_action_wake") : Tr("pet_action_sleep"),
+        Tr("pet_action_fall"),
     };
     for (size_t slot = 0; slot < visible.size(); ++slot) {
       const int action = visible[slot];
@@ -3656,14 +3930,25 @@ void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
   if (n_chars > 0) {
     y += sec_gap;
     if (items) {
+      // 角色圈取 i18n 角色名首字（中文与设置页 PET_META 一致：
+      // 卫/出/白/蕉/墨/哲/大；英文取首字母）。未知角色（用户自备
+      // 素材包）无译名，回退 id 首字。
       auto char_glyph = [](const std::wstring& id) -> std::wstring {
-        if (id == L"hoodie") return L"卫";
-        if (id == L"voyage") return L"出";
-        if (id == L"xianjian") return L"白";
-        if (id == L"jiaojiao") return L"蕉";
-        if (id == L"blackcat") return L"猫";
-        if (id == L"philosopher") return L"哲";
-        if (id == L"mech") return L"机";
+        const char* key = nullptr;
+        if (id == L"hoodie") key = "pet_char_hoodie";
+        else if (id == L"voyage") key = "pet_char_voyage";
+        else if (id == L"xianjian") key = "pet_char_xianjian";
+        else if (id == L"jiaojiao") key = "pet_char_jiaojiao";
+        else if (id == L"blackcat") key = "pet_char_blackcat";
+        else if (id == L"philosopher") key = "pet_char_philosopher";
+        else if (id == L"mech") key = "pet_char_mech";
+        else if (id == L"gufeng") key = "pet_char_gufeng";
+        if (key) {
+          const std::wstring name = Tr(key);
+          if (!name.empty()) {
+            return name.substr(0, 1);
+          }
+        }
         return id.empty() ? L"?" : id.substr(0, 1);
       };
       for (int i = 0; i < n_chars; ++i) {
@@ -3689,7 +3974,30 @@ void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
         it.kind = PanelItem::Kind::Pose;
         it.index = i;
         it.pose = pose_names_[static_cast<size_t>(i)];
+        // 姿态药丸显示译名而非内部 id（此前 idle/wait/pet/… 英文
+        // 直出，是「菜单里有英文」的根因）。未知姿态（用户素材包）
+        // 无译名，回退 id 原样。
         it.label = it.pose;
+        {
+          const std::wstring& p = it.pose;
+          const char* key = nullptr;
+          if (p == L"idle") key = "pet_pose_idle";
+          else if (p == L"sleep") key = "pet_pose_sleep";
+          else if (p == L"wait") key = "pet_pose_wait";
+          else if (p == L"pet") key = "pet_pose_pet";
+          else if (p == L"fall") key = "pet_pose_fall";
+          else if (p == L"hold") key = "pet_pose_hold";
+          else if (p == L"trash") key = "pet_pose_trash";
+          else if (p == L"enter") key = "pet_pose_enter";
+          else if (p == L"lie") key = "pet_pose_lie";
+          else if (p == L"dizzy") key = "pet_pose_dizzy";
+          else if (p == L"play") key = "pet_pose_play";
+          else if (p == L"walk") key = "pet_pose_walk";
+          else if (p == L"stand") key = "pet_pose_stand";
+          if (key) {
+            it.label = Tr(key);
+          }
+        }
         it.hot = it.pose == pose_;
         const int col = i % 2;
         const int row = i / 2;
@@ -3723,17 +4031,125 @@ void PetWindow::PlaceMenu() {
   int w = 0;
   int h = 0;
   LayoutPanel(nullptr, &w, &h);
-  // Panel opens beside the pet's shoulder (where the ⋯ panel used to
-  // grow), clamped strictly inside the host work area.
-  const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + ScaledW() / 2,
-                                     static_cast<LONG>(pos_y_) + ScaledH() / 2});
-  int x = static_cast<int>(pos_x_) + ScaledW() + 2;
-  int y = static_cast<int>(pos_y_) + (std::max)(8, ScaledH() / 5);
-  x = (std::max)(static_cast<int>(work.left),
-                 (std::min)(x, static_cast<int>(work.right) - w));
-  y = (std::max)(static_cast<int>(work.top),
-                 (std::min)(y, static_cast<int>(work.bottom) - h));
-  SetWindowPos(menu_, nullptr, x, y, w, h,
+  // Smart side selection (2026-12-11: the old fixed right-shoulder
+  // anchor + work-area clamp put the panel over/below the pet whenever
+  // the pet sat near the right or bottom edge — the clamp dragged it
+  // back across the sprite). Candidates in priority order — above the
+  // pet, above the whole head stack (Dock bar / speech bubble, which
+  // stay visible per existing behaviour), right, left, below — each
+  // clamped into the work area of the monitor under the pet's centre
+  // (multi-monitor: the panel never leaves that monitor). The first
+  // candidate that overlaps nothing (pet / Dock visual bar / bubble)
+  // wins; if none is clean (tiny work area), the least-overlapping
+  // clamped candidate wins, so the panel still never spills off-screen.
+  const int pet_w = ScaledW();
+  const int pet_h = ScaledH();
+  const int pet_x = static_cast<int>(pos_x_);
+  const int pet_y = static_cast<int>(pos_y_);
+  const RECT work = WorkAreaAtPoint({pet_x + pet_w / 2, pet_y + pet_h / 2});
+  std::vector<RECT> obstacles;
+  obstacles.push_back({pet_x, pet_y, pet_x + pet_w, pet_y + pet_h});
+  int stack_top = pet_y;
+  int dock_bottom = pet_y;
+  bool dock_visible = false;
+  if (!bubble_text_.empty()) {
+    // Speech bubble occupies the band above the sprite inside the pet
+    // window (full sprite width, conservative).
+    const RECT bubble{pet_x, PresentOriginY(), pet_x + pet_w, pet_y};
+    if (bubble.bottom > bubble.top) {
+      obstacles.push_back(bubble);
+      stack_top = (std::min)(stack_top, static_cast<int>(bubble.top));
+    }
+  }
+  if (pages_ && show_page_bubbles_ && IsWindowVisible(pages_)) {
+    RECT dr{};
+    if (GetWindowRect(pages_, &dr)) {
+      // Visual bar only: the window's shadow margins are transparent
+      // and may underlap the panel without a visible collision.
+      const RECT bar{dr.left + kDockShadowX, dr.top + kDockShadowTop,
+                     dr.right - kDockShadowX, dr.bottom - kDockShadowBottom};
+      if (bar.right > bar.left && bar.bottom > bar.top) {
+        obstacles.push_back(bar);
+        stack_top = (std::min)(stack_top, static_cast<int>(bar.top));
+        dock_bottom = static_cast<int>(bar.bottom);
+        dock_visible = true;
+      }
+    }
+  }
+  constexpr int kGap = 8;
+  const int cx = pet_x + pet_w / 2;
+  struct Cand {
+    int x;
+    int y;
+  };
+  std::vector<Cand> cands;
+  auto add = [&](int x, int y) { cands.push_back({x, y}); };
+  // 1) Above the pet: centred, then edge-aligned (an aligned panel can
+  //    dodge a narrow / edge-clamped Dock bar sideways).
+  add(cx - w / 2, pet_y - kGap - h);
+  add(pet_x, pet_y - kGap - h);
+  add(pet_x + pet_w - w, pet_y - kGap - h);
+  // 2) Above the whole stack (Dock / bubble stay up, panel clears both).
+  if (stack_top < pet_y) {
+    add(cx - w / 2, stack_top - kGap - h);
+    add(pet_x, stack_top - kGap - h);
+    add(pet_x + pet_w - w, stack_top - kGap - h);
+  }
+  // 3) Right, then 4) left: top-aligned, bottom-aligned, and (when the
+  //    Dock is pinned to the work-area top over the crown) below-Dock.
+  for (int side = 0; side < 2; ++side) {
+    const int sx = side == 0 ? pet_x + pet_w + kGap : pet_x - kGap - w;
+    add(sx, pet_y);
+    add(sx, pet_y + pet_h - h);
+    if (dock_visible) {
+      add(sx, dock_bottom + kGap);
+    }
+  }
+  // 5) Below the pet (last resort before the overlap fallback).
+  add(cx - w / 2, pet_y + pet_h + kGap);
+  add(pet_x, pet_y + pet_h + kGap);
+  add(pet_x + pet_w - w, pet_y + pet_h + kGap);
+
+  auto clamp_x = [&](int x) {
+    return (std::max)(static_cast<int>(work.left),
+                      (std::min)(x, static_cast<int>(work.right) - w));
+  };
+  auto clamp_y = [&](int y) {
+    return (std::max)(static_cast<int>(work.top),
+                      (std::min)(y, static_cast<int>(work.bottom) - h));
+  };
+  auto overlap_area = [&](int x, int y) {
+    long area = 0;
+    const RECT m{x, y, x + w, y + h};
+    for (const RECT& ob : obstacles) {
+      RECT inter{};
+      if (IntersectRect(&inter, &m, &ob)) {
+        area += static_cast<long>(inter.right - inter.left) *
+                static_cast<long>(inter.bottom - inter.top);
+      }
+    }
+    return area;
+  };
+  int best_x = clamp_x(cands.front().x);
+  int best_y = clamp_y(cands.front().y);
+  long best_overlap = -1;
+  for (const Cand& c : cands) {
+    const int x = clamp_x(c.x);
+    const int y = clamp_y(c.y);
+    const long ov = overlap_area(x, y);
+    if (ov == 0) {
+      best_x = x;
+      best_y = y;
+      best_overlap = 0;
+      break;
+    }
+    if (best_overlap < 0 || ov < best_overlap) {
+      best_x = x;
+      best_y = y;
+      best_overlap = ov;
+    }
+  }
+  SetWindowPos(menu_, nullptr, best_x, best_y, w, h,
                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
   PaintMenu(nullptr);
 }
@@ -4003,35 +4419,22 @@ void PetWindow::EnsureDropTarget() {
             const int interval = FrameIntervalMs(L"trash");
             // v3 packs: the prop launches when the throw/slash lands in
             // the character's own timeline (folding/crumpling is slow),
-            // and the state must outlast the prop's flight.
-            // 2026-12-10: launch times are anchored to cels, not seconds —
-            // hoodie plane leaves at cel 37, voyage ball at cel 41,
-            // xianjian slash lands at cel 10. At the old 66ms/cel these
-            // were 2.45/2.70/0.65s; at the new 60ms/cel they rescale to
-            // 2.22/2.46/0.60s so the prop still leaves on the exact cel
-            // where the hands release / the sword lands.
-            // jiaojiao（蕉蕉）: ball release anchored to cel 40 of its
-            // trash pack (40 x 60ms = 2.40s) — the pack's crumple segment
-            // must place the hands-release on that cel (BATCH8 record).
-            // blackcat（墨墨）: paw-swipe release anchored to cel 34 of
-            // its trash pack (34 x 60ms = 2.04s, BATCH9 record).
-            // philosopher（老哲）: paper-ball release anchored to cel 38
-            // of its trash pack (38 x 60ms = 2.28s, BATCH9 record).
-            // mech（大铁）: paper-ball release anchored to cel 32 of its
-            // trash pack (32 x 60ms = 1.92s, BATCH9 record).
-            trash_launch_s_ = !dense ? 0.55f
-                              : voyage ? 2.46f
-                              : character_ == L"xianjian" ? 0.60f
-                              : character_ == L"jiaojiao" ? 2.40f
-                              : character_ == L"blackcat" ? 2.04f
-                              : character_ == L"philosopher" ? 2.28f
-                              : character_ == L"mech" ? 1.92f
-                              : IsHoodieFamily(character_) ? 2.22f
-                                                           : 0.55f;
+            // and the state must outlast the prop's flight. Launch times
+            // and trajectories are per character (TrashPropSpecFor,
+            // anchored to the release cel at 60ms/cel — 2026-12-11
+            // audit re-anchored hoodie cel38 / xianjian cel14 /
+            // philosopher cel39; jiaojiao cel40 after its duplicate
+            // cel was removed from the pack).
+            const TrashPropSpec spec = TrashPropSpecFor(character_, dense);
+            trash_launch_s_ = spec.launch_s;
             DWORD dur = static_cast<DWORD>(played * interval) +
                         (dense ? (voyage ? 1100 : 400) : (voyage ? 400 : 0));
+            // State must outlast launch + flight (+50ms settle); for
+            // voyage that floor is launch+1.0s (flight 0.95s), and the
+            // cel41→36 reflect settle plays inside it. Xianjian's
+            // sparkle burst runs 1.2s past the slash.
             const float prop_flight_s =
-                (character_ == L"xianjian") ? 1.25f : 1.45f;
+                (character_ == L"xianjian") ? 1.25f : spec.flight_s + 0.05f;
             const DWORD min_prop_dur =
                 static_cast<DWORD>((trash_launch_s_ + prop_flight_s) * 1000.f);
             if (dur < min_prop_dur) {
@@ -4215,16 +4618,23 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
               ? 285
               : 220;
       if (h > kSpriteMaxH) {
-        w = (std::max)(1, w * kSpriteMaxH / h);
+        w = (std::max)(1, static_cast<int>(std::lround(
+                              static_cast<double>(w) * kSpriteMaxH / h)));
         h = kSpriteMaxH;
       }
     }
   }
-  if (sprite_w_ > 0 && sprite_h_ > 0) {
-    w = sprite_w_;
-    h = sprite_h_;
-  }
-  Gdiplus::Bitmap scaled(w, h, PixelFormat32bppPARGB);
+  // The pose canvas freezes at the first decoded cel (sprite_w_/sprite_h_);
+  // every later cel is letterboxed into it at its own aspect-correct size
+  // (bottom-centre, shrink-only). The old code overwrote w/h with the
+  // frozen canvas and stretched the cel to fill it, so a mixed-canvas pack
+  // deformed frame by frame. Canvas padding differences between frames
+  // are not figure-size differences — never upscale a smaller cel to fill.
+  const int canvas_w = sprite_w_ > 0 ? sprite_w_ : w;
+  const int canvas_h = sprite_h_ > 0 ? sprite_h_ : h;
+  const RECT fit =
+      FitContainBottomCenter(w, h, canvas_w, canvas_h, /*allow_upscale=*/false);
+  Gdiplus::Bitmap scaled(canvas_w, canvas_h, PixelFormat32bppPARGB);
   if (scaled.GetLastStatus() != Gdiplus::Ok) {
     return false;
   }
@@ -4237,19 +4647,21 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
     g.SetPixelOffsetMode(pixel ? Gdiplus::PixelOffsetModeNone
                                : Gdiplus::PixelOffsetModeHalf);
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-    g.DrawImage(&src, 0, 0, w, h);
+    g.DrawImage(&src, static_cast<int>(fit.left), static_cast<int>(fit.top),
+                static_cast<int>(fit.right - fit.left),
+                static_cast<int>(fit.bottom - fit.top));
   }  // destroy Graphics before LockBits
   std::vector<BYTE> pargb;
-  if (!ExtractPargb(scaled, w, h, &pargb, nullptr)) {
+  if (!ExtractPargb(scaled, canvas_w, canvas_h, &pargb, nullptr)) {
     return false;
   }
   frames_pargb_[idx] = std::move(pargb);
   ++decoded_cel_count_;
   if (sprite_w_ <= 0 || sprite_h_ <= 0) {
-    sprite_w_ = w;
-    sprite_h_ = h;
+    sprite_w_ = canvas_w;
+    sprite_h_ = canvas_h;
     if (pose_ == L"idle") {
-      base_sprite_h_ = h;
+      base_sprite_h_ = canvas_h;
     }
   }
   return true;
@@ -4345,7 +4757,10 @@ bool PetWindow::EnsureScaledCel(int idx, int w, int h,
     return true;
   }
   // One GDI+ bicubic scale per (cel, display size) — cached per cel index so
-  // 15fps loops never re-run GDI+ bicubic after the first pass.
+  // 15fps loops never re-run GDI+ bicubic after the first pass. The display
+  // rect normally derives from the sprite size, but its 24px floor and
+  // per-dimension rounding can skew the aspect — fit, never stretch.
+  const RECT fit = FitContainBottomCenter(bw, bh, w, h);
   EnsureGdiplus();
   Gdiplus::Bitmap src(bw, bh, bw * 4, PixelFormat32bppPARGB,
                       const_cast<BYTE*>(pargb));
@@ -4365,7 +4780,9 @@ bool PetWindow::EnsureScaledCel(int idx, int w, int h,
     g.SetPixelOffsetMode(pixel ? Gdiplus::PixelOffsetModeNone
                                : Gdiplus::PixelOffsetModeHalf);
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-    g.DrawImage(&src, 0, 0, w, h);
+    g.DrawImage(&src, static_cast<int>(fit.left), static_cast<int>(fit.top),
+                static_cast<int>(fit.right - fit.left),
+                static_cast<int>(fit.bottom - fit.top));
   }  // destroy Graphics before LockBits (GDI+ refuses while it is alive)
   return ExtractPargb(scaled, w, h, out, nullptr);
 }
@@ -4426,6 +4843,12 @@ bool PetWindow::EnsureTransCel(int w, int h) {
   }
   // One GDI+ scale of the captured outgoing cel per display size (the
   // source is already premultiplied PARGB at the old pose's display size).
+  // Fit bottom-centre into the incoming pose's rect, shrink-only: stretching
+  // the ghost to fill a differently-shaped rect deformed it for the whole
+  // dissolve (blackcat idle->pet +29.6% wide), and upscaling it to fill a
+  // larger rect would make it jump size the moment the dissolve starts.
+  const RECT fit = FitContainBottomCenter(trans_src_w_, trans_src_h_, w, h,
+                                          /*allow_upscale=*/false);
   EnsureGdiplus();
   Gdiplus::Bitmap src(trans_src_w_, trans_src_h_, trans_src_w_ * 4,
                       PixelFormat32bppPARGB, trans_src_pargb_.data());
@@ -4442,7 +4865,9 @@ bool PetWindow::EnsureTransCel(int w, int h) {
     g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
-    g.DrawImage(&src, 0, 0, w, h);
+    g.DrawImage(&src, static_cast<int>(fit.left), static_cast<int>(fit.top),
+                static_cast<int>(fit.right - fit.left),
+                static_cast<int>(fit.bottom - fit.top));
   }  // destroy Graphics before LockBits
   std::vector<BYTE> out;
   std::vector<BYTE> alpha;
@@ -4557,6 +4982,9 @@ void PetWindow::Show() {
       if (!AttachOverlayToDesktop(pages_, true)) {
         ForceAttachOverlayToDesktop(pages_, true);
       }
+      // SoftSeat/Raise can wipe the ULW surface (see Present above):
+      // re-blit the dock at its current rect after seating.
+      PaintPages(nullptr);
     }
   }
   if (menu_) {
@@ -4578,7 +5006,7 @@ void PetWindow::Hide() {
     ShowWindow(buoy_, SW_HIDE);
   }
   if (pages_) {
-    ShowWindow(pages_, SW_HIDE);
+    HidePages();
   }
   if (menu_) {
     ShowWindow(menu_, SW_HIDE);
@@ -4610,6 +5038,14 @@ void PetWindow::AttachToDesktopLayer() {
     }
     if (show_pages) {
       RaiseOverlayInDesktopBand(pages_);
+      if (IsWindowVisible(pages_)) {
+        PaintPages(nullptr);  // seating may have wiped the ULW surface
+      }
+    } else {
+      // Attach hides the dock on this path (dragging / bubbles off /
+      // pet hidden) without going through PlacePages/HidePages — the
+      // 16ms anim timer must not keep firing into a hidden window.
+      StopDockAnimTimer();
     }
   }
   if (menu_) {
@@ -4769,6 +5205,9 @@ void PetWindow::Tick() {
     bubble_text_.clear();
     bubble_pargb_.clear();
     present_dirty_ = true;
+    // Shrink the pet window first, then step the dock back down (mirror
+    // of SayText) — no frame with the dock dropped over a live bubble.
+    Present();
     PlacePages();
     PlaceMenu();
   }
@@ -4854,6 +5293,7 @@ void PetWindow::Tick() {
     pages_show_tick_ = 0;
     dock_slide_tick_ = 0;
     dock_slide_from_index_ = -1;
+    StopDockAnimTimer();
   }
 
   // Soft bob / ZZZ / crossfade need live Present while the cel index is
@@ -5106,10 +5546,7 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       // P6: recalc size on monitor DPI change (Per-Monitor V2).
       const int dpi = HIWORD(wparam);
       current_dpi_ = dpi > 0 ? dpi : SystemDpi();
-      // 字体度量随 DPI 变，命中缓存必须作废（chrome_ 没变，
-      // 不会走 RebuildChromeItems）。
-      dock_hit_valid_ = false;
-      dock_hit_bars_.clear();
+      // Cluster geometry scales with DPI; PlacePages below re-seats it.
       const RECT* prc = reinterpret_cast<const RECT*>(lparam);
       if (prc) {
         pos_x_ = static_cast<float>(prc->left);
@@ -5237,7 +5674,14 @@ void PetWindow::Paint(HDC hdc) {
                                : Gdiplus::PixelOffsetModeHalf);
     g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
     g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-    g.DrawImage(&held, (cw - dcw) / 2, bob_y + y0 + (ch - dch), dcw, dch);
+    // Fit inside the breath-scaled rect instead of stretching to it: cw/ch
+    // carry the 24px floor and per-dimension rounding, so dcw/dch aspect
+    // can differ from the cel's (same rule as EnsureScaledCel).
+    const RECT fit = FitContainBottomCenter(bw, bh, dcw, dch);
+    g.DrawImage(&held, (cw - dcw) / 2 + static_cast<int>(fit.left),
+                bob_y + y0 + (ch - dch) + static_cast<int>(fit.top),
+                static_cast<int>(fit.right - fit.left),
+                static_cast<int>(fit.bottom - fit.top));
   } else {
     Gdiplus::Graphics g(hdc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -5468,10 +5912,16 @@ bool PetWindow::OverlayActive() const {
   }
   if (pose_ == L"trash" && trash_prop_start_s_ >= 0.f) {
     const float lt = anim_time_s_ - trash_prop_start_s_;
+    const TrashPropSpec spec =
+        TrashPropSpecFor(character_, frames_.size() >= 12);
     // xianjian's paper flies in almost immediately (see StampOverlayProps),
-    // so his overlay must go live earlier than the other props'.
-    const float start_s = character_ == L"xianjian" ? 0.05f : 0.3f;
-    if (lt > start_s && lt < trash_launch_s_ + 1.5f) {
+    // so his overlay must go live earlier than the other props', which
+    // only exist from their launch cel onward.
+    const bool xj = character_ == L"xianjian";
+    const float start_s = xj ? 0.05f : spec.launch_s;
+    const float end_s =
+        spec.launch_s + (xj ? 1.25f : spec.flight_s + 0.05f);
+    if (lt > start_s && lt < end_s) {
       return true;
     }
   }
@@ -5534,20 +5984,27 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
   if (pose_ == L"trash" && trash_prop_start_s_ >= 0.f) {
     const float lt = t - trash_prop_start_s_;
     const int dir = facing_ < 0 ? -1 : 1;
+    const TrashPropSpec spec =
+        TrashPropSpecFor(character_, frames_.size() >= 12);
+    // Facing mirror: start_x -> 1-x, dx -> -dx.
+    const float start_x = dir > 0 ? spec.start_x : 1.f - spec.start_x;
+    const float dx = dir > 0 ? spec.dx : -spec.dx;
     if (character_ == L"xianjian") {
       if (!prop_paper_.empty() && prop_paper_w_ > 0) {
         const float slash_s = trash_launch_s_;
-        const int pw = (std::max)(14, static_cast<int>(std::lround(w * 0.23f)));
+        const int pw = (std::max)(
+            14, static_cast<int>(std::lround(w * spec.ball_w)));
         const int ph = (std::max)(
             14, static_cast<int>(std::lround(
                     pw * static_cast<float>(prop_paper_h_) /
                     static_cast<float>(prop_paper_w_))));
-        const int tx = static_cast<int>(std::lround(w * 0.50f));
-        const int ty = static_cast<int>(std::lround(h * 0.40f));
+        // Slash point on the cel14 horizontal cut (mirrored by facing).
+        const int tx = static_cast<int>(std::lround(w * start_x));
+        const int ty = static_cast<int>(std::lround(h * spec.start_y));
         if (lt > 0.08f && lt < slash_s) {
           // Fly-in: ease-out from the top corner on the facing side, so
           // the sheet decelerates onto the slash point and stays readable
-          // (about 0.55s of travel at a quarter of the window's width).
+          // (0.08→0.84s of travel at a quarter of the window's width).
           const float p = (lt - 0.08f) / (slash_s - 0.08f);
           const float e = 1.f - (1.f - p) * (1.f - p) * (1.f - p);
           const int sx0 = static_cast<int>(
@@ -5560,9 +6017,9 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
           const int fw = (std::max)(10, static_cast<int>(std::lround(pw * flap)));
           StampPargb(bits, w, h, prop_paper_.data(), prop_paper_w_,
                      prop_paper_h_, px, py, fw, ph, 255, false);
-        } else if (lt >= slash_s && lt < slash_s + 0.95f) {
+        } else if (lt >= slash_s && lt < slash_s + spec.flight_s) {
           // Cut in two: halves part sideways, sway as they sink, fade out.
-          const float p = (lt - slash_s) / 0.95f;
+          const float p = (lt - slash_s) / spec.flight_s;
           const int alpha = static_cast<int>(std::lround(
               255.f * (p < 0.55f ? 1.f : 1.f - (p - 0.55f) / 0.45f)));
           const int hh = (std::max)(4, ph / 2);
@@ -5587,15 +6044,17 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
       }
       if (lt > trash_launch_s_ && lt < trash_launch_s_ + 1.2f) {
         const float p = (lt - trash_launch_s_) / 1.2f;
+        const float cx = start_x;
+        const float cy = spec.start_y;
         const int alpha = static_cast<int>(
             std::lround(255.f * (1.f - p) * (p < 0.15f ? p / 0.15f : 1.f)));
         for (int i = 0; i < 6; ++i) {
           const float ang = i * 1.7f + t * 0.7f;
           const float rad = 0.06f + 0.16f * p;
           const int sx = static_cast<int>(
-              std::lround(w * (0.5f + std::cos(ang) * rad * 1.4f)));
+              std::lround(w * (cx + std::cos(ang) * rad * 1.4f)));
           const int sy = static_cast<int>(
-              std::lround(h * (0.38f + std::sin(ang) * rad)));
+              std::lround(h * (cy + std::sin(ang) * rad)));
           const int arm = 3 + static_cast<int>(3.f * (1.f - p));
           for (int k = -arm; k <= arm; ++k) {
             for (int s = 0; s < 2; ++s) {
@@ -5614,17 +6073,20 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
           }
         }
       }
-    } else if (lt > trash_launch_s_ && lt < trash_launch_s_ + 1.4f) {
-      const float p = (lt - trash_launch_s_) / 1.4f;
+    } else if (lt > trash_launch_s_ &&
+               lt < trash_launch_s_ + spec.flight_s) {
+      const float p = (lt - trash_launch_s_) / spec.flight_s;
       if (IsHoodieFamily(character_) && !prop_plane_.empty() &&
           prop_plane_w_ > 0) {
         const int px = static_cast<int>(
-            std::lround(w * 0.52f + dir * p * w * 0.78f));
-        const int py = static_cast<int>(
-            std::lround(h * 0.42f - std::sin(p * 3.14159f) * h * 0.30f -
-                        p * h * 0.06f + std::sin(p * 9.f) * 4.f));
-        const int bw = (std::max)(
-            10, static_cast<int>(std::lround(w * 0.20f * (1.f - 0.3f * p))));
+            std::lround(w * (start_x + dx * p)));
+        const int py = static_cast<int>(std::lround(
+            h * (spec.start_y - std::sin(p * 3.14159f) * spec.arc -
+                 p * 0.06f) +
+            std::sin(p * 9.f) * 4.f));
+        const int bw = (std::max)(10, static_cast<int>(std::lround(
+                                          w * spec.ball_w *
+                                          (1.f - 0.3f * p))));
         const int bh = (std::max)(
             4, static_cast<int>(std::lround(
                    bw * static_cast<float>(prop_plane_h_) /
@@ -5638,11 +6100,12 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
                   character_ == L"mech") &&
                  !prop_ball_.empty() && prop_ball_w_ > 0) {
         const int px = static_cast<int>(
-            std::lround(w * 0.50f + dir * p * w * 0.58f));
-        const int py = static_cast<int>(
-            std::lround(h * 0.45f - std::sin(p * 3.14159f) * h * 0.34f +
-                        p * p * h * 0.30f));
-        const int bw = (std::max)(8, static_cast<int>(std::lround(w * 0.11f)));
+            std::lround(w * (start_x + dx * p)));
+        const int py = static_cast<int>(std::lround(
+            h * (spec.start_y - std::sin(p * 3.14159f) * spec.arc +
+                 p * p * 0.30f)));
+        const int bw = (std::max)(
+            8, static_cast<int>(std::lround(w * spec.ball_w)));
         const int bh = (std::max)(
             8, static_cast<int>(std::lround(
                    bw * static_cast<float>(prop_ball_h_) /
