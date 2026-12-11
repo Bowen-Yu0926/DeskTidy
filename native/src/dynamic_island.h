@@ -35,6 +35,9 @@ class DynamicIsland {
   void SetVisible(bool on);
   bool IsVisible() const { return want_visible_; }
   HWND Hwnd() const { return hwnd_; }
+  // 视觉岛体矩形（屏幕坐标）：窗体含一圈透明投影边距，岛体在其内。
+  // 外部锚点（EntryAnchorRect）用它，避免投影边距带偏放置位置。
+  RECT VisualRect() const;
 
   void SetPages(const std::vector<std::wstring>& page_names, int current_page);
   void SetFolders(std::vector<FolderEntry> folders);
