@@ -18,6 +18,9 @@ struct Ctx {
   std::vector<std::pair<std::wstring, std::string>> rows;
   std::vector<std::pair<std::string, std::wstring>> fences;
   bool saved = false;
+  // Draft rows differ from disk until 保存/记事本 commits them. Closing
+  // (取消/×/Esc) with dirty set prompts instead of silently discarding.
+  bool dirty = false;
   // Selection is owned here so a reorder can report the row's new index in the
   // state push — the page otherwise has to guess and races the async push.
   int selected = -1;
@@ -135,6 +138,7 @@ bool EditRulesDialog(
         LoadRows(&ctx);
         ctx.rules = saved;
         ctx.selected = ctx.rows.empty() ? -1 : 0;
+        ctx.dirty = true;
         MistWebDialogPushState(&dlg);
       }
     }
@@ -175,6 +179,7 @@ bool EditRulesDialog(
           ctx.rows.push_back({pattern, NarrowUtf8(fence)});
           ctx.selected = static_cast<int>(ctx.rows.size()) - 1;
         }
+        ctx.dirty = true;
         MistWebDialogPushState(&dlg);
       }
       return false;
@@ -195,6 +200,7 @@ bool EditRulesDialog(
           !pattern.empty() && !fence.empty()) {
         ctx.rows[static_cast<size_t>(index)] = {pattern, NarrowUtf8(fence)};
         ctx.selected = index;  // editing keeps the row selected
+        ctx.dirty = true;
         MistWebDialogPushState(&dlg);
       }
       return false;
@@ -206,6 +212,7 @@ bool EditRulesDialog(
         if (ctx.selected >= static_cast<int>(ctx.rows.size())) {
           ctx.selected = static_cast<int>(ctx.rows.size()) - 1;
         }
+        ctx.dirty = true;
         MistWebDialogPushState(&dlg);
       }
       return false;
@@ -220,6 +227,7 @@ bool EditRulesDialog(
         std::swap(ctx.rows[static_cast<size_t>(index)],
                   ctx.rows[static_cast<size_t>(target)]);
         ctx.selected = target;  // keep the moved row selected
+        ctx.dirty = true;
         MistWebDialogPushState(&dlg);
       }
       return false;
@@ -246,18 +254,30 @@ bool EditRulesDialog(
       // dialog closes. Otherwise Notepad's edits are overwritten at shutdown
       // by the stale in-memory map.
       ctx.saved = true;
+      ctx.dirty = false;
       return true;
     }
     if (id == L"save") {
       CommitRows(&ctx);
       SaveRules(*ctx.rules);
       ctx.saved = true;
+      ctx.dirty = false;
       return true;
     }
     if (id == L"cancel") {
+      // Leave dirty set: the WM_CLOSE veto below asks before discarding.
       return true;
     }
     return false;
+  };
+
+  dlg.on_close_request = [&]() {
+    if (!ctx.dirty) {
+      return true;
+    }
+    return MistConfirm(dlg.hwnd ? dlg.hwnd : owner, L"整理规则",
+                       L"有未保存的修改，确定放弃并关闭？",
+                       MistMsgTone::Warn);
   };
 
   MistWebDialogRun(&dlg, L"整理规则", 680, 520);

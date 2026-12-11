@@ -37,6 +37,10 @@ struct MistWebDialog {
   // PostMessageW(hwnd, WM_APP+81, wparam, lparam). Use for folder pickers /
   // nested PromptText (SHBrowse / Mist from inside on_message freezes).
   std::function<void(WPARAM, LPARAM)> on_deferred;
+  // Optional: consulted on WM_CLOSE (× / Esc / MistWebDialogClose). Return
+  // false to veto the close (e.g. unsaved-changes confirm declined). Unset
+  // dialogs close exactly as before.
+  std::function<bool()> on_close_request;
 };
 
 // Blocks until the dialog closes. Returns after WM_DESTROY.

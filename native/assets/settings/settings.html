@@ -569,15 +569,19 @@
     font-size: 9px; font-weight: 700; white-space: nowrap; overflow: hidden;
   }
   .tc-island .tc-bar { height: 3px; border-radius: 2px; flex: 1; }
+  /* 宠物 Dock 气泡簇小样：分页气泡斜落 + 光点串联（无尾巴）。 */
   .tc-dock {
-    height: 23px; box-sizing: border-box; display: flex; align-items: stretch;
-    gap: 2px; padding: 2px 6px 0; font-size: 9px; font-weight: 600;
+    height: 30px; box-sizing: border-box; display: flex; align-items: flex-start;
+    gap: 5px; padding: 1px 4px 0 14px; font-size: 9px; font-weight: 600;
   }
   .tc-dock i {
-    font-style: normal; display: flex; align-items: center; padding: 0 7px;
-    border-bottom: 2px solid transparent; opacity: 0.72;
+    font-style: normal; display: flex; align-items: center; padding: 2px 8px;
+    border-radius: 999px; border: 1px solid transparent; opacity: 0.85;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.14);
   }
-  .tc-dock i.on { opacity: 1; font-weight: 800; }
+  .tc-dock i:nth-child(2) { margin-top: 7px; }
+  .tc-dock i:nth-child(3) { margin-top: 13px; }
+  .tc-dock i.on { opacity: 1; font-weight: 800; color: #fff; }
   .tc-name { display: block; margin-top: 7px; font-size: 13px; font-weight: 700; color: var(--text); }
   .tc-concept { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); line-height: 1.35; }
   .tc-stage .ft-pv-grid { gap: 4px; }
@@ -657,7 +661,8 @@
   .fence-tile.sel { box-shadow: 0 0 0 2px var(--accent) inset; background: var(--card-sub); }
   .fence-tile.hidden-fence { opacity: 0.55; }
   /* Mini-fence preview: wallpaper-ish backdrop so the preset alpha reads,
-     panel gradient + title/tabs + plated icon cells rendered from the
+     panel gradient + title/tabs + frameless icon cells (去框：常态无底衬，
+     与分区本体一致) rendered from the
      preset fields (host-supplied; STYLE_COLORS is only the fallback). */
   .fence-tile .ft-preview {
     position: relative; height: 104px; border-radius: 12px; border: 1px solid var(--border);
@@ -717,9 +722,8 @@
   .ft-pv-tabs i.on { opacity: 1; font-weight: 700; }
   .ft-pv-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; flex: 1; }
   .ft-pv-cell {
-    border-radius: 8px; padding: 5px 4px 4px;
+    padding: 5px 4px 4px;
     display: flex; flex-direction: column; align-items: center; gap: 3px;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.25);
   }
   .ft-pv-glyph { width: 16px; height: 16px; border-radius: 5px; flex-shrink: 0; }
   .ft-pv-line { height: 3px; border-radius: 2px; width: 82%; }
@@ -1168,7 +1172,7 @@
             <span class="fence-date" id="fence-date"></span>
             <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
               <span class="hint" style="margin:0">分页显示</span>
-              <select id="ext_page_display_mode" title="二选一：在宠物上方显示 Dock，或在屏幕右侧显示灵动岛">
+              <select id="ext_page_display_mode" title="二选一：在宠物身旁显示气泡簇 Dock，或在屏幕右侧显示灵动岛">
                 <option value="pet">宠物气泡</option>
                 <option value="edge">右侧灵动岛</option>
               </select>
@@ -1458,8 +1462,6 @@
           <div class="group">启动与托盘</div>
           <div class="toggles" style="margin-top:0">
             <label class="toggle"><input type="checkbox" id="autostart2" /> 开机自动启动</label>
-            <label class="toggle"><input type="checkbox" id="ext_close_to_tray" /> 关闭窗口后在后台运行（系统托盘）</label>
-            <label class="toggle"><input type="checkbox" id="ext_check_update" /> 启动时检查更新</label>
           </div>
           <div class="row" style="margin-top:10px; align-items:center; gap:12px">
             <button class="btn" data-act="updates" title="联网查询 GitHub Releases 是否有新版本">检查更新</button>
@@ -1467,14 +1469,13 @@
             <span class="hint" id="settings-app-ver" style="margin:0">当前版本 …</span>
             <span class="hint" id="settings-update-status" style="margin:0; color:var(--accent-hover);" aria-live="polite"></span>
           </div>
-          <p class="hint">控制开机自启与托盘驻留行为。也可随时点「检查更新」手动查询。</p>
+          <p class="hint">关闭窗口后自动驻留系统托盘（托盘菜单可退出）；启动时自动检查更新，也可随时点「检查更新」手动查询。</p>
           <div class="group">桌面行为</div>
           <div class="toggles">
             <!-- Fences always on; dbl-click hide removed (keep hidden inputs for prefs bind). -->
             <label class="toggle" hidden><input type="checkbox" id="ext_show_fences" checked /> 显示桌面分区</label>
             <label class="toggle"><input type="checkbox" id="org_startup2" /> 启动时自动整理桌面（按规则钉选到分区）</label>
-            <label class="toggle"><input type="checkbox" id="org_watch2" checked /> 监视桌面变化（新文件自动出现在桌面）</label>
-            <p class="hint">规则整理（分类映射 / 扩展名 / 分区类型）只在点「一键整理」「重新整理」时执行，不会自动抢走新文件。</p>
+            <p class="hint">桌面变化自动监视：新文件会自动出现在桌面。规则整理（分类映射 / 扩展名 / 分区类型）只在点「一键整理」「重新整理」时执行，不会自动抢走新文件。</p>
             <label class="toggle"><input type="checkbox" id="ext_balanced_game_mode" checked /> 全屏/游戏自动节能让路（全屏应用时暂停桌面动效与高频刷新）</label>
             <label class="toggle" hidden><input type="checkbox" id="ext_dblclick_hide" /> 双击桌面空白处隐藏/显示系统桌面图标</label>
             <label class="toggle" hidden><input type="checkbox" id="ext_public_desktop" checked /> 启用公共区域（未入分区图标跨分页共享）</label>
@@ -1575,6 +1576,11 @@
           <div class="row" style="margin-top:0">
             <button class="btn" data-act="rules">打开高级规则编辑器</button>
           </div>
+        </div>
+        <div class="row" style="margin-top:0;align-items:center;gap:12px;flex-wrap:wrap">
+          <button class="btn primary" type="button" id="rules-save" data-i18n="rules_save">保存整理规则</button>
+          <span class="hint" id="rules-save-status" style="margin:0" aria-live="polite"></span>
+          <span class="hint" style="margin:0" data-i18n="rules_save_hint">修改后自动保存（失焦 / 回车 / 停顿片刻），也可点保存立即生效；白名单增删即时生效。</span>
         </div>
       </div>
       <div class="subpanel" id="sub-backup">
@@ -1858,24 +1864,26 @@
   }
   // Mini-fence preview markup for one theme: three-stop gradient panel
   // (per-stop alpha over the wallpaper backdrop) + texture/sheen/decor
-  // overlays, ornament + title + tabs, plated icon cells (plate radius /
-  // edge from the preset). Island/Dock samples share panelGradient with
-  // their per-surface alpha (see themeCardHtml).
+  // overlays, ornament + title + tabs, frameless icon cells (去框跟随
+  // 分区本体：无 plate 底/描边/顶高光；浅色高透主题标签线带极淡白晕，
+  // 同本体 caption halo 口径 light && alpha<=150). Island/Dock samples
+  // share panelGradient with their per-surface alpha (see themeCardHtml);
+  // their slot plates are unchanged. plate/plateEdge fields stay (tabs
+  // and island/Dock slots still use them).
   const PV_GLYPHS = ['#5B8DEF', '#34B37A', '#F0A13C', '#E05D6F'];
   function previewHtml(st, title) {
     const r = Math.max(5, Math.round((Number(st.radius) || 20) / 2));
     const tabR = Math.max(4, Math.round((Number(st.tabRadius) || 12) / 2));
-    const plateR = Math.max(3, Math.round((Number(st.plateRadius) || 10) * 0.7));
     const tabOn = 'background:' + st.plate + ';color:' + st.text +
       ';border-radius:' + tabR + 'px;box-shadow:inset 0 -2px 0 ' + st.accent;
+    const lineHalo = (st.light && (Number(st.alpha) || 255) <= 150)
+      ? ';box-shadow:0 0 3px rgba(255,255,255,0.85)' : '';
     const cells = PV_GLYPHS.map((g) =>
-      '<div class="ft-pv-cell" style="background:' + st.plate +
-      ';border:1px solid ' + (st.plateEdge || 'transparent') +
-      ';border-radius:' + plateR + 'px">' +
+      '<div class="ft-pv-cell">' +
       '<span class="ft-pv-glyph" style="background:' + g + '"></span>' +
       '<span class="ft-pv-line" style="background:' + hexA(st.text, 140) +
-      '\"></span><span class="ft-pv-line short" style="background:' +
-      hexA(st.text, 90) + '\"></span></div>').join('');
+      lineHalo + '"></span><span class="ft-pv-line short" style="background:' +
+      hexA(st.text, 90) + lineHalo + '"></span></div>').join('');
     const shadow = '0 ' + Math.max(2, Math.round((Number(st.shadowDy) || 6) / 2)) +
       'px ' + Math.max(4, Math.round((Number(st.shadowBlur) || 9))) + 'px ' +
       (st.shadow || 'rgba(20,35,55,0.28)');
@@ -1893,10 +1901,9 @@
       '<div class="ft-pv-grid">' + cells + '</div></div>';
   }
   // 三面缩略卡：分区迷你预览 + 灵动岛小样（islandAlpha/主题圆角/饰品）+
-  // Dock 条小样（dockAlpha/页签 + accent 下划线）。
+  // Dock 气泡簇小样（dockAlpha 玻璃气泡 + accent 选中气泡）。
   function themeCardHtml(st, cur) {
     const islandR = Math.max(6, Math.min(11, Math.round((Number(st.radius) || 20) / 2)));
-    const dockR = Math.max(4, Math.round((Number(st.tabRadius) || 12) / 2));
     return '<button type="button" class="ft-chip theme-card' +
       (st.id === cur ? ' on' : '') + '" data-style="' + st.id +
       '" data-fk="style:' + st.id + '" aria-pressed="' + (st.id === cur) +
@@ -1909,11 +1916,12 @@
       st.text + '">' + ornamentHtml(st) +
       '<span class="tc-bar" style="background:' + hexA(st.text, 120) +
       '"></span><span style="color:' + st.accent + '">●</span></span>' +
-      '<span class="tc-dock" style="background:' +
-      panelGradient(st, st.dockAlpha) + ';border-radius:' + dockR +
-      'px;border:1px solid ' + (st.edgeColor || 'transparent') + ';color:' +
-      st.text + '"><i class="on" style="border-bottom-color:' + st.accent +
-      '">工作</i><i>文档</i><i>宠物</i></span>' +
+      '<span class="tc-dock" style="color:' + st.text + '">' +
+      '<i class="on" style="background:' + st.accent + '">工作</i>' +
+      '<i style="background:' + panelGradient(st, st.dockAlpha) +
+      ';border-color:' + (st.edgeColor || 'transparent') + '">文档</i>' +
+      '<i style="background:' + panelGradient(st, st.dockAlpha) +
+      ';border-color:' + (st.edgeColor || 'transparent') + '">宠物</i></span>' +
       '</span>' +
       '<span class="tc-name">' + escHtml(themeName(st)) + '</span>' +
       '<span class="tc-concept">' + escHtml(themeConcept(st)) + '</span>' +
@@ -2006,7 +2014,7 @@
   const state = {
     fences: [], pages: [], page_locked: [], selected: 0, selected_page: 0, current_page: 0,
     dock: false, pet: true, autostart: true,
-    org_startup: false, org_watch: true, preview: [],
+    org_startup: false, preview: [],
     org_pending: 0, org_organized: 0, org_total: 0, org_files: [],
     minutes_on_bar: true, notepad_enabled: true, elevate_hotkey_helper: false, record_on_bar: false,
     calculator_on_bar: false, todos_on_bar: false,
@@ -2025,9 +2033,8 @@
     pet_show_bubbles: true, pet_size_scale: 1,
     pet_character: 'hoodie', pet_characters: [],  // host 下发真实列表；空时渲染侧回退到 PET_META
     dock_edge: 0, dock_opacity: 85, dock_items: [],
-    check_update_on_startup: true,
     desktop_right_click_menu: true,
-    close_to_tray: true, show_fences: true, double_click_hide: false,
+    show_fences: true, double_click_hide: false,
     enable_public_desktop: true,
     lang: 'zh', app_version: '',
     theme_id: 'navy', themes: [],
@@ -2075,6 +2082,8 @@
       title_extensions: '扩展功能', sub_extensions: '纪要、录屏与文件夹',
       ext_badge_on: '已启用', ext_badge_off: '未启用',
       title_settings: '设置', sub_settings: '主题、快捷键与应用行为',
+      rules_save: '保存整理规则',
+      rules_save_hint: '修改后自动保存（失焦 / 回车 / 停顿片刻），也可点保存立即生效；白名单增删即时生效。',
       theme_label: '成套主题',
       theme_hint: '六套主题 + 跟随壁纸，一套同时覆盖分区、灵动岛与宠物 Dock；悬停在下方卡片预览，点击应用并同步设置页强调色'
     },
@@ -2089,6 +2098,8 @@
       title_extensions: 'Extensions', sub_extensions: 'Notes, recording, folders…',
       ext_badge_on: 'Enabled', ext_badge_off: 'Disabled',
       title_settings: 'Settings', sub_settings: 'Theme, hotkeys, and behavior',
+      rules_save: 'Save organize rules',
+      rules_save_hint: 'Changes save automatically (on blur / Enter / brief pause); or click Save to apply now. Whitelist add/remove applies immediately.',
       theme_label: 'Theme bundle',
       theme_hint: 'Six themes + Wallpaper; one bundle covers fences, the island and the pet Dock. Hover to preview below, click to apply (settings accent follows)'
     }
@@ -2903,12 +2914,14 @@
 
   function renderToggles() {
     const set = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
-    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v == null ? '' : String(v); };
+    // Never clobber the field being typed in: a state push triggered by an
+    // auto-save (e.g. 整理规则停顿保存) would otherwise rewrite the input
+    // mid-edit and lose the caret / trailing characters.
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = v == null ? '' : String(v); };
     set('dock2', state.dock);
     set('pet3', state.pet);
     set('autostart2', state.autostart);
     set('org_startup2', state.org_startup);
-    set('org_watch2', state.org_watch);
     // Single switch: enable ≡ show on page bar.
     set('ext_minutes_enabled', state.minutes_enabled || state.minutes_on_bar);
     set('ext_notepad', state.notepad_enabled);
@@ -2973,9 +2986,7 @@
     if (scaleEl) scaleEl.value = String(pct);
     if (scaleLbl) scaleLbl.textContent = pct + '%';
     renderPetChars();
-    set('ext_check_update', state.check_update_on_startup);
     set('ext_desktop_menu', state.desktop_right_click_menu);
-    set('ext_close_to_tray', state.close_to_tray);
     set('ext_show_fences', state.show_fences);
     set('ext_dblclick_hide', state.double_click_hide);
     set('ext_public_desktop', state.enable_public_desktop);
@@ -3732,7 +3743,6 @@
     if (typeof msg.pet === 'boolean') state.pet = msg.pet;
     if (typeof msg.autostart === 'boolean') state.autostart = msg.autostart;
     if (typeof msg.org_startup === 'boolean') state.org_startup = msg.org_startup;
-    if (typeof msg.org_watch === 'boolean') state.org_watch = msg.org_watch;
     if (Array.isArray(msg.preview)) state.preview = msg.preview;
     if (typeof msg.org_pending === 'number') state.org_pending = msg.org_pending;
     if (typeof msg.org_organized === 'number') state.org_organized = msg.org_organized;
@@ -3745,8 +3755,7 @@
     ['minutes_on_bar','notepad_enabled','elevate_hotkey_helper','record_on_bar','calculator_on_bar',
      'todos_on_bar','search_desktop','search_documents',
      'search_downloads','search_all_drives',
-     'check_update_on_startup',
-     'desktop_right_click_menu','close_to_tray','show_fences',
+     'desktop_right_click_menu','show_fences',
      'double_click_hide','enable_public_desktop','show_page_indicator',
      'minutes_enabled','calculator_enabled','todos_enabled','record_enabled',
      'search_include_open_folders','search_include_hidden',
@@ -3934,7 +3943,7 @@
     // appearance:none switches sometimes miss "change" in WebView2 — also listen.
     el.addEventListener('input', send);
   }
-  ['dock2','pet3','autostart2','org_startup2','org_watch2'].forEach((id) => {
+  ['dock2','pet3','autostart2','org_startup2'].forEach((id) => {
     const logical = id.replace(/[23]$/, '');
     bindToggle(id, logical);
   });
@@ -3950,9 +3959,7 @@
     ext_todos_enabled: 'todos_enabled',
     ext_search_open_folders: 'search_include_open_folders',
     ext_search_hidden: 'search_include_hidden',
-    ext_check_update: 'check_update_on_startup',
     ext_desktop_menu: 'desktop_right_click_menu',
-    ext_close_to_tray: 'close_to_tray',
     ext_show_fences: 'show_fences',
     ext_dblclick_hide: 'double_click_hide',
     ext_public_desktop: 'enable_public_desktop',
@@ -3977,6 +3984,66 @@
       el.addEventListener('blur', send);
     }
   }
+
+  // 整理规则三字段（排除模式/类别映射/文件名规则）：与全站一致即时保存，
+  // 但此前只有失焦静默落盘、无按钮无反馈，用户以为改动没保存。现补：
+  // 停顿 800ms 自动保存（直接关窗也不丢）、回车保存、显式「保存整理规则」
+  // 按钮一次刷全部三字段、状态行显示未保存/已保存时刻。
+  const rulesStatusEl = document.getElementById('rules-save-status');
+  function rulesStatus(saved) {
+    if (!rulesStatusEl) return;
+    const en = state.lang === 'en';
+    if (saved) {
+      const t = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      rulesStatusEl.textContent = (en ? 'Saved ✓ ' : '已保存 ✓ ') +
+        pad(t.getHours()) + ':' + pad(t.getMinutes()) + ':' + pad(t.getSeconds());
+    } else {
+      rulesStatusEl.textContent = en ? 'Unsaved changes…' : '有未保存的修改…';
+    }
+  }
+  const ruleFields = [
+    ['ext_exclude_patterns', 'exclude_patterns'],
+    ['ext_category_fence_map', 'category_fence_map'],
+    ['ext_filename_rules', 'filename_rules'],
+  ];
+  // Dedupe: 停顿 flush 后 change/blur/保存按钮还会再触发同一值，每次
+  // post 在原生侧都是一次落盘（exclude 还带桌面图标刷新），只发变化值。
+  const ruleSent = {};
+  function flushRuleField(elId, fieldId) {
+    const el = document.getElementById(elId);
+    if (!el || ruleSent[fieldId] === el.value) return;
+    ruleSent[fieldId] = el.value;
+    post({ type: 'field', id: fieldId, value: el.value });
+  }
+  ruleFields.forEach(([elId, fieldId]) => {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    let timer = 0;
+    const flush = () => {
+      clearTimeout(timer); timer = 0;
+      flushRuleField(elId, fieldId);
+      rulesStatus(true);
+    };
+    el.addEventListener('input', () => {
+      rulesStatus(false);
+      clearTimeout(timer);
+      timer = setTimeout(flush, 800);
+    });
+    el.addEventListener('change', flush);
+    el.addEventListener('blur', flush);
+    el.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Enter') { ev.preventDefault(); flush(); }
+    });
+  });
+  const rulesSaveBtn = document.getElementById('rules-save');
+  if (rulesSaveBtn) {
+    rulesSaveBtn.addEventListener('click', () => {
+      ruleFields.forEach(([elId, fieldId]) => flushRuleField(elId, fieldId));
+      rulesStatus(true);
+    });
+  }
   bindField('ext_minutes_folder', 'minutes_folder');
   bindField('ext_notepad_folder', 'notepad_folder');
   bindField('ext_record_dir', 'record_dir');
@@ -3984,10 +4051,7 @@
   bindField('ext_shot_max', 'screenshot_max_pins', true);
   bindField('ext_record_quality', 'record_quality', true);
   bindField('ext_search_threads', 'search_threads', true);
-  bindField('ext_exclude_patterns', 'exclude_patterns');
   bindField('ext_dock_items', 'dock_items');
-  bindField('ext_category_fence_map', 'category_fence_map');
-  bindField('ext_filename_rules', 'filename_rules');
   bindField('ext_dock_edge', 'dock_edge', true);
   {
     const scaleEl = document.getElementById('ext_pet_scale');
@@ -4026,6 +4090,7 @@
       return;
     }
     post({ type: 'action', id: 'whitelist_add', value: v });
+    rulesStatus(true);
     if (el) el.value = '';
   }
   const wlAdd = document.getElementById('whitelist-add');
@@ -4046,6 +4111,7 @@
       if (state.whitelist_selected < 0) return;
       post({ type: 'action', id: 'whitelist_remove',
              index: state.whitelist_selected });
+      rulesStatus(true);
     });
   }
 

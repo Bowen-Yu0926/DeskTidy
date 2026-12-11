@@ -401,6 +401,9 @@ LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       ResizeWeb(dlg);
       return 0;
     case WM_CLOSE:
+      if (dlg && dlg->on_close_request && !dlg->on_close_request()) {
+        return 0;  // vetoed (e.g. unsaved changes, user chose to stay)
+      }
       if (dlg && dlg->disable_owner && dlg->owner && IsWindow(dlg->owner)) {
         EnableWindow(dlg->owner, TRUE);
       }

@@ -123,6 +123,7 @@
     </div>
   </div>
   <div class="foot">
+    <span class="hint" id="dirty" style="margin:0 auto 0 0;align-self:center" aria-live="polite"></span>
     <button class="btn" id="cancel">取消</button>
     <button class="btn primary" id="save">保存</button>
   </div>
@@ -149,6 +150,15 @@
   let fences = [];
   let sel = -1;
   let editMode = false;
+  // 增删改/排序/恢复默认只改草稿，点「保存」才落盘。此前无任何未保存
+  // 提示，用户在弹窗里点完「确定」就关窗会静默丢失。dirty 只做可见
+  // 标记；关闭拦截（取消/×/Esc 弹确认）在原生侧 rules_editor。
+  let dirty = false;
+  function markDirty() {
+    dirty = true;
+    document.getElementById('dirty').textContent = '有未保存的修改，点「保存」后生效';
+    document.getElementById('save').textContent = '保存 *';
+  }
 
   function post(msg) {
     const s = JSON.stringify(msg);
@@ -209,17 +219,20 @@
   document.getElementById('edit').onclick = () => openForm(true);
   document.getElementById('del').onclick = () => {
     if (sel < 0) return;
+    markDirty();
     post({ type: 'action', id: 'del', index: sel });
   };
   document.getElementById('up').onclick = () => {
     if (sel <= 0) return;
+    markDirty();
     post({ type: 'action', id: 'up', index: sel });
   };
   document.getElementById('down').onclick = () => {
     if (sel < 0 || sel >= items.length - 1) return;
+    markDirty();
     post({ type: 'action', id: 'down', index: sel });
   };
-  document.getElementById('reset').onclick = () => post({ type: 'action', id: 'reset' });
+  document.getElementById('reset').onclick = () => { markDirty(); post({ type: 'action', id: 'reset' }); };
   document.getElementById('notepad').onclick = () => post({ type: 'action', id: 'notepad' });
   document.getElementById('save').onclick = () => post({ type: 'action', id: 'save' });
   document.getElementById('cancel').onclick = () => post({ type: 'action', id: 'cancel' });
@@ -229,6 +242,7 @@
     const fence = document.getElementById('f-fence').value;
     if (!pattern || !fence) return;
     document.getElementById('modal').classList.remove('on');
+    markDirty();
     if (editMode) post({ type: 'action', id: 'edit', index: sel, pattern, fence });
     else post({ type: 'action', id: 'add', pattern, fence });
   };
