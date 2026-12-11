@@ -367,6 +367,18 @@ class PetWindow {
   // capsule rect it slides from, in pages-window coordinates. The
   // target is always the current layout's selected segment, so a
   // relayout mid-slide still lands correctly.
+  // 命中测试用的布局缓存。
+  //
+  // WM_NCHITTEST 是高频消息（鼠标每在窗口上移动一次就发一次），
+  // 而 LayoutDock 要 GetDC + CreateFontW + 逐段 MeasureDockSegWidth，
+  // 每次重算代价不小。几何只在 chrome_ 重建时变，因此缓存一份
+  // bar 矩形，由 RebuildChromeItems 失效。
+  //
+  // 只缓存 bars：命中测试里 segment 走 HitTestChrome（另算），
+  // 这里只补「点在条体上但也算命中」的部分。
+  mutable std::vector<RECT> dock_hit_bars_;
+  mutable bool dock_hit_valid_ = false;
+
   DWORD dock_slide_tick_ = 0;
   float dock_slide_from_x_ = 0.f;
   float dock_slide_from_y_ = 0.f;

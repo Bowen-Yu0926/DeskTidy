@@ -2532,6 +2532,9 @@ void PetWindow::RebuildChromeItems() {
   chrome_hover_ = -1;
   dock_slide_tick_ = 0;
   dock_slide_from_index_ = -1;
+  // 几何即将变化，命中缓存作废。
+  dock_hit_valid_ = false;
+  dock_hit_bars_.clear();
   if (!show_page_bubbles_) {
     return;
   }
@@ -3174,9 +3177,13 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
     if (self->HitTestChrome(local.x, local.y) >= 0) {
       return HTCLIENT;
     }
-    std::vector<RECT> bars;
-    self->LayoutDock(nullptr, &bars, nullptr, nullptr);
-    for (const RECT& bar : bars) {
+    // 缓存 bars：WM_NCHITTEST 在鼠标移动时高频触发，而 LayoutDock
+    // 要建 GDI 字体逐段估宽，重算代价不低。几何只在 chrome_ 变化时变。
+    if (!self->dock_hit_valid_) {
+      self->LayoutDock(nullptr, &self->dock_hit_bars_, nullptr, nullptr);
+      self->dock_hit_valid_ = true;
+    }
+    for (const RECT& bar : self->dock_hit_bars_) {
       if (local.x >= bar.left && local.x < bar.right &&
           local.y >= bar.top && local.y < bar.bottom) {
         return HTCLIENT;
@@ -4785,6 +4792,10 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       // P6: recalc size on monitor DPI change (Per-Monitor V2).
       const int dpi = HIWORD(wparam);
       current_dpi_ = dpi > 0 ? dpi : SystemDpi();
+      // 字体度量随 DPI 变，命中缓存必须作废（chrome_ 没变，
+      // 不会走 RebuildChromeItems）。
+      dock_hit_valid_ = false;
+      dock_hit_bars_.clear();
       const RECT* prc = reinterpret_cast<const RECT*>(lparam);
       if (prc) {
         pos_x_ = static_cast<float>(prc->left);
