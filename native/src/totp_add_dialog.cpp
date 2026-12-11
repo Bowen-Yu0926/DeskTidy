@@ -798,7 +798,8 @@ bool TotpAddDialog::AskPassword(HWND owner, HINSTANCE instance,
 }
 
 bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
-                                      bool unlock_mode) {
+                                      bool unlock_mode, bool* local_only) {
+  if (local_only) *local_only = false;
   const bool logged_in = VaultHttpLoggedIn();
   const std::wstring cur_login = logged_in ? VaultHttpSessionLogin() : L"";
   const bool start_unlock = unlock_mode && logged_in;
@@ -837,6 +838,14 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         return false;
       }
       mist_ui_ok = true;
+      if (id == L"local") {
+        // 明确选择本机模式：关窗并告知调用方继续本地流程，
+        // 与取消/关闭（中止）区分。
+        std::lock_guard<std::mutex> lk(unlock->mu);
+        if (unlock->busy) return false;
+        if (local_only) *local_only = true;
+        return true;
+      }
       if (id == L"cancel") {
         // 后台登录/解锁进行中不关窗：前端 busy 时已禁用取消按钮，
         // 这里挡住 Esc 绕过，避免结果回来时对话框已不存在。
@@ -1017,6 +1026,14 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
   }
 
   // 无 WebView2 时的 Win32 降级兜底（仅支持已登录解锁）
+  if (!start_unlock && local_only) {
+    // 登录页根本起不来（无 WebView2/资产缺失）不是用户取消：
+    // 调用方接受本机模式时按本机继续，导入框自有 Win32 降级，
+    // 不能让未登录用户在无 WebView2 的机器上连本地导入都被堵死。
+    // 与 Show() 里 mist_ui_ok=false 回退原生框同口径。
+    *local_only = true;
+    return false;
+  }
   if (start_unlock) {
     std::wstring pass;
     if (AskPassword(owner, instance, &pass)) {

@@ -2017,13 +2017,12 @@ bool App::Init(HINSTANCE instance) {
   InstallFenceKeyHook();
   dock_.SetVisible(dock_visible_);
   clock_widget_.SetVisible(false);   // 时钟挂件已移除
-  // 只在用户上次确实把面板打开着时才恢复。
-  // 用 totp_widget_enabled 判断会让「启用功能」变成「每次启动都弹面板」。
-  if (prefs_.totp_widget_enabled && prefs_.totp_panel_open) {
-    std::vector<BYTE> key = VaultHttpGetMasterKey();
-    totp_widget_.Show();
-    totp_widget_.Reload(key);
-    if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+  // 验证器卡片启动时不自动弹出：上次退出时开着也不恢复，
+  // 用户点入口（气泡簇/灵动岛/托盘）时才弹出显示验证码。
+  // 功能开关 totp_widget_enabled 不受影响，存量已开启的保持开启。
+  if (prefs_.totp_panel_open) {
+    prefs_.totp_panel_open = false;
+    SaveAppPrefs(prefs_);
   }
   // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
   dynamic_island_.SetVisible(IslandShouldShow());
@@ -5071,8 +5070,8 @@ void App::ShowOrganizedDesktopView() {
   }
   dock_.SetVisible(dock_visible_);
   clock_widget_.SetVisible(false);   // 时钟挂件已移除
-  // 只在用户上次确实把面板打开着时才恢复。
-  // 用 totp_widget_enabled 判断会让「启用功能」变成「每次启动都弹面板」。
+  // 本次运行内用户打开着的面板，切回整理视图时恢复。
+  // 启动时 Init 已清掉 totp_panel_open，不会开机自动弹出。
   if (prefs_.totp_widget_enabled && prefs_.totp_panel_open) {
     std::vector<BYTE> key = VaultHttpGetMasterKey();
     totp_widget_.Show();
@@ -10518,12 +10517,29 @@ void App::OpenTotpAddDialog() {
     return;
   }
 
+  // 顺序：先登录/解锁，再导入。旧流程先弹导入框、选完条目才提示
+  // 登录，用户导入完又被登录框拦住，登录后导入框还挂在后面像没关。
+  // 未登录先走登录页；已登录但主密钥未派生（重启后）走解锁页；
+  // 明确点「仅使用本机模式」则本地导入；取消/关闭直接中止，
+  // 不再出现导入到一半才被要求登录的堆叠弹窗。
+  HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
+  std::vector<BYTE> key = VaultHttpGetMasterKey();
+  if (key.empty()) {
+    bool local_only = false;
+    const bool ready = TotpAddDialog::ShowAccountDialog(
+        owner, instance_, VaultHttpLoggedIn(), &local_only);
+    if (!ready && !local_only) {
+      return;
+    }
+    key = VaultHttpGetMasterKey();
+  }
+
   std::vector<totp::OtpauthEntry> entries;
-  if (!TotpAddDialog::Show(nullptr, instance_, &entries) || entries.empty()) {
+  if (!TotpAddDialog::Show(owner, instance_, &entries) || entries.empty()) {
+    if (!key.empty()) SecureZeroMemory(key.data(), key.size());
     return;
   }
 
-  std::vector<BYTE> key = EnsureTotpMasterKey();
   const int total = static_cast<int>(entries.size());
   const bool cloud = !key.empty() && VaultHttpLoggedIn();
 

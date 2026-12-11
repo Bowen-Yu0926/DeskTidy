@@ -17,6 +17,7 @@
 #include "desktop_shell.h"
 #include "display_geom.h"
 #include "log.h"
+#include "paths_util.h"
 #include "toast.h"
 #include "fence_style.h"
 #include "theme_surface.h"
@@ -391,6 +392,7 @@ void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
       req_gen = ++async_state_->latest_gen;
     }
     loading_remote_ = true;
+    cloud_locked_ = false;
     UpdateSizeForContent();
     Present();
 
@@ -420,6 +422,9 @@ void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
     return;
   }
 
+  // 已登录但未解锁时云端条目不可见，标记锁定态供空状态提示，
+  // 避免用户以为更新后条目丢了（实际登录/解锁后即恢复）。
+  cloud_locked_ = VaultHttpLoggedIn() && master_key.empty();
   // 未登录或未解锁：取消任何在途云端回填并直接读本地。
   {
     std::lock_guard<std::mutex> lk(async_state_->mu);
@@ -724,7 +729,7 @@ bool TotpWidget::RemoveAt(size_t index) {
     // 云端条目删除绝不覆写本地文件，避免误清离线保存的本地条目。
   } else {
     entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
-    SaveLocal();
+    SaveLocal(true);  // 显式删除，允许删到空
   }
   hover_row_ = -1;
   ClampScrollOffset();
@@ -783,6 +788,7 @@ void TotpWidget::LoadLocal() {
   }
 
   size_t pos = 0;
+  int parse_failed = 0;
   while (pos < plain.size()) {
     size_t nl = plain.find('\n', pos);
     std::string line = (nl == std::string::npos) ? plain.substr(pos)
@@ -802,12 +808,20 @@ void TotpWidget::LoadLocal() {
       item.params = e.params;
       item.sort_order = static_cast<int>(entries_.size());
       entries_.push_back(std::move(item));
+    } else {
+      ++parse_failed;
     }
   }
   if (!plain.empty()) {
     SecureZeroMemory(plain.data(), plain.size());
   }
-  local_loaded_ = true;
+  // 任一非空行解析不出来（格式损坏/未来版本格式）都保持未加载：
+  // 只挡「全军覆没」不够，部分解析成功时 SaveLocal 全量覆写同样会
+  // 把读不出的那几条从磁盘抹掉。已解析的条目照常展示。
+  local_loaded_ = parse_failed == 0;
+  if (!local_loaded_) {
+    LogLine(L"TOTP: 本地文件有 %d 行无法解析，拒绝覆写", parse_failed);
+  }
 }
 
 // 云端路径（Reload → OnRemoteLoaded）不读本地文件，冷启动时 entries_
@@ -815,18 +829,12 @@ void TotpWidget::LoadLocal() {
 // 否则 SaveLocal 的全量覆盖会把离线保存的验证器清空。
 void TotpWidget::EnsureLocalLoaded() {
   if (local_loaded_) return;
-  const std::vector<totp::OtpauthEntry> disk = ReadLocalFile();
+  bool complete = false;
+  const std::vector<totp::OtpauthEntry> disk = ReadLocalFile(&complete);
   if (disk.empty()) {
-    // 读不到条目时要区分「本来就没有」与「文件在却解不开」：后者
-    // （DPAPI 解密失败等）不置标志，让 SaveLocal 继续拒绝覆写。
-    const std::wstring path = LocalDataPath();
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!path.empty() &&
-        GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
-        (fad.nFileSizeHigh > 0 || fad.nFileSizeLow > 0)) {
-      return;
-    }
-    local_loaded_ = true;
+    // 读不到条目时要区分「本来就没有」与「文件在却读不全」：后者
+    // （DPAPI 解密失败/格式损坏等）不置标志，让 SaveLocal 继续拒绝覆写。
+    if (complete) local_loaded_ = true;
     return;
   }
   auto key_of = [](const totp::OtpauthEntry& e) {
@@ -853,7 +861,9 @@ void TotpWidget::EnsureLocalLoaded() {
     item.sort_order = static_cast<int>(entries_.size());
     entries_.push_back(std::move(item));
   }
-  local_loaded_ = true;
+  // 部分行读不出时已解析的照常并入展示，但不置标志：内存与磁盘
+  // 并不对齐，SaveLocal 全量覆写会抹掉读不出的条目。
+  local_loaded_ = complete;
 }
 
 // 把内存中的本地条目（id == 0）落盘。
@@ -863,13 +873,13 @@ void TotpWidget::EnsureLocalLoaded() {
 // 前提：entries_ 的本地部分必须已与磁盘对齐（local_loaded_）。未加载
 // 完成时内存里的本地条目可能不全（如冷启动直接走云端路径），覆写会
 // 把磁盘上离线保存的验证器清空——宁可这次不落盘，也不能丢数据。
-void TotpWidget::SaveLocal() {
+void TotpWidget::SaveLocal(bool allow_empty) {
   std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   if (!local_loaded_) {
     LogLine(L"%s", L"TOTP: 本地条目尚未加载完成，跳过 SaveLocal 全量覆写");
     return;
   }
-  WriteLocalFile(CollectLocalFromMemory());
+  WriteLocalFile(CollectLocalFromMemory(), allow_empty);
 }
 
 // 仅用于「云端上传失败、降级写本地」的场景。
@@ -892,7 +902,15 @@ void TotpWidget::AppendLocal(const std::vector<VaultHttpTotp>& extra) {
     e.params = item.params;
     extra_local.push_back(std::move(e));
   }
-  std::vector<totp::OtpauthEntry> merged = ReadLocalFile();
+  bool complete = false;
+  std::vector<totp::OtpauthEntry> merged = ReadLocalFile(&complete);
+  if (!complete) {
+    // 磁盘文件读不全（DPAPI 暂时失败/部分行格式损坏）时，合并结果
+    // 缺了读不出的旧条目，写下去等于把它们抹掉。宁可这次降级不
+    // 落盘（条目仍在内存/云端重试路径），也不能覆盖。
+    LogLine(L"%s", L"TOTP: 本地文件未能完整读出，跳过 AppendLocal 覆盖");
+    return;
+  }
   auto key_of = [](const totp::OtpauthEntry& e) {
     return e.title + L"\n" + e.issuer + L"\n" +
            std::wstring(e.secret.begin(), e.secret.end());
@@ -926,14 +944,23 @@ std::vector<totp::OtpauthEntry> TotpWidget::CollectLocalFromMemory() const {
   return out;
 }
 
-std::vector<totp::OtpauthEntry> TotpWidget::ReadLocalFile() {
+std::vector<totp::OtpauthEntry> TotpWidget::ReadLocalFile(bool* complete) {
+  if (complete) *complete = false;
   std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   std::vector<totp::OtpauthEntry> out;
   const std::wstring path = LocalDataPath();
   if (path.empty()) return out;
 
   FILE* f = nullptr;
-  if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return out;
+  if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
+    // 文件不存在 = 磁盘上没有本地条目，算完整读出；存在却打不开
+    // 则不完整，调用方不得覆写。
+    if (complete &&
+        GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      *complete = true;
+    }
+    return out;
+  }
 
   std::string raw;
   char buf[4096];
@@ -950,27 +977,49 @@ std::vector<totp::OtpauthEntry> TotpWidget::ReadLocalFile() {
     plain = raw;
     ok = true;
   }
+  if (!raw.empty()) SecureZeroMemory(raw.data(), raw.size());
   if (!ok) return out;
 
   size_t pos = 0;
+  int parse_failed = 0;
   while (pos < plain.size()) {
     size_t nl = plain.find('\n', pos);
     if (nl == std::string::npos) nl = plain.size();
     std::string line = plain.substr(pos, nl - pos);
     pos = nl + 1;
+    // 与 LoadLocal 同口径剥 CRLF，旧版明文文件可能是 \r\n 行尾。
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+      line.pop_back();
+    }
     if (line.empty()) continue;
     totp::OtpauthEntry e;
-    if (totp::ParseOtpauthUri(line, &e)) out.push_back(std::move(e));
+    if (totp::ParseOtpauthUri(line, &e)) {
+      out.push_back(std::move(e));
+    } else {
+      ++parse_failed;
+    }
   }
-  SecureZeroMemory(plain.data(), plain.size());
+  if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
+  if (complete) *complete = parse_failed == 0;
   return out;
 }
 
 void TotpWidget::WriteLocalFile(
-    const std::vector<totp::OtpauthEntry>& items) {
+    const std::vector<totp::OtpauthEntry>& items, bool allow_empty) {
   std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   const std::wstring path = LocalDataPath();
   if (path.empty()) return;
+
+  if (items.empty() && !allow_empty) {
+    // 空覆盖拦截：合并/去重等非删除路径算出空表时，绝不把磁盘上
+    // 已有的本地条目清掉（更新后条目消失的最后一道防线）。
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+        (fad.nFileSizeHigh > 0 || fad.nFileSizeLow > 0)) {
+      LogLine(L"%s", L"TOTP: 拦截空表覆盖非空本地文件");
+      return;
+    }
+  }
 
   std::string plain;
   for (const auto& e : items) {
@@ -988,18 +1037,15 @@ void TotpWidget::WriteLocalFile(
     SecureZeroMemory(plain.data(), plain.size());
   }
 
-  FILE* f = nullptr;
-  if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) {
+  // 原子写（临时文件+替换）并保留 .bak：写一半崩溃/断电不再把
+  // 文件截成空，覆写前的上一版始终可从 totp_local.json.bak 恢复。
+  std::string payload = encoded;
+  if (!payload.empty()) payload.push_back('\n');
+  if (!AtomicWriteUtf8File(path, payload, true, true)) {
     LogLine(L"%s", L"TOTP: 本地文件写入失败");
-    if (!encoded.empty()) SecureZeroMemory(encoded.data(), encoded.size());
-    return;
   }
-  if (!encoded.empty()) {
-    fwrite(encoded.data(), 1, encoded.size(), f);
-    fputc('\n', f);
-    SecureZeroMemory(encoded.data(), encoded.size());
-  }
-  fclose(f);
+  if (!encoded.empty()) SecureZeroMemory(encoded.data(), encoded.size());
+  if (!payload.empty()) SecureZeroMemory(payload.data(), payload.size());
 }
 
 // ── 布局与绘制 ────────────────────────────────────────────────────────────
@@ -1243,8 +1289,11 @@ void TotpWidget::Present() {
     Gdiplus::SolidBrush dim_brush(text_dim);
     const wchar_t* msg =
         importing_ ? L"正在导入验证器…"
-                   : (loading_remote_ ? L"正在同步云端验证器…"
-                                      : L"还没有绑定验证器");
+                   : (loading_remote_
+                          ? L"正在同步云端验证器…"
+                          : (cloud_locked_
+                                 ? L"云端验证器已锁定，点击此处解锁"
+                                 : L"还没有绑定验证器"));
     g.DrawString(msg, -1, &font_empty,
                  Gdiplus::RectF(static_cast<float>(S(16)),
                                 static_cast<float>(HeaderHeight()),
@@ -1562,6 +1611,10 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       const int row = HitTest(pt);
       if (row >= 0) {
         CopyCodeAt(static_cast<size_t>(row));
+      } else if (cloud_locked_ && entries_.empty() &&
+                 pt.y > HeaderHeight() && on_reload_) {
+        // 锁定态点空状态区直接走解锁（标题区仍可拖动）。
+        on_reload_();
       } else {
         POINT cur{};
         GetCursorPos(&cur);

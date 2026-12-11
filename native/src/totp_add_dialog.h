@@ -32,8 +32,12 @@ class TotpAddDialog {
   // 同步打开模态「验证器云同步账号」对话框（登录 / 注册 / 解锁一体化，Mist 现代样式）。
   // unlock_mode=true 且当前已登录时默认进入解锁页（展示当前账号并支持切换账号）；
   // 返回 true 表示登录/注册/解锁成功且主密钥已就绪。
+  // local_only 非空时：用户明确点「仅使用本机模式」置 true 并返回
+  // false，与取消/关闭（local_only=false）区分，调用方据此决定是
+  // 继续本地流程还是中止。
   static bool ShowAccountDialog(HWND owner, HINSTANCE instance,
-                                bool unlock_mode);
+                                bool unlock_mode,
+                                bool* local_only = nullptr);
 
   // 底层 Win32 降级密码框（仅在缺少 WebView2 Runtime 时作为兜底）。
   static bool AskPassword(HWND owner, HINSTANCE instance,

@@ -130,7 +130,8 @@ struct AppPrefs {
   // 功能开关：决定分页器上是否出现「验证器」入口。
   bool totp_widget_enabled = false;
   // 面板是否处于打开状态。与上面分开存，是因为「启用功能」不等于
-  // 「现在就把面板摊在桌面上」——启动和 Win+D 切回时只恢复这里为 true 的。
+  // 「现在就把面板摊在桌面上」——启动时清掉不恢复（点入口才弹出），
+  // 仅本次运行内 Win+D 切回整理视图时按这里恢复。
   bool totp_panel_open = false;
   int totp_widget_x = -1;
   int totp_widget_y = -1;

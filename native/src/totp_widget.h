@@ -151,7 +151,8 @@ class TotpWidget {
   void EnsureLocalLoaded();
   // 全量覆盖写：磁盘内容以 entries_ 中的本地条目为准（删除必须用这个）。
   // local_loaded_ 为假时拒绝覆写，防止把磁盘上离线条目清空。
-  void SaveLocal();
+  // allow_empty 仅显式删除到空时传 true；其余路径空覆盖一律拦截。
+  void SaveLocal(bool allow_empty = false);
   // 追加合并写：仅用于云端失败降级，避免覆盖磁盘上已有的本地条目。
   // static：后台导入线程也要调用（降级条目先落盘再回 UI），内部
   // 只碰文件基元并持本地文件锁，不碰 entries_ 等 UI 线程状态。
@@ -159,8 +160,13 @@ class TotpWidget {
 
   // 文件读写基元（static + 文件锁，可从后台线程调用）
   std::vector<totp::OtpauthEntry> CollectLocalFromMemory() const;
-  static std::vector<totp::OtpauthEntry> ReadLocalFile();
-  static void WriteLocalFile(const std::vector<totp::OtpauthEntry>& items);
+  // complete 非空时回填「磁盘内容是否被完整读出」：文件不存在/为空
+  // 为 true；打不开、DPAPI 解密失败、或任一非空行解析失败为 false。
+  // 为 false 时调用方不得全量/合并覆写，否则读不出的条目会被抹掉。
+  static std::vector<totp::OtpauthEntry> ReadLocalFile(
+      bool* complete = nullptr);
+  static void WriteLocalFile(const std::vector<totp::OtpauthEntry>& items,
+                             bool allow_empty = false);
 
   HWND hwnd_ = nullptr;
   bool want_visible_ = false;
@@ -178,6 +184,9 @@ class TotpWidget {
   int hover_row_ = -1;
   int scroll_offset_ = 0;
   bool loading_remote_ = false;
+  // 已登录但主密钥未派生（重启后未解锁）：云端条目只是看不见，
+  // 不是丢了。空状态据此提示解锁，而不是误报「还没有绑定」。
+  bool cloud_locked_ = false;
 
   std::vector<VaultHttpTotp> entries_;
   // entries_ 的本地部分是否已与磁盘对齐（LoadLocal 成功读盘，或

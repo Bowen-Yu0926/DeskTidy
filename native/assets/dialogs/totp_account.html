@@ -252,7 +252,8 @@
     // 注册入口已关闭，确认密码框恒隐藏。
     $('f-pass2').classList.add('hidden');
     $('adv-box').classList.toggle('hidden', isUnlock);
-    $('btn-local').classList.toggle('hidden', !isUnlock);
+    // 登录页也保留本机模式入口：导入流程先提示登录，用户可明确改选只存本机。
+    $('btn-local').classList.remove('hidden');
     $('title').textContent = isUnlock ? '解锁桌面验证器' : '验证器云同步账号';
     $('sub').textContent = isUnlock
       ? '重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。'
@@ -286,7 +287,9 @@
 
   $('btn-local').addEventListener('click', () => {
     if (busy) return;
-    post({ type: 'action', id: 'cancel' });
+    // 与 cancel 区分：明确选择本机模式时调用方应继续（本地导入），
+    // 取消/关闭则中止整个流程。
+    post({ type: 'action', id: 'local' });
   });
 
   $('btn-cancel').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
