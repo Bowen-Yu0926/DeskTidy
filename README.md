@@ -6,7 +6,7 @@
 
 DeskTidy 是一个 Windows 桌面整理工具：用半透明分区框把图标分组归置，配合多页桌面、布局快照和自动整理规则，让桌面长期保持有序；同时内置桌面宠物、DeskNote 便签、账号库与两步验证器、截图/录屏等日常小工具，一个程序管好桌面上的事。
 
-![Version](https://img.shields.io/badge/version-4.0.83-blue) ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
+![Version](https://img.shields.io/badge/version-5.0.2-blue) ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
 公开仓库与安装包：[github.com/Bowen-Yu0926/DeskTidy](https://github.com/Bowen-Yu0926/DeskTidy) · [Releases](https://github.com/Bowen-Yu0926/DeskTidy/releases)
 
@@ -98,4 +98,4 @@ build.bat
 
 ## 版本
 
-当前版本 **4.0.83**，以根目录 `VERSION` 文件为准。
+当前版本 **5.0.2**，以根目录 `VERSION` 文件为准。
