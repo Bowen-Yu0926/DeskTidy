@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
@@ -498,6 +499,101 @@ bool MigratePythonTodos(const std::wstring& json_path) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Show placement (2026-12-11): unpinned todo card avoids covering fences.
+// Candidates: beside the entry anchor (totp-card 口径: side + bottom
+// aligned), work-area corners/edges, and slots flush beside each obstacle
+// (catches narrow free strips the grid misses). Score = obstacle overlap
+// area (obstacles inflated by a breathing gap) first, distance to the
+// anchor (or to the current spot when no anchor, so an already-clear card
+// stays put) second. All candidates clamped into the anchor's work area.
+// ---------------------------------------------------------------------------
+long long OverlapArea(const RECT& a, const RECT& b) {
+  const long long w =
+      static_cast<long long>((std::min)(a.right, b.right)) -
+      (std::max)(a.left, b.left);
+  const long long h =
+      static_cast<long long>((std::min)(a.bottom, b.bottom)) -
+      (std::max)(a.top, b.top);
+  return (w > 0 && h > 0) ? w * h : 0;
+}
+
+RECT PickTodoSpot(int w, int h, const RECT& work, const RECT* anchor,
+                  const RECT& current,
+                  const std::vector<RECT>& obstacles) {
+  constexpr int kGap = 12;     // breathing room around fences / anchor
+  constexpr int kMargin = 8;   // work-area inset (totp card 口径)
+  std::vector<POINT> cand;
+  auto add = [&](int x, int y) {
+    x = (std::max)(static_cast<int>(work.left) + kMargin,
+                   (std::min)(x, static_cast<int>(work.right) - kMargin - w));
+    y = (std::max)(static_cast<int>(work.top) + kMargin,
+                   (std::min)(y, static_cast<int>(work.bottom) - kMargin - h));
+    cand.push_back({x, y});
+  };
+  // Current spot first: zero overlap + zero distance keeps it in place.
+  add(current.left, current.top);
+  if (anchor) {
+    add(anchor->right + kGap, anchor->bottom - h);   // right, bottom-aligned
+    add(anchor->left - kGap - w, anchor->bottom - h);  // left, bottom-aligned
+    add(anchor->right + kGap, anchor->top);          // right, top-aligned
+    add(anchor->left - kGap - w, anchor->top);       // left, top-aligned
+    add(anchor->left, anchor->top - kGap - h);       // above
+    add(anchor->left, anchor->bottom + kGap);        // below
+    add(anchor->right - w, anchor->top - kGap - h);  // above, right-aligned
+    add(anchor->right - w, anchor->bottom + kGap);   // below, right-aligned
+  }
+  const int mid_x = (work.left + work.right - w) / 2;
+  const int mid_y = (work.top + work.bottom - h) / 2;
+  add(work.left + 16, work.top + 16);
+  add(work.right - 16 - w, work.top + 16);
+  add(work.left + 16, work.bottom - 16 - h);
+  add(work.right - 16 - w, work.bottom - 16 - h);
+  add(work.left + 16, mid_y);
+  add(work.right - 16 - w, mid_y);
+  add(mid_x, work.top + 16);
+  add(mid_x, work.bottom - 16 - h);
+  // Flush beside each obstacle (cap keeps candidate count bounded).
+  const size_t n = (std::min)(obstacles.size(), static_cast<size_t>(32));
+  for (size_t i = 0; i < n; ++i) {
+    const RECT& o = obstacles[i];
+    add(o.right + kGap, o.top);
+    add(o.right + kGap, o.bottom - h);
+    add(o.left - kGap - w, o.top);
+    add(o.left - kGap - w, o.bottom - h);
+    add(o.left, o.bottom + kGap);
+    add(o.right - w, o.bottom + kGap);
+    add(o.left, o.top - kGap - h);
+    add(o.right - w, o.top - kGap - h);
+  }
+  const POINT ref = anchor
+                        ? POINT{(anchor->left + anchor->right) / 2,
+                                (anchor->top + anchor->bottom) / 2}
+                        : POINT{(current.left + current.right) / 2,
+                                (current.top + current.bottom) / 2};
+  RECT best{current.left, current.top, current.left + w, current.top + h};
+  long long best_score = -1;
+  for (const POINT& p : cand) {
+    const RECT rc{p.x, p.y, p.x + w, p.y + h};
+    long long overlap = 0;
+    for (const RECT& o : obstacles) {
+      const RECT inflated{o.left - kGap, o.top - kGap, o.right + kGap,
+                          o.bottom + kGap};
+      overlap += OverlapArea(rc, inflated);
+    }
+    const long long dx = (rc.left + rc.right) / 2 - ref.x;
+    const long long dy = (rc.top + rc.bottom) / 2 - ref.y;
+    // Overlap dominates (1px² of fence cover outweighs any distance on a
+    // desktop); distance only breaks ties among equally-clear spots.
+    const long long score = overlap * 100000 + dx * dx + dy * dy;
+    if (best_score < 0 || score < best_score) {
+      best_score = score;
+      best = rc;
+    }
+  }
+  return best;
+}
+
 }  // namespace
 
 bool TodoWindow::Create(HINSTANCE instance) {
@@ -514,10 +610,11 @@ bool TodoWindow::Create(HINSTANCE instance) {
   wc.lpszClassName = kClass;
   RegisterClassExW(&wc);
 
-  // Default: left side of work area, ~280px — same as DesktopTodoWidget.
+  // Default: left side of work area. 300×320 fits header + empty state
+  // + add bar without scrolling (2026-12-11 redesign).
   const RECT work = PrimaryWorkArea();
-  const int ww = 280;
-  const int wh = 220;
+  const int ww = 300;
+  const int wh = 320;
   const int def_x = work.left + 48;
   const int def_y =
       work.top + (std::max)(80, static_cast<int>(work.bottom - work.top - wh) / 4);
@@ -743,37 +840,88 @@ void TodoWindow::PushState() {
   if (!webview_ || !web_ready_) {
     return;
   }
-  auto vars = UiThemeCssVars(ui_theme_);
+  // 成套主题派生（2026-12-11 待办重做）：三停靠玻璃渐变（alpha 取
+  // bubble 面口径，下止点 −14）+ plate 条目卡 + edge 发丝边 + sheen
+  // 高光 + decor 母题色，与气泡簇同语言；accent 作字压 bg_mid 调整
+  // 到 ≥4.5，填充走 ButtonFill/on_accent 对。预设槽为空时退回界面
+  // 主题 token 拼同形字段，页面只认这一套键。
+  std::map<std::string, std::string> theme;
+  int radius = 20;
+  int plate_radius = 12;
+  bool light = true;
   if (preset_) {
-    // 成套主题派生：card = bg_mid（页面以 0.88 alpha 呈现，≈bubble
-    // 面），字 title/muted，accent 压 bg_mid 调整到 ≥4.5，边 edge。
     const theme_surface::Palette pal = theme_surface::Derive(*preset_);
-    vars["card"] = theme_surface::Hex(pal.bg_mid);
-    vars["accent-soft"] = theme_surface::Rgba(pal.accent, 41);
-    vars["border"] = theme_surface::Rgba(
+    const int alpha = pal.bubble_alpha;
+    theme["bg_top"] = theme_surface::Rgba(pal.bg_top, pal.AlphaTop(alpha));
+    theme["bg_mid"] = theme_surface::Rgba(pal.bg_mid, pal.AlphaMid(alpha));
+    theme["bg_bottom"] =
+        theme_surface::Rgba(pal.bg_bottom, pal.AlphaBottom(alpha));
+    theme["plate"] = theme_surface::Rgba(
+        theme_surface::RgbOf(pal.PlateArgb()),
+        theme_surface::AlphaOf(pal.PlateArgb()));
+    theme["plate_edge"] = theme_surface::Rgba(
+        theme_surface::RgbOf(pal.plate_edge),
+        (std::max)(theme_surface::AlphaOf(pal.plate_edge), 36));
+    theme["edge"] = theme_surface::Rgba(
         theme_surface::RgbOf(pal.edge),
         (std::max)(theme_surface::AlphaOf(pal.edge), 90));
-    vars["text"] = theme_surface::Hex(pal.ink);
-    vars["muted"] = theme_surface::Hex(pal.muted);
-    vars["accent"] = theme_surface::Hex(
+    theme["sheen"] = theme_surface::Rgba(
+        theme_surface::RgbOf(pal.sheen), theme_surface::AlphaOf(pal.sheen));
+    theme["decor"] = theme_surface::Rgba(
+        theme_surface::RgbOf(pal.decor),
+        (std::max)(theme_surface::AlphaOf(pal.decor), 120));
+    theme["text"] = theme_surface::Hex(pal.ink);
+    theme["muted"] = theme_surface::Hex(pal.muted);
+    theme["accent"] = theme_surface::Hex(
         theme_surface::AccentForBase(pal.accent, pal.bg_mid));
+    theme["accent_fill"] =
+        theme_surface::Hex(theme_surface::ButtonFill(pal.accent));
+    theme["on_accent"] = theme_surface::Hex(pal.on_accent);
+    theme["accent_soft"] = theme_surface::Rgba(pal.accent, 36);
+    theme["shadow"] = theme_surface::Rgba(
+        theme_surface::RgbOf(pal.shadow), theme_surface::AlphaOf(pal.shadow));
+    radius = pal.radius;
+    plate_radius = pal.plate_radius;
+    light = pal.light;
+  } else {
+    const auto vars = UiThemeCssVars(ui_theme_);
+    auto get = [&](const char* key, const char* fallback) {
+      const auto it = vars.find(key);
+      return it == vars.end() ? std::string(fallback) : it->second;
+    };
+    theme["bg_top"] = get("card", "#FFFFFF");
+    theme["bg_mid"] = get("card", "#FFFFFF");
+    theme["bg_bottom"] = get("content", "#F3F6F8");
+    theme["plate"] = get("card-sub", "#EDF1F4");
+    theme["plate_edge"] = get("border", "#D9E1E8");
+    theme["edge"] = get("border", "#D9E1E8");
+    theme["sheen"] = "rgba(255, 255, 255, 0.35)";
+    theme["decor"] = get("accent-border", "rgba(79, 126, 196, 0.45)");
+    theme["text"] = get("text", "#22303E");
+    theme["muted"] = get("muted", "#5C7185");
+    theme["accent"] = get("accent", "#4F7EC4");
+    theme["accent_fill"] = get("primary", "#4F7EC4");
+    theme["on_accent"] = "#FFFFFF";
+    theme["accent_soft"] = get("accent-soft", "rgba(79, 126, 196, 0.14)");
+    theme["shadow"] = "rgba(31, 46, 61, 0.20)";
+    light = NormalizeUiTheme(ui_theme_) != "obsidian";
   }
-  auto hex = [&](const char* key, const wchar_t* fallback) -> std::wstring {
-    const auto it = vars.find(key);
-    if (it == vars.end()) {
-      return fallback;
-    }
-    return WidenUtf8(it->second);
-  };
   // Title label matches Python sticky: 「待办」 (not 「待办便签」).
-  std::wstring json = L"{\"type\":\"state\",\"title\":\"待办\",\"theme\":{";
-  json += L"\"card\":\"" + MistJsonEscape(hex("card", L"#FFFFFF")) + L"\",";
-  json += L"\"accent_soft\":\"" +
-          MistJsonEscape(hex("accent-soft", L"#E7EEF7")) + L"\",";
-  json += L"\"border\":\"" + MistJsonEscape(hex("border", L"#D9E1E8")) + L"\",";
-  json += L"\"text\":\"" + MistJsonEscape(hex("text", L"#22303E")) + L"\",";
-  json += L"\"muted\":\"" + MistJsonEscape(hex("muted", L"#5C7185")) + L"\",";
-  json += L"\"accent\":\"" + MistJsonEscape(hex("accent", L"#4F7EC4")) + L"\"";
+  std::wstring json = L"{\"type\":\"state\",\"title\":\"待办\",\"pinned\":";
+  json += pinned_ ? L"true" : L"false";
+  json += L",\"theme\":{";
+  bool first = true;
+  for (const auto& kv : theme) {
+    if (!first) {
+      json += L',';
+    }
+    first = false;
+    json += L"\"" + WidenUtf8(kv.first) + L"\":\"" +
+            MistJsonEscape(WidenUtf8(kv.second)) + L"\"";
+  }
+  json += L",\"radius\":" + std::to_wstring(radius);
+  json += L",\"plate_radius\":" + std::to_wstring(plate_radius);
+  json += light ? L",\"light\":true" : L",\"light\":false";
   json += L"},\"items\":[";
   for (size_t i = 0; i < items_.size(); ++i) {
     if (i) {
@@ -802,9 +950,16 @@ void TodoWindow::OnWebMessage(const std::wstring& json) {
     PushState();
   } else if (id == L"hide") {
     Hide();
+  } else if (id == L"pin_toggle") {
+    // 钉住开关：钉住=固定在当前位置，下次打开不自动避让；解除后
+    // 下次打开恢复避开分区选位（当前不跳位，避免点开关就飞走）。
+    pinned_ = !pinned_;
+    PersistGeo();
+    PushState();
   } else if (id == L"add") {
-    // Empty text like Python add_todo("") — user types in the new row.
-    items_.insert(items_.begin(), NewTodoItem(L"", false));
+    // 添加区带文案回车直达；空文案同旧行为（空行行内编辑）。
+    items_.insert(items_.begin(),
+                  NewTodoItem(MistJsonStringField(json, L"text"), false));
     Save();
     PushState();
   } else if (id == L"clear") {
@@ -867,6 +1022,7 @@ void TodoWindow::OnWebMessage(const std::wstring& json) {
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   } else if (id == L"drag_end") {
     dragging_ = false;
+    pinned_ = true;  // 拖动即钉住：用户亲手放的位置不被避让覆盖
     RECT rc{};
     if (GetWindowRect(hwnd_, &rc)) {
       ClampRectToWorkArea(&rc);
@@ -874,6 +1030,7 @@ void TodoWindow::OnWebMessage(const std::wstring& json) {
                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     PersistGeo();
+    PushState();  // 钉子按钮点亮
     AttachOverlayToDesktop(hwnd_, true);
     PlaceOverlayInDesktopBand(hwnd_, true);
   }
@@ -891,12 +1048,52 @@ void TodoWindow::Destroy() {
   }
 }
 
-void TodoWindow::Show() {
+void TodoWindow::PlaceForShow(const RECT* anchor,
+                              const std::vector<RECT>& obstacles) {
+  RECT cur{};
+  if (!hwnd_ || !GetWindowRect(hwnd_, &cur)) {
+    return;
+  }
+  const int w = cur.right - cur.left;
+  const int h = cur.bottom - cur.top;
+  if (pinned_) {
+    // 钉住位置不被自动避让覆盖；分辨率/多屏变化后只钳回可见工作区。
+    RECT rc = cur;
+    ClampRectToWorkArea(&rc);
+    if (rc.left != cur.left || rc.top != cur.top) {
+      SetWindowPos(hwnd_, nullptr, rc.left, rc.top, 0, 0,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    return;
+  }
+  const POINT ref = anchor
+                        ? POINT{(anchor->left + anchor->right) / 2,
+                                (anchor->top + anchor->bottom) / 2}
+                        : POINT{(cur.left + cur.right) / 2,
+                                (cur.top + cur.bottom) / 2};
+  const RECT work = WorkAreaAtPoint(ref);
+  std::vector<RECT> obs = obstacles;
+  if (anchor) {
+    obs.push_back(*anchor);  // 别盖住宠物/灵动岛本体
+  }
+  const RECT spot = PickTodoSpot(w, h, work, anchor, cur, obs);
+  // Position while still hidden so the card never flashes at the old spot.
+  SetWindowPos(hwnd_, nullptr, spot.left, spot.top, 0, 0,
+               SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void TodoWindow::Show() { ShowPlaced(nullptr, {}); }
+
+void TodoWindow::ShowPlaced(const RECT* anchor,
+                            const std::vector<RECT>& obstacles) {
   if (!hwnd_) {
     return;
   }
   if (!web_available_) {
     CreateWebView();
+  }
+  if (!IsWindowVisible(hwnd_)) {
+    PlaceForShow(anchor, obstacles);
   }
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   AttachOverlayToDesktop(hwnd_, true);
@@ -927,8 +1124,11 @@ void TodoWindow::LoadGeo() {
   const int x = ReadGeoInt(json, "x", kUnsetCoord);
   const int y = ReadGeoInt(json, "y", kUnsetCoord);
   // Width clamped like Python (_MIN_W=220 … _MAX_W=420).
-  const int w = (std::max)(220, (std::min)(420, ReadGeoInt(json, "w", 280)));
-  const int h = (std::max)(160, ReadGeoInt(json, "h", 220));
+  const int w = (std::max)(220, (std::min)(420, ReadGeoInt(json, "w", 300)));
+  const int h = (std::max)(200, ReadGeoInt(json, "h", 320));
+  // 旧 geo 无 pinned 字段：按未钉住处理，打开时自动避开分区选位
+  // （尺寸保留，旧坐标只作选位参考）；拖动一次即钉住。
+  pinned_ = ReadGeoInt(json, "pinned", 0) != 0;
   if (x == kUnsetCoord || y == kUnsetCoord) {
     return;
   }
@@ -953,7 +1153,8 @@ void TodoWindow::PersistGeo() {
     }
     out << "{\n  \"x\":" << rc.left << ",\n  \"y\":" << rc.top
         << ",\n  \"w\":" << (rc.right - rc.left) << ",\n  \"h\":"
-        << (rc.bottom - rc.top) << "\n}\n";
+        << (rc.bottom - rc.top) << ",\n  \"pinned\":" << (pinned_ ? 1 : 0)
+        << "\n}\n";
     out.flush();
     if (!out.good()) {
       out.close();

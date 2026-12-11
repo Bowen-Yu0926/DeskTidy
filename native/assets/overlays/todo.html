@@ -5,132 +5,226 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>待办</title>
 <style>
-  /* Mirrors Python DesktopTodoWidget (todo_widget.py) */
+  /* 待办浮窗（2026-12-11 重做）：与六套主题/气泡簇同语言——三停靠
+     玻璃渐变 + 顶部镜面高光 + 发丝边 + plate 条目卡，全部颜色由宿主
+     theme_surface 派生下发（见 todo_window.cpp PushState），页面不自
+     维护配色。旧版丑因：标题栏把 accent_soft 的 alpha 丢弃后以 0.82
+     重涂，深色主题下整条亮青平涂。 */
   :root {
-    --card: rgba(255,255,255,0.84);
-    --title: rgba(245,245,247,0.78);
-    --hover: rgba(79,126,196,0.10);
-    --border: rgba(255,255,255,0.58);
+    color-scheme: light;
+    --bg-top: rgba(255,255,255,0.91);
+    --bg-mid: rgba(244,248,251,0.91);
+    --bg-bottom: rgba(228,237,244,0.86);
+    --plate: rgba(255,255,255,0.42);
+    --plate-edge: rgba(74,124,194,0.14);
+    --edge: rgba(255,255,255,0.75);
+    --sheen: rgba(255,255,255,0.42);
+    --decor: rgba(74,124,194,0.55);
     --text: #22303E;
     --muted: #5C7185;
-    --accent: #4F7EC4;
-    --accent-soft: rgba(79,126,196,0.18);
-    --border-hover: #C3CFDA;
-    --border-strong: #C3CFDA;
+    --accent: #4A7CC2;
+    --accent-fill: #4A7CC2;
+    --on-accent: #FFFFFF;
+    --accent-soft: rgba(74,124,194,0.14);
     --danger: #D83931;
     --danger-bg: rgba(216,57,49,0.12);
+    --radius: 20px;
+    --plate-radius: 12px;
+    --shadow: rgba(31,46,61,0.20);
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; height: 100%; overflow: hidden;
-    font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI", sans-serif;
     background: transparent; color: var(--text); font-size: 13px; user-select: none;
   }
   #card {
-    height: 100%; display: flex; flex-direction: column;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.65);
+    position: relative; height: 100%; display: flex; flex-direction: column;
+    background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-mid) 46%, var(--bg-bottom) 100%);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 -1px 0 rgba(255,255,255,0.06),
+                0 14px 38px var(--shadow);
     overflow: hidden;
   }
+  /* 顶部镜面带：气泡同款高光椭圆，压在标题区上方不挡字 */
+  #card::before {
+    content: ""; position: absolute; left: 8%; right: 8%; top: -34px; height: 64px;
+    background: radial-gradient(ellipse at center, var(--sheen) 0%, transparent 68%);
+    pointer-events: none;
+  }
+  /* ---- 标题区 ---- */
   #title {
-    display: flex; align-items: center; gap: 6px;
-    padding: 8px 8px 8px 12px;
-    background: var(--title);
-    cursor: move;
-    border-bottom: 1px solid var(--border);
+    position: relative; display: flex; align-items: center; gap: 9px;
+    padding: 13px 10px 10px 14px; cursor: move;
   }
-  #heading {
-    font-weight: 700; font-size: 15px; flex: 1; color: var(--text);
-    background: transparent;
+  #badge {
+    flex: none; width: 30px; height: 30px; border-radius: 10px;
+    display: grid; place-items: center;
+    background: linear-gradient(150deg, var(--accent-fill), var(--accent));
+    color: var(--on-accent);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 3px 9px var(--accent-soft);
   }
-  #count {
-    color: var(--muted); font-size: 11px; background: transparent;
+  #badge svg { width: 16px; height: 16px; }
+  #head-text { flex: 1; min-width: 0; }
+  #heading { font-weight: 700; font-size: 15px; line-height: 1.25; letter-spacing: 0.2px; }
+  #sub { color: var(--muted); font-size: 11px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #clear {
+    flex: none; border: 0; border-radius: 999px; padding: 4px 9px;
+    background: transparent; color: var(--muted); font: inherit; font-size: 11px;
+    cursor: pointer; display: none; transition: background 0.14s ease, color 0.14s ease;
   }
+  #clear.show { display: block; }
+  #clear:hover { background: var(--accent-soft); color: var(--accent); }
   #hide {
-    width: 28px; height: 28px; border: 0; border-radius: 50%;
-    background: transparent; color: var(--muted); font-size: 16px;
-    font-weight: 700; cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
+    flex: none; width: 27px; height: 27px; border: 0; border-radius: 50%;
+    background: transparent; color: var(--muted); font-size: 15px; line-height: 1;
+    cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
   }
-  #hide:hover { background: var(--hover); color: var(--text); }
-  #list {
-    flex: 1; overflow: auto; padding: 4px 6px;
-    max-height: 320px;
+  #hide:hover { background: var(--accent-soft); color: var(--text); }
+  /* 钉住开关：钉住=固定位置打开不避让；未钉=打开时避开分区选位 */
+  #pin {
+    flex: none; width: 27px; height: 27px; border: 0; border-radius: 50%;
+    background: transparent; color: var(--muted); cursor: pointer;
+    display: grid; place-items: center;
+    transition: background 0.14s ease, color 0.14s ease;
   }
+  #pin svg { width: 14px; height: 14px; transform: rotate(38deg); transition: transform 0.14s ease; }
+  #pin:hover { background: var(--accent-soft); color: var(--text); }
+  #pin.pinned { background: var(--accent-soft); color: var(--accent); }
+  #pin.pinned svg { transform: rotate(0deg); }
+  /* 进度细线：标题下发丝轨 + accent 填充（有条目才出现） */
+  #progress { position: relative; height: 3px; margin: 0 14px; border-radius: 999px; background: var(--plate); overflow: hidden; display: none; }
+  #progress.show { display: block; }
+  #progress > i {
+    display: block; height: 100%; width: 0%; border-radius: inherit;
+    background: linear-gradient(90deg, var(--decor), var(--accent-fill));
+    transition: width 0.25s ease;
+  }
+  /* ---- 列表 ---- */
+  #list { flex: 1; min-height: 0; overflow: auto; padding: 9px 10px 6px; }
   .row {
-    display: flex; align-items: flex-start; gap: 6px;
-    padding: 4px 4px 4px 8px; border-radius: 8px;
+    display: flex; align-items: center; gap: 9px;
+    padding: 7px 6px 7px 10px; margin-bottom: 6px;
+    background: var(--plate);
+    border: 1px solid var(--plate-edge);
+    border-radius: var(--plate-radius);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.10);
+    transition: background 0.14s ease, border-color 0.14s ease, opacity 0.18s ease;
   }
-  .row:hover { background: var(--hover); }
-  .row input[type=checkbox] { margin-top: 4px; accent-color: var(--accent); }
+  .row:hover { border-color: var(--decor); }
+  .row:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .row.done { opacity: 0.62; }
+  /* 自绘勾选圈：空心环 → accent 实底白勾 */
+  .check { flex: none; position: relative; width: 20px; height: 20px; cursor: pointer; }
+  .check input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .check .ring {
+    position: absolute; inset: 0; border-radius: 50%;
+    border: 1.6px solid var(--decor);
+    display: grid; place-items: center;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  }
+  .check .ring svg { width: 11px; height: 11px; opacity: 0; transform: scale(0.6); transition: opacity 0.15s ease, transform 0.15s ease; }
+  .check:hover .ring { border-color: var(--accent); transform: scale(1.08); }
+  .check input:checked + .ring { background: var(--accent-fill); border-color: transparent; color: var(--on-accent); }
+  .check input:checked + .ring svg { opacity: 1; transform: scale(1); }
+  .check input:focus-visible + .ring { outline: 2px solid var(--accent); outline-offset: 2px; }
   .row input[type=text] {
     flex: 1; min-width: 0; border: 0; background: transparent;
     font: inherit; font-size: 13px; color: var(--text);
     outline: none; padding: 2px 0;
   }
-  .row.done input[type=text] {
-    color: var(--muted); text-decoration: line-through;
-  }
+  .row input[type=text]::placeholder { color: var(--muted); opacity: 0.75; }
+  .row.done input[type=text] { color: var(--muted); text-decoration: line-through; text-decoration-thickness: 1px; }
   .row .del {
-    width: 22px; height: 22px; border: 0; border-radius: 50%;
+    flex: none; width: 23px; height: 23px; border: 0; border-radius: 50%;
     background: transparent; color: var(--muted); cursor: pointer;
-    font-size: 14px; font-weight: 700; transition: background 0.14s ease, color 0.14s ease;
+    font-size: 14px; line-height: 1; opacity: 0;
+    transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
   }
+  .row:hover .del, .row:focus-within .del, .row .del:focus-visible { opacity: 1; }
   .row .del:hover { background: var(--danger-bg); color: var(--danger); }
-  #empty {
-    color: var(--muted); text-align: center; padding: 28px 16px; font-size: 13px;
+  /* ---- 空状态 ---- */
+  #empty { text-align: center; padding: 26px 18px 18px; }
+  #empty .art {
+    width: 62px; height: 62px; margin: 0 auto 10px; border-radius: 20px;
+    display: grid; place-items: center; color: var(--accent);
+    background: var(--plate); border: 1px solid var(--plate-edge);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.14);
   }
+  #empty .art svg { width: 30px; height: 30px; }
+  #empty .t { font-weight: 600; font-size: 13.5px; margin-bottom: 3px; }
+  #empty .s { color: var(--muted); font-size: 12px; line-height: 1.5; }
+  /* ---- 添加区 ---- */
+  #addbar {
+    position: relative; display: flex; align-items: center; gap: 8px;
+    margin: 4px 10px 11px; padding: 5px 5px 5px 13px;
+    background: var(--plate);
+    border: 1px solid var(--plate-edge);
+    border-radius: 999px;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  #addbar:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  #addbar .plus { flex: none; color: var(--accent); display: grid; place-items: center; }
+  #addbar .plus svg { width: 14px; height: 14px; }
+  #new {
+    flex: 1; min-width: 0; border: 0; background: transparent;
+    font: inherit; font-size: 13px; color: var(--text); outline: none; padding: 4px 0;
+    user-select: text;
+  }
+  #new::placeholder { color: var(--muted); opacity: 0.8; }
   #add {
-    border: 0; border-top: 1px solid var(--border);
-    background: transparent; color: var(--accent);
-    border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
-    padding: 8px 12px; min-height: 34px;
-    font: inherit; font-size: 13px; font-weight: 600;
-    cursor: pointer; text-align: left; width: 100%;
+    flex: none; height: 28px; padding: 0 13px; border: 0; border-radius: 999px;
+    background: linear-gradient(150deg, var(--accent-fill), var(--accent));
+    color: var(--on-accent); font: inherit; font-size: 12px; font-weight: 600;
+    cursor: pointer; box-shadow: inset 0 1px 0 rgba(255,255,255,0.30);
+    transition: filter 0.14s ease, transform 0.12s ease;
   }
-  #add:hover { background: var(--hover); }
-
-  /* Batch-3 component spec: one focus ring (2px accent, 2px offset).
-     Inline row text inputs keep their borderless editing look. */
-  button:focus-visible, input[type=checkbox]:focus-visible {
-    outline: 2px solid var(--accent, #4F7EC4);
-    outline-offset: 2px;
-  }
-
-  /* Batch-5 family details: selection, thin token scrollbars, reduced
-     motion. color-scheme is pinned inline by applyTheme from the app
-     theme (card luminance), never left to follow the OS. */
-  :root { color-scheme: light; }
-  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  #add:hover { filter: brightness(1.07); }
+  #add:active { transform: scale(0.96); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::selection { background: var(--accent-soft); color: var(--text); }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: var(--border-hover, var(--border-strong, #C3CFDA));
-    border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
+    background: var(--decor); border-radius: 999px;
+    border: 2px solid transparent; background-clip: padding-box; opacity: 0.6;
   }
-  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      transition: none !important; animation: none !important;
-      scroll-behavior: auto !important;
-    }
+    *, *::before, *::after { transition: none !important; animation: none !important; }
   }
 </style>
 </head>
 <body>
 <div id="card">
   <div id="title">
-    <div id="heading">待办</div>
-    <div id="count"></div>
+    <div id="badge" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>
+    </div>
+    <div id="head-text">
+      <div id="heading">待办</div>
+      <div id="sub">把想做的事记下来</div>
+    </div>
+    <button id="clear" title="清除已完成的待办">清除已完成</button>
+    <button id="pin" title="钉住位置（打开时不再自动避开分区）" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3z"/></svg>
+    </button>
     <button id="hide" title="暂时隐藏">−</button>
   </div>
+  <div id="progress"><i></i></div>
   <div id="list"></div>
-  <button id="add">+ 添加待办事项</button>
+  <div id="addbar">
+    <span class="plus" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </span>
+    <input id="new" type="text" placeholder="添加待办，回车确认" autocomplete="off" />
+    <button id="add">添加</button>
+  </div>
 </div>
 <script>
   let items = [];
   let dragging = false;
+  let focusNewRow = false;
 
   function post(msg) {
     try { chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) {}
@@ -139,64 +233,45 @@
     return String(s).replace(/[&<>"']/g, c =>
       ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
-  function hexToRgba(hex, a) {
-    const s = String(hex || '').trim();
-    const rgba = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-    if (rgba) return `rgba(${rgba[1]},${rgba[2]},${rgba[3]},${a})`;
-    const h = s.replace('#', '');
-    if (/^[0-9a-f]{3}$/i.test(h)) {
-      const r = parseInt(h[0] + h[0], 16);
-      const g = parseInt(h[1] + h[1], 16);
-      const b = parseInt(h[2] + h[2], 16);
-      return `rgba(${r},${g},${b},${a})`;
-    }
-    if (!/^[0-9a-f]{6}$/i.test(h)) return s;
-    const r = parseInt(h.slice(0, 2), 16);
-    const g = parseInt(h.slice(2, 4), 16);
-    const b = parseInt(h.slice(4, 6), 16);
-    return `rgba(${r},${g},${b},${a})`;
-  }
+  // 宿主下发的已是可直接用的 CSS 值（rgba()/hex/px），原样落变量，
+  // 不再解析重涂 alpha（旧版标题栏亮青平涂的根因）。
   function applyTheme(t) {
     if (!t || typeof t !== 'object') return;
     const root = document.documentElement.style;
-    if (t.card) root.setProperty('--card', hexToRgba(t.card, 0.88));
-    if (t.accent_soft) {
-      root.setProperty('--title', hexToRgba(t.accent_soft, 0.82));
-      root.setProperty('--hover', hexToRgba(t.accent_soft, 0.55));
-    }
-    if (t.border) root.setProperty('--border', hexToRgba(t.border, 0.55));
-    if (t.text) root.setProperty('--text', t.text);
-    if (t.muted) root.setProperty('--muted', t.muted);
-    if (t.accent) root.setProperty('--accent', t.accent);
-    // Batch-5 tokens (selection / scrollbar thumb): the host theme object
-    // carries no border-hover, so derive dark-safe values from the card.
-    let dark = false;
-    if (t.card) {
-      const m = String(t.card).match(/^#([0-9a-f]{6})$/i);
-      if (m) {
-        const n = parseInt(m[1], 16);
-        const lum = 0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
-        dark = lum < 128;
-        root.colorScheme = dark ? 'dark' : 'light';
-      }
-    }
-    if (t.accent_soft) root.setProperty('--accent-soft', t.accent_soft);
-    else if (t.accent) root.setProperty('--accent-soft', hexToRgba(t.accent, 0.16));
-    const borderHover = t.border_hover || (dark ? '#39434F' : '#C3CFDA');
-    root.setProperty('--border-hover', borderHover);
-    root.setProperty('--border-strong', borderHover);
+    const map = {
+      bg_top: '--bg-top', bg_mid: '--bg-mid', bg_bottom: '--bg-bottom',
+      plate: '--plate', plate_edge: '--plate-edge', edge: '--edge',
+      sheen: '--sheen', decor: '--decor', text: '--text', muted: '--muted',
+      accent: '--accent', accent_fill: '--accent-fill',
+      on_accent: '--on-accent', accent_soft: '--accent-soft',
+      shadow: '--shadow'
+    };
+    for (const k in map) if (t[k]) root.setProperty(map[k], t[k]);
+    if (t.radius) root.setProperty('--radius', t.radius + 'px');
+    if (t.plate_radius) root.setProperty('--plate-radius', t.plate_radius + 'px');
+    if (typeof t.light === 'boolean') root.colorScheme = t.light ? 'light' : 'dark';
   }
+  const CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5L19.5 7"/></svg>';
+  const EMPTY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2.5"/><path d="M9 4.5V3h6v1.5"/><path d="M9 13l2 2 4-4.5"/></svg>';
   function render() {
     const list = document.getElementById('list');
     const pending = items.filter(it => !it.done);
     const done = items.filter(it => it.done);
     const ordered = pending.concat(done);
-    const openN = pending.length;
-    document.getElementById('count').textContent = openN ? (openN + ' 项') : '';
-    document.getElementById('add').textContent =
-      ordered.length ? '+ 添加待办事项' : '+ 添加第一条待办';
+    const sub = document.getElementById('sub');
+    if (!ordered.length) sub.textContent = '把想做的事记下来';
+    else if (!pending.length) sub.textContent = '全部完成，干得漂亮';
+    else sub.textContent = pending.length + ' 项待完成' +
+      (done.length ? ' · 已完成 ' + done.length : '');
+    document.getElementById('clear').classList.toggle('show', done.length > 0);
+    const prog = document.getElementById('progress');
+    prog.classList.toggle('show', ordered.length > 0);
+    prog.firstElementChild.style.width =
+      ordered.length ? Math.round(done.length / ordered.length * 100) + '%' : '0%';
     if (!ordered.length) {
-      list.innerHTML = '<div id="empty">暂无待办</div>';
+      list.innerHTML = '<div id="empty"><div class="art">' + EMPTY_SVG + '</div>' +
+        '<div class="t">暂无待办</div>' +
+        '<div class="s">在下方写下第一件事，<br/>回车就能记下来</div></div>';
       return;
     }
     let activeFlushers = [];
@@ -212,7 +287,10 @@
     list.innerHTML = ordered.map((it) => {
       const i = items.indexOf(it);
       return `<div class="row${it.done ? ' done' : ''}" data-i="${i}" data-id="${esc(it.id || '')}">
-        <input type="checkbox" ${it.done ? 'checked' : ''} data-act="toggle" />
+        <label class="check" title="${it.done ? '标为未完成' : '标为完成'}">
+          <input type="checkbox" ${it.done ? 'checked' : ''} data-act="toggle" />
+          <span class="ring">${CHECK_SVG}</span>
+        </label>
         <input type="text" value="${esc(it.text)}" data-act="edit" placeholder="输入待办…" />
         <button class="del" data-act="del" title="删除">×</button>
       </div>`;
@@ -244,34 +322,64 @@
       edit.onchange = flushEdit;
       edit.onkeydown = e => {
         if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Enter') { edit.blur(); }
+        if (e.key === 'Enter') { flushEdit(); edit.blur(); }
       };
       row.querySelector('[data-act=del]').onclick = () => {
         cancelPendingEdits();
         post({ type: 'action', id: 'del', item_id: itemId, index: i });
       };
     });
+    if (focusNewRow) {
+      focusNewRow = false;
+      const first = list.querySelector('.row input[type=text]');
+      if (first) { first.focus(); first.select(); }
+    }
   }
   window.applyState = function(m) {
     if (!m || m.type !== 'state') return;
     if (window.__todoCancelEdits) window.__todoCancelEdits();
     if (m.title) document.getElementById('heading').textContent = m.title;
     if (m.theme) applyTheme(m.theme);
+    const pin = document.getElementById('pin');
+    pin.classList.toggle('pinned', !!m.pinned);
+    pin.setAttribute('aria-pressed', m.pinned ? 'true' : 'false');
+    pin.title = m.pinned ? '已钉住位置（点击解除，打开时自动避开分区）'
+                         : '钉住位置（打开时不再自动避开分区）';
     items = Array.isArray(m.items) ? m.items.slice() : [];
     render();
   };
-  document.getElementById('add').onclick = () => {
+  function submitNew() {
+    const input = document.getElementById('new');
+    const text = input.value.trim();
     if (window.__todoFlushEdits) window.__todoFlushEdits();
-    post({ type: 'action', id: 'add' });
+    if (!text) {
+      // 空提交 = 旧行为：加一条空行并聚焦行内编辑。
+      focusNewRow = true;
+      post({ type: 'action', id: 'add' });
+      return;
+    }
+    input.value = '';
+    post({ type: 'action', id: 'add', text: text });
+    input.focus();
+  }
+  document.getElementById('add').onclick = submitNew;
+  document.getElementById('new').onkeydown = e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') submitNew();
+  };
+  document.getElementById('clear').onclick = () => {
+    if (window.__todoCancelEdits) window.__todoCancelEdits();
+    post({ type: 'action', id: 'clear' });
   };
   document.getElementById('hide').onclick = () => post({ type: 'action', id: 'hide' });
+  document.getElementById('pin').onclick = () => post({ type: 'action', id: 'pin_toggle' });
   const endDrag = () => {
     if (!dragging) return;
     dragging = false;
     post({ type: 'action', id: 'drag_end' });
   };
   document.getElementById('title').onmousedown = e => {
-    if (e.button !== 0 || e.target.id === 'hide') return;
+    if (e.button !== 0 || e.target.closest('#hide,#clear,#pin')) return;
     dragging = true;
     post({ type: 'action', id: 'drag_start', x: e.screenX, y: e.screenY });
   };

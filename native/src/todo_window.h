@@ -25,6 +25,12 @@ class TodoWindow {
   bool Create(HINSTANCE instance);
   void Destroy();
   void Show();
+  // Show with placement: when not pinned, pick a spot near `anchor`
+  // (pet/island/cursor entry rect, may be nullptr) that avoids covering
+  // `obstacles` (visible fence rects). When pinned (user dragged it or
+  // toggled the pin), keep the saved spot, only clamped into a visible
+  // work area. Placement runs on the hidden→visible transition only.
+  void ShowPlaced(const RECT* anchor, const std::vector<RECT>& obstacles);
   void Hide();
   // Match Python DesktopTodoWidget theme palette (settings ui_theme).
   void ApplyUiTheme(const std::string& ui_theme);
@@ -47,6 +53,7 @@ class TodoWindow {
   void Save();
   void LoadGeo();
   void PersistGeo();
+  void PlaceForShow(const RECT* anchor, const std::vector<RECT>& obstacles);
 
   HWND hwnd_ = nullptr;
   HWND host_ = nullptr;
@@ -65,4 +72,7 @@ class TodoWindow {
   uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
   bool dirty_ = false;
   bool loaded_ = false;
+  // 钉住：拖动即钉住（沿用待办原有 geo 持久化口径），标题栏钉子
+  // 开关可解除；未钉住时每次打开自动避开分区重新选位。
+  bool pinned_ = false;
 };
