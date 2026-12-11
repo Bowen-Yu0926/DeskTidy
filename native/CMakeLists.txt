@@ -246,6 +246,8 @@ add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory
           $<TARGET_FILE_DIR:desktidy_native>/assets/overlays
   COMMAND ${CMAKE_COMMAND} -E make_directory
+          $<TARGET_FILE_DIR:desktidy_native>/assets/ornaments
+  COMMAND ${CMAKE_COMMAND} -E make_directory
           $<TARGET_FILE_DIR:desktidy_native>/assets
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/../assets/desknote_icon.ico
@@ -358,6 +360,11 @@ add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/pets
           $<TARGET_FILE_DIR:desktidy_native>/assets/pets
+  # 成套主题饰品 PNG（installer 整目录 recursesubdirs 随装，前提是这里
+  # 先拷进 build/Release/assets）。
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/ornaments
+          $<TARGET_FILE_DIR:desktidy_native>/assets/ornaments
   COMMAND ${CMAKE_COMMAND} -E touch
           $<TARGET_FILE_DIR:desktidy_native>/desktidy_dev.marker
 )
