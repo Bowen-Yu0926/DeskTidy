@@ -482,6 +482,10 @@ constexpr UINT_PTR kPersistViewTimer = 10;
 // Autosave: re-armed on every edit, fires after a short idle gap. A crash or
 // power loss otherwise loses everything since the last tab switch / close.
 constexpr UINT_PTR kAutoSaveTimer = 11;
+// Library rail full-state push debounce: PushLibraryRailState enumerates
+// the whole library + stats every file, so a burst of tab closes used to
+// run it once per close on the UI thread and the rail froze black.
+constexpr UINT_PTR kLibraryRailPushTimer = 12;
 constexpr UINT kAutoSaveIdleMs = 5000;
 constexpr UINT kPersistViewDebounceMs = 400;
 constexpr int kStatusBarH = 26;
@@ -1329,8 +1333,11 @@ bool NotesWindow::Create(HINSTANCE instance) {
       nullptr);
   sidebar_ = CreateWindowExW(
       0, WC_TREEVIEWW, L"",
-      WS_CHILD | TVS_HASBUTTONS | TVS_SHOWSELALWAYS | TVS_EDITLABELS |
-          TVS_FULLROWSELECT | TVS_NOHSCROLL | TVS_TRACKSELECT,
+      // Fallback rail (WebView unavailable): guide lines so hierarchy reads
+      // as a tree, matching the WebView rail's folder guide lines.
+      WS_CHILD | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT |
+          TVS_SHOWSELALWAYS | TVS_EDITLABELS | TVS_FULLROWSELECT |
+          TVS_NOHSCROLL | TVS_TRACKSELECT,
       6, 30, 150, 200, hwnd_,
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSidebarId)), instance,
       nullptr);
@@ -4010,6 +4017,16 @@ void NotesWindow::RebuildTabControl() {
   }
 }
 
+void NotesWindow::ScheduleLibraryRailPush() {
+  if (!hwnd_) {
+    PushLibraryRailState(false);
+    return;
+  }
+  // Re-arming the same timer coalesces a burst (batch tab close) into one
+  // full rail push after the burst settles.
+  SetTimer(hwnd_, kLibraryRailPushTimer, 150, nullptr);
+}
+
 void NotesWindow::SchedulePersistTabs() {
   if (!hwnd_) {
     PersistTabs();
@@ -4737,7 +4754,9 @@ void NotesWindow::SyncTabsAndSidebar(bool reload_editor, bool rebuild_tree) {
   if (rebuild_tree && sidebar_visible_) {
     RebuildSidebar();
   } else if (sidebar_visible_) {
-    PushLibraryRailState(false);
+    // Debounced: batch closes call this per tab; one coalesced push after
+    // the burst is enough (tab_order/active are read at push time).
+    ScheduleLibraryRailPush();
   }
   SchedulePersistTabs();
 }
@@ -5682,10 +5701,30 @@ void NotesWindow::CloseTabOnlyAt(int index) {
     NotifyAccountsTabLocked();
     return;
   }
-  if (index != tab_index_) {
-    SwitchToTab(index, true);
+  if (index == tab_index_) {
+    CloseTabOnly();
+    return;
   }
-  CloseTabOnly();
+  // Closing a background tab must not switch into it first: the old path ran
+  // SwitchToTab(index) (full editor Load + WYSIWYG ensure) and then
+  // CloseTabOnly -> SwitchToTab(neighbour) (another full Load) plus a full
+  // library-rail push, per tab. Rapidly closing many tabs therefore froze
+  // the window and left the rail unpainted. Background tabs were saved when
+  // last switched away from, so erasing the entry is enough.
+  EnsureTabStates();
+  const std::wstring closing_path = tab_paths_[static_cast<size_t>(index)];
+  tab_paths_.erase(tab_paths_.begin() + index);
+  if (index < static_cast<int>(tab_states_.size())) {
+    tab_states_.erase(tab_states_.begin() + index);
+  }
+  if (index < tab_index_) {
+    --tab_index_;
+  }
+  tab_chips_dirty_ = true;
+  RebuildTabControl();
+  SchedulePersistTabs();
+  ScheduleLibraryRailPush();
+  ReleaseFolderMappingIfUnused(closing_path);
 }
 
 void NotesWindow::EvictOneTabForLimit() {
@@ -6688,10 +6727,14 @@ void NotesWindow::CloseOtherTabs(int keep_index) {
       tab_paths_.size() <= 1) {
     return;
   }
-  // Autosave active tab; other tabs were saved on last switch.
-  Save();
+  // Autosave active tab; other tabs were saved on last switch. Only when
+  // dirty — Save() on a clean tab rewrites + may push cloud for nothing.
+  if (dirty_) {
+    Save();
+  }
   EnsureTabStates();
   const std::wstring keep = tab_paths_[static_cast<size_t>(keep_index)];
+  const bool keep_is_active = keep_index == tab_index_;
   // Keep the requested tab + locked tabs (账号库 / user lock).
   std::vector<std::wstring> next_paths;
   std::vector<TabState> next_states;
@@ -6726,8 +6769,15 @@ void NotesWindow::CloseOtherTabs(int keep_index) {
   }
   path_ = tab_paths_[static_cast<size_t>(tab_index_)];
   RebuildTabControl();
-  SwitchToTab(tab_index_, false);
+  if (!keep_is_active) {
+    SwitchToTab(tab_index_, false);
+  } else {
+    // Editor already shows the kept tab; a full Load + WYSIWYG re-ensure
+    // here was pure freeze time during batch close.
+    UpdateLibraryRailActiveOnly();
+  }
   PersistTabs();
+  ScheduleLibraryRailPush();
   for (const auto& cp : closed_paths) {
     ReleaseFolderMappingIfUnused(cp);
   }
@@ -6737,7 +6787,10 @@ void NotesWindow::CloseTabsToTheRight(int index) {
   if (index < 0 || index >= static_cast<int>(tab_paths_.size()) - 1) {
     return;
   }
-  Save();
+  if (dirty_) {
+    Save();
+  }
+  const bool active_survives = tab_index_ <= index;
   EnsureTabStates();
   std::vector<std::wstring> next_paths;
   std::vector<TabState> next_states;
@@ -6768,8 +6821,13 @@ void NotesWindow::CloseTabsToTheRight(int index) {
     path_ = tab_paths_[static_cast<size_t>(tab_index_)];
   }
   RebuildTabControl();
-  SwitchToTab(tab_index_, false);
+  if (!active_survives) {
+    SwitchToTab(tab_index_, false);
+  } else {
+    UpdateLibraryRailActiveOnly();
+  }
   PersistTabs();
+  ScheduleLibraryRailPush();
   for (const auto& cp : closed_paths) {
     ReleaseFolderMappingIfUnused(cp);
   }
@@ -15926,6 +15984,11 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       if (wparam == kPersistTabsTimer) {
         PersistTabs();
+        return 0;
+      }
+      if (wparam == kLibraryRailPushTimer) {
+        KillTimer(hwnd_, kLibraryRailPushTimer);
+        PushLibraryRailState(false);
         return 0;
       }
       if (wparam == kAutoSaveTimer) {

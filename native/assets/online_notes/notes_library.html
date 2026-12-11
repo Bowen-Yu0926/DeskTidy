@@ -25,13 +25,49 @@
   }
   #wrap { height: 100%; display: flex; flex-direction: column; position: relative; }
   #list {
-    flex: 1; min-height: 0; overflow: auto; padding: 6px 8px 12px;
+    flex: 1; min-height: 0; overflow: auto; padding: 2px 6px 12px;
+    scrollbar-gutter: stable;
   }
+  /* Section headers stick while scrolling a long library; chevron collapses
+     the whole section (persisted), count badge shows the row total. */
   .sec {
-    padding: 8px 6px 4px; font-size: 11px; font-weight: 700;
+    position: sticky; top: 0; z-index: 3;
+    display: flex; align-items: center; gap: 4px;
+    padding: 7px 6px 4px; font-size: 11px; font-weight: 700;
     color: var(--accent-hover, #3D68AC); letter-spacing: 0.04em;
+    background: var(--bg, #F3F6F8); cursor: pointer; border-radius: 6px;
   }
   .sec.local { color: var(--muted, #5C7185); }
+  .sec .chev, .folder-head .chev {
+    display: inline-flex; flex: none; width: 14px; height: 14px;
+    align-items: center; justify-content: center; color: var(--faint, #8494A3);
+    transition: transform 140ms ease;
+  }
+  .sec .chev svg, .folder-head .chev svg { width: 10px; height: 10px; display: block; }
+  .sec.closed .chev, .folder-head.closed .chev { transform: rotate(-90deg); }
+  .sec .count, .folder-head .count {
+    margin-left: auto; font-size: 10px; font-weight: 600; line-height: 1;
+    color: var(--muted); background: var(--hover, rgba(31,46,61,.06));
+    border-radius: 999px; padding: 3px 7px; letter-spacing: 0;
+  }
+  /* Folder groups (local section, no search): collapsible header + guide
+     line down the children, tree-style. */
+  .folder-head {
+    display: flex; align-items: center; gap: 5px;
+    padding: 5px 6px 3px 2px; margin-top: 4px; cursor: pointer;
+    font-size: 12px; font-weight: 650; color: var(--text);
+    border-radius: 7px;
+  }
+  .folder-head:hover { background: var(--row-hover); }
+  .folder-head .ficon { display: inline-flex; flex: none; color: var(--accent); }
+  .folder-head .ficon svg { width: 15px; height: 15px; display: block; }
+  .folder-head .fname {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .folder-body {
+    margin-left: 9px; padding-left: 7px;
+    border-left: 1px solid var(--border);
+  }
   .hint {
     color: var(--muted); font-size: 12px; padding: 8px 6px 12px; line-height: 1.45;
   }
@@ -39,31 +75,44 @@
     color: var(--accent-hover, #3D68AC); text-decoration: none; font-weight: 600; cursor: pointer;
   }
   #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
+  .empty-state {
+    color: var(--muted); text-align: center; padding: 18px 14px 14px;
+    font-size: 12px; line-height: 1.55;
+  }
+  .empty-state svg {
+    width: 30px; height: 30px; display: block; margin: 0 auto 7px;
+    color: var(--faint, #8494A3); opacity: .75;
+  }
+  /* Compact plate rows (fence no-plate language): transparent at rest,
+     hover plate, selected accent-soft + hairline + left bar. Density is
+     roughly 1.6x the old cards so a big library scans like a tree.
+     content-visibility keeps off-screen rows out of layout/paint. */
   .row {
     position: relative;
-    background: linear-gradient(90deg, var(--accent-soft, #E7EEF7) 0 4px, var(--card) 4px);
-    border: 1px solid var(--border-hover, #C3CFDA); border-radius: 12px;
-    padding: 10px 58px 10px 12px; margin-bottom: 8px; cursor: pointer;
-    box-shadow: var(--shadow-sm);
-    transition: box-shadow 140ms ease, border-color 140ms ease;
+    background: transparent;
+    border: 1px solid transparent; border-radius: 9px;
+    padding: 6px 54px 6px 8px; margin: 1px 0; cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+    content-visibility: auto; contain-intrinsic-size: auto 46px;
   }
-  .row.local {
-    background: linear-gradient(90deg, var(--border, #D9E1E8) 0 4px, var(--card) 4px);
-    border-color: var(--border, #D9E1E8);
-  }
-  .row:hover {
-    background: linear-gradient(90deg, var(--accent-border, #A9C3E8) 0 4px, var(--row-hover) 4px);
-    border-color: var(--accent);
-    box-shadow: var(--shadow-md);
-  }
-  .row.local:hover {
-    background: linear-gradient(90deg, var(--faint, #607386) 0 4px, var(--row-hover) 4px);
-    border-color: var(--muted, #5C7185);
-  }
+  .row:hover { background: var(--row-hover); }
   .row.on {
-    border-color: var(--accent);
-    background: linear-gradient(90deg, var(--accent, #4F7EC4) 0 4px, var(--accent-soft) 4px);
+    border-color: var(--accent-border, #A9C3E8);
+    background: var(--accent-soft);
   }
+  .row.on .row-title { color: var(--accent-hover, #3D68AC); }
+  .row .nicon {
+    display: inline-flex; flex: none; margin-right: 6px;
+    color: var(--faint, #8494A3); vertical-align: -2px;
+  }
+  .row .nicon svg { width: 14px; height: 14px; display: block; }
+  .row.on .nicon { color: var(--accent); }
+  .row .pin, .row .lock {
+    display: inline-flex; flex: none; margin-left: 5px; vertical-align: -1px;
+  }
+  .row .pin { color: var(--accent); }
+  .row .lock { color: var(--faint, #8494A3); }
+  .row .pin svg, .row .lock svg { width: 11px; height: 11px; display: block; }
   .match-hl {
     background-color: #ffe066;
     color: #22303E;
@@ -86,22 +135,55 @@
   }
   /* Cloud vs local must be obvious at a glance: cloud rows carry a filled
      accent badge + left color bar; local rows carry a muted outline badge. */
+  /* Row-tail action cluster: [close][trash][cloud][more]. Close/trash
+     overlay the title tail on hover/focus/selected (VS Code explorer
+     style) instead of reserving width, so titles keep their full measure
+     at rest in the narrow rail; a left fade + slight blur keeps the
+     covered text from clashing with the icons. */
+  .row-actions {
+    position: absolute; top: 4px; right: 3px; z-index: 2;
+    display: flex; align-items: center; gap: 1px;
+    padding-left: 18px; margin-left: -18px; border-radius: 8px;
+    transition: background 120ms ease;
+  }
+  .row:hover .row-actions, .row:focus-within .row-actions,
+  .row.on .row-actions {
+    background: linear-gradient(90deg, transparent,
+      color-mix(in srgb, var(--bg, #F3F6F8) 90%, var(--accent) 10%) 26%);
+    backdrop-filter: blur(2px);
+  }
+  .row.on .row-actions {
+    background: linear-gradient(90deg, transparent,
+      color-mix(in srgb, var(--bg, #F3F6F8) 80%, var(--accent) 20%) 26%);
+  }
+  .act-btn {
+    flex: none; display: inline-flex; align-items: center; justify-content: center;
+    width: 23px; height: 23px; padding: 0; border: 0; border-radius: 7px;
+    background: transparent; color: var(--muted); cursor: pointer; opacity: 0;
+    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+  }
+  .act-btn svg { width: 14px; height: 14px; display: block; }
+  .row:hover .act-btn, .row:focus-within .act-btn, .row.on .act-btn { opacity: 1; }
+  .act-close:hover { background: var(--hover, rgba(31, 46, 61, 0.08)); color: var(--text); }
+  .act-delete:hover {
+    background: rgba(216, 57, 49, 0.10); color: var(--danger, #D83931);
+  }
   .cloud-icon {
-    position: absolute; top: 9px; right: 30px;
     flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-    width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
-    background: var(--accent); color: #fff; cursor: pointer;
-    box-shadow: 0 1px 2px rgba(79, 126, 196, 0.35);
+    width: 21px; height: 21px; padding: 0; border: 0; border-radius: 6px;
+    background: var(--accent-soft); color: var(--accent); cursor: pointer;
     transition: transform 140ms ease, background 140ms ease, opacity 140ms ease;
   }
   .cloud-icon svg {
-    width: 14px; height: 14px; display: block;
+    width: 13px; height: 13px; display: block;
   }
   .row.local .cloud-icon {
     background: transparent; color: var(--faint, #607386);
-    box-shadow: none; opacity: 0.5;
-    border: 1px solid rgba(132, 148, 163, 0.45);
+    opacity: 0;
+    border: 1px solid transparent;
   }
+  .row.local:hover .cloud-icon, .row.local:focus-within .cloud-icon,
+  .row.local.on .cloud-icon { opacity: .65; }
   .row.local:hover .cloud-icon,
   .row.local.on .cloud-icon {
     opacity: 0.85;
@@ -115,36 +197,41 @@
     background: var(--accent-soft, rgba(231, 238, 247, 0.55)) !important;
     opacity: 1 !important;
   }
-  /* Left bar makes the state readable without hovering or reading the badge. */
-  .row::before {
-    content: ''; position: absolute; left: 0; top: 6px; bottom: 6px;
+  /* Left bar only on the selected row — rest state stays clean. */
+  .row.on::before {
+    content: ''; position: absolute; left: -1px; top: 7px; bottom: 7px;
     width: 3px; border-radius: 0 2px 2px 0; background: var(--accent);
   }
-  .row.local::before {
-    background: rgba(132, 148, 163, 0.45);
+  .row-meta {
+    color: var(--muted); font-size: 11px; margin-top: 1px; margin-left: 20px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .row-meta { color: var(--muted); font-size: 11px; margin-top: 4px; }
   /* Drag-to-reorder feedback. The whole row is the drag handle; the ghost
      fades and a thin rule shows where it will land. */
   .row[draggable="true"] { cursor: grab; }
-  .row.dragging { opacity: .45; }
-  .row.dragging .cloud-icon, .row.dragging .more { pointer-events: none; }
-  .more {
-    position: absolute; top: 6px; right: 4px;
-    width: 28px; height: 28px; border: 0; border-radius: 8px;
-    background: transparent; color: var(--muted); font-size: 16px; line-height: 1;
-    cursor: pointer; letter-spacing: 1px;
-    transition: all 140ms ease;
+  .row.dragging {
+    opacity: .45; outline: 1px dashed var(--accent-border, #A9C3E8);
+    outline-offset: -1px;
   }
+  .row.dragging .row-actions { pointer-events: none; }
+  .more {
+    flex: none;
+    width: 23px; height: 23px; border: 0; border-radius: 7px;
+    background: transparent; color: var(--muted); font-size: 15px; line-height: 1;
+    cursor: pointer; letter-spacing: 1px; opacity: 0;
+    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+  }
+  .row:hover .more, .row:focus-within .more, .row.on .more { opacity: 1; }
   .more:hover { background: var(--hover, rgba(31, 46, 61, 0.06)); color: var(--text); }
   #menu-backdrop {
     display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0;
     z-index: 18; background: transparent;
   }
   #menu {
-    display: none; position: fixed; z-index: 20; min-width: 148px;
+    display: none; position: fixed; z-index: 20; min-width: 156px;
     background: var(--card, #fff); border: 1px solid var(--border); border-radius: 12px;
-    box-shadow: var(--shadow-md, 0 8px 24px rgba(31, 46, 61, 0.12)); padding: 4px;
+    box-shadow: var(--shadow-lg, var(--shadow-md, 0 8px 24px rgba(31, 46, 61, 0.12)));
+    padding: 4px;
   }
   #menu button {
     display: block; width: 100%; text-align: left; border: 0; background: transparent;
@@ -210,7 +297,8 @@
     local_matched: false,
     online: [],
     local: [],
-    saved_order: null
+    saved_order: null,
+    tab_order: []
   };
   let menuCtx = null;
   let menuOpen = false;
@@ -302,17 +390,23 @@
     menuOpen = false;
   }
   window.hideMenu = hideMenu;
+  function flagOn(v) { return v === true || v === 'true' || v === 1 || v === '1'; }
+  // A note counts as open when its key is in the host-pushed tab order;
+  // gates both the menu's 关闭 item and the row-tail X button.
+  function isOpenTab(it, kind) {
+    const p = (it && it.path) ||
+      ((it && it.id && kind === 'online') ? ('online://' + it.id) : '');
+    return !!(p && Array.isArray(state.tab_order) &&
+      state.tab_order.some((tp) => normKey(tp) === normKey(p)));
+  }
   function showMenuAt(x, y, it, kind) {
     const m = document.getElementById('menu');
     menuCtx = { it, kind };
     const hasPath = !!(it && it.path && !/^online:\/\//i.test(it.path));
-    const pinned = !!(it && (it.pinned === true || it.pinned === 'true'));
-    const locked = !!(it && (it.locked === true || it.locked === 'true'));
-    const itemPath = (it && it.path) || ((it && it.id && kind === 'online') ? ('online://' + it.id) : '');
-    const isOpenTab = !!(itemPath && Array.isArray(state.tab_order) &&
-      state.tab_order.some((tp) => normKey(tp) === normKey(itemPath)));
+    const pinned = !!(it && flagOn(it.pinned));
+    const locked = !!(it && flagOn(it.locked));
     let html = '';
-    if (isOpenTab) {
+    if (isOpenTab(it, kind)) {
       html += '<button type="button" data-act="close_tab">关闭</button>';
       html += '<div class="sep"></div>';
     }
@@ -387,6 +481,13 @@
   }
   const CLOUD_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.5 19a4.5 4.5 0 0 1-.36-8.99 6 6 0 0 1 11.66-.53A4 4 0 0 1 17.5 19h-11Z"/></svg>';
   const FILE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/></svg>';
+  const NOTE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>';
+  const FOLDER_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
+  const CHEV_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+  const PIN_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 3.5a1 1 0 0 1 1.7-.7l4.8 4.8a1 1 0 0 1-.7 1.7l-2.3.4-2.9 2.9.3 3.6a1 1 0 0 1-1.7.8L9.6 13l-3.1 5.6a.8.8 0 0 1-1.3-.9l3.2-5.5-3.6-3.6a1 1 0 0 1 .8-1.7l3.6.3 2.9-2.9.4-2.3a1 1 0 0 1 .5-.5Z"/></svg>';
+  const LOCK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>';
+  const CLOSE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2"/><path d="M6.5 7l.8 12a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8l.8-12"/><path d="M10 11v6M14 11v6"/></svg>';
   function rowHtml(it, fallbackKind) {
     const kind = rowKind(it, fallbackKind);
     const key = (kind === 'online' && !it.path)
@@ -405,13 +506,23 @@
       rawMeta = '本地库';
     }
     let data = 'data-kind="' + esc(kind) + '"';
+    if (it.folder) data += ' data-folder="' + esc(it.folder) + '"';
     if (it.path) data += ' data-path="' + esc(it.path) + '"';
     if (it.title) data += ' data-title="' + esc(it.title) + '"';
     if (it.line != null && it.line >= 0) data += ' data-line="' + Number(it.line) + '"';
     if (it.id) data += ' data-id="' + esc(it.id) + '"';
-    if (it.pinned) data += ' data-pinned="1"';
-    if (it.locked) data += ' data-locked="1"';
-    const more = '<button type="button" class="more" title="更多">⋯</button>';
+    if (flagOn(it.pinned)) data += ' data-pinned="1"';
+    if (flagOn(it.locked)) data += ' data-locked="1"';
+    const more = '<button type="button" class="more" title="更多" aria-label="更多">⋯</button>';
+    // Row-tail X / trash, same host actions as the context menu:
+    // X only for notes open as a tab; trash hidden while locked (the menu
+    // likewise omits 删除 then, and the host re-checks + confirms).
+    const closeBtn = isOpenTab(it, kind)
+      ? '<button type="button" class="act-btn act-close" title="关闭" aria-label="关闭">' +
+        CLOSE_SVG + '</button>' : '';
+    const trashBtn = !flagOn(it.locked)
+      ? '<button type="button" class="act-btn act-delete" title="删除" aria-label="删除">' +
+        TRASH_SVG + '</button>' : '';
     const cloudTip = cloud
       ? '☁ 已云同步 — 点击转为本机文件'
       : '本机文件 — 点击转为云同步';
@@ -422,11 +533,20 @@
 
     const titleHtml = highlightMatches(it.title || '未命名', state.query);
     const metaHtml = highlightMatches(rawMeta, state.query);
+    // Pinned/locked were sorted and menu-gated but never shown on the row.
+    const pin = flagOn(it.pinned)
+      ? '<span class="pin" title="已置顶">' + PIN_SVG + '</span>' : '';
+    const lock = flagOn(it.locked)
+      ? '<span class="lock" title="已锁定">' + LOCK_SVG + '</span>' : '';
+    const tip = esc(it.title || '未命名') +
+      (rawMeta ? ' — ' + esc(rawMeta) : '');
 
-    return '<div class="' + cls + on + '" ' + data + ' draggable="true" tabindex="0">'
-      + cloudBadge
-      + more
-      + '<div class="row-title"><span class="row-title-text">' + titleHtml + '</span></div>'
+    return '<div class="' + cls + on + '" ' + data +
+      ' draggable="true" tabindex="0" title="' + tip + '">'
+      + '<span class="row-actions">' + closeBtn + trashBtn + cloudBadge + more + '</span>'
+      + '<div class="row-title"><span class="nicon">' + NOTE_SVG + '</span>' +
+        '<span class="row-title-text">' + titleHtml + '</span>' + pin + lock +
+        '</div>'
       + '<div class="row-meta">' + metaHtml + '</div></div>';
   }
   function bindRow(el) {
@@ -498,6 +618,29 @@
         });
       };
     }
+    // X / trash: identical payload to the context menu's 关闭 / 删除 so the
+    // host confirm + locked guard apply unchanged. stopPropagation keeps
+    // the click from also selecting/opening the row; dragstart is swallowed
+    // so pressing an icon never starts a row reorder drag.
+    el.querySelectorAll('.act-btn').forEach((btn) => {
+      btn.addEventListener('dragstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const cur = currentItem();
+        post({
+          type: 'action',
+          id: btn.classList.contains('act-close') ? 'close_tab' : 'delete',
+          path: cur.path ||
+            ((cur.id && kind === 'online') ? ('online://' + cur.id) : ''),
+          note_id: Number(cur.id || 0),
+          title: cur.title || ''
+        });
+      };
+    });
   }
   // --- drag to reorder -------------------------------------------------------
   // The visible note list is this WebView, not the (hidden) Win32 TreeView, so
@@ -540,8 +683,8 @@
     var tabs = Array.isArray(state.tab_order) ? state.tab_order : [];
     for (var j = 0; j < tabs.length; j++) tabRank[normKey(tabs[j])] = j;
     return items.slice().sort(function (a, b) {
-      var pa = a && a.pinned ? 1 : 0;
-      var pb = b && b.pinned ? 1 : 0;
+      var pa = a && flagOn(a.pinned) ? 1 : 0;
+      var pb = b && flagOn(b.pinned) ? 1 : 0;
       if (pa !== pb) return pb - pa;
       var ka = normKey((rowKind(a, section) === 'online' && !a.path) ? ('online://' + a.id) : String(a.path || ''));
       var kb = normKey((rowKind(b, section) === 'online' && !b.path) ? ('online://' + b.id) : String(b.path || ''));
@@ -577,6 +720,7 @@
       if ((state.query || '').trim()) return;
       if (!dragEl || !dragEl.isConnected) return;
       if (sectionOf(dragEl) !== sectionOf(el)) return;
+      if ((dragEl.dataset.folder || '') !== (el.dataset.folder || '')) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
       if (dragEl === el) return;
@@ -616,7 +760,46 @@
     // rowKeyOf already runs normKey, so what is stored is the same form the
     // comparator looks up. Keeping them identical avoids relying on the
     // defensive re-normalisation inside applyOrder.
-    saveOrder(section, mine.map(rowKeyOf));
+    var visibleKeys = mine.map(rowKeyOf);
+    // Rows hidden inside a collapsed folder/section are not in the DOM,
+    // so visibleKeys alone would drop them from the stored order and
+    // they would lose their place on expand. Merge: hidden keys keep
+    // their old slots, visible keys refill the visible slots in their
+    // new (dragged) sequence, brand-new visible keys append at the end.
+    var oldRaw = (state.saved_order && Array.isArray(state.saved_order[section]) &&
+                  state.saved_order[section].length)
+      ? state.saved_order[section] : loadOrder(section);
+    var visibleSet = {};
+    visibleKeys.forEach(function (k) { visibleSet[k] = true; });
+    var merged = [];
+    var emitted = {};
+    var nextVisible = 0;
+    (oldRaw || []).forEach(function (raw) {
+      var k = normKey(raw);
+      if (!k || emitted[k]) return;
+      if (visibleSet[k]) {
+        while (nextVisible < visibleKeys.length &&
+               emitted[visibleKeys[nextVisible]]) nextVisible++;
+        if (nextVisible >= visibleKeys.length) return;
+        merged.push(visibleKeys[nextVisible]);
+        emitted[visibleKeys[nextVisible]] = true;
+        nextVisible++;
+      } else {
+        merged.push(k);
+        emitted[k] = true;
+      }
+    });
+    visibleKeys.forEach(function (k) {
+      if (!emitted[k]) { merged.push(k); emitted[k] = true; }
+    });
+    saveOrder(section, merged);
+    // Keep the in-memory host order in sync so the render() below does
+    // not resurrect the pre-drag order (applyOrder prefers saved_order
+    // and would also overwrite localStorage with it).
+    if (!state.saved_order || typeof state.saved_order !== 'object') {
+      state.saved_order = {};
+    }
+    state.saved_order[section] = merged;
     // Persist the new order to the host as well. The page's own localStorage
     // only lives in this WebView's profile; mirroring it to disk
     // (notes_sidebar_order.json) means the order survives a data wipe and is
@@ -625,10 +808,78 @@
       type: 'action',
       id: 'reorder',
       section: section,
-      order: mine.map(rowKeyOf)
+      order: merged
     });
     dragEl = null;
     render();
+  }
+
+  // --- collapse state (sections + local folders), persisted per profile ---
+  var COLLAPSE_KEY = 'libCollapsed';
+  function loadCollapsed() {
+    try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function saveCollapsed(map) {
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(map)); } catch (e) {}
+  }
+  var collapsed = loadCollapsed();
+  function secHead(key, label, count, cls) {
+    // While searching, render() force-expands sections regardless of
+    // the stored collapse state — the head (chevron + aria-expanded)
+    // must say expanded too, or AT users hear "collapsed" over
+    // visible rows.
+    const closed = !!collapsed[key] && !(state.query || '').trim();
+    return '<div class="sec ' + cls + (closed ? ' closed' : '') +
+      '" data-collapse="' + esc(key) + '" tabindex="0" role="button" ' +
+      'aria-expanded="' + (closed ? 'false' : 'true') + '">' +
+      '<span class="chev">' + CHEV_SVG + '</span>' + esc(label) +
+      '<span class="count">' + count + '</span></div>';
+  }
+  function folderHead(folder, count) {
+    const key = 'folder:' + folder;
+    const closed = !!collapsed[key];
+    return '<div class="folder-head' + (closed ? ' closed' : '') +
+      '" data-collapse="' + esc(key) + '" tabindex="0" role="button" ' +
+      'aria-expanded="' + (closed ? 'false' : 'true') + '" title="' +
+      esc(folder) + '">' +
+      '<span class="chev">' + CHEV_SVG + '</span>' +
+      '<span class="ficon">' + FOLDER_SVG + '</span>' +
+      '<span class="fname">' + esc(folder) + '</span>' +
+      '<span class="count">' + count + '</span></div>';
+  }
+  function emptyState(text) {
+    return '<div class="empty-state">' + NOTE_SVG + esc(text) + '</div>';
+  }
+  // Local rows grouped by folder (tree feel). Root bucket first, then
+  // folders in first-appearance order of the already-ordered list; rows keep
+  // their pinned/drag/tab order inside each group.
+  function localGroupedHtml(local) {
+    const groups = new Map();
+    local.forEach((it) => {
+      const f = it.folder || '本地库';
+      if (!groups.has(f)) groups.set(f, []);
+      groups.get(f).push(it);
+    });
+    const names = Array.from(groups.keys()).sort((a, b) => {
+      if (a === '本地库') return -1;
+      if (b === '本地库') return 1;
+      return 0;
+    });
+    // A single root-only library needs no folder chrome at all.
+    if (names.length === 1 && names[0] === '本地库') {
+      return local.map((it) => rowHtml(it, 'local')).join('');
+    }
+    let html = '';
+    names.forEach((f) => {
+      const rows = groups.get(f);
+      html += folderHead(f, rows.length);
+      if (!collapsed['folder:' + f]) {
+        html += '<div class="folder-body">' +
+          rows.map((it) => rowHtml(it, 'local')).join('') + '</div>';
+      }
+    });
+    return html;
   }
 
   function render() {
@@ -638,6 +889,7 @@
     // scroll position or the panel jumps to the top on each keystroke of the
     // 280ms-debounced search and on every save-driven refresh.
     const keepScroll = box ? box.scrollTop : 0;
+    const searching = !!(state.query || '').trim();
     const online = applyOrder((state.online || []).filter(matchTitle), 'online');
     const local = applyOrder((state.local || []).filter(matchTitle), 'local');
     const hasOnlineBlock = online.length > 0 || state.logged_in;
@@ -645,24 +897,31 @@
     if (!hasOnlineBlock) {
       html += '<div class="hint">未登录云账号 — <a id="login-link">登录后可转云与同步</a></div>';
     } else {
-      html += '<div class="sec">在线笔记</div>';
-      if (!online.length) {
-        html += '<div class="hint">暂无在线笔记；本地文件可通过 ⋯ → 转云</div>';
-      } else {
-        html += online.map((it) => rowHtml(it, 'online')).join('');
-      }
-      if (!state.logged_in) {
-        html += '<div class="hint"><a id="login-link">登录云账号</a> 后可同步刷新</div>';
+      html += secHead('sec:online', '在线笔记', online.length, '');
+      if (!collapsed['sec:online'] || searching) {
+        if (!online.length) {
+          html += emptyState('暂无在线笔记；本地文件可通过 ⋯ → 转云');
+        } else {
+          html += online.map((it) => rowHtml(it, 'online')).join('');
+        }
+        if (!state.logged_in) {
+          html += '<div class="hint"><a id="login-link">登录云账号</a> 后可同步刷新</div>';
+        }
       }
     }
-    html += '<div class="sec local">本地笔记</div>';
-    if (!local.length) {
-      html += '<div class="hint">' +
-        (state.local_matched
+    html += secHead('sec:local', '本地笔记', local.length, 'local');
+    if (!collapsed['sec:local'] || searching) {
+      if (!local.length) {
+        html += emptyState(state.local_matched
           ? '没有匹配的本地笔记（搜索覆盖文件名与正文）'
-          : '暂无本地笔记，点侧栏 + 新建') + '</div>';
-    } else {
-      html += local.map((it) => rowHtml(it, 'local')).join('');
+          : '暂无本地笔记，点侧栏 + 新建');
+      } else if (searching) {
+        // Flat while searching: folder grouping would hide hits behind
+        // collapsed groups; the folder stays visible in each row's meta.
+        html += local.map((it) => rowHtml(it, 'local')).join('');
+      } else {
+        html += localGroupedHtml(local);
+      }
     }
     box.innerHTML = html;
     if (box && keepScroll > 0) {
@@ -680,6 +939,18 @@
     box.querySelectorAll('.row').forEach(function (el) {
       bindRow(el);
       bindDrag(el);
+    });
+    box.querySelectorAll('[data-collapse]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        const key = el.dataset.collapse;
+        collapsed[key] = !collapsed[key];
+        saveCollapsed(collapsed);
+        render();
+        // Keep keyboard focus on the head the user just toggled.
+        const again = box.querySelector(
+          '[data-collapse="' + CSS.escape(key) + '"]');
+        if (again) again.focus();
+      });
     });
   }
   const backdrop = document.getElementById('menu-backdrop');
@@ -772,7 +1043,18 @@
     if (m.saved_order && typeof m.saved_order === 'object') {
       state.saved_order = m.saved_order;
     }
+    if (Array.isArray(m.tab_order)) state.tab_order = m.tab_order;
     window.__lib = state;
+    // Skip no-op pushes: several host paths re-push identical state, and a
+    // full innerHTML rebuild drops hover/focus and re-layouts every row.
+    let sig = '';
+    try {
+      sig = JSON.stringify([state.query, state.active, state.logged_in,
+        state.local_matched, state.online, state.local, state.saved_order,
+        state.tab_order]);
+    } catch (e) {}
+    if (sig && sig === window.__libSig) return;
+    window.__libSig = sig;
     render();
   };
   window.__lib = state;
@@ -794,15 +1076,45 @@
   };
 </script>
 <script>
-  // Keyboard activation for tabindex="0" rows: Enter/Space -> click.
-  // Native controls keep their own activation; Space must not scroll.
+  // Keyboard: Enter/Space activate; ArrowUp/Down/Home/End move through
+  // rows and folder/section heads; Left/Right fold/unfold a head;
+  // F2 rename, Delete delete (same host actions as the context menu).
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
     const t = e.target;
     if (!t || !t.hasAttribute || !t.hasAttribute('tabindex')) return;
     if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(t.tagName) || t.isContentEditable) return;
-    e.preventDefault();
-    t.click();
+    const items = Array.from(document.querySelectorAll(
+      '#list .row, #list [data-collapse]'));
+    const idx = items.indexOf(t);
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      t.click();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = items[idx + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (next) { next.focus(); next.scrollIntoView({ block: 'nearest' }); }
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      const next = e.key === 'Home' ? items[0] : items[items.length - 1];
+      if (next) { next.focus(); next.scrollIntoView({ block: 'nearest' }); }
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+               t.hasAttribute('data-collapse')) {
+      const closed = t.classList.contains('closed');
+      if ((e.key === 'ArrowLeft' && !closed) ||
+          (e.key === 'ArrowRight' && closed)) {
+        e.preventDefault();
+        t.click();
+      }
+    } else if (e.key === 'F2' && t.classList.contains('row')) {
+      e.preventDefault();
+      post({ type: 'action', id: 'rename', path: t.dataset.path || '',
+             note_id: Number(t.dataset.id || 0), title: t.dataset.title || '' });
+    } else if (e.key === 'Delete' && t.classList.contains('row') &&
+               t.dataset.locked !== '1') {
+      e.preventDefault();
+      post({ type: 'action', id: 'delete', path: t.dataset.path || '',
+             note_id: Number(t.dataset.id || 0), title: t.dataset.title || '' });
+    }
   });
 </script>
 </body>

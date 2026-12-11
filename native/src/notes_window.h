@@ -368,6 +368,9 @@ class NotesWindow {
   // refresh_online: hit network for cloud list (refresh / login / CRUD).
   // Otherwise reuse library_online_cache_ so tab switches stay snappy.
   void PushLibraryRailState(bool refresh_online = false);
+  // Coalesced rail push for bursts (batch tab close): one full push after
+  // the burst settles instead of one per closed tab on the UI thread.
+  void ScheduleLibraryRailPush();
   // Async cloud list fetch (worker → WM_APP+85): a dead server (15s×3
   // attempts + backoff) must never freeze typing on the UI thread.
   void EnsureLibraryListFetch();
