@@ -11,7 +11,6 @@
 #include "hotkey_relay.h"
 #include "hotkey_store.h"
 #include "layout.h"
-#include "page_bar.h"
 #include "pet_window.h"
 #include "pin_store.h"
 #include "pinned_image.h"
@@ -311,7 +310,7 @@ class App {
   void OnDisplayTopologyMaybeChanged();
   void TogglePageLock(int page);
   // User-toggled page lock: block fence create / dissolve / move-onto.
-  // Pages 0/1 stay create-friendly (page_bar / Python); page delete is gated
+  // Pages 0/1 stay create-friendly; page delete is gated
   // separately via IsPageLocked / hard-coded system pages.
   bool PageLockedForFences(int page) const;
   // U4: single converge action for WM_DISPLAYCHANGE (scale + reload).
@@ -385,7 +384,6 @@ class App {
   DynamicIsland dynamic_island_;
   TotpWidget totp_widget_;
   PetWindow pet_;
-  PageBar page_bar_;
   PublicHost public_host_;
   CaptureOverlay capture_;
   FenceRegionOverlay fence_region_;
@@ -435,7 +433,7 @@ class App {
   int app_dpi_ = 96;
   std::vector<std::wstring> page_names_;
   // U7: per-page lock flags (index = page id). Consulted for fence create/move/
-  // delete gating; page_bar lock marker mirrors it. Loaded from AppState.
+  // delete gating. Loaded from AppState.
   std::vector<bool> page_locked_;
   int current_page_ = 0;
   bool dock_visible_ = true;

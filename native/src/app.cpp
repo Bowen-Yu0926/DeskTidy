@@ -1585,7 +1585,6 @@ bool App::Init(HINSTANCE instance) {
   });
   dynamic_island_.SetOnAnchorChanged([this](int y) {
     prefs_.page_bar_anchor_y = y;
-    page_bar_.SetAnchorY(y);
     SaveAppPrefs(prefs_);
   });
   dynamic_island_.SetOnHideRequested([this]() {
@@ -1700,24 +1699,6 @@ bool App::Init(HINSTANCE instance) {
   };
   pet_.SetOnFolder(open_folder);
   dynamic_island_.SetOnFolder(open_folder);
-  page_bar_.Create(instance);
-  page_bar_.SetOnPage([this](int page) { SetPage(page); });
-  page_bar_.SetOnRenamePage([this]() { RenameCurrentPage(); });
-  page_bar_.SetOnCreateFence([this](int page) { CreateFenceOnPage(page); });
-  page_bar_.SetOnDeletePage([this](int page) { DeletePageAt(page); });
-  page_bar_.SetOnRenamePageAt([this](int page) { RenamePageAt(page); });
-  page_bar_.SetOnTogglePageLock([this](int page) { TogglePageLock(page); });
-  page_bar_.SetOnMoveFenceToPage(
-      [this](int page, int fence) { SetFencePageAt(fence, page); });
-  page_bar_.SetOnTool(activate_float_tool);
-  page_bar_.SetOnFolder(open_folder);
-  page_bar_.SetOnMoved([this]() {
-    prefs_.page_bar_anchor_y = page_bar_.AnchorY();
-    SaveAppPrefs(prefs_);
-  });
-  page_bar_.SetOnSetStyle([this](const std::string& style_id) {
-    SetPageBarStyle(WidenUtf8(style_id));
-  });
   boot_lap("before public_host");
   public_host_.Create(instance);
   dock_.SetOnPathReplaced(
@@ -1873,7 +1854,6 @@ bool App::Init(HINSTANCE instance) {
   totp_widget_.SetPosition(prefs_.totp_widget_x, prefs_.totp_widget_y);
   dynamic_island_.SetFenceStyle(FenceStyleById(prefs_.theme_id));
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
-  page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
   public_host_.SetIconZoom(prefs_.public_icon_zoom);
   ApplyDockPrefs();
   RegisterNoteFileAssociations();
@@ -2739,7 +2719,6 @@ void App::Shutdown() {
 
   // 11) destroy panels.
   RunShutdownStep("step 11 panels", [this]() {
-    page_bar_.Destroy();
     public_host_.Destroy();
     dock_.Destroy();
     clock_widget_.Destroy();
@@ -4028,9 +4007,6 @@ void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
   }
   // AIGC START
   // Work-area float host must not swallow page bar / dock / pet.
-  if (page_bar_.Hwnd() && IsWindowVisible(page_bar_.Hwnd())) {
-    push_hwnd_block(page_bar_.Hwnd(), 4);
-  }
   if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
     push_hwnd_block(dynamic_island_.Hwnd(), 4);
   }
@@ -4412,7 +4388,6 @@ void App::SetPageBarStyle(const std::wstring& style_id) {
   SaveAppPrefs(prefs_);
   const auto* opt = FenceStyleById(id);
   if (opt) {
-    page_bar_.ApplyStyle(opt->background, opt->accent, opt->title, id);
     ShowToast(std::wstring(L"已更新页签颜色：") + opt->name);
   } else {
     ShowToast(L"已更新页签颜色");
@@ -4972,7 +4947,6 @@ void App::ShowStockDesktopView() {
   dock_.SetVisible(false);
   clock_widget_.SetVisible(false);
   dynamic_island_.SetVisible(false);
-  page_bar_.Hide();
   pet_.SetVisible(false);
   public_host_.SetItems({});
   public_host_.Hide();
@@ -5016,7 +4990,6 @@ void App::ApplyLoadedGeneralPrefs() {
   clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
   clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
-  page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
   clock_widget_.SetVisible(false);   // 时钟挂件已移除
   dynamic_island_.SetVisible(!icons_visible_intent_ &&
                              prefs_.dynamic_island_enabled);
@@ -5285,7 +5258,6 @@ void App::SeatAllFencesUnderApps() {
     ensure_below_settings(pet_.Hwnd());
     ensure_below_settings(pet_.PagesHwnd());
     ensure_below_settings(pet_.MenuHwnd());
-    ensure_below_settings(page_bar_.Hwnd());
   }
 }
 
@@ -5381,9 +5353,6 @@ void App::ReflowPublicFloats() {
     }
   }
   // AIGC START
-  if (page_bar_.Hwnd() && IsWindowVisible(page_bar_.Hwnd())) {
-    push_hwnd_block(page_bar_.Hwnd(), 4);
-  }
   if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
     push_hwnd_block(dynamic_island_.Hwnd(), 4);
   }
@@ -5591,8 +5560,6 @@ void App::ApplyChromeTheme() {
   // 全局槽先行：模态面（布局编辑器/首运行/截图/快照/对话框）打开时
   // 读槽，CSS accent 注入（UiThemeCssVars）也读槽。
   theme_surface::SetCurrentPreset(style);
-  page_bar_.ApplyStyle(style->background, style->accent, style->title,
-                       style_id);
   pet_.SetPageBarStyle(style);  // Dock 页签 + 气泡 + 右键菜单
   dynamic_island_.SetFenceStyle(style);
   dock_.SetFenceStyle(style);          // 底部快捷 Dock
@@ -5620,15 +5587,9 @@ void App::ApplyChromeTheme() {
 
 void App::SyncPageChrome() {
   NormalizePageNames(&page_names_);
-  // Account chip follows the active chrome host (float / tabs / pet).
-  // Enabled ⇒ logged-in (toggle forces login; logout clears enabled).
-  const bool tool_record = prefs_.record_enabled && prefs_.record_on_bar;
+  // 宠物 Dock 的工具位：纪要/验证器按「功能是否启用」走，
+  // 其余工具项由 pet_.SetToolFlags 直接读 prefs（见下一行）。
   const bool tool_minutes = prefs_.minutes_enabled;
-  const bool tool_calculator =
-      prefs_.calculator_enabled && prefs_.calculator_on_bar;
-  const bool tool_todo = prefs_.todos_enabled && prefs_.todos_on_bar;
-  // 验证器入口：只要浮窗处于启用状态就在左侧标签里显示，
-  // 点击后打开/收起浮窗（ToggleTotpWidget）。
   const bool tool_totp = prefs_.totp_widget_enabled;
   // Pet Dock and the right-side island are mutually exclusive pagination
   // chromes. *_on_bar is the island's opt-in display choice; applying it
@@ -5638,19 +5599,13 @@ void App::SyncPageChrome() {
   pet_.SetToolFlags(prefs_.record_enabled, tool_minutes,
                     prefs_.calculator_enabled, prefs_.todos_enabled,
                     tool_totp, prefs_.notepad_enabled);
-  page_bar_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo,
-                         false, tool_totp);
 
-  std::vector<PageBar::FolderChip> folders;
   std::vector<PetWindow::FolderChip> pet_folders;
   std::vector<DynamicIsland::FolderEntry> island_folders;
   for (const auto& f : LoadPageFolders()) {
-    PageBar::FolderChip c{f.name, f.path};
-    folders.push_back(c);
     pet_folders.push_back(PetWindow::FolderChip{f.name, f.path});
     island_folders.push_back(DynamicIsland::FolderEntry{f.name, f.path});
   }
-  page_bar_.SetFolders(folders);
   pet_.SetFolders(pet_folders);
   dynamic_island_.SetFolders(std::move(island_folders));
 
@@ -5664,8 +5619,6 @@ void App::SyncPageChrome() {
   pet_.SetPages(page_names_, current_page_);
   public_host_.SetPageNames(page_names_);
   const bool pet_hosts = PetHostsPageChrome();
-  // 旧版右侧页签栏已下线，始终隐藏。
-  page_bar_.Hide();
   dynamic_island_.SetPages(page_names_, current_page_);
   {
     std::vector<DynamicIsland::ToolEntry> island_tools;
@@ -7679,9 +7632,6 @@ void App::RefreshOverlays() {
       fence->RefreshLayer();
     }
   }
-  if (page_bar_.Hwnd() && IsWindowVisible(page_bar_.Hwnd())) {
-    page_bar_.RefreshLayer();
-  }
   if (dock_.Hwnd() && IsWindowVisible(dock_.Hwnd())) {
     dock_.RefreshLayer();
   }
@@ -8048,9 +7998,7 @@ void App::ApplyPageVisibility() {
       fence->HideTransient();
     }
   }
-  // 旧版右侧页签栏已下线：宠物 Dock 与右侧灵动岛二选一，
-  // 页签栏窗口永远隐藏（对象保留，仅作为页码数据与主题配色的承载）。
-  page_bar_.Hide();
+  // 旧版右侧页签栏已整体移除：分页器由宠物 Dock 或右侧灵动岛承载。
   dynamic_island_.SetPages(page_names_, current_page_);
   // 时钟挂件功能已移除，永不显示。
   clock_widget_.SetVisible(false);
@@ -8183,8 +8131,6 @@ void App::SetPage(int page) {
     if (pet_visible_ && pet_.Hwnd() && !IsWindowVisible(pet_.Hwnd())) {
       pet_.Show();
     }
-    // 旧版右侧页签栏已下线，这里只需确保它保持隐藏。
-    page_bar_.Hide();
   }
 
   if (message_hwnd_) {
@@ -10052,8 +9998,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         POINT c{(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
         return DpiAtPoint(c);
       };
-      // Page bar / dock: re-apply design metrics for the monitor they sit on.
-      self->page_bar_.ScaleForDpi(96, window_dpi(self->page_bar_.Hwnd()));
+      // Dock: re-apply design metrics for the monitor it sits on.
       self->dock_.RelayoutForDpi();
       // Pet / public: only rescale geometry when that window's monitor DPI
       // actually matches the notification (avoid cross-monitor stomps).

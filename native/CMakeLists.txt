@@ -45,7 +45,6 @@ add_executable(desktidy_native WIN32
   src/pet_window.cpp
   src/desknote_launch.cpp
   src/mist_msg.cpp
-  src/page_bar.cpp
   src/desktop_watch.cpp
   src/prompt_text.cpp
   src/autostart.cpp
