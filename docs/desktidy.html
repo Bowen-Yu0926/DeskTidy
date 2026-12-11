@@ -404,13 +404,85 @@
       .download-card { padding: 1.35rem 1.25rem; }
       .manual-toc ol { columns: 1; }
     }
+
+    /* —— 动效：滚动入场 / 微浮动 / 渐变流动（纯 CSS，无 JS） —— */
+    @keyframes floaty {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-8px); }
+    }
+    @keyframes drift {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+    @keyframes bob {
+      0%, 100% { transform: translateY(0) scale(1); }
+      50% { transform: translateY(-4px) scale(1.12); }
+    }
+    .hero-shot { animation: floaty 6s ease-in-out infinite; }
+    .eyebrow::before {
+      background: linear-gradient(120deg, var(--sky), var(--celadon), var(--gold), var(--sky));
+      background-size: 220% 220%;
+      animation: drift 5s ease infinite, bob 3.2s ease-in-out infinite;
+    }
+    .kicker::before {
+      background: linear-gradient(90deg, var(--sky), var(--celadon), var(--gold), var(--sky));
+      background-size: 220% 100%;
+      animation: drift 6s linear infinite;
+    }
+    .shot { overflow: hidden; border-radius: var(--radius); }
+    .shot img { transition: transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1); }
+    .shot:hover img { transform: scale(1.018); }
+    .shot figcaption { padding-bottom: 0.2rem; }
+    @supports (animation-timeline: view()) {
+      .reveal {
+        animation: rise linear both;
+        animation-timeline: view();
+        animation-range: entry 0% entry 45%;
+      }
+    }
+    /* —— 精简要点行 —— */
+    .points {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.9rem;
+      margin: 0; padding: 0; list-style: none;
+    }
+    .points li {
+      background: var(--glass); border: 1px solid var(--line-soft);
+      border-radius: var(--radius); padding: 1rem 1.1rem;
+      backdrop-filter: blur(10px);
+      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+    .points li:hover {
+      transform: translateY(-3px);
+      border-color: rgba(79, 126, 196, 0.38);
+      box-shadow: var(--shadow);
+    }
+    .points strong { display: block; margin-bottom: 0.25rem; font-size: 1rem; }
+    .points span { color: var(--ink-soft); font-size: 0.92rem; line-height: 1.6; }
+    .chips {
+      display: flex; flex-wrap: wrap; gap: 0.5rem;
+      margin: 0; padding: 0; list-style: none;
+    }
+    .chips li {
+      font-size: 0.92rem; font-weight: 600; color: var(--ink-soft);
+      background: var(--glass); border: 1px solid var(--line-soft);
+      border-radius: 999px; padding: 0.42rem 0.95rem;
+      backdrop-filter: blur(8px);
+      transition: transform 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+    }
+    .chips li:hover { transform: translateY(-2px); border-color: var(--sky); color: var(--sky-deep); }
+    .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; }
+    .duo .shot { margin: 0; }
+    @media (max-width: 860px) {
+      .points, .duo { grid-template-columns: 1fr; }
+    }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      .btn, .card, .choice, .theme-list li { transition: none; }
-      .hero { animation: none; }
+      .btn, .card, .choice, .theme-list li, .points li, .chips li, .shot img { transition: none; }
+      .hero, .hero-shot, .eyebrow::before, .kicker::before, .reveal { animation: none; }
+      .shot:hover img, .points li:hover, .chips li:hover { transform: none; }
     }
   </style>
-</head>
 <body>
   <div class="shell">
     <aside class="side-toc" aria-label="页面目录">
@@ -435,12 +507,7 @@
       <div>
         <p class="eyebrow">Windows 桌面整理助手 · v5.0.2</p>
         <h1>桌面再乱，<br /><span class="soft">也能收拾得好看</span></h1>
-        <p class="lead">
-          DeskTidy 把散落的图标收进半透明的玻璃分区里，分类清清楚楚——
-          <strong>文件一个都不用挪</strong>，路径还是原来的路径。
-          再配上六套成套主题、随手切换的分页，和一只陪你办公的小宠物，
-          桌面从「临时堆放处」变成自己的工作台。
-        </p>
+        <p class="lead">图标收进玻璃分区，<strong>文件一个都不用挪</strong>；六套主题、一只小宠物，桌面变工作台。</p>
         <div class="cta-row">
           <a class="btn btn-primary" href="#download">下载 DeskTidy</a>
           <a class="btn btn-ghost" href="#fences">先看看长什么样</a>
@@ -453,347 +520,162 @@
         </ul>
       </div>
       <figure class="hero-shot">
-        <img src="images/hero_pet_dock.jpg" alt="卫衣少年站在桌面上，身旁浮着分页气泡簇与笔记、录屏、待办工具钮" width="1600" height="1000" />
-        <figcaption>宠物身旁的气泡簇：点一下气泡就换一页，脚边是常用工具钮。</figcaption>
+        <img src="images/hero_pet_dock.jpg" alt="贝贝站在桌面上，身旁浮着分页气泡簇与笔记、录屏、待办工具钮" width="1600" height="1000" />
+        <figcaption>点气泡换页，脚边是常用工具钮。</figcaption>
       </figure>
     </section>
 
-    <section class="block" id="fences">
+    <section class="block reveal" id="fences">
       <div class="block-head">
         <p class="kicker">Fences</p>
         <h2>分区：分类显示，不挪文件</h2>
-        <p>
-          分区是桌面上的半透明分类框。把图标拖进去，它就在框里安家；
-          <strong>文件本体始终留在系统桌面文件夹</strong>，路径不变。
-          删掉一个分区，也只是取消显示——文件不会被动一根汗毛。
-        </p>
+        <p>图标在框里安家，文件还住在原来的文件夹，路径不变。</p>
       </div>
       <figure class="shot">
-        <img src="images/fence_no_plate.jpg" alt="分区图标去框对照：常态只留图标，悬停或选中时才浮起底衬" width="1600" height="712" loading="lazy" />
-        <figcaption>图标常态去框，只留图标本身；鼠标悬停或选中时，底衬才轻轻浮起。</figcaption>
+        <img src="images/fence_scene.jpg" alt="青瓷主题分区：图标常态只留图标本身，悬停或选中时底衬轻轻浮起" width="1600" height="900" loading="lazy" />
+        <figcaption>图标常态只留图标本身，悬停或选中时底衬才浮起。</figcaption>
       </figure>
-      <div class="card-grid">
-        <article class="card">
-          <h3>图标去框，桌面更透气</h3>
-          <p>每个图标不再垫着一块底衬框，常态干干净净；悬停、选中时底衬才浮起，点选状态一眼看清。图标居中放大，行高按标签行数收紧，分区不占无谓的空地。</p>
-        </article>
-        <article class="card">
-          <h3>一键整理</h3>
-          <p>新文件落到桌面，一键按类型送进对应分区：软件归软件、文档归文档、图片归图片。不用自己一个个拖。</p>
-        </article>
-        <article class="card">
-          <h3>整理规则自己定</h3>
-          <p>按类型、按文件名模式，把规则写好保存下来，之后照此执行；改了规则没保存就关窗，还会提醒你一声，不怕白改。</p>
-        </article>
-        <article class="card">
-          <h3>拖放、缩放、折叠</h3>
-          <p>拖标题移动，拖边缘改大小，不用的时候折叠收起；把图标拖出到空白处，就取消它的分区显示。</p>
-        </article>
-        <article class="card">
-          <h3>文件夹门户</h3>
-          <p>分区也可以镜像一个真实文件夹：文件夹里增减文件，桌面上即时反映，常用目录直接摊在眼前。</p>
-        </article>
-        <article class="card">
-          <h3>熟悉的右键菜单</h3>
-          <p>图标右键还是资源管理器那套菜单，只是多了移出分区等 DeskTidy 操作，不用重新学。</p>
-        </article>
-      </div>
+      <ul class="points">
+        <li><strong>一键整理</strong><span>新文件按类型送进对应分区。</span></li>
+        <li><strong>规则自己定</strong><span>按类型或文件名写好规则，保存后照此执行。</span></li>
+        <li><strong>文件夹门户</strong><span>分区镜像真实文件夹，增减即时反映。</span></li>
+      </ul>
     </section>
 
-    <section class="block" id="themes">
+    <section class="block reveal" id="themes">
       <div class="block-head">
         <p class="kicker">Themes</p>
         <h2>六套主题，整套一起换装</h2>
-        <p>
-          不是换个颜色那么简单：每套主题有自己的材质、透明度和一枚饰品徽记。
-          选一套，<strong>分区、灵动岛、气泡、菜单一起跟着换</strong>，整张桌面一个气质。
-          拿不准就选「跟随壁纸」，它会自己适应你的桌面背景。
-        </p>
+        <p>每套有自己的材质、透明度和饰品徽记，分区、灵动岛、气泡、菜单一起换。</p>
       </div>
       <figure class="shot">
-        <img src="images/themes_six.jpg" alt="六套主题对照：云白、曜石、青瓷、暮金、深海、琉璃" width="1600" height="880" loading="lazy" />
-        <figcaption>同一块分区，六种材质：从高透的云白玻璃，到深邃的深海蓝。</figcaption>
+        <img src="images/themes_six.jpg" alt="六套主题：云白、曜石、青瓷、暮金、深海、琉璃" width="1600" height="880" loading="lazy" />
       </figure>
-      <ul class="theme-list">
-        <li>
-          <span class="name"><span class="dot dot-cloud"></span>云白</span>
-          <p class="desc">纯白玻璃，高透轻盈。徽记是一朵小云。</p>
-        </li>
-        <li>
-          <span class="name"><span class="dot dot-obsidian"></span>曜石</span>
-          <p class="desc">黑玻璃，近实沉稳。徽记是一颗菱形宝石。</p>
-        </li>
-        <li>
-          <span class="name"><span class="dot dot-celadon"></span>青瓷</span>
-          <p class="desc">瓷釉质感，温润带青。徽记是青玉如意。</p>
-        </li>
-        <li>
-          <span class="name"><span class="dot dot-dusk"></span>暮金</span>
-          <p class="desc">拉丝金属，半透暖调。徽记是一枚金怀表。</p>
-        </li>
-        <li>
-          <span class="name"><span class="dot dot-deepsea"></span>深海</span>
-          <p class="desc">深海蓝晕，纵深辉光。徽记是一枚贝壳。</p>
-        </li>
-        <li>
-          <span class="name"><span class="dot dot-glaze"></span>琉璃</span>
-          <p class="desc">液态玻璃，极透折射。徽记是一滴棱镜水滴。</p>
-        </li>
+      <ul class="chips">
+        <li>云白 · 小云</li>
+        <li>曜石 · 宝石</li>
+        <li>青瓷 · 青玉如意</li>
+        <li>暮金 · 金怀表</li>
+        <li>深海 · 贝壳</li>
+        <li>琉璃 · 棱镜水滴</li>
+        <li>跟随壁纸 · 自动搭调</li>
       </ul>
-      <p class="note-line">
-        样式由主题统一打理，你不用自己调透明度、抠颜色——<strong>挑一套喜欢的，剩下的交给它</strong>。
-        换壁纸勤快的话，「跟随壁纸」会让分区始终和背景搭调。
-      </p>
     </section>
 
-    <section class="block" id="pages">
+    <section class="block reveal" id="pages">
       <div class="block-head">
         <p class="kicker">Pages</p>
         <h2>分页：一张桌面，几套布局</h2>
-        <p>
-          「工作」一页、「娱乐」一页，各摆各的分区，互不打扰。
-          切换入口<strong>二选一</strong>：要么宠物身旁的气泡簇，要么右侧的灵动岛，
-          选顺手的那个，另一个就安静退场，不会两个一起占地方。
-        </p>
-      </div>
-      <div class="choice-grid">
-        <article class="choice">
-          <span class="badge">二选一 · A</span>
-          <h3>宠物身旁气泡簇</h3>
-          <p>分页变成一串玻璃气泡，浮在宠物身旁。点气泡换页，脚边还排着笔记、录屏、待办等工具钮，伸手就够得着。</p>
-          <ul>
-            <li>当前页气泡高亮，一眼知道在哪页</li>
-            <li>工具钮跟在脚边，不用去翻菜单</li>
-          </ul>
-        </article>
-        <article class="choice alt">
-          <span class="badge">二选一 · B</span>
-          <h3>右侧灵动岛</h3>
-          <p>不想要宠物常驻，就让分页收进屏幕右侧的灵动岛。平时安安静静贴在边上，需要时点开切换，桌面更清爽。</p>
-          <ul>
-            <li>样式跟随主题，饰品与强调色同源</li>
-            <li>适合喜欢桌面留白的人</li>
-          </ul>
-        </article>
-      </div>
-      <p class="note-line">
-        也可以用快捷键上一页 / 下一页。布局能存成<strong>快照</strong>，大调整之前先拍一张，
-        不满意随时还原；多台显示器各有自己的布局档案。
-      </p>
-    </section>
-
-    <section class="block" id="pet">
-      <div class="block-head">
-        <p class="kicker">Pet</p>
-        <h2>桌面宠物：七位小伙伴，轮流陪你</h2>
-        <p>
-          在扩展里打开宠物，桌面上就多了一位 3D 玩具风的小伙伴。
-          互动只有五种，简单直接，不用背操作表——
-          <strong>摸它、拖它、甩它、喂它文件，或者看它自己玩</strong>。
-        </p>
+        <p>「工作」一页、「娱乐」一页。切换入口二选一：宠物身旁气泡簇，或右侧灵动岛。</p>
       </div>
       <figure class="shot">
-        <img src="images/pets_lineup.jpg" alt="七只桌面宠物全家福：卫衣少年、出海少女、白衣剑仙、蕉蕉、墨墨、老哲、大铁" width="1600" height="700" loading="lazy" />
-        <figcaption>卫衣少年、出海少女、白衣剑仙、蕉蕉、墨墨、老哲、大铁——右键宠物就能换一位陪你。</figcaption>
+        <img src="images/pages_bubble_island.jpg" alt="分页切换二选一：宠物身旁的气泡簇，或屏幕右侧的灵动岛" width="1600" height="900" loading="lazy" />
+        <figcaption>气泡簇或灵动岛，选顺手的那个，另一个安静退场。</figcaption>
       </figure>
-      <div class="card-grid">
-        <article class="card">
-          <span class="tag">互动 1</span>
-          <h3>点击摸摸</h3>
-          <p>点一下就是摸摸头。每位都有自己的反应：少年开心回应，墨墨嘴硬着呼噜，大铁的眼灯弯成月牙。</p>
-        </article>
-        <article class="card">
-          <span class="tag">互动 2</span>
-          <h3>按住拖动</h3>
-          <p>按住就能拎起来换位置——揪卫衣领、拎叶子呆毛、提后颈皮，各拎各的。位置和大小会记在配置里。</p>
-        </article>
-        <article class="card">
-          <span class="tag">互动 3</span>
-          <h3>甩出跌落</h3>
-          <p>拖着甩出去，它会划一道弧线落地：剑仙由飞剑稳稳接住，墨墨四脚落地装没事，大铁重重砸地再撑起来。</p>
-        </article>
-        <article class="card">
-          <span class="tag">互动 4</span>
-          <h3>拖文件给它</h3>
-          <p>把不要的文件拖到它身上，它会揉成纸团丢进系统回收站——是回收站，随时能还原，不是真删。</p>
-        </article>
-        <article class="card">
-          <span class="tag">互动 5</span>
-          <h3>专属等待</h3>
-          <p>闲置一会儿，它就自顾自玩起来，每位一个招牌动作，见下方清单。</p>
-        </article>
-        <article class="card">
-          <span class="tag">设置</span>
-          <h3>右键换角色</h3>
-          <p>右键宠物打开菜单，切换角色、触发动作都在里面；显示大小也能在设置里调，桌面大就放大点。</p>
-        </article>
-      </div>
-      <figure class="shot" style="margin-top:1.4rem">
-        <img src="images/pet_wait_prone.jpg" alt="卫衣少年趴在桌面上玩手机，旁边浮着「摸鱼中…」气泡" width="1600" height="900" loading="lazy" />
-        <figcaption>等待时光：卫衣少年趴着玩手机，两只脚还一晃一晃。</figcaption>
-      </figure>
-      <ul class="pet-waits">
-        <li><strong>卫衣少年</strong> 趴着玩手机</li>
-        <li><strong>出海少女</strong> 伸手抓蝴蝶</li>
-        <li><strong>白衣剑仙</strong> 倚着树打盹</li>
-        <li><strong>蕉蕉</strong> 抱着香蕉陶醉</li>
-        <li><strong>墨墨</strong> 坐着洗脸、慢眨眼</li>
-        <li><strong>老哲</strong> 展开卷轴研读</li>
-        <li><strong>大铁</strong> 站岗扫描、蒸汽泄压</li>
+      <ul class="chips">
+        <li>快捷键翻页</li>
+        <li>布局快照 · 随时还原</li>
+        <li>多显示器各有档案</li>
       </ul>
     </section>
 
-    <section class="block" id="capture">
+    <section class="block reveal" id="pet">
+      <div class="block-head">
+        <p class="kicker">Pet</p>
+        <h2>桌面宠物：七位小伙伴</h2>
+        <p>摸它、拖它、甩它、喂它文件，或者看它自己玩。</p>
+      </div>
+      <figure class="shot">
+        <img src="images/pets_lineup.jpg" alt="七只桌面宠物全家福：贝贝、小美、剑仙、蕉蕉、墨墨、老哲、布里茨" width="1600" height="700" loading="lazy" />
+        <figcaption>贝贝、小美、剑仙、蕉蕉、墨墨、老哲、布里茨，在设置里换一位陪你。</figcaption>
+      </figure>
+      <ul class="chips">
+        <li>点击摸摸</li>
+        <li>按住拖动</li>
+        <li>甩出跌落</li>
+        <li>拖文件进回收站</li>
+        <li>专属等待</li>
+      </ul>
+      <figure class="shot" style="margin-top:1.4rem">
+        <img src="images/pet_wait_prone.jpg" alt="贝贝趴在桌面上玩手机" width="1600" height="900" loading="lazy" />
+        <figcaption>等待时光：贝贝趴着玩手机，剑仙倚树打盹，墨墨坐着洗脸……</figcaption>
+      </figure>
+    </section>
+
+    <section class="block reveal" id="capture">
       <div class="block-head">
         <p class="kicker">Tools</p>
         <h2>顺手小工具，用到再开</h2>
-        <p>
-          截图、录屏、搜索这些高频小事，不用再各装一个软件。
-          它们<strong>默认关闭</strong>，收在扩展里，需要哪个开哪个，桌面和托盘都清净。
-        </p>
+        <p>默认关闭，收在扩展里，需要哪个开哪个。</p>
       </div>
-      <div class="card-grid">
-        <article class="card">
-          <h3>截图</h3>
-          <p>框选任意区域，或点选某个窗口；截完能复制、保存，也能直接贴图钉在桌面上对照着看。</p>
-        </article>
-        <article class="card">
-          <h3>录屏</h3>
-          <p>录制桌面画面，可暂停、继续；画质、麦克风、录哪块显示器都能选。</p>
-        </article>
-        <article class="card">
-          <h3>搜索</h3>
-          <p>全盘快速找文件，回车打开，或定位到它所在的文件夹。</p>
-        </article>
-        <article class="card">
-          <h3>待办</h3>
-          <p>清单式待办钉在眼前，做完勾掉，已完成的可以一键清走。</p>
-        </article>
-        <article class="card">
-          <h3>纪要</h3>
-          <p>一键按日期建好纪要文件，写完收进指定文件夹，事后好找。</p>
-        </article>
-        <article class="card">
-          <h3>验证器（TOTP）</h3>
-          <p>两步验证码集中管理，支持扫码导入，离线也能看码。</p>
-        </article>
-        <article class="card">
-          <h3>计算器</h3>
-          <p>热键呼出系统计算器，算完关掉，不占任务栏。</p>
-        </article>
-        <article class="card">
-          <h3>全局热键</h3>
-          <p>整理、翻页、截图、搜索……热键都能在设置里改成顺手的组合。</p>
-        </article>
-      </div>
+      <figure class="shot">
+        <img src="images/tools_todo_totp.jpg" alt="待办弹窗与验证器卡片" width="1600" height="900" loading="lazy" />
+        <figcaption>待办钉在眼前，验证码随手取用。</figcaption>
+      </figure>
+      <ul class="chips">
+        <li>截图</li>
+        <li>录屏</li>
+        <li>全盘搜索</li>
+        <li>待办</li>
+        <li>纪要</li>
+        <li>验证器 TOTP</li>
+        <li>计算器</li>
+        <li>全局热键</li>
+      </ul>
     </section>
 
-    <section class="block" id="vault">
+    <section class="block reveal" id="vault">
       <div class="block-head">
         <p class="kicker">Vault</p>
-        <h2>账号保险箱：本地优先，云端可选</h2>
-        <p>
-          账号密码收进保险箱，<strong>本地加密保存</strong>；
-          云同步<strong>默认关闭</strong>，需要多端同步时再手动打开，
-          打开后也是加密传输、服务端只存密文。不开云，本地功能一样完整。
-        </p>
+        <h2>账号保险箱：本地优先</h2>
+        <p>账号密码本地加密保存；云同步默认关闭，打开后服务端也只存密文。</p>
       </div>
-      <div class="card-grid two">
-        <article class="card">
-          <h3>本地保险库</h3>
-          <p>账号密码用 Windows DPAPI 加密落盘；支持导入、导出与密码生成，复制后剪贴板会自动清空。</p>
-        </article>
-        <article class="card">
-          <h3>可选云同步</h3>
-          <p>手动开启后多端同步同一份清单，采用零知识加密（PBKDF2 + AES-GCM）。默认关着，不开就没有任何云端往来。</p>
-        </article>
-        <article class="card">
-          <h3>验证器也在里面</h3>
-          <p>TOTP 两步验证码与账号放在一处，支持二维码图片导入，保存在本地的离线可用。</p>
-        </article>
-        <article class="card">
-          <h3>随手取用</h3>
-          <p>需要时展开面板，双击字段即可复制，密码默认掩码显示，不怕旁人瞥见。</p>
-        </article>
-      </div>
+      <figure class="shot">
+        <img src="images/vault_card.jpg" alt="账号保险箱面板：条目掩码显示，本地加密" width="1600" height="900" loading="lazy" />
+      </figure>
+      <ul class="points">
+        <li><strong>本地加密</strong><span>Windows DPAPI 落盘，复制后剪贴板自动清空。</span></li>
+        <li><strong>可选云同步</strong><span>零知识加密多端同步，不开就没有云端往来。</span></li>
+        <li><strong>验证器同处</strong><span>TOTP 两步码与账号放一处，离线也能看。</span></li>
+      </ul>
     </section>
 
-    <section class="block" id="extensions">
+    <section class="block reveal" id="extensions">
       <div class="block-head">
         <p class="kicker">Extensions</p>
         <h2>扩展：需要时再打开</h2>
-        <p>
-          DeskTidy 的本职是收拾桌面，其余本事都收在「扩展功能」里，
-          卡片式管理、<strong>按需启用</strong>。不用的就一直关着，不占地方、不添乱。
-        </p>
+        <p>宠物、工具、保险箱都收在扩展里，卡片式管理、按需启用。</p>
       </div>
-      <div class="card-grid">
-        <article class="card">
-          <h3>桌面宠物</h3>
-          <p>七位小伙伴与五种互动。详见上方 <a href="#pet">桌面宠物</a>。</p>
-        </article>
-        <article class="card">
-          <h3>截图 · 录屏 · 搜索</h3>
-          <p>高频小工具一组，热键呼出。详见上方 <a href="#capture">顺手小工具</a>。</p>
-        </article>
-        <article class="card">
-          <h3>待办与纪要</h3>
-          <p>待办钉在眼前；纪要一键建文件。都在扩展里单独开关。</p>
-        </article>
-        <article class="card">
-          <h3>验证器与计算器</h3>
-          <p>TOTP 验证器管两步码，计算器呼出系统计算器，用完即走。</p>
-        </article>
-        <article class="card">
-          <h3>账号保险箱</h3>
-          <p>本地加密 + 可选云同步。详见上方 <a href="#vault">账号保险箱</a>。</p>
-        </article>
-        <article class="card">
-          <h3>分页入口</h3>
-          <p>气泡簇与灵动岛二选一，也在设置里切换。详见上方 <a href="#pages">分页</a>。</p>
-        </article>
+      <figure class="shot">
+        <img src="images/extensions_grid.jpg" alt="扩展卡片网格：宠物、截图、录屏、搜索、待办、纪要、验证器、计算器，各有开关" width="1600" height="760" loading="lazy" />
+      </figure>
+      <p class="note-line">日常省心：启动自动检查更新，关窗驻留托盘；桌面新文件自己出现，<strong>整理永远等你一键确认</strong>。</p>
+    </section>
+
+    <section class="block reveal" id="desknote">
+      <div class="block-head">
+        <p class="kicker">DeskNote</p>
+        <h2>DeskNote：一起装上的 Markdown 笔记</h2>
+        <p>多标签、所见即所得、大纲与专注模式，公式图表直接写，可导出 HTML / PDF / Word。</p>
       </div>
-      <p class="note-line" style="margin-top:1.1rem">
-        日常也省心：启动时自动检查更新，关掉主窗口就驻留托盘继续干活；
-        桌面上有了新文件会自己出现——监视只负责刷新，<strong>不会自作主张替你整理</strong>，整理永远等你一键确认。
+      <figure class="shot">
+        <img src="images/desknote_tree.jpg" alt="DeskNote 窗口：左侧文件树，右侧 Markdown 编辑区" width="1600" height="900" loading="lazy" />
+      </figure>
+      <p style="margin:0">
+        <a class="btn btn-primary" href="desknote.html">打开 DeskNote 介绍</a>
       </p>
     </section>
 
-    <section class="block" id="desknote">
-      <div class="split">
-        <div class="block-head" style="margin-bottom:0">
-          <p class="kicker">DeskNote</p>
-          <h2>DeskNote：一起装上的 Markdown 笔记</h2>
-          <p>
-            随 DeskTidy 一起安装的独立笔记程序：多标签编辑、所见即所得排版、
-            文档大纲、专注模式，公式与图表也能直接写；笔记库支持全文搜索，
-            可导出 HTML / PDF / Word。桌面收拾好了，想法也有地方落。
-          </p>
-          <p style="margin-top:1.1rem">
-            <a class="btn btn-primary" href="desknote.html">打开 DeskNote 介绍</a>
-          </p>
-        </div>
-        <div class="panel">
-          <h3>帮助分开打开</h3>
-          <p>
-            本页与 DeskNote 帮助是<strong>两份网页</strong>。
-            笔记编辑说明请在 DeskNote 按 F1，或打开
-            <a href="desknote.html">DeskNote 介绍与手册</a>。
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <section class="block" id="download">
+    <section class="block reveal" id="download">
       <div class="block-head">
         <p class="kicker">Download</p>
         <h2>下载 DeskTidy</h2>
-        <p>Windows 安装包，装好就能用分区、分页、主题与 DeskNote；宠物和工具在扩展里按需打开，云同步默认关闭。</p>
+        <p>Windows 安装包，含 DeskNote 与录屏组件；宠物和工具在扩展里按需打开。</p>
       </div>
       <div class="download-card">
         <div>
           <h3>DeskTidy Setup</h3>
-          <p class="sub">含 DeskNote 与录屏组件。分区只分类显示，不挪动你的文件——不喜欢，卸掉桌面就恢复原样。</p>
+          <p class="sub">分区只分类显示，不挪动你的文件——不喜欢，卸掉桌面就恢复原样。</p>
           <div class="meta">
             <span class="chip">v5.0.2</span>
             <span class="chip">Windows 10 / 11</span>
@@ -804,16 +686,16 @@
             <a class="btn btn-ghost" href="#manual">先看使用手册</a>
           </div>
           <p style="margin:0.85rem 0 0;color:var(--muted);font-size:0.9rem;">
-            点击后从 GitHub Releases 下载 <code>DeskTidy_Setup_5.0.2.exe</code>，双击即可安装。源码与发行说明见
+            从 GitHub Releases 下载 <code>DeskTidy_Setup_5.0.2.exe</code>，双击安装。源码见
             <a href="https://github.com/Bowen-Yu0926/DeskTidy">github.com/Bowen-Yu0926/DeskTidy</a>。
           </p>
         </div>
         <aside class="aside">
           <h3>安装提示</h3>
           <ul>
-            <li>默认安装到当前用户目录，一般无需管理员权限</li>
-            <li>可选创建桌面快捷方式与开机启动</li>
-            <li>卸载可在开始菜单或「应用和功能」中进行</li>
+            <li>默认装到当前用户目录，一般无需管理员权限</li>
+            <li>可选桌面快捷方式与开机启动</li>
+            <li>卸载在开始菜单或「应用和功能」</li>
           </ul>
         </aside>
       </div>
