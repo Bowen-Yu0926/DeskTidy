@@ -28,12 +28,12 @@ constexpr FenceStylePreset kPresets[] = {
     //    双层亮边立形，细噪点+镜面带，环点+角折射弧，云朵饰品）
     {"cloud", L"云白", RGB(0xE4, 0xED, 0xF4), RGB(0xFF, 0xFF, 0xFF),
      RGB(0x4A, 0x7C, 0xC2), RGB(0x22, 0x30, 0x3E), 142, 24, 115,
-     0x84FFFFFF, 0x341F2E3D, true,
+     0x42FFFFFF, 0x341F2E3D, true,
      RGB(0xF4, 0xF8, 0xFB), 50, 158, 142, 128,
      FenceTexture::kNoise, 12,
      FenceSheen::kMirror, 0x42FFFFFF,
      FenceEdge::kRefract, 0xE1FFFFFF,
-     14, 0x224A7CC2,
+     14, 0x1C4A7CC2,
      FenceTitleDot::kRing,
      FenceDecor::kCornerGlint, 0xFFFFFFFF,
      FenceOrnament::kCloud, 0xFF4A7CC2, 30, "cloud",
@@ -43,12 +43,12 @@ constexpr FenceStylePreset kPresets[] = {
     //    冷蓝发丝边+角刻度 L 标，菱形宝石饰品，对比最高）
     {"obsidian", L"曜石", RGB(0x05, 0x07, 0x0A), RGB(0x26, 0x2E, 0x3A),
      RGB(0x82, 0xAC, 0xF9), RGB(0xEE, 0xF2, 0xF7), 236, 14, 100,
-     0x219AB8FF, 0x8C000000, false,
+     0x1A9AB8FF, 0x8C000000, false,
      RGB(0x12, 0x17, 0x1F), 40, 240, 236, 242,
      FenceTexture::kNone, 0,
      FenceSheen::kBlade, 0x34DCE9FF,
      FenceEdge::kHairline, 0x699AB8FF,
-     8, 0x2E9AB8FF,
+     8, 0x249AB8FF,
      FenceTitleDot::kRound,
      FenceDecor::kCornerTicks, 0xBE82ACF9,
      FenceOrnament::kGem, 0xFF82ACF9, 30, "obsidian",
@@ -58,7 +58,7 @@ constexpr FenceStylePreset kPresets[] = {
     //    双层，青玉如意饰品+右下瓷瓶水印）
     {"celadon", L"青瓷", RGB(0xB4, 0xD6, 0xBF), RGB(0xF3, 0xF9, 0xF4),
      RGB(0x0C, 0x75, 0x63), RGB(0x14, 0x38, 0x2F), 180, 22, 110,
-     0x99E0F8E9, 0x4214382F, true,
+     0x4DE0F8E9, 0x4214382F, true,
      RGB(0xDC, 0xED, 0xE1), 50, 190, 180, 184,
      FenceTexture::kCrackle, 46,
      FenceSheen::kGlazeBand, 0x3AEFFFF4,
@@ -73,12 +73,12 @@ constexpr FenceStylePreset kPresets[] = {
     //    横拉丝+暖顶光，金属金边，金线分隔+四角铆钉，金怀表饰品）
     {"sunset", L"暮金", RGB(0x17, 0x0E, 0x07), RGB(0x6B, 0x4A, 0x28),
      RGB(0xF0, 0xAC, 0x45), RGB(0xFD, 0xF3, 0xE3), 202, 16, 105,
-     0x29FFBE66, 0x7C180C02, false,
+     0x1FFFBE66, 0x7C180C02, false,
      RGB(0x33, 0x20, 0x0F), 45, 208, 202, 210,
      FenceTexture::kBrushed, 26,
      FenceSheen::kSoftTop, 0x30FFD9A0,
      FenceEdge::kMetal, 0xAFE8B96A,
-     10, 0x3AF0AC45,
+     10, 0x2EF0AC45,
      FenceTitleDot::kRound,
      FenceDecor::kRivetsGoldLine, 0xDCE8B96A,
      FenceOrnament::kWatch, 0xFFF0AC45, 30, "sunset",
@@ -88,12 +88,12 @@ constexpr FenceStylePreset kPresets[] = {
     //    底部辉光+三层青辉光边+底部波纹线，贝壳饰品）
     {"navy", L"深海", RGB(0x03, 0x0D, 0x18), RGB(0x1E, 0x4E, 0x73),
      RGB(0x45, 0xC8, 0xF5), RGB(0xEA, 0xF4, 0xFF), 226, 20, 110,
-     0x2B54CCFF, 0x8002101F, false,
+     0x2154CCFF, 0x8002101F, false,
      RGB(0x0B, 0x24, 0x38), 50, 224, 226, 232,
      FenceTexture::kNone, 0,
      FenceSheen::kBottomGlow, 0x5C2FB9E8,
      FenceEdge::kGlow, 0x5C45C8F5,
-     12, 0x3454CCFF,
+     12, 0x2A54CCFF,
      FenceTitleDot::kRound,
      FenceDecor::kWave, 0x7845C8F5,
      FenceOrnament::kShell, 0xFF45C8F5, 30, "navy",
@@ -101,15 +101,17 @@ constexpr FenceStylePreset kPresets[] = {
 
     // 6. 琉璃（液态玻璃极透折射：α58→45→32 近零色差，靠折射双层边+
     //    角闪光+底衬立秩序，镜面带，棱镜水滴饰品；岛 α176 为可读下限。
+    //    底衬 α41 冰蓝淡底（原 α128 白压极透面板过曝，整片像选中态；
+    //    2026-12-11 实机校准，描边同步 α130→48）。
     //    id 保留 liquid_glass，饰品资产 stem 为 glass）
     {"liquid_glass", L"琉璃", RGB(0xEA, 0xF4, 0xFF), RGB(0xFF, 0xFF, 0xFF),
      RGB(0x2E, 0x6B, 0x96), RGB(0x0E, 0x20, 0x30), 45, 26, 140,
-     0x80F0F8FF, 0x2A1F2E3D, true,
+     0x29DCECF8, 0x2A1F2E3D, true,
      RGB(0xF4, 0xFA, 0xFF), 50, 58, 45, 32,
      FenceTexture::kNone, 0,
      FenceSheen::kMirror, 0x50FFFFFF,
      FenceEdge::kRefract, 0xF0FFFFFF,
-     16, 0x82FFFFFF,
+     16, 0x30FFFFFF,
      FenceTitleDot::kRing,
      FenceDecor::kCornerGlint, 0xFFFFFFFF,
      FenceOrnament::kDrop, 0xFF2E6B96, 30, "glass",
@@ -378,9 +380,9 @@ void RefreshChameleonPalette() {
     p.alpha_bottom = 128;
     p.radius = 24;
     p.specular = 115;
-    p.plate = 0x84FFFFFF;  // white .52, cloud plate
+    p.plate = 0x42FFFFFF;  // white .26, cloud plate
     p.plate_radius = 14;
-    p.plate_edge = argb(34, p.accent);
+    p.plate_edge = argb(28, p.accent);
     p.shadow = argb(52, hsv(0.45, 0.20));
     p.shadow_blur = 16;
     p.shadow_dy = 8;
@@ -415,9 +417,9 @@ void RefreshChameleonPalette() {
     p.alpha_bottom = 242;
     p.radius = 14;
     p.specular = 100;
-    p.plate = argb(33, p.accent);  // .13 accent-tinted, obsidian plate
+    p.plate = argb(26, p.accent);  // .10 accent-tinted, obsidian plate
     p.plate_radius = 8;
-    p.plate_edge = argb(46, p.accent);
+    p.plate_edge = argb(36, p.accent);
     p.shadow = 0x8C000000;  // pure black peak 140, obsidian shadow
     p.shadow_blur = 9;
     p.shadow_dy = 4;

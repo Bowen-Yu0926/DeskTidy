@@ -180,8 +180,8 @@ struct Palette {
   COLORREF muted = RGB(154, 167, 181);   // title → bg_mid 弱化 32%
   COLORREF accent = RGB(130, 172, 249);
   COLORREF on_accent = RGB(31, 46, 61);
-  DWORD plate = 0x219AB8FF;
-  DWORD plate_edge = 0x2E9AB8FF;
+  DWORD plate = 0x1A9AB8FF;
+  DWORD plate_edge = 0x249AB8FF;
   DWORD edge = 0x699AB8FF;
   DWORD decor = 0xBE82ACF9;
   DWORD sheen = 0x34DCE9FF;
@@ -195,7 +195,7 @@ struct Palette {
   bool light = false;
 
   // 槽位底衬（选中/悬停行）：alpha 下限保可辨（DESIGN 选中行底 plate
-  // α 下限 70；浅色预设 plate 本就 .50–.60 不触发，深色 .13–.17 抬到下限）。
+  // α 下限 70；浅色预设 plate .16–.30、深色 .10–.13 均抬到下限）。
   DWORD PlateArgb(int min_alpha = 70) const {
     return WithAlpha(plate, (std::max)(AlphaOf(plate), min_alpha));
   }

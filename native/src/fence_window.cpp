@@ -8733,11 +8733,11 @@ void FenceWindow::Paint(HDC hdc) {
   Gdiplus::Pen chrome_sel_pen(
       Gdiplus::Color(220, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   Gdiplus::SolidBrush chrome_focus_brush(
-      Gdiplus::Color(36, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
+      Gdiplus::Color(52, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_focus_pen(
       Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   Gdiplus::SolidBrush chrome_hover_brush(
-      Gdiplus::Color(48, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
+      Gdiplus::Color(64, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_hover_pen(
       Gdiplus::Color(90, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   chrome_sel_pen.SetLineJoin(Gdiplus::LineJoinRound);
@@ -8754,11 +8754,11 @@ void FenceWindow::Paint(HDC hdc) {
       static_cast<BYTE>((plate_ >> 16) & 0xFF),
       static_cast<BYTE>((plate_ >> 8) & 0xFF),
       static_cast<BYTE>(plate_ & 0xFF)));
-  // Plate hairline is the preset's plate_edge （云白冰蓝 α34 / 曜石蓝 α46 /
-  // 青瓷黛绿 α26 / 暮金金 α58 / 深海青 α52 / 琉璃白 α130).
+  // Plate hairline is the preset's plate_edge （云白冰蓝 α28 / 曜石蓝 α36 /
+  // 青瓷黛绿 α26 / 暮金金 α46 / 深海青 α42 / 琉璃白 α48).
   Gdiplus::Pen plate_edge(ArgbColor(plate_edge_), 1.0f);
   plate_edge.SetLineJoin(Gdiplus::LineJoinRound);
-  Gdiplus::Pen plate_hilite(light_panel_ ? Gdiplus::Color(178, 255, 255, 255)
+  Gdiplus::Pen plate_hilite(light_panel_ ? Gdiplus::Color(64, 255, 255, 255)
                                          : Gdiplus::Color(26, 255, 255, 255),
                             1.0f);
   auto draw_plate = [&](int l, int t, int r, int btm, int rad) {
