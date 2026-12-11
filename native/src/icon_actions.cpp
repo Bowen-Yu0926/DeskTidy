@@ -398,6 +398,7 @@ RenamePlan PlanRename(const std::wstring& old_path,
     final += old_name.substr(old_dot);
   }
   if (final == old_name) {
+    plan.unchanged = true;
     plan.error = L"名称未改变";
     return plan;
   }

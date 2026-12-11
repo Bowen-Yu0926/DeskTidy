@@ -66,6 +66,7 @@ int PasteClipboardLinksIntoDir(HWND owner, const std::wstring& dest_dir,
 // on stem-only edits) and Windows name validation.
 struct RenamePlan {
   bool valid = false;   // false = no-op or error (see error text)
+  bool unchanged = false;  // final name == old name: close silently, no toast
   std::wstring dest;    // full new path in the same folder
   std::wstring error;   // user-facing reason when !valid
 };

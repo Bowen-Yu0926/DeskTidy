@@ -336,7 +336,10 @@ class FenceWindow {
   // Explorer Ctrl+Shift+C → CF_UNICODETEXT of selected paths.
   void CopySelectionPathsAsText();
   void BeginInlineRename();
-  void FinishInlineRename(bool commit);
+  // focus_loss: the user clicked away (desktop blank / other fence / other
+  // app). Commit like Explorer, but an invalid/duplicate name reverts and
+  // closes instead of refocusing the EDIT and hanging on screen.
+  void FinishInlineRename(bool commit, bool focus_loss = false);
   // Explorer: Tab / Shift+Tab after rename → next / previous icon.
   void CommitRenameAndAdvance(int delta);
   // Fences: blank-menu「重命名」→ title-bar inline EDIT (not Mist dialog).

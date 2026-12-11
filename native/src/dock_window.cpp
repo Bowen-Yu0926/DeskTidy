@@ -635,6 +635,13 @@ void DockWindow::FinishInlineRename(bool commit) {
   }
   const std::wstring old_path = slots_[static_cast<size_t>(index)].item.path;
   const RenamePlan plan = PlanRename(old_path, buf);
+  // Unchanged name: close silently (Explorer, same as fence). The edit
+  // box is already destroyed above; without this, clicking away with
+  // the name untouched fell into the invalid branch and toasted
+  // 「名称未改变」.
+  if (plan.unchanged) {
+    return;
+  }
   if (!plan.valid) {
     if (buf[0]) {
       ShowToast(plan.error);

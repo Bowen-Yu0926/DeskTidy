@@ -6679,9 +6679,14 @@ LRESULT CALLBACK RenameEditProc(HWND hwnd, UINT msg, WPARAM wparam,
     return 0;
   }
   // Explorer: leaving the edit commits (Esc already handled above).
+  // Note this alone is not enough: fences are WS_EX_NOACTIVATE /
+  // MA_NOACTIVATE and the organized desktop's SysListView is hidden, so
+  // clicking desktop blank or another fence never moves keyboard focus
+  // and WM_KILLFOCUS never arrives. App::OnDesktopBlankLeftDown and the
+  // fence/public activation paths finish the rename explicitly.
   if (msg == WM_KILLFOCUS) {
     if (self) {
-      self->FinishInlineRename(true);
+      self->FinishInlineRename(true, /*focus_loss=*/true);
     }
     return 0;
   }
@@ -6838,7 +6843,7 @@ void FenceWindow::BeginTitleInlineRename() {
   SetFocus(rename_edit_);
 }
 
-void FenceWindow::FinishInlineRename(bool commit) {
+void FenceWindow::FinishInlineRename(bool commit, bool focus_loss) {
   if (!rename_edit_ || rename_finishing_) {
     return;
   }
@@ -6889,19 +6894,38 @@ void FenceWindow::FinishInlineRename(bool commit) {
   const std::wstring old_path = cells_[static_cast<size_t>(index)].item.path;
   const std::wstring neu = buf;
   const RenamePlan plan = PlanRename(old_path, neu);
-  // Explorer: invalid/duplicate name keeps the edit box open.
+  // Unchanged name: close silently (Explorer). This used to fall into the
+  // invalid branch below — toast + SetFocus(edit) — so clicking away with
+  // the name untouched left the EDIT hanging on screen forever.
+  if (plan.unchanged) {
+    close_edit();
+    rename_finishing_ = false;
+    return;
+  }
+  // Explorer: invalid/duplicate name keeps the edit box open on Enter, but
+  // clicking away reverts to the old name and closes (with the same toast).
   if (!plan.valid) {
     if (!neu.empty()) {
       ShowToast(plan.error);
     }
+    if (focus_loss) {
+      close_edit();
+    } else {
+      SetFocus(edit);
+    }
     rename_finishing_ = false;
-    SetFocus(edit);
     return;
   }
-  if (GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+  // _wcsicmp exemption: a case-only rename's dest "exists" (it is itself).
+  if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
+      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
     ShowToast(L"该名称已存在");
+    if (focus_loss) {
+      close_edit();
+    } else {
+      SetFocus(edit);
+    }
     rename_finishing_ = false;
-    SetFocus(edit);
     return;
   }
   close_edit();
@@ -7539,6 +7563,12 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       SetFenceKeyTarget(hwnd_);
       if (on_activated_) {
         on_activated_(this);
+      }
+      // MA_NOACTIVATE: this press never moves keyboard focus, so a rename
+      // EDIT in this fence would keep focus (and stay open) forever.
+      // Clicking the EDIT itself never reaches here (separate popup).
+      if (rename_edit_) {
+        FinishInlineRename(true, /*focus_loss=*/true);
       }
       press_client_ = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       header_press_ = HeaderBtn::None;
@@ -8236,6 +8266,9 @@ if (wparam == kTimerDragScroll) {
       SetFenceKeyTarget(hwnd_);
       if (on_activated_) {
         on_activated_(this);
+      }
+      if (rename_edit_) {
+        FinishInlineRename(true, /*focus_loss=*/true);
       }
       // Match Explorer: right-press on empty cancels rubber / keeps chrome clean.
       if (rubber_) {

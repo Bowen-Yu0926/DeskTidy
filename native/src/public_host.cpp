@@ -3053,9 +3053,12 @@ LRESULT CALLBACK PublicRenameEditProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     return 0;
   }
+  // Clicking desktop blank / a fence never moves focus (NOACTIVATE hosts,
+  // hidden SysListView), so App and the activation paths also finish the
+  // rename explicitly; this covers clicking another app.
   if (msg == WM_KILLFOCUS) {
     if (self) {
-      self->FinishInlineRename(true);
+      self->FinishInlineRename(true, /*focus_loss=*/true);
     }
     return 0;
   }
@@ -3200,7 +3203,7 @@ void PublicHost::BeginInlineRename() {
   SetFocus(rename_edit_);
 }
 
-void PublicHost::FinishInlineRename(bool commit) {
+void PublicHost::FinishInlineRename(bool commit, bool focus_loss) {
   if (!rename_edit_ || rename_finishing_) {
     return;
   }
@@ -3225,17 +3228,24 @@ void PublicHost::FinishInlineRename(bool commit) {
   const std::wstring old_path = slots_[static_cast<size_t>(index)].item.path;
   const std::wstring neu = buf;
   const RenamePlan plan = PlanRename(old_path, neu);
-  // Explorer: invalid/duplicate name keeps the edit box open.
+  // Unchanged name closes silently; it used to hit the invalid branch and
+  // refocus the EDIT, hanging on screen after clicking away.
+  if (plan.unchanged || old_path == plan.dest) {
+    close_edit();
+    rename_finishing_ = false;
+    return;
+  }
+  // Invalid/duplicate keeps the edit open on Enter; clicking away reverts
+  // to the old name and closes (same toast).
   if (!plan.valid) {
     if (!neu.empty()) {
       ShowToast(plan.error);
     }
-    rename_finishing_ = false;
-    SetFocus(edit);
-    return;
-  }
-  if (old_path == plan.dest) {
-    close_edit();
+    if (focus_loss) {
+      close_edit();
+    } else {
+      SetFocus(edit);
+    }
     rename_finishing_ = false;
     return;
   }
@@ -3243,8 +3253,12 @@ void PublicHost::FinishInlineRename(bool commit) {
   if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
       GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
     ShowToast(L"该名称已存在");
+    if (focus_loss) {
+      close_edit();
+    } else {
+      SetFocus(edit);
+    }
     rename_finishing_ = false;
-    SetFocus(edit);
     return;
   }
   close_edit();
@@ -3605,6 +3619,11 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (on_activated_) {
         on_activated_();
       }
+      // MA_NOACTIVATE press never moves focus; end our own rename here
+      // (clicking the EDIT itself never reaches this host).
+      if (rename_edit_) {
+        FinishInlineRename(true, /*focus_loss=*/true);
+      }
       const int x = GET_X_LPARAM(lparam);
       const int y = GET_Y_LPARAM(lparam);
       drag_from_ = HitTest(x, y);
@@ -3877,6 +3896,9 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       SetFenceKeyTarget(hwnd_);
       if (on_activated_) {
         on_activated_();
+      }
+      if (rename_edit_) {
+        FinishInlineRename(true, /*focus_loss=*/true);
       }
       rbutton_press_ = true;
       rbutton_dragged_ = false;

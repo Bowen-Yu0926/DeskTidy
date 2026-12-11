@@ -126,7 +126,9 @@ class PublicHost {
   void EndRubberFromScreen(POINT screen);
   // Fences / Explorer: inline label EDIT (F2 / context Rename / slow name click).
   void BeginInlineRename();
-  void FinishInlineRename(bool commit);
+  // focus_loss: clicked away — commit, but invalid/duplicate reverts+closes
+  // instead of refocusing the EDIT (see FenceWindow::FinishInlineRename).
+  void FinishInlineRename(bool commit, bool focus_loss = false);
   // Explorer: Tab / Shift+Tab after rename → next / previous icon.
   void CommitRenameAndAdvance(int delta);
   // Explorer / Fences: Ctrl+Shift+N → new folder on Desktop (float).
