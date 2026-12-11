@@ -474,6 +474,7 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   prefs.clock_widget_y = ParseIntField(json, "clock_widget_y", -1);
   prefs.totp_widget_enabled =
       ParseBoolField(json, "totp_widget_enabled", false);
+  prefs.totp_panel_open = ParseBoolField(json, "totp_panel_open", false);
   prefs.totp_widget_x = ParseIntField(json, "totp_widget_x", -1);
   prefs.totp_widget_y = ParseIntField(json, "totp_widget_y", -1);
   prefs.countdown_title = WidenUtf8(ParseStringField(json, "countdown_title"));
@@ -616,6 +617,8 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << ",\n  \"clock_widget_y\": " << prefs.clock_widget_y
       << ",\n  \"totp_widget_enabled\": "
       << (prefs.totp_widget_enabled ? "true" : "false")
+      << ",\n  \"totp_panel_open\": "
+      << (prefs.totp_panel_open ? "true" : "false")
       << ",\n  \"totp_widget_x\": " << prefs.totp_widget_x
       << ",\n  \"totp_widget_y\": " << prefs.totp_widget_y
       << ",\n  \"countdown_title\": \""

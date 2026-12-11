@@ -1360,11 +1360,15 @@ bool App::Init(HINSTANCE instance) {
       prefs_.clock_widget_enabled = false;
       clock_widget_.SetVisible(false);
     } else if (id == L"totp_widget_enabled") {
-      // 启用后只在右侧页签里出现入口，不自动弹出面板——
-      // 由用户点页签打开。关闭时立即收起已有面板。
+      // 启用后入口出现在当前分页器上（宠物 Dock 或右侧页签），
+      // 不自动弹出面板——由用户点入口打开。关闭时立即收起已有面板。
+      // 尾部统一有 SyncPageChrome()，所以入口会立刻出现/消失。
       prefs_.totp_widget_enabled = value;
       if (!value) {
         totp_widget_.Hide();
+        // 连同「打开着」的状态一起清掉：否则重新启用功能后，
+        // 下次启动会因为残留的 panel_open 又自己弹出来。
+        prefs_.totp_panel_open = false;
       }
     } else if (id == L"dynamic_island_enabled") {
       // 灵动岛已改为系统默认组件，忽略外部关闭请求。
@@ -1539,11 +1543,10 @@ bool App::Init(HINSTANCE instance) {
     prefs_.totp_widget_y = y;
     SaveAppPrefs(prefs_);
   });
-  totp_widget_.SetOnHideRequested([this]() {
-    prefs_.totp_widget_enabled = false;
-    SaveAppPrefs(prefs_);
-    PushExtensionSettings();
-  });
+  // 刻意不注册 SetOnHideRequested：面板自己已隐藏，无需额外处理。
+  // 早期这里会把 prefs_.totp_widget_enabled 置 false，结果右键「隐藏」
+  // 等于关掉整个功能，宠物 Dock 上的「验证器」入口随之消失。
+  // 功能开关只归设置页的勾选管。
   totp_widget_.SetOnReloadRequested([this]() {
     std::vector<BYTE> key = EnsureTotpMasterKey();
     totp_widget_.Reload(key);
@@ -2015,7 +2018,9 @@ bool App::Init(HINSTANCE instance) {
   InstallFenceKeyHook();
   dock_.SetVisible(dock_visible_);
   clock_widget_.SetVisible(false);   // 时钟挂件已移除
-  if (prefs_.totp_widget_enabled) {
+  // 只在用户上次确实把面板打开着时才恢复。
+  // 用 totp_widget_enabled 判断会让「启用功能」变成「每次启动都弹面板」。
+  if (prefs_.totp_widget_enabled && prefs_.totp_panel_open) {
     std::vector<BYTE> key = VaultHttpGetMasterKey();
     totp_widget_.Show();
     totp_widget_.Reload(key);
@@ -4470,10 +4475,10 @@ void App::OnDesktopBlankLeftDown(LPARAM screen_pt) {
   // 点击桌面空白处 → 自动收起验证器浮窗（与分区、时钟右键菜单同款习惯）。
   // 只在浮窗可见时处理，避免无谓的重绘。
   if (totp_widget_.IsVisible()) {
+    // 点击桌面空白只收起面板，关闭功能要走设置页开关。
     totp_widget_.Hide();
-    prefs_.totp_widget_enabled = false;
+    prefs_.totp_panel_open = false;
     SaveAppPrefs(prefs_);
-    PushExtensionSettings();
   }
 
   // Same as Explorer / Fences: click outside a fence drops icon selection
@@ -4947,7 +4952,9 @@ void App::ShowOrganizedDesktopView() {
   }
   dock_.SetVisible(dock_visible_);
   clock_widget_.SetVisible(false);   // 时钟挂件已移除
-  if (prefs_.totp_widget_enabled) {
+  // 只在用户上次确实把面板打开着时才恢复。
+  // 用 totp_widget_enabled 判断会让「启用功能」变成「每次启动都弹面板」。
+  if (prefs_.totp_widget_enabled && prefs_.totp_panel_open) {
     std::vector<BYTE> key = VaultHttpGetMasterKey();
     totp_widget_.Show();
     totp_widget_.Reload(key);
@@ -9455,6 +9462,8 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         self->totp_widget_.Show();
         self->totp_widget_.Reload(key);
         if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        self->prefs_.totp_panel_open = true;
+        SaveAppPrefs(self->prefs_);
         self->PushExtensionSettings();
       }
       return 0;
@@ -10406,9 +10415,22 @@ void App::ToggleTotpWidget() {
     return;
   }
 
+  // 「启用」与「面板可见」是两件事：
+  //   prefs_.totp_widget_enabled —— 功能开关，只由设置页的勾选决定，
+  //                                 同时决定 Dock / 右侧栏是否出现入口。
+  //   面板可见性                 —— 运行时状态，点入口切换。
+  // 早期把两者混成一个字段，导致点一下入口收起面板就等于关掉功能，
+  // Dock 上的「验证器」图标也会在下次刷新 chrome 时消失。
+  if (!prefs_.totp_widget_enabled) {
+    // 入口不该出现；若被兜底调用到这里，顺手把功能打开以保持自洽。
+    prefs_.totp_widget_enabled = true;
+    SaveAppPrefs(prefs_);
+    SyncPageChrome();
+  }
+
   if (totp_widget_.IsVisible()) {
     totp_widget_.Hide();
-    prefs_.totp_widget_enabled = false;
+    prefs_.totp_panel_open = false;
     SaveAppPrefs(prefs_);
     PushExtensionSettings();
     return;
@@ -10420,7 +10442,7 @@ void App::ToggleTotpWidget() {
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
   }
-  prefs_.totp_widget_enabled = true;
+  prefs_.totp_panel_open = true;
   SaveAppPrefs(prefs_);
   PushExtensionSettings();
 }
@@ -10462,13 +10484,17 @@ void App::OpenTotpAddDialog() {
                 MB_ICONINFORMATION | MB_OK);
   }
 
-  // 添加成功后立即显示面板，让用户看到结果
+  // 添加成功后立即显示面板，让用户看到结果。
+  // 顺带确保功能处于启用态并刷新分页器——否则第一次添加的人
+  // 会看不到刚出现的「验证器」入口。
   if (!totp_widget_.IsVisible()) {
     totp_widget_.Show();
   }
   prefs_.totp_widget_enabled = true;
+  prefs_.totp_panel_open = true;
   SaveAppPrefs(prefs_);
   PushExtensionSettings();
+  SyncPageChrome();
 }
 
 // ============================================================================
