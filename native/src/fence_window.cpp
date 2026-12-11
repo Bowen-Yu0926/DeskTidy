@@ -9,6 +9,7 @@
 #include "icon_actions.h"
 #include "log.h"
 #include "namespace_icons.h"
+#include "paths_util.h"
 #include "pin_store.h"
 #include "shell_clipboard.h"
 #include "i18n.h"
@@ -26,6 +27,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
@@ -67,7 +69,7 @@ constexpr int kExtFencePortalSet = 7;
 constexpr int kExtFencePortalClear = 8;
 constexpr int kExtFencePortalUp = 9;
 constexpr int kExtFencePortalRoot = 17;
-constexpr int kExtFenceSortName = 10;
+// constexpr int kExtFenceSortName = 10;  // RETIRED（排序预设化，见下方说明）
 constexpr int kExtFenceAutoHide = 15;
 constexpr int kExtFenceFadeIdle = 18;
 constexpr UINT kTimerAutoHide = 77;
@@ -93,16 +95,19 @@ constexpr UINT kTimerShadowRender = 80;
 constexpr UINT kShadowRenderDebounceMs = 80;
 // Marquee repaint cadence while the rubber band is live (~60 Hz).
 constexpr ULONGLONG kRubberPresentThrottleMs = 16;
-constexpr int kExtFenceSortDate = 11;
-constexpr int kExtFenceSortSize = 12;
-constexpr int kExtFenceSortType = 13;
-constexpr int kExtFenceSortManual = 14;
-constexpr int kExtFenceSortCreated = 19;  // was 17, collided with kExtFencePortalRoot
-// Per-fence grid pitch presets (percent of the desktop's own cell metrics).
-constexpr int kExtFenceSpacingCompact = 91;
-constexpr int kExtFenceSpacingNormal = 92;
-constexpr int kExtFenceSpacingWide = 93;
-constexpr int kExtFenceSpacingXl = 94;
+// RETIRED: 排序子菜单 ids（名称/日期/大小/类型/手动/创建日期/升降序）与
+// 间距子菜单 ids 91–94 —— 标签/间距/排序已预设化（2 行/标准/手动），
+// 菜单项与处理分支删除，id 槽位保留不复用。
+// constexpr int kExtFenceSortName = 10;
+// constexpr int kExtFenceSortDate = 11;
+// constexpr int kExtFenceSortSize = 12;
+// constexpr int kExtFenceSortType = 13;
+// constexpr int kExtFenceSortManual = 14;
+// constexpr int kExtFenceSortCreated = 19;
+// constexpr int kExtFenceSpacingCompact = 91;
+// constexpr int kExtFenceSpacingNormal = 92;
+// constexpr int kExtFenceSpacingWide = 93;
+// constexpr int kExtFenceSpacingXl = 94;
 constexpr int kExtFenceShowTitle = 95;
 // Tabbed fences: join/leave a tab group.
 constexpr int kExtFenceTabJoin = 96;
@@ -111,9 +116,8 @@ constexpr int kExtFenceViewGrid = 20;
 constexpr int kExtFenceViewList = 21;
 // Quick filter box (Fences-style type-to-narrow).
 constexpr int kExtFenceFilter = 22;
-// Sort direction (Explorer's ascending/descending toggle). Manual has none.
-constexpr int kExtFenceSortAsc = 23;
-constexpr int kExtFenceSortDesc = 24;
+// constexpr int kExtFenceSortAsc = 23;   // RETIRED（见上）
+// constexpr int kExtFenceSortDesc = 24;  // RETIRED（见上）
 constexpr int kExtFenceSettings = 25;
 // RETIRED: ids 30–35 were the per-fence opacity submenu (跟随/40/55/70/85/
 // 不透明). Opacity tuning was folded into the style presets — the menu items
@@ -126,7 +130,7 @@ constexpr int kExtFenceSettings = 25;
 // constexpr int kExtFenceOpa85 = 34;
 // constexpr int kExtFenceOpaOpaque = 35;
 constexpr int kExtFencePageBase = 40;   // 40..51 → page 0..11
-constexpr int kExtFenceStyleBase = 60;  // 60..68 → style presets (9 incl. cream)
+constexpr int kExtFenceStyleBase = 60;  // 60..66 → 6 themes + chameleon
 constexpr int kExtUnpin = 1;
 constexpr int kExtWhitelist = 2;
 constexpr int kExtMovePage = 3;
@@ -137,8 +141,9 @@ bool g_class_registered = false;
 // never touched — the shadow is pure decoration on its own surface.
 constexpr wchar_t kShadowClassName[] = L"DeskTidyNativeFenceShadow";
 bool g_shadow_class_registered = false;
-constexpr int kShadowPad0 = 24;    // surface margin around the fence (@96dpi)
-constexpr int kShadowDrop0 = 6;    // vertical drop of the silhouette (@96dpi)
+constexpr int kShadowPad0 = 24;  // min surface margin around the fence
+                                 // (@96dpi); grows with the preset's
+                                 // shadow_blur + shadow_dy (琉璃 19+10)
 // Peak shadow alpha + colour come from the preset's shadow ARGB field
 // (mockup2) — the former light/dark two-step constants are retired.
 
@@ -223,6 +228,199 @@ void PaintSelectionChrome(Gdiplus::Graphics& g, Gdiplus::SolidBrush& fill,
   if (edge) {
     g.DrawPath(edge, &path);
   }
+}
+
+// ARGB DWORD (preset fields) → GDI+ colour.
+Gdiplus::Color ArgbColor(DWORD argb) {
+  return Gdiplus::Color(static_cast<BYTE>((argb >> 24) & 0xFF),
+                        static_cast<BYTE>((argb >> 16) & 0xFF),
+                        static_cast<BYTE>((argb >> 8) & 0xFF),
+                        static_cast<BYTE>(argb & 0xFF));
+}
+Gdiplus::Color CrAlpha(COLORREF c, int a) {
+  return Gdiplus::Color(static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+                        GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
+// ---- Panel texture tiles (成套主题) --------------------------------------
+// 128² tiles generated once per (kind, alpha, tint, light) and tiled with a
+// TextureBrush inside the panel clip — the result lands in panel_chrome_,
+// so per-frame cost is zero. Deterministic LCG so every fence of a theme
+// shows the same grain and chrome rebuilds are pixel-stable.
+uint32_t TextureRand(uint32_t* state) {
+  *state = *state * 1664525u + 1013904223u;
+  return *state >> 8;
+}
+
+Gdiplus::Bitmap* TextureTile(FenceTexture kind, BYTE alpha, COLORREF tint,
+                             bool light) {
+  if (kind == FenceTexture::kNone || alpha == 0) {
+    return nullptr;
+  }
+  const uint64_t key = (static_cast<uint64_t>(kind) << 56) |
+                       (static_cast<uint64_t>(alpha) << 48) |
+                       (static_cast<uint64_t>(light ? 1 : 0) << 40) |
+                       static_cast<uint32_t>(tint);
+  static std::unordered_map<uint64_t, Gdiplus::Bitmap*> cache;
+  const auto it = cache.find(key);
+  if (it != cache.end()) {
+    return it->second;
+  }
+  if (cache.size() >= 24) {  // chameleon hue drift must not grow unbounded
+    for (auto& kv : cache) {
+      delete kv.second;
+    }
+    cache.clear();
+  }
+  constexpr int kTile = 128;
+  auto* bmp = new Gdiplus::Bitmap(kTile, kTile, PixelFormat32bppARGB);
+  if (bmp->GetLastStatus() != Gdiplus::Ok) {
+    delete bmp;
+    return nullptr;
+  }
+  uint32_t rng = 0x9E3779B9u ^ static_cast<uint32_t>(kind) * 2654435761u;
+  if (kind == FenceTexture::kNoise) {
+    // Fine grain: per-pixel speckle, white on dark / ink on light, alpha
+    // jittered 0..alpha so it reads as material, not dirt.
+    Gdiplus::BitmapData data{};
+    Gdiplus::Rect rect(0, 0, kTile, kTile);
+    if (bmp->LockBits(&rect, Gdiplus::ImageLockModeWrite,
+                      PixelFormat32bppARGB, &data) == Gdiplus::Ok) {
+      const BYTE tr = light ? GetRValue(tint) : 255;
+      const BYTE tg = light ? GetGValue(tint) : 255;
+      const BYTE tb = light ? GetBValue(tint) : 255;
+      for (int y = 0; y < kTile; ++y) {
+        auto* row = static_cast<BYTE*>(data.Scan0) +
+                    static_cast<size_t>(y) * data.Stride;
+        for (int x = 0; x < kTile; ++x) {
+          const uint32_t r = TextureRand(&rng);
+          const int a = (r % 3 == 0)
+                            ? 0
+                            : static_cast<int>((r >> 4) % (alpha + 1));
+          BYTE* px = row + x * 4;  // BGRA premultiplied
+          px[0] = static_cast<BYTE>(tb * a / 255);
+          px[1] = static_cast<BYTE>(tg * a / 255);
+          px[2] = static_cast<BYTE>(tr * a / 255);
+          px[3] = static_cast<BYTE>(a);
+        }
+      }
+      bmp->UnlockBits(&data);
+    }
+  } else {
+    Gdiplus::Graphics g(bmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    if (kind == FenceTexture::kCrackle) {
+      // 开片: a sparse web of short jagged polylines in the glaze tint.
+      // Segments stay inside the tile with a margin so tiling seams do
+      // not draw a visible grid; alpha is the DESIGN 46 at most.
+      Gdiplus::Pen pen(CrAlpha(tint, alpha), 1.0f);
+      Gdiplus::Pen faint(CrAlpha(tint, alpha / 2), 1.0f);
+      for (int i = 0; i < 26; ++i) {
+        float x = 6.f + static_cast<float>(TextureRand(&rng) % 116);
+        float y = 6.f + static_cast<float>(TextureRand(&rng) % 116);
+        float ang = static_cast<float>(TextureRand(&rng) % 628) / 100.f;
+        const int segs = 3 + static_cast<int>(TextureRand(&rng) % 4);
+        for (int s = 0; s < segs; ++s) {
+          const float len = 7.f + static_cast<float>(TextureRand(&rng) % 14);
+          const float nx = x + len * std::cos(ang);
+          const float ny = y + len * std::sin(ang);
+          g.DrawLine((i % 3 == 0) ? &faint : &pen, x, y, nx, ny);
+          x = (std::max)(2.f, (std::min)(126.f, nx));
+          y = (std::max)(2.f, (std::min)(126.f, ny));
+          ang += (static_cast<float>(TextureRand(&rng) % 160) - 80.f) / 100.f;
+        }
+      }
+    } else {  // kBrushed: 横拉丝 horizontal hairlines, alternating light/dark
+      for (int y = 0; y < kTile; ++y) {
+        const uint32_t r = TextureRand(&rng);
+        if (r % 3 == 0) {
+          continue;
+        }
+        const int a = static_cast<int>((r >> 4) % (alpha + 1));
+        const bool bright = (r & 0x100) != 0;
+        Gdiplus::Pen pen(
+            bright ? Gdiplus::Color(static_cast<BYTE>(a), 255, 226, 180)
+                   : Gdiplus::Color(static_cast<BYTE>(a), 20, 10, 4),
+            1.0f);
+        const float x0 = static_cast<float>(TextureRand(&rng) % 32);
+        const float x1 = 96.f + static_cast<float>(TextureRand(&rng) % 32);
+        g.DrawLine(&pen, x0, static_cast<float>(y) + 0.5f, x1,
+                   static_cast<float>(y) + 0.5f);
+      }
+    }
+  }
+  cache[key] = bmp;
+  return bmp;
+}
+
+// ---- Ornament PNG assets (标题左侧徽记) ----------------------------------
+// Convention: native/assets/ornaments/<stem>_<size>.png, stem =
+// cloud/obsidian/celadon/sunset/navy/glass, size tiers 30/60/90 chosen by
+// the device-px box. Missing asset → nullptr and the caller falls back to
+// the preset's title dot; misses are re-probed at most every 10s so assets
+// landing while the app runs are picked up without a restart.
+Gdiplus::Bitmap* OrnamentBitmap(const std::string& stem, int box_px) {
+  if (stem.empty() || box_px <= 0) {
+    return nullptr;
+  }
+  const int tier = box_px <= 36 ? 30 : (box_px <= 72 ? 60 : 90);
+  struct Entry {
+    Gdiplus::Bitmap* bmp = nullptr;
+    DWORD probed_tick = 0;
+  };
+  static std::unordered_map<std::string, Entry> cache;
+  const std::string key = stem + "_" + std::to_string(tier);
+  const DWORD now = GetTickCount();
+  const auto it = cache.find(key);
+  if (it != cache.end() &&
+      (it->second.bmp || now - it->second.probed_tick < 10000)) {
+    return it->second.bmp;
+  }
+  // Preferred tier first, then the others (a lone 90px asset still beats
+  // the fallback dot; GDI+ bicubic downscale keeps it clean).
+  const int tiers[3] = {tier, tier == 90 ? 60 : 90, 30};
+  // 琉璃资产 stem 两种命名都认：约定 glass，资产任务实际落盘
+  // liquid_glass（与 preset id 一致）——两者都探，免得整套饰品回退圆点。
+  const std::string stems[2] = {
+      stem, stem == "glass" ? "liquid_glass" : stem};
+  Gdiplus::Bitmap* found = nullptr;
+  const std::wstring exe = NativeExeDir();
+  for (int t = 0; t < 3 && !found; ++t) {
+    if (t > 0 && tiers[t] == tier) {
+      continue;
+    }
+    for (int si = 0; si < 2 && !found; ++si) {
+    if (si > 0 && stems[si] == stems[0]) {
+      continue;
+    }
+    const std::wstring leaf = L"ornaments\\" + Widen(stems[si]) + L"_" +
+                              std::to_wstring(tiers[t]) + L".png";
+    const std::wstring candidates[] = {
+        JoinPath(exe, L"assets\\" + leaf),
+        JoinPath(exe, L"..\\assets\\" + leaf),
+        JoinPath(exe, L"..\\..\\assets\\" + leaf),
+        JoinPath(exe, L"native\\assets\\" + leaf),
+    };
+    for (const auto& path : candidates) {
+      if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        continue;
+      }
+      auto* bmp = new Gdiplus::Bitmap(path.c_str());
+      if (bmp->GetLastStatus() == Gdiplus::Ok && bmp->GetWidth() > 0) {
+        found = bmp;
+        break;
+      }
+      delete bmp;
+    }
+    }
+  }
+  Entry& e = cache[key];
+  if (e.bmp && e.bmp != found) {
+    delete e.bmp;
+  }
+  e.bmp = found;
+  e.probed_tick = now;
+  return found;
 }
 
 // opacity: 255 = full; ~107 (~0.42) matches Python cut ghost.
@@ -513,8 +711,31 @@ void FenceWindow::ApplyStyle() {
   // 与回写（兼容旧文件），但不影响渲染。
   bg_ = preset->background;
   bg_top_ = preset->bg_top;
+  bg_mid_ = preset->bg_mid;
+  mid_pos_ = preset->mid_pos;
+  alpha_top_ = preset->alpha_top;
+  alpha_mid_ = preset->alpha_mid;
+  alpha_bottom_ = preset->alpha_bottom;
+  texture_ = preset->texture;
+  texture_alpha_ = preset->texture_alpha;
+  sheen_ = preset->sheen;
+  sheen_color_ = preset->sheen_color;
+  edge_ = preset->edge;
+  edge_color_ = preset->edge_color;
   plate_ = preset->plate;
+  plate_radius_ = preset->plate_radius;
+  plate_edge_ = preset->plate_edge;
+  title_dot_ = preset->title_dot;
+  decor_ = preset->decor;
+  decor_color_ = preset->decor_color;
+  ornament_ = preset->ornament;
+  ornament_color_ = preset->ornament_color;
+  ornament_size_ = preset->ornament_size;
+  ornament_id_ = preset->ornament_id ? preset->ornament_id : "";
   shadow_ = preset->shadow;
+  shadow_blur_ = preset->shadow_blur;
+  shadow_dy_ = preset->shadow_dy;
+  tab_radius_ = preset->tab_radius;
   accent_ = preset->accent;
   title_color_ = preset->title;
   caption_color_ = preset->title;
@@ -750,10 +971,34 @@ bool FenceWindow::EnsureLayerBuffer(int w, int h) {
 }
 
 namespace {
-BYTE ScaleSpecularAlpha(int base_alpha, int pct) {
-  const int v = (base_alpha * pct + 50) / 100;
-  return static_cast<BYTE>((std::max)(0, (std::min)(255, v)));
+// Full-field preset comparison for the panel-chrome cache key. Every
+// field that can influence chrome pixels is compared (id/name pointers by
+// value); ornament_id is compared separately by the caller because the
+// snapshot stores the pointer, not the string.
+bool SamePresetForChrome(const FenceStylePreset& a,
+                         const FenceStylePreset& b) {
+  return a.background == b.background && a.bg_top == b.bg_top &&
+         a.bg_mid == b.bg_mid && a.mid_pos == b.mid_pos &&
+         a.accent == b.accent && a.title == b.title &&
+         a.alpha == b.alpha && a.alpha_top == b.alpha_top &&
+         a.alpha_mid == b.alpha_mid && a.alpha_bottom == b.alpha_bottom &&
+         a.radius == b.radius && a.specular == b.specular &&
+         a.plate == b.plate && a.plate_radius == b.plate_radius &&
+         a.plate_edge == b.plate_edge && a.shadow == b.shadow &&
+         a.shadow_blur == b.shadow_blur && a.shadow_dy == b.shadow_dy &&
+         a.light == b.light && a.texture == b.texture &&
+         a.texture_alpha == b.texture_alpha && a.sheen == b.sheen &&
+         a.sheen_color == b.sheen_color && a.edge == b.edge &&
+         a.edge_color == b.edge_color && a.title_dot == b.title_dot &&
+         a.decor == b.decor && a.decor_color == b.decor_color &&
+         a.ornament == b.ornament &&
+         a.ornament_color == b.ornament_color &&
+         a.ornament_size == b.ornament_size &&
+         a.island_alpha == b.island_alpha &&
+         a.dock_alpha == b.dock_alpha && a.bubble_alpha == b.bubble_alpha &&
+         a.tab_radius == b.tab_radius;
 }
+
 }  // namespace
 
 // 全局液态玻璃材质微调（glass_radius_override / glass_opacity_pct /
@@ -797,21 +1042,55 @@ void FenceWindow::PresentLayered() {
   const size_t nbytes =
       static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
 
-  // Radius / alpha / specular come from the active preset only (ApplyStyle
-  // resolved them into radius_ / panel_alpha_ / specular_pct_).
-  const int eff_radius_base = radius_;
-  const int radius = (std::max)(0, S(eff_radius_base));
-  const BYTE eff_alpha = panel_alpha_;
-  const int spec_pct = specular_pct_;
+  // Radius / alphas / material come from the active preset only
+  // (ApplyStyle resolved them into the *_ members). The chrome cache key
+  // is the full preset snapshot: chameleon can flip every material field
+  // under the same style_id when the wallpaper changes lightness, so any
+  // field left out of the key would serve stale chrome.
+  const int radius = (std::max)(0, S(radius_));
+  // Key snapshot is built from the applied members (what the chrome is
+  // actually drawn from), not re-read from the preset table: if the
+  // chameleon palette refreshed but ApplyStyle has not run yet, the key
+  // still describes the pixels honestly and the next ApplyStyle rebuilds.
+  FenceStylePreset current{};
+  current.background = bg_;
+  current.bg_top = bg_top_;
+  current.bg_mid = bg_mid_;
+  current.mid_pos = static_cast<uint8_t>(mid_pos_);
+  current.accent = accent_;
+  current.title = title_color_;
+  current.alpha = panel_alpha_;
+  current.alpha_top = alpha_top_;
+  current.alpha_mid = alpha_mid_;
+  current.alpha_bottom = alpha_bottom_;
+  current.radius = radius_;
+  current.specular = specular_pct_;
+  current.plate = plate_;
+  current.plate_radius = static_cast<uint8_t>(plate_radius_);
+  current.plate_edge = plate_edge_;
+  current.shadow = shadow_;
+  current.shadow_blur = static_cast<uint8_t>(shadow_blur_);
+  current.shadow_dy = static_cast<uint8_t>(shadow_dy_);
+  current.light = light_panel_;
+  current.texture = texture_;
+  current.texture_alpha = texture_alpha_;
+  current.sheen = sheen_;
+  current.sheen_color = sheen_color_;
+  current.edge = edge_;
+  current.edge_color = edge_color_;
+  current.title_dot = title_dot_;
+  current.decor = decor_;
+  current.decor_color = decor_color_;
+  current.ornament = ornament_;
+  current.ornament_color = ornament_color_;
+  current.ornament_size = static_cast<uint8_t>(ornament_size_);
+  current.tab_radius = static_cast<uint8_t>(tab_radius_);
   const bool chrome_hit =
       panel_chrome_w_ == w && panel_chrome_h_ == h &&
-      panel_chrome_bg_ == bg_ && panel_chrome_bg_top_ == bg_top_ &&
-      panel_chrome_accent_ == accent_ &&
-      panel_chrome_alpha_ == eff_alpha &&
-      panel_chrome_light_ == light_panel_ &&
-      panel_chrome_radius_ == radius &&
-      panel_chrome_specular_ == spec_pct &&
+      panel_chrome_radius_ == radius && panel_chrome_dpi_ == dpi_ &&
       panel_chrome_style_ == style_id_ &&
+      panel_chrome_ornament_id_ == ornament_id_ &&
+      SamePresetForChrome(panel_chrome_preset_, current) &&
       panel_chrome_.size() == nbytes;
   if (chrome_hit) {
     std::memcpy(bits, panel_chrome_.data(), nbytes);
@@ -822,14 +1101,15 @@ void FenceWindow::PresentLayered() {
     Gdiplus::Graphics g(mem);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
-    const BYTE a = eff_alpha;
+    // Panel alphas are CSS-spec values: blend linearly (AssumeLinear) or
+    // GDI+ gamma-corrected compositing amplifies the translucent stops
+    // (same fix as the icon plate, see draw_plate in Paint).
+    g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
     const float fw = (std::max)(2.f, static_cast<float>(w) - 1.5f);
     const float fh = (std::max)(2.f, static_cast<float>(h) - 1.5f);
     const float rad_f =
         (std::min)(static_cast<float>(radius), (std::min)(fw, fh) * 0.45f);
     const float rr_f = rad_f * 2.f;
-
-    const bool is_liquid = (style_id_ == "liquid_glass");
     const int header_h = S(kHeaderH0);
     const bool rounded = rr_f > 2.f && rr_f < fw && rr_f < fh;
 
@@ -848,19 +1128,151 @@ void FenceWindow::PresentLayered() {
     if (rounded) {
       build_round_path(&path, 0.5f, 0.5f, fw, fh, rad_f);
     }
-
-    // Material upgrade (mockup2): inner top highlight + bottom shade lines
-    // just inside the rim — the CSS inset shadows of the design, at the
-    // mockup's exact alphas (light: white .85 / ink .07; dark: white .16 /
-    // black .35). Clipped to the panel path so the line ends follow the
-    // corner curve. Not specular-scaled: these define the material edge,
-    // the sheen/rim above them already carry the specular strength.
-    auto draw_inset_edges = [&]() {
-      if (!rounded) {
-        return;
+    auto fill_panel = [&](Gdiplus::Brush* brush) {
+      if (rounded) {
+        g.FillPath(brush, &path);
+      } else {
+        g.FillRectangle(brush, 0.5f, 0.5f, fw, fh);
       }
+    };
+    auto clip_panel = [&]() {
+      if (rounded) {
+        g.SetClip(&path);
+      }
+    };
+
+    // 1) Three-stop gradient, each stop with its own designed alpha
+    //    (云白 158→142→128 高透 … 曜石 240→236→242 近实 … 琉璃 58→45→32).
+    {
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
+          CrAlpha(bg_top_, alpha_top_), CrAlpha(bg_, alpha_bottom_));
+      Gdiplus::Color stops[3] = {CrAlpha(bg_top_, alpha_top_),
+                                 CrAlpha(bg_mid_, alpha_mid_),
+                                 CrAlpha(bg_, alpha_bottom_)};
+      const float mid = (std::max)(0.05f, (std::min)(0.95f, mid_pos_ / 100.f));
+      Gdiplus::REAL pos[3] = {0.0f, mid, 1.0f};
+      fill.SetInterpolationColors(stops, pos, 3);
+      fill_panel(&fill);
+    }
+
+    // 2) Texture (细噪点/开片/横拉丝): pre-generated 128² tile, clipped
+    //    to the panel, alpha already baked at the DESIGN strength.
+    if (Gdiplus::Bitmap* tile = TextureTile(
+            texture_, texture_alpha_,
+            texture_ == FenceTexture::kCrackle ? accent_ : title_color_,
+            light_panel_)) {
+      clip_panel();
+      Gdiplus::TextureBrush brush(tile, Gdiplus::WrapModeTile);
+      g.FillRectangle(&brush, 0.f, 0.f, fw + 1.f, fh + 1.f);
+      if (rounded) {
+        g.ResetClip();
+      }
+    }
+
+    // 3) Sheen — five material lights, strength from sheen_color alpha.
+    {
+      const Gdiplus::Color sc = ArgbColor(sheen_color_);
+      const int sa = sc.GetA();
+      auto sheen_col = [&](int a) {
+        return Gdiplus::Color(
+            static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+            sc.GetR(), sc.GetG(), sc.GetB());
+      };
+      clip_panel();
+      switch (sheen_) {
+        case FenceSheen::kSoftTop: {  // 暮金暖顶光
+          const float sheen_h =
+              static_cast<float>((std::min)(header_h + S(30), h / 2));
+          Gdiplus::LinearGradientBrush wash(
+              Gdiplus::PointF(0.f, 0.f),
+              Gdiplus::PointF(fw * 0.2f, sheen_h), sheen_col(sa),
+              sheen_col(0));
+          g.FillRectangle(&wash, 0.f, 0.f, fw + 1.f, sheen_h);
+          break;
+        }
+        case FenceSheen::kBlade: {  // 曜石斜切刃光: diagonal light blade
+          // Angle clamped on narrow fences so the blade stays a blade,
+          // not a wash (DESIGN risk note).
+          const float run = (std::max)(fw * 0.55f, static_cast<float>(S(120)));
+          Gdiplus::LinearGradientBrush blade(
+              Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(run, fh * 0.7f),
+              sheen_col(0), sheen_col(0));
+          Gdiplus::Color cols[4] = {sheen_col(0), sheen_col(sa),
+                                    sheen_col(sa / 3), sheen_col(0)};
+          Gdiplus::REAL pos[4] = {0.0f, 0.32f, 0.45f, 0.75f};
+          blade.SetInterpolationColors(cols, pos, 4);
+          g.FillRectangle(&blade, 0.f, 0.f, fw + 1.f, fh + 1.f);
+          break;
+        }
+        case FenceSheen::kBottomGlow: {  // 深海底部辉光
+          const float glow_h = fh * 0.45f;
+          Gdiplus::LinearGradientBrush glow(
+              Gdiplus::PointF(0.f, fh - glow_h), Gdiplus::PointF(0.f, fh),
+              sheen_col(0), sheen_col(sa));
+          g.FillRectangle(&glow, 0.f, fh - glow_h, fw + 1.f, glow_h + 1.f);
+          break;
+        }
+        case FenceSheen::kGlazeBand: {  // 青瓷釉面光带: soft diagonal band
+          Gdiplus::LinearGradientBrush band(
+              Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.8f, fh),
+              sheen_col(0), sheen_col(0));
+          Gdiplus::Color cols[4] = {sheen_col(sa), sheen_col(sa / 4),
+                                    sheen_col(sa * 2 / 3), sheen_col(0)};
+          Gdiplus::REAL pos[4] = {0.0f, 0.35f, 0.62f, 1.0f};
+          band.SetInterpolationColors(cols, pos, 4);
+          g.FillRectangle(&band, 0.f, 0.f, fw + 1.f, fh + 1.f);
+          break;
+        }
+        case FenceSheen::kMirror: {  // 云白/琉璃镜面带
+          const float sheen_h =
+              static_cast<float>((std::min)(header_h + S(44), h / 2));
+          Gdiplus::LinearGradientBrush mirror(
+              Gdiplus::PointF(0.f, 0.f),
+              Gdiplus::PointF(fw * 0.25f, sheen_h), sheen_col(sa),
+              sheen_col(0));
+          g.FillRectangle(&mirror, 0.f, 0.f, fw + 1.f, sheen_h);
+          // Faint second reflection low on the panel (glass thickness).
+          Gdiplus::LinearGradientBrush echo(
+              Gdiplus::PointF(0.f, fh * 0.72f), Gdiplus::PointF(0.f, fh),
+              sheen_col(0), sheen_col(sa / 4));
+          g.FillRectangle(&echo, 0.f, fh * 0.72f, fw + 1.f, fh * 0.28f + 1.f);
+          break;
+        }
+        case FenceSheen::kNone:
+          break;
+      }
+      if (rounded) {
+        g.ResetClip();
+      }
+    }
+
+    // Header separator: 暮金金线渐隐 / 深海波纹由 decor 绘制，其余发丝线。
+    if (h > header_h + 2 && decor_ != FenceDecor::kRivetsGoldLine) {
+      const Gdiplus::Color mid_col =
+          light_panel_ ? Gdiplus::Color(32, 34, 48, 62)
+                       : Gdiplus::Color(44, 255, 255, 255);
+      const Gdiplus::Color trans_col(0, mid_col.GetR(), mid_col.GetG(),
+                                     mid_col.GetB());
+      Gdiplus::LinearGradientBrush sep(
+          Gdiplus::PointF(0.f, static_cast<float>(header_h)),
+          Gdiplus::PointF(fw, static_cast<float>(header_h)), trans_col,
+          trans_col);
+      Gdiplus::Color colors[3] = {trans_col, mid_col, trans_col};
+      Gdiplus::REAL positions[3] = {0.0f, 0.5f, 1.0f};
+      sep.SetInterpolationColors(colors, positions, 3);
+      Gdiplus::Pen sep_pen(&sep, 1.0f);
+      g.DrawLine(&sep_pen, static_cast<float>(S(12)),
+                 static_cast<float>(header_h),
+                 fw - static_cast<float>(S(12)),
+                 static_cast<float>(header_h));
+    }
+
+    // Inner top highlight + bottom shade (material edge definition,
+    // clipped so line ends follow the corner curve).
+    if (rounded) {
       g.SetClip(&path);
-      Gdiplus::Pen top_pen(light_panel_ ? Gdiplus::Color(217, 255, 255, 255)
+      Gdiplus::Pen top_pen(light_panel_ ? Gdiplus::Color(160, 255, 255, 255)
                                         : Gdiplus::Color(41, 255, 255, 255),
                            1.0f);
       g.DrawLine(&top_pen, 0.f, 1.75f, fw + 1.f, 1.75f);
@@ -869,201 +1281,225 @@ void FenceWindow::PresentLayered() {
                            1.0f);
       g.DrawLine(&bot_pen, 0.f, fh - 0.75f, fw + 1.f, fh - 0.75f);
       g.ResetClip();
-    };
+    }
 
-    if (is_liquid) {
-      // 琉璃（原液态玻璃）：晶莹通透 + 顶部柔光镜面 + 4 段对角双端折射高光描边。
-      // 材质升级后填充与通用预设同口径：双停靠色取预设 bg_top → bg（琉璃
-      // 两端皆白），alpha 停靠 +14/−10（预设 52 → 顶 66 / 底 42）；面板本体
-      // 近乎隐形，轮廓靠描边、高光、底衬与投影定义。
-      const BYTE liq_top_a =
-          static_cast<BYTE>((std::min)(255, static_cast<int>(a) + 14));
-      const BYTE liq_bot_a =
-          static_cast<BYTE>((std::max)(6, static_cast<int>(a) - 10));
-      Gdiplus::Color card_top(liq_top_a, GetRValue(bg_top_),
-                              GetGValue(bg_top_), GetBValue(bg_top_));
-      Gdiplus::Color card_bot(liq_bot_a, GetRValue(bg_), GetGValue(bg_),
-                              GetBValue(bg_));
-      Gdiplus::LinearGradientBrush fill(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
-          card_top, card_bot);
-      if (rounded) {
-        g.FillPath(&fill, &path);
-      } else {
-        g.FillRectangle(&fill, 0.5f, 0.5f, fw, fh);
+    // 4) Decor motif (装饰母题).
+    {
+      const Gdiplus::Color dc = ArgbColor(decor_color_);
+      const int da = dc.GetA();
+      auto decor_col = [&](int a) {
+        return Gdiplus::Color(
+            static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+            dc.GetR(), dc.GetG(), dc.GetB());
+      };
+      clip_panel();
+      switch (decor_) {
+        case FenceDecor::kCornerTicks: {  // 曜石角刻度 L 标 (TR + BL)
+          Gdiplus::Pen pen(decor_col(da), static_cast<float>(S(2)));
+          pen.SetStartCap(Gdiplus::LineCapRound);
+          pen.SetEndCap(Gdiplus::LineCapRound);
+          const float in = static_cast<float>(S(12));
+          const float len = static_cast<float>(S(16));
+          // Top-right L
+          g.DrawLine(&pen, fw - in - len, in, fw - in, in);
+          g.DrawLine(&pen, fw - in, in, fw - in, in + len);
+          // Bottom-left L
+          g.DrawLine(&pen, in, fh - in, in + len, fh - in);
+          g.DrawLine(&pen, in, fh - in - len, in, fh - in);
+          break;
+        }
+        case FenceDecor::kRivetsGoldLine: {  // 暮金四角铆钉 + 金线分隔
+          const float in = static_cast<float>(S(13));
+          const float r = static_cast<float>(S(3));
+          Gdiplus::SolidBrush rivet(decor_col(da));
+          Gdiplus::SolidBrush glint(Gdiplus::Color(255, 255, 240, 205));
+          const float xs[2] = {in, fw - in};
+          const float ys[2] = {in, fh - in};
+          for (float cx : xs) {
+            for (float cy : ys) {
+              g.FillEllipse(&rivet, cx - r, cy - r, r * 2.f, r * 2.f);
+              const float gr = (std::max)(1.f, r * 0.35f);
+              g.FillEllipse(&glint, cx - gr, cy - gr * 1.6f, gr * 2.f,
+                            gr * 2.f);
+            }
+          }
+          if (h > header_h + 2) {
+            // Gold line fading at both ends under the header.
+            const Gdiplus::Color trans(0, dc.GetR(), dc.GetG(), dc.GetB());
+            Gdiplus::LinearGradientBrush line(
+                Gdiplus::PointF(0.f, static_cast<float>(header_h)),
+                Gdiplus::PointF(fw, static_cast<float>(header_h)), trans,
+                trans);
+            Gdiplus::Color cols[3] = {trans, decor_col(150), trans};
+            Gdiplus::REAL pos[3] = {0.0f, 0.5f, 1.0f};
+            line.SetInterpolationColors(cols, pos, 3);
+            Gdiplus::Pen pen(&line, 1.0f);
+            g.DrawLine(&pen, static_cast<float>(S(22)),
+                       static_cast<float>(header_h),
+                       fw - static_cast<float>(S(22)),
+                       static_cast<float>(header_h));
+          }
+          break;
+        }
+        case FenceDecor::kWave: {  // 深海底部波纹线
+          Gdiplus::Pen pen(decor_col(da), static_cast<float>(S(2)));
+          pen.SetStartCap(Gdiplus::LineCapRound);
+          pen.SetEndCap(Gdiplus::LineCapRound);
+          const float y0 = fh - static_cast<float>(S(14));
+          const float amp = static_cast<float>(S(3));
+          const float x0 = static_cast<float>(S(18));
+          const float x1 = fw - static_cast<float>(S(18));
+          if (x1 > x0 + 8.f) {
+            const int steps =
+                (std::max)(8, static_cast<int>((x1 - x0) / 4.f));
+            std::vector<Gdiplus::PointF> pts;
+            pts.reserve(static_cast<size_t>(steps) + 1);
+            for (int i = 0; i <= steps; ++i) {
+              const float x = x0 + (x1 - x0) * i / steps;
+              const float y =
+                  y0 + amp * std::sin((x - x0) / static_cast<float>(S(18)) *
+                                      6.28318f);
+              pts.push_back(Gdiplus::PointF(x, y));
+            }
+            g.DrawLines(&pen, pts.data(), static_cast<INT>(pts.size()));
+          }
+          break;
+        }
+        case FenceDecor::kCornerGlint: {  // 云白/琉璃角折射弧
+          const float d = static_cast<float>(S(76));
+          Gdiplus::Pen tl(decor_col(da), static_cast<float>(S(2)));
+          g.DrawArc(&tl, 2.f, 2.f, d, d, 180.f, 90.f);
+          Gdiplus::Pen br(decor_col(da * 2 / 3), static_cast<float>(S(2)));
+          g.DrawArc(&br, fw - d - 2.f, fh - d - 2.f, d, d, 0.f, 90.f);
+          break;
+        }
+        case FenceDecor::kSealWatermark: {  // 青瓷右下瓷瓶水印 (α36)
+          const int logical_w = dpi_ > 0 ? MulDiv(w, 96, dpi_) : w;
+          if (logical_w >= 340 && h > header_h + S(80)) {
+            // Vase silhouette: neck + shoulder + belly bezier, accent ink
+            // at the decor alpha — a watermark, never competing with icons.
+            const float bw = static_cast<float>(S(54));
+            const float bh = static_cast<float>(S(84));
+            const float bx = fw - bw - static_cast<float>(S(18));
+            const float by = fh - bh - static_cast<float>(S(16));
+            Gdiplus::GraphicsPath vase;
+            vase.AddBezier(bx + bw * 0.38f, by, bx + bw * 0.38f,
+                           by + bh * 0.16f, bx + bw * 0.10f, by + bh * 0.24f,
+                           bx + bw * 0.08f, by + bh * 0.44f);
+            vase.AddBezier(bx + bw * 0.08f, by + bh * 0.44f, bx,
+                           by + bh * 0.78f, bx + bw * 0.22f, by + bh,
+                           bx + bw * 0.5f, by + bh);
+            vase.AddBezier(bx + bw * 0.5f, by + bh, bx + bw * 0.78f,
+                           by + bh, bx + bw, by + bh * 0.78f,
+                           bx + bw * 0.92f, by + bh * 0.44f);
+            vase.AddBezier(bx + bw * 0.92f, by + bh * 0.44f,
+                           bx + bw * 0.90f, by + bh * 0.24f,
+                           bx + bw * 0.62f, by + bh * 0.16f,
+                           bx + bw * 0.62f, by);
+            vase.CloseFigure();
+            Gdiplus::SolidBrush ink(decor_col(da));
+            g.FillPath(&ink, &vase);
+          }
+          break;
+        }
+        case FenceDecor::kNone:
+          break;
       }
-
-      // 顶部柔和镜面反光带（Liquid Glass 标志性上方通透高光）
-      const float sheen_h =
-          static_cast<float>((std::min)(header_h + S(44), h / 2));
-      if (rounded) {
-        g.SetClip(&path);
-      }
-      Gdiplus::LinearGradientBrush sheen(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.25f, sheen_h),
-          Gdiplus::Color(ScaleSpecularAlpha(58, spec_pct), 255, 255, 255),
-          Gdiplus::Color(0, 255, 255, 255));
-      g.FillRectangle(&sheen, 0.f, 0.f, fw + 1.f, sheen_h);
       if (rounded) {
         g.ResetClip();
       }
+    }
 
-      // 4 段对角双端折射高光描边（左上强光 → 中腰通透 → 右下二次回光）
-      Gdiplus::LinearGradientBrush rim_b(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-          Gdiplus::Color(ScaleSpecularAlpha(225, spec_pct), 255, 255, 255),
-          Gdiplus::Color(ScaleSpecularAlpha(150, spec_pct), 255, 255, 255));
-      Gdiplus::Color rim_cols[4] = {
-          Gdiplus::Color(ScaleSpecularAlpha(228, spec_pct), 255, 255, 255),
-          Gdiplus::Color(ScaleSpecularAlpha(56, spec_pct), 255, 255, 255),
-          Gdiplus::Color(ScaleSpecularAlpha(46, spec_pct), 255, 255, 255),
-          Gdiplus::Color(ScaleSpecularAlpha(162, spec_pct), 255, 255, 255)};
-      Gdiplus::REAL rim_pos[4] = {0.0f, 0.36f, 0.70f, 1.0f};
-      rim_b.SetInterpolationColors(rim_cols, rim_pos, 4);
-      Gdiplus::Pen edge(&rim_b, 1.25f);
-      if (rounded) {
-        g.DrawPath(&edge, &path);
-      } else {
-        g.DrawRectangle(&edge, 0.5f, 0.5f, fw, fh);
-      }
-
-      // 1px 内折射微光边（增强玻璃厚边立体感）
-      if (rounded && rad_f > 2.f) {
-        Gdiplus::GraphicsPath inner_path;
-        build_round_path(&inner_path, 1.5f, 1.5f, fw - 2.f, fh - 2.f,
-                         (std::max)(1.f, rad_f - 1.f));
-        Gdiplus::LinearGradientBrush inner_b(
-            Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-            Gdiplus::Color(ScaleSpecularAlpha(58, spec_pct), 255, 255, 255),
-            Gdiplus::Color(ScaleSpecularAlpha(26, spec_pct), 255, 255, 255));
-        Gdiplus::Color in_cols[3] = {
-            Gdiplus::Color(ScaleSpecularAlpha(62, spec_pct), 255, 255, 255),
-            Gdiplus::Color(ScaleSpecularAlpha(10, spec_pct), 255, 255, 255),
-            Gdiplus::Color(ScaleSpecularAlpha(32, spec_pct), 255, 255, 255)};
-        Gdiplus::REAL in_pos[3] = {0.0f, 0.5f, 1.0f};
-        inner_b.SetInterpolationColors(in_cols, in_pos, 3);
-        Gdiplus::Pen inner_pen(&inner_b, 1.0f);
-        g.DrawPath(&inner_pen, &inner_path);
-      }
-
-      draw_inset_edges();
-
-      // 左右渐隐微光发丝分隔线
-      if (h > header_h + 2) {
-        Gdiplus::Color trans(0, 255, 255, 255);
-        Gdiplus::Color mid_c(54, 255, 255, 255);
-        Gdiplus::LinearGradientBrush sep_b(
-            Gdiplus::PointF(0.f, static_cast<float>(header_h)),
-            Gdiplus::PointF(fw, static_cast<float>(header_h)),
-            trans, trans);
-        Gdiplus::Color sc[3] = {trans, mid_c, trans};
-        Gdiplus::REAL sp[3] = {0.0f, 0.5f, 1.0f};
-        sep_b.SetInterpolationColors(sc, sp, 3);
-        Gdiplus::Pen sep(&sep_b, 1.0f);
-        g.DrawLine(&sep, static_cast<float>(S(12)), static_cast<float>(header_h),
-                   fw - static_cast<float>(S(12)), static_cast<float>(header_h));
-      }
-    } else {
-      // Lume 轻磨砂液态玻璃面板（通用预设：更通透 + 4 段双端折射高光描边）
-      const BYTE r_val = GetRValue(bg_);
-      const BYTE g_val = GetGValue(bg_);
-      const BYTE b_val = GetBValue(bg_);
-      const BYTE top_a = static_cast<BYTE>((std::min)(255, static_cast<int>(a) + 14));
-      const BYTE bot_a = static_cast<BYTE>((std::max)(18, static_cast<int>(a) - 10));
-      // Explicit two-stop gradient (mockup2): top stop is the preset's
-      // bg_top, no longer guessed by lightening the bottom colour.
-      Gdiplus::LinearGradientBrush fill(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
-          Gdiplus::Color(top_a, GetRValue(bg_top_), GetGValue(bg_top_),
-                         GetBValue(bg_top_)),
-          Gdiplus::Color(bot_a, r_val, g_val, b_val));
-
-      if (rounded) {
-        g.FillPath(&fill, &path);
-      } else {
-        g.FillRectangle(&fill, 0.5f, 0.5f, fw, fh);
-      }
-
-      // 顶部柔和镜面玻璃高光（融入式顶栏，无生硬横条感）
-      {
-        const float sheen_h =
-            static_cast<float>((std::min)(header_h + S(26), h / 2));
-        Gdiplus::LinearGradientBrush wash(
-            Gdiplus::PointF(0.f, 0.f),
-            Gdiplus::PointF(fw * 0.25f, sheen_h),
-            Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 88 : 38, spec_pct), 255, 255, 255),
-            Gdiplus::Color(0, 255, 255, 255));
-        if (rounded) {
-          g.SetClip(&path);
-          g.FillRectangle(&wash, 0.f, 0.f, fw + 1.f, sheen_h);
-          g.ResetClip();
-        } else {
-          g.FillRectangle(&wash, 0.5f, 0.5f, fw, sheen_h);
+    // 5) Edge — six material borders, strength from edge_color alpha.
+    {
+      const Gdiplus::Color ec = ArgbColor(edge_color_);
+      const int ea = ec.GetA();
+      auto edge_col = [&](int a) {
+        return Gdiplus::Color(
+            static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+            ec.GetR(), ec.GetG(), ec.GetB());
+      };
+      auto draw_edge = [&](Gdiplus::Pen* pen, float inset) {
+        if (rounded && rad_f > inset + 1.f) {
+          Gdiplus::GraphicsPath ep;
+          build_round_path(&ep, 0.5f + inset, 0.5f + inset,
+                           fw - inset * 2.f, fh - inset * 2.f,
+                           rad_f - inset);
+          g.DrawPath(pen, &ep);
+        } else if (!rounded) {
+          g.DrawRectangle(pen, 0.5f + inset, 0.5f + inset,
+                          fw - inset * 2.f, fh - inset * 2.f);
+        }
+      };
+      switch (edge_) {
+        case FenceEdge::kHairline: {  // 曜石冷蓝发丝
+          Gdiplus::Pen pen(edge_col(ea), 1.0f);
+          draw_edge(&pen, 0.f);
+          break;
+        }
+        case FenceEdge::kGlaze: {  // 青瓷釉边 + 内白边
+          Gdiplus::Pen outer(edge_col(ea), 1.25f);
+          draw_edge(&outer, 0.f);
+          Gdiplus::Pen inner(Gdiplus::Color(120, 255, 255, 255), 1.0f);
+          draw_edge(&inner, 1.5f);
+          break;
+        }
+        case FenceEdge::kMetal: {  // 暮金金属金边 + 顶亮线
+          Gdiplus::Pen outer(edge_col(ea), 1.25f);
+          draw_edge(&outer, 0.f);
+          if (rounded) {
+            g.SetClip(&path);
+            Gdiplus::Pen top(Gdiplus::Color(200, 255, 240, 205), 1.0f);
+            g.DrawLine(&top, rad_f, 1.25f, fw - rad_f, 1.25f);
+            g.ResetClip();
+          }
+          break;
+        }
+        case FenceEdge::kGlow: {  // 深海三层青辉光 α26/44/92
+          Gdiplus::Pen halo2(edge_col(26), 3.0f);
+          draw_edge(&halo2, 2.5f);
+          Gdiplus::Pen halo1(edge_col(44), 2.0f);
+          draw_edge(&halo1, 1.5f);
+          Gdiplus::Pen core(edge_col(ea), 1.25f);
+          draw_edge(&core, 0.f);
+          break;
+        }
+        case FenceEdge::kRefract: {  // 云白/琉璃折射双层 + 角闪光
+          // Diagonal double-ended refraction rim: bright TL → clear waist
+          // → secondary BR return light.
+          Gdiplus::LinearGradientBrush rim_b(
+              Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
+              edge_col(ea), edge_col(ea * 2 / 3));
+          Gdiplus::Color cols[4] = {edge_col(ea), edge_col(ea / 4),
+                                    edge_col(ea / 5), edge_col(ea * 7 / 10)};
+          Gdiplus::REAL pos[4] = {0.0f, 0.36f, 0.70f, 1.0f};
+          rim_b.SetInterpolationColors(cols, pos, 4);
+          Gdiplus::Pen outer(&rim_b, 1.25f);
+          draw_edge(&outer, 0.f);
+          Gdiplus::LinearGradientBrush inner_b(
+              Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
+              edge_col(ea / 3), edge_col(ea / 8));
+          Gdiplus::Pen inner(&inner_b, 1.0f);
+          draw_edge(&inner, 1.5f);
+          break;
+        }
+        case FenceEdge::kFlat: {
+          Gdiplus::Pen pen(edge_col(ea > 0 ? ea : 90), 1.0f);
+          draw_edge(&pen, 0.f);
+          break;
         }
       }
-
-      // 左右渐隐微光发丝分隔线
-      if (h > header_h + 2) {
-        Gdiplus::Color mid_col = light_panel_
-            ? Gdiplus::Color(32, 34, 48, 62)
-            : Gdiplus::Color(44, 255, 255, 255);
-        Gdiplus::Color trans_col(0, mid_col.GetR(), mid_col.GetG(),
-                                 mid_col.GetB());
-        Gdiplus::LinearGradientBrush sep(
-            Gdiplus::PointF(0.f, static_cast<float>(header_h)),
-            Gdiplus::PointF(fw, static_cast<float>(header_h)),
-            trans_col, trans_col);
-        Gdiplus::Color colors[3] = {trans_col, mid_col, trans_col};
-        Gdiplus::REAL positions[3] = {0.0f, 0.5f, 1.0f};
-        sep.SetInterpolationColors(colors, positions, 3);
-        Gdiplus::Pen sep_pen(&sep, 1.0f);
-        g.DrawLine(&sep_pen, static_cast<float>(S(12)),
-                   static_cast<float>(header_h),
-                   fw - static_cast<float>(S(12)),
-                   static_cast<float>(header_h));
-      }
-
-      // 内侧顶高光边 + 底暗边（mockup2 inset 口径，替代旧对角内折射边：
-      // 材质感来自顶亮底沉的纵深，而不是四角同亮）
-      draw_inset_edges();
-
-      // 4 段对角双端折射玻璃外框（Lume 核心视觉识别）
-      Gdiplus::LinearGradientBrush edge_b(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 210 : 168, spec_pct), 255, 255, 255),
-          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 140 : 112, spec_pct), 255, 255, 255));
-      Gdiplus::Color edge_cols[4] = {
-          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 215 : 172, spec_pct), 255, 255, 255),
-          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 68 : 42, spec_pct),
-                         light_panel_ ? 148 : 255,
-                         light_panel_ ? 163 : 255,
-                         light_panel_ ? 184 : 255),
-          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 58 : 36, spec_pct),
-                         light_panel_ ? 148 : 255,
-                         light_panel_ ? 163 : 255,
-                         light_panel_ ? 184 : 255),
-          Gdiplus::Color(ScaleSpecularAlpha(light_panel_ ? 155 : 122, spec_pct), 255, 255, 255)};
-      Gdiplus::REAL edge_pos[4] = {0.0f, 0.36f, 0.70f, 1.0f};
-      edge_b.SetInterpolationColors(edge_cols, edge_pos, 4);
-      Gdiplus::Pen edge(&edge_b, 1.15f);
-      if (rounded) {
-        g.DrawPath(&edge, &path);
-      } else {
-        g.DrawRectangle(&edge, 0.5f, 0.5f, fw, fh);
-      }
     }
+
     panel_chrome_.resize(nbytes);
     std::memcpy(panel_chrome_.data(), bits, nbytes);
     panel_chrome_w_ = w;
     panel_chrome_h_ = h;
-    panel_chrome_bg_ = bg_;
-    panel_chrome_bg_top_ = bg_top_;
-    panel_chrome_accent_ = accent_;
-    panel_chrome_alpha_ = eff_alpha;
-    panel_chrome_light_ = light_panel_;
     panel_chrome_radius_ = radius;
-    panel_chrome_specular_ = spec_pct;
+    panel_chrome_dpi_ = dpi_;
     panel_chrome_style_ = style_id_;
+    panel_chrome_ornament_id_ = ornament_id_;
+    panel_chrome_preset_ = current;
   }
   SetGraphicsMode(mem, GM_COMPATIBLE);
 
@@ -1246,14 +1682,15 @@ void FenceWindow::DestroyShadowWindow() {
   shadow_key_h_ = -1;
   shadow_key_radius_ = -1;
   shadow_key_blur_ = -1;
+  shadow_key_dy_ = -1;
   shadow_key_shadow_ = 0;
   shadow_blit_alpha_ = 0;
   shadow_ulw_valid_ = false;
 }
 
 void FenceWindow::RenderShadowBitmap(int fw, int fh) {
-  const int pad = S(kShadowPad0);
-  const int drop = S(kShadowDrop0);
+  const int pad = S((std::max)(kShadowPad0, shadow_blur_ + shadow_dy_ + 8));
+  const int drop = S(shadow_dy_);
   const int sw = fw + pad * 2;
   const int sh = fh + pad * 2;
   if (sw <= 0 || sh <= 0) {
@@ -1361,7 +1798,7 @@ void FenceWindow::RenderShadowBitmap(int fw, int fh) {
   for (size_t i = 0; i < npix; ++i) {
     alpha[i] = px[i * 4 + 3];
   }
-  const int blur_r = (std::max)(2, S(9));
+  const int blur_r = (std::max)(2, S(shadow_blur_));
   BoxBlurAlphaPlane(&alpha, sw, sh, blur_r);
   BoxBlurAlphaPlane(&alpha, sw, sh, blur_r);
   // Shadow colour + peak alpha come from the preset (mockup2 shadow field:
@@ -1382,6 +1819,7 @@ void FenceWindow::RenderShadowBitmap(int fw, int fh) {
   shadow_key_h_ = fh;
   shadow_key_radius_ = rad_key;
   shadow_key_blur_ = blur_r;
+  shadow_key_dy_ = drop;
   shadow_key_light_ = light_panel_;
   shadow_key_shadow_ = shadow_;
   shadow_blit_alpha_ = 0;  // force a ULW re-upload in SyncShadow
@@ -1423,7 +1861,7 @@ void FenceWindow::SyncShadow() {
   if (IsAttachedToDesktop(hwnd_) && !IsAttachedToDesktop(shadow_hwnd_)) {
     AttachOverlayToDesktop(shadow_hwnd_, false);
   }
-  const int pad = S(kShadowPad0);
+  const int pad = S((std::max)(kShadowPad0, shadow_blur_ + shadow_dy_ + 8));
   const int sw = fw + pad * 2;
   const int sh = fh + pad * 2;
   const int sx = static_cast<int>(wr.left) - pad;
@@ -1453,12 +1891,13 @@ void FenceWindow::SyncShadow() {
   const int rad_key = (std::max)(0, S(eff_radius_base));
   // The blur radius is part of the render key: a DPI change that leaves
   // size/radius untouched must still rebuild the bitmap at the new blur.
-  const int blur_key = (std::max)(2, S(9));
+  const int blur_key = (std::max)(2, S(shadow_blur_));
   const bool size_changed = shadow_key_w_ != fw || shadow_key_h_ != fh ||
                             shadow_buf_w_ != sw || shadow_buf_h_ != sh;
   const bool need_render = !shadow_dc_ || size_changed ||
                            shadow_key_radius_ != rad_key ||
                            shadow_key_blur_ != blur_key ||
+                           shadow_key_dy_ != S(shadow_dy_) ||
                            shadow_key_light_ != light_panel_ ||
                            shadow_key_shadow_ != shadow_;
   bool rendered = false;
@@ -1620,7 +2059,9 @@ int FenceWindow::CellHeightPx() const {
 }
 
 void FenceWindow::SetCellScale(int percent) {
-  const int clamped = (std::min)(150, (std::max)(85, percent));
+  // 【预设化】间距固定标准 100%，入参忽略（桥接/旧调用安全落空）。
+  (void)percent;
+  const int clamped = 100;
   if (clamped == cell_scale_) {
     return;
   }
@@ -1704,7 +2145,9 @@ void FenceWindow::SetIconZoom(int percent) {
 }
 
 void FenceWindow::SetLabelStyle(int lines, bool show) {
-  const int clamped = (std::min)(3, (std::max)(1, lines));
+  // 【预设化】标签固定 2 行，lines 入参忽略；show 仍可切换。
+  (void)lines;
+  const int clamped = 2;
   if (clamped == label_lines_ && show == show_labels_) {
     return;
   }
@@ -2154,12 +2597,13 @@ bool FenceWindow::Create(HINSTANCE instance, const FenceLayout& layout) {
   auto_hide_ = layout.auto_hide;
   position_locked_ = layout.position_locked;
   content_locked_ = layout.content_locked;
-  label_lines_ = (std::min)(3, (std::max)(1, layout.label_lines));
-  cell_scale_ = (std::min)(150, (std::max)(85, layout.cell_scale));
+  // 【预设化】标签 2 行 / 间距标准 / 排序手动，存量值一律归一。
+  label_lines_ = 2;
+  cell_scale_ = 100;
   fade_on_idle_ = layout.fade_on_idle;
   show_labels_ = layout.show_labels;
-  sort_by_ = layout.sort_by.empty() ? "name" : layout.sort_by;
-  sort_desc_ = layout.sort_desc;
+  sort_by_ = "manual";
+  sort_desc_ = false;
   tab_group_ = layout.tab_group;
   tab_title_ = layout.tab_title;
   tab_active_ = layout.tab_active;
@@ -2550,9 +2994,7 @@ bool FenceWindow::TitleLabelRect(RECT* out) const {
   chrome_right = (std::max)(0, chrome_right - 6);
   const int title_top = S(6);
   const int title_px = S(13);
-  const int title_left =
-      (portal_up_rc.right > portal_up_rc.left) ? portal_up_rc.right + 4
-                                               : S(6);
+  const int title_left = TitleTextLeftPx(rc.right - rc.left, portal_up_rc);
   out->left = title_left;
   out->top = title_top;
   out->right = chrome_right;
@@ -3259,9 +3701,7 @@ void FenceWindow::TabStripRects(std::vector<RECT>* out) const {
   consider(collapse_rc);
   consider(lock_rc);
   consider(dissolve_rc);
-  const int left_start =
-      (portal_up_rc.right > portal_up_rc.left) ? portal_up_rc.right + 4
-                                               : S(6);
+  const int left_start = TitleTextLeftPx(rc.right - rc.left, portal_up_rc);
   const int avail = (std::max)(0, right_limit - left_start);
   if (avail <= 0) {
     return;
@@ -3306,7 +3746,10 @@ int FenceWindow::HitTestTab(int x, int y) const {
 }
 
 void FenceWindow::SetSortBy(const std::string& sort_by) {
-  const std::string next = sort_by.empty() ? "name" : sort_by;
+  // 【预设化】排序固定手动（拖动即排序），入参忽略；自动排序 SortCells
+  // 分支保留但不可达。
+  (void)sort_by;
+  const std::string next = "manual";
   // Content lock freezes the icon set AND its order, so re-sorting is a
   // content mutation. Guarding here covers every caller (menu, settings page).
   if (content_locked_ && next != sort_by_) {
@@ -4452,6 +4895,33 @@ FenceWindow::Edge FenceWindow::HitTestEdge(int x, int y) const {
 
 bool FenceWindow::IsSystemFence() const {
   return id_.rfind("system_", 0) == 0;
+}
+
+int FenceWindow::OrnamentBoxPx(int client_w) const {
+  if (!show_title_ || ornament_ == FenceOrnament::kNone) {
+    return 0;
+  }
+  // Narrow rules are in logical (96dpi) px: <200 hidden, <260 shrunk.
+  const int logical_w = dpi_ > 0 ? MulDiv(client_w, 96, dpi_) : client_w;
+  if (logical_w < 200) {
+    return 0;
+  }
+  const int box = logical_w < 260 ? 22 : ornament_size_;
+  return S(box);
+}
+
+int FenceWindow::TitleTextLeftPx(int client_w,
+                                 const RECT& portal_up_rc) const {
+  const int base =
+      (portal_up_rc.right > portal_up_rc.left) ? portal_up_rc.right + S(4)
+                                               : S(14);
+  const int box = OrnamentBoxPx(client_w);
+  if (box <= 0) {
+    // Ornament hidden (narrow fence / title off): plain 22px title inset,
+    // unless the portal button already pushed past it.
+    return (std::max)(base, S(22));
+  }
+  return base + box + S(8);
 }
 
 void FenceWindow::HeaderBtnRects(RECT* collapse, RECT* lock, RECT* dissolve,
@@ -6316,24 +6786,6 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
     return ex;
   };
 
-  std::vector<ShellMenuExtra> sort_kids = {
-      leaf(L"按名称", kExtFenceSortName, sort_by_ == "name"),
-      leaf(L"按修改日期", kExtFenceSortDate, sort_by_ == "date"),
-      leaf(L"按创建日期", kExtFenceSortCreated, sort_by_ == "created"),
-      leaf(L"按大小", kExtFenceSortSize, sort_by_ == "size"),
-      leaf(L"按类型", kExtFenceSortType, sort_by_ == "type"),
-      leaf(L"手动", kExtFenceSortManual, sort_by_ == "manual"),
-      leaf(L"升序 ↑", kExtFenceSortAsc, !sort_desc_),
-      leaf(L"降序 ↓", kExtFenceSortDesc, sort_desc_),
-  };
-  // Fences: per-fence grid pitch. The desktop's own metrics stay the default;
-  // these scale this fence's cells so a dense fence and a sparse one can coexist.
-  std::vector<ShellMenuExtra> spacing_kids = {
-      leaf(L"紧凑 85%", kExtFenceSpacingCompact, cell_scale_ == 85),
-      leaf(L"标准 100%", kExtFenceSpacingNormal, cell_scale_ == 100),
-      leaf(L"宽松 125%", kExtFenceSpacingWide, cell_scale_ == 125),
-      leaf(L"超宽 150%", kExtFenceSpacingXl, cell_scale_ == 150),
-  };
   std::vector<ShellMenuExtra> view_kids = {
       leaf(Tr("view_grid"), kExtFenceViewGrid, view_mode_ != "list"),
       leaf(Tr("view_list"), kExtFenceViewList, view_mode_ == "list"),
@@ -6346,7 +6798,9 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
   }
   std::vector<ShellMenuExtra> style_kids;
   for (size_t i = 0; i < all_styles.size(); ++i) {
-    style_kids.push_back(leaf(all_styles[i]->name,
+    // 主题名走 i18n（theme_<id>，中英齐全）；缺条目时 Tr 回退 key，
+    // 故新主题加预设时须同步 i18n.cpp 两表。
+    style_kids.push_back(leaf(Tr(("theme_" + std::string(all_styles[i]->id)).c_str()),
                               kExtFenceStyleBase + static_cast<int>(i),
                               style_id_ == all_styles[i]->id));
   }
@@ -6384,8 +6838,6 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
     extras.push_back(leaf(L"回到根目录", kExtFencePortalRoot));
   }
   extras.push_back(submenu(L"所在页面", std::move(page_kids)));
-  extras.push_back(submenu(Tr("fence_sort"), std::move(sort_kids)));
-  extras.push_back(submenu(L"图标间距", std::move(spacing_kids)));
   extras.push_back(leaf(L"显示标题栏", kExtFenceShowTitle, show_title_));
   // Tabbed fences: 「合并到标签组…」 opens a picker (App owns the fence list and
   // the grouping rules), 「脱离标签组」 leaves the current group.
@@ -6525,28 +6977,6 @@ if (!position_locked_) {
       if (PortalGoRoot() && on_refresh_) {
         on_refresh_(this);
       }
-    } else if (rc == kExtFenceSortName) {
-      SetSortBy("name");
-    } else if (rc == kExtFenceSortDate) {
-      SetSortBy("date");
-    } else if (rc == kExtFenceSortSize) {
-      SetSortBy("size");
-    } else if (rc == kExtFenceSortType) {
-      SetSortBy("type");
-    } else if (rc == kExtFenceSortManual) {
-      SetSortBy("manual");
-    } else if (rc == kExtFenceSortCreated) {
-      SetSortBy("created");
-    } else if (rc == kExtFenceSortAsc) {
-      SetSortDescending(false);
-    } else if (rc == kExtFenceSortDesc) {
-      SetSortDescending(true);
-    } else if (rc == kExtFenceSpacingCompact ||
-               rc == kExtFenceSpacingNormal ||
-               rc == kExtFenceSpacingWide ||
-               rc == kExtFenceSpacingXl) {
-      static const int kScale[] = {85, 100, 125, 150};
-      SetCellScale(kScale[rc - kExtFenceSpacingCompact]);
     } else if (rc == kExtFenceTabJoin) {
       if (on_join_tab_group_) {
         on_join_tab_group_(this);
@@ -6629,25 +7059,6 @@ if (!position_locked_) {
   }
   AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(pages), L"所在页面");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  HMENU sortm = CreatePopupMenu();
-  auto sort_item = [&](UINT id, const char* key, const wchar_t* label) {
-    const UINT flags =
-        MF_STRING | (sort_by_ == key ? MF_CHECKED : 0);
-    AppendMenuW(sortm, flags, id, label);
-  };
-  sort_item(500, "name", L"按名称");
-  sort_item(501, "date", L"按修改日期");
-  sort_item(502, "size", L"按大小");
-  sort_item(503, "type", L"按类型");
-  sort_item(504, "manual", L"手动");
-  AppendMenuW(sortm, MF_SEPARATOR, 0, nullptr);
-  const UINT dir_gray = (sort_by_ == "manual") ? MF_GRAYED : 0;
-  AppendMenuW(sortm, MF_STRING | dir_gray | (!sort_desc_ ? MF_CHECKED : 0), 505,
-              L"升序 ↑");
-  AppendMenuW(sortm, MF_STRING | dir_gray | (sort_desc_ ? MF_CHECKED : 0), 506,
-              L"降序 ↓");
-  AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sortm),
-              Tr("fence_sort").c_str());
   HMENU viewm = CreatePopupMenu();
   AppendMenuW(viewm, MF_STRING | (view_mode_ != "list" ? MF_CHECKED : 0), 510,
               Tr("view_grid").c_str());
@@ -6700,20 +7111,6 @@ if (!position_locked_) {
     SetPositionLocked(!position_locked_);
   } else if (cmd == 13) {
     PasteClipboardFiles();
-  } else if (cmd == 500) {
-    SetSortBy("name");
-  } else if (cmd == 501) {
-    SetSortBy("date");
-  } else if (cmd == 502) {
-    SetSortBy("size");
-  } else if (cmd == 503) {
-    SetSortBy("type");
-  } else if (cmd == 504) {
-    SetSortBy("manual");
-  } else if (cmd == 505) {
-    SetSortDescending(false);
-  } else if (cmd == 506) {
-    SetSortDescending(true);
   } else if (cmd == 510) {
     SetViewMode("grid");
   } else if (cmd == 511) {
@@ -7848,17 +8245,10 @@ void FenceWindow::Paint(HDC hdc) {
   Gdiplus::SolidBrush title_brush(
       Gdiplus::Color(255, GetRValue(title_color_), GetGValue(title_color_),
                      GetBValue(title_color_)));
-  Gdiplus::StringFormat title_fmt;
-  title_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-  title_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-  title_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-  title_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
   const int title_top = 0;
   RECT collapse_rc{}, lock_rc{}, dissolve_rc{}, portal_up_rc{};
   HeaderBtnRects(&collapse_rc, &lock_rc, &dissolve_rc, &portal_up_rc);
-  const int title_left =
-      (portal_up_rc.right > portal_up_rc.left) ? portal_up_rc.right + 4
-                                               : S(6);
+  const int title_left = TitleTextLeftPx(lw, portal_up_rc);
   const int chrome_right = [&]() {
     int leftmost = rc.right;
     auto consider = [&](const RECT& r) {
@@ -7872,6 +8262,68 @@ void FenceWindow::Paint(HDC hdc) {
     return (std::max)(title_left, leftmost - 6);
   }();
   if (show_title_) {
+    // Ornament badge （标题左侧徽记位）: theme PNG at 30×30 (@96dpi, DPI
+    // tier 30/60/90), optically centred on the header line; title/tab
+    // strip already yielded via TitleTextLeftPx. No hit region of its
+    // own — clicks fall through to the header drag area. Collapsed fences
+    // keep it (the ornament is the collapsed fence's identity mark).
+    // Asset missing → fall back to the preset's title dot （环点/印章/圆点）
+    // in the same slot, never a blank hole.
+    {
+      const int box = OrnamentBoxPx(lw);
+      if (box > 0) {
+        const int base_x =
+            (portal_up_rc.right > portal_up_rc.left)
+                ? portal_up_rc.right + S(4)
+                : S(14);
+        const float bx = static_cast<float>(base_x);
+        const float by = (static_cast<float>(header) - box) * 0.5f;
+        Gdiplus::Bitmap* bmp = OrnamentBitmap(ornament_id_, box);
+        if (bmp) {
+          g.DrawImage(bmp, bx, by, static_cast<float>(box),
+                      static_cast<float>(box));
+        } else {
+          const Gdiplus::Color oc = ArgbColor(ornament_color_);
+          const float cx = bx + box * 0.5f;
+          const float cy = by + box * 0.5f;
+          if (title_dot_ == FenceTitleDot::kRing) {
+            const float d = static_cast<float>(S(11));
+            Gdiplus::Pen ring(oc, static_cast<float>(S(2)));
+            g.DrawEllipse(&ring, cx - d * 0.5f, cy - d * 0.5f, d, d);
+            Gdiplus::SolidBrush dot(oc);
+            const float dd = static_cast<float>(S(3));
+            g.FillEllipse(&dot, cx - dd * 0.5f, cy - dd * 0.5f, dd, dd);
+          } else if (title_dot_ == FenceTitleDot::kSeal) {
+            const float d = static_cast<float>(S(14));
+            Gdiplus::GraphicsPath seal;
+            const float r = static_cast<float>(S(3)) * 2.f;
+            seal.AddArc(cx - d * 0.5f, cy - d * 0.5f, r, r, 180.f, 90.f);
+            seal.AddArc(cx + d * 0.5f - r, cy - d * 0.5f, r, r, 270.f, 90.f);
+            seal.AddArc(cx + d * 0.5f - r, cy + d * 0.5f - r, r, r, 0.f,
+                        90.f);
+            seal.AddArc(cx - d * 0.5f, cy + d * 0.5f - r, r, r, 90.f, 90.f);
+            seal.CloseFigure();
+            Gdiplus::SolidBrush fill(oc);
+            g.FillPath(&fill, &seal);
+            Gdiplus::StringFormat sf;
+            sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+            sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+            g.DrawString(L"瓷", -1, footer_font_,
+                         Gdiplus::RectF(cx - d * 0.5f, cy - d * 0.5f, d, d),
+                         &sf, &white);
+          } else if (title_dot_ == FenceTitleDot::kSquare) {
+            const float d = static_cast<float>(S(9));
+            Gdiplus::SolidBrush fill(oc);
+            g.FillRectangle(&fill, cx - d * 0.5f, cy - d * 0.5f, d, d);
+          } else {
+            const float d = static_cast<float>(S(9));
+            Gdiplus::SolidBrush fill(oc);
+            g.FillEllipse(&fill, cx - d * 0.5f, cy - d * 0.5f, d, d);
+          }
+        }
+      }
+    }
     const BYTE ar = GetRValue(accent_);
     const BYTE ag = GetGValue(accent_);
     const BYTE ab = GetBValue(accent_);
@@ -7896,8 +8348,9 @@ void FenceWindow::Paint(HDC hdc) {
           continue;
         }
         Gdiplus::GraphicsPath path;
-        const float rad = (std::min)({static_cast<float>(S(hwnd_, 7)),
-                                      rf.Width * 0.5f, rf.Height * 0.5f});
+        const float rad = (std::min)(
+            {static_cast<float>(S(hwnd_, tab_radius_ * 2)), rf.Width,
+             rf.Height});
         path.AddArc(rf.X, rf.Y, rad, rad, 180.f, 90.f);
         path.AddArc(rf.GetRight() - rad, rf.Y, rad, rad, 270.f, 90.f);
         path.AddArc(rf.GetRight() - rad, rf.GetBottom() - rad, rad, rad, 0.f,
@@ -7905,7 +8358,7 @@ void FenceWindow::Paint(HDC hdc) {
         path.AddArc(rf.X, rf.GetBottom() - rad, rad, rad, 90.f, 90.f);
         path.CloseFigure();
         if (on) {
-          // 选中标签按效果图分浅/深两套语言：浅色预设（雾白/青瓷/琉璃）=
+          // 选中标签按效果图分浅/深两套语言：浅色主题（云白/青瓷/琉璃）=
           // 近白胶囊 + 底部强调色 2px 亮条 + 深色字；深色预设 = 强调色
           // 低饱和填充（alpha 95→70 渐变）+ 亮条 + 近白字（title 色）。
           // 琉璃旧白玻璃分支已删——它现在是浅色契约，走浅色分支。
@@ -7921,6 +8374,8 @@ void FenceWindow::Paint(HDC hdc) {
           Gdiplus::LinearGradientBrush chip(
               Gdiplus::PointF(rf.X, rf.Y),
               Gdiplus::PointF(rf.X, rf.GetBottom()), c_top, c_bot);
+          // CSS-alpha surface: linear blend (gamma fix, see draw_plate).
+          g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
           g.FillPath(&chip, &path);
           Gdiplus::Pen rim(
               light_panel_ ? Gdiplus::Color(90, ar, ag, ab)
@@ -7930,6 +8385,7 @@ void FenceWindow::Paint(HDC hdc) {
                                             static_cast<BYTE>((ab + 255) / 2)),
               1.0f);
           g.DrawPath(&rim, &path);
+          g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
           // Bottom luminous accent bar inside active tab
           const float bar_w = (std::max)(12.f, rf.Width * 0.36f);
           const float bar_x = rf.X + (rf.Width - bar_w) * 0.5f;
@@ -7939,14 +8395,18 @@ void FenceWindow::Paint(HDC hdc) {
           bar_pen.SetEndCap(Gdiplus::LineCapRound);
           g.DrawLine(&bar_pen, bar_x, bar_y, bar_x + bar_w, bar_y);
         } else {
-          // Unselected tabs get a faint plate (mockup2): light presets a
-          // white .34 wash, dark presets white .07 — the tab reads as a
-          // surface, not bare text. Hover deepens the same plate.
-          Gdiplus::SolidBrush chip(
-              hov ? (light_panel_ ? Gdiplus::Color(140, 255, 255, 255)
-                                  : Gdiplus::Color(44, 255, 255, 255))
-                  : (light_panel_ ? Gdiplus::Color(87, 255, 255, 255)
-                                  : Gdiplus::Color(18, 255, 255, 255)));
+          // Unselected tabs get the preset's plate at 55% strength
+          // (成套主题：页签淡底与图标底衬同源同色), hover deepens it.
+          {
+            const Gdiplus::Color pc = ArgbColor(plate_);
+            const int pa = pc.GetA() * 55 / 100 + (hov ? 40 : 0);
+            Gdiplus::SolidBrush chip(Gdiplus::Color(
+                static_cast<BYTE>((std::min)(255, pa)), pc.GetR(), pc.GetG(),
+                pc.GetB()));
+          // Same mockup2 CSS-alpha surface as the icon plate: blend
+          // linearly, or Paint's gamma-corrected compositing amplifies
+          // the dark presets' .07 wash into a solid tile (see draw_plate).
+          g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
           g.FillPath(&chip, &path);
           if (hov) {
             Gdiplus::Pen hpen(
@@ -7954,6 +8414,8 @@ void FenceWindow::Paint(HDC hdc) {
                              : Gdiplus::Color(65, 255, 255, 255),
                 1.0f);
             g.DrawPath(&hpen, &path);
+          }
+          g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
           }
         }
         Gdiplus::SolidBrush ink(
@@ -7964,15 +8426,11 @@ void FenceWindow::Paint(HDC hdc) {
                      &ink);
       }
     } else {
-      // Accent dot before the title (mockup2): one restrained colour point
-      // replaces the bare centred title. Dot + title centre as a group in
-      // the same region the title used to occupy alone — no geometry or
-      // hit-test change. (Tabbed fences have no title row; their selected
-      // tab already carries the accent bar.)
+      // Title left-aligned after the ornament badge (title_left already
+      // yielded the badge slot; narrow fences <200px get the 22px inset
+      // with no badge). Collapsed count badge reserves its width at the
+      // region's right end so the title never slides under it.
       const std::wstring caption = DisplayTitle();
-      // Collapsed count badge sits at the region's right end; reserve
-      // its width up front so the centred title group never slides
-      // under it (badge drawn after the title, below).
       int badge_filled = 0;
       float badge_w = 0.f;
       if (collapsed_) {
@@ -7991,45 +8449,15 @@ void FenceWindow::Paint(HDC hdc) {
           static_cast<float>(chrome_right) -
           (badge_w > 0.f ? badge_w + static_cast<float>(S(hwnd_, 8))
                          : 0.f);
-      const float region_w =
-          (std::max)(0.f, title_right - static_cast<float>(title_left));
-      Gdiplus::RectF measure_box(0.f, 0.f, region_w,
-                                 static_cast<Gdiplus::REAL>(header));
-      Gdiplus::RectF text_bounds;
-      g.MeasureString(caption.c_str(), -1, title_font_, measure_box,
-                      &title_fmt, &text_bounds);
-      const float dot_d = static_cast<float>(S(hwnd_, 6));
-      const float dot_gap = static_cast<float>(S(hwnd_, 6));
-      // No orphan dot for an empty title, and no dot at all when the
-      // region is too narrow to hold dot + gap + a readable title
-      // stub — otherwise the dot invades the header-button zone and
-      // the title box collapses to zero width.
-      const bool show_dot =
-          !caption.empty() &&
-          region_w >= dot_d + dot_gap +
-                          static_cast<float>(S(hwnd_, 12));
-      const float dot_span = show_dot ? dot_d + dot_gap : 0.f;
-      const float text_w =
-          (std::min)(text_bounds.Width,
-                     (std::max)(0.f, region_w - dot_span));
-      const float group_w = dot_span + text_w;
-      const float group_x =
-          static_cast<float>(title_left) +
-          (std::max)(0.f, (region_w - group_w) * 0.5f);
-      if (show_dot) {
-        Gdiplus::SolidBrush dot_br(Gdiplus::Color(255, ar, ag, ab));
-        g.FillEllipse(&dot_br, group_x,
-                      (static_cast<float>(header) - dot_d) * 0.5f, dot_d,
-                      dot_d);
-      }
       Gdiplus::StringFormat title_fmt_left;
       title_fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
       title_fmt_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
       title_fmt_left.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
       title_fmt_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
       Gdiplus::RectF title_box(
-          group_x + dot_span, static_cast<Gdiplus::REAL>(title_top),
-          (std::max)(0.f, title_right - (group_x + dot_span)),
+          static_cast<float>(title_left),
+          static_cast<Gdiplus::REAL>(title_top),
+          (std::max)(0.f, title_right - static_cast<float>(title_left)),
           static_cast<Gdiplus::REAL>(header));
       // Soft shadow for readability on glass (360-like caption).
       Gdiplus::SolidBrush shadow_br(Gdiplus::Color(
@@ -8326,17 +8754,28 @@ void FenceWindow::Paint(HDC hdc) {
       static_cast<BYTE>((plate_ >> 16) & 0xFF),
       static_cast<BYTE>((plate_ >> 8) & 0xFF),
       static_cast<BYTE>(plate_ & 0xFF)));
-  Gdiplus::Pen plate_edge(light_panel_ ? Gdiplus::Color(20, 34, 48, 62)
-                                       : Gdiplus::Color(16, 255, 255, 255),
-                          1.0f);
+  // Plate hairline is the preset's plate_edge （云白冰蓝 α34 / 曜石蓝 α46 /
+  // 青瓷黛绿 α26 / 暮金金 α58 / 深海青 α52 / 琉璃白 α130).
+  Gdiplus::Pen plate_edge(ArgbColor(plate_edge_), 1.0f);
   plate_edge.SetLineJoin(Gdiplus::LineJoinRound);
   Gdiplus::Pen plate_hilite(light_panel_ ? Gdiplus::Color(178, 255, 255, 255)
                                          : Gdiplus::Color(26, 255, 255, 255),
                             1.0f);
   auto draw_plate = [&](int l, int t, int r, int btm, int rad) {
+    // Plate alphas are CSS-spec values from mockup2 (dark presets a 9–10%
+    // whisper of tint). Paint's CompositingQualityHighQuality makes GDI+
+    // gamma-correct its alpha blending, which amplifies a low-alpha light
+    // plate over a dark panel ~3.5x (measured on device: sunset's 9% warm
+    // plate rendered at ~32% effective, a solid tan tile) and washes out
+    // the per-preset tint, so switching presets looked like the plate
+    // never changed. Blend the plate linearly (AssumeLinear = no gamma)
+    // so the preset alpha means what the spec says; every other Paint
+    // element keeps the gamma blending its alphas were tuned under.
+    g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
     PaintSelectionChrome(g, plate_brush, &plate_edge, l, t, r, btm, rad);
     const int inset = (std::min)(rad, (r - l) / 2);
     g.DrawLine(&plate_hilite, l + inset, t + 1, r - inset, t + 1);
+    g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
   };
 
   // Selected-caption ink height cache. MeasureString with an 8-line box used to
@@ -8418,7 +8857,8 @@ void FenceWindow::Paint(HDC hdc) {
     Gdiplus::SolidBrush* name_brush =
         (is_cut || is_drag_src) ? &name_brush_cut : &name_brush_normal;
     if (list) {
-      draw_plate(b.left + 2, b.top + 1, b.right - 2, b.bottom - 1, S(6));
+      draw_plate(b.left + 2, b.top + 1, b.right - 2, b.bottom - 1,
+                 S((std::min)(plate_radius_, 8)));
       if (is_sel) {
         PaintSelectionChrome(g, chrome_sel_brush, &chrome_sel_pen,
                              b.left + 2, b.top + 1, b.right - 2,
@@ -8464,7 +8904,8 @@ void FenceWindow::Paint(HDC hdc) {
     const int plate_b =
         (std::min)(label_top + shelf_h + S(2),
                    static_cast<int>(b.bottom) - S(2));
-    draw_plate(b.left + 3, b.top + 2, b.right - 3, plate_b, S(10));
+    draw_plate(b.left + 3, b.top + 2, b.right - 3, plate_b,
+               S(plate_radius_));
     if (is_sel) {
       ink_h = cached_sel_ink(i, cell.item.name, label_w, font_px, g);
       if (ink_h < line_h) {

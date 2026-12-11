@@ -1,6 +1,7 @@
 #pragma once
 
 #include "desktop_items.h"
+#include "fence_style.h"
 #include "display_geom.h"
 #include "layout.h"
 #include "ole_drag.h"
@@ -409,6 +410,16 @@ class FenceWindow {
   bool IconLabelRect(size_t index, RECT* out) const;
   Edge HitTestEdge(int x, int y) const;
   bool IsSystemFence() const;
+  // Ornament badge box edge (device px) for a fence of client width w:
+  // ornament_size_ scaled by DPI, 22px when the fence is <260 logical px
+  // wide, 0 (hidden) when <200. The slot is reserved whether or not the
+  // PNG asset exists (fallback title dot occupies it), so title/tab
+  // layout never jumps when assets land.
+  int OrnamentBoxPx(int client_w) const;
+  // Left edge (device px) of the title text / tab strip: portal button,
+  // then ornament badge + 8px gap; <200px fences get the plain 22px
+  // title inset (ORNAMENTS.md narrow rule).
+  int TitleTextLeftPx(int client_w, const RECT& portal_up_rc) const;
   void HeaderBtnRects(RECT* collapse, RECT* lock, RECT* dissolve,
                       RECT* portal_up = nullptr) const;
   HeaderBtn HitTestHeaderBtn(int x, int y) const;
@@ -531,9 +542,34 @@ class FenceWindow {
   COLORREF accent_ = RGB(76, 141, 255);
   COLORREF title_color_ = RGB(255, 255, 255);
   COLORREF caption_color_ = RGB(255, 255, 255);
-  BYTE panel_alpha_ = 178;
+  BYTE panel_alpha_ = 178;  // representative alpha (== alpha_mid_)
   int specular_pct_ = 100;  // from the active preset (ApplyStyle)
   int radius_ = 8;
+  // 成套主题材质字段（ApplyStyle 自预设整表拷贝；绘制只读这些成员，
+  // panel_chrome_ 缓存键含全部字段，见 PresentLayered 的 chrome_hit）。
+  COLORREF bg_mid_ = RGB(50, 55, 64);
+  int mid_pos_ = 50;  // middle gradient stop, percent
+  BYTE alpha_top_ = 178;
+  BYTE alpha_mid_ = 178;
+  BYTE alpha_bottom_ = 178;
+  FenceTexture texture_ = FenceTexture::kNone;
+  BYTE texture_alpha_ = 0;
+  FenceSheen sheen_ = FenceSheen::kNone;
+  DWORD sheen_color_ = 0;
+  FenceEdge edge_ = FenceEdge::kFlat;
+  DWORD edge_color_ = 0;
+  int plate_radius_ = 10;
+  DWORD plate_edge_ = 0;
+  FenceTitleDot title_dot_ = FenceTitleDot::kRound;
+  FenceDecor decor_ = FenceDecor::kNone;
+  DWORD decor_color_ = 0;
+  FenceOrnament ornament_ = FenceOrnament::kNone;
+  DWORD ornament_color_ = 0;
+  int ornament_size_ = 30;        // px @96dpi
+  std::string ornament_id_;       // asset stem (cloud/obsidian/.../glass)
+  int shadow_blur_ = 9;           // px @96dpi
+  int shadow_dy_ = 6;             // px @96dpi
+  int tab_radius_ = 12;           // px @96dpi
   int radius_override_ = -1;
   bool light_panel_ = false;
   bool show_title_ = true;
@@ -583,7 +619,7 @@ class FenceWindow {
   int tab_hover_ = -1;
   bool scrollbar_hover_ = false;
   int expanded_h_ = 360;
-  std::string sort_by_ = "name";
+  std::string sort_by_ = "manual";  // 预设化：固定手动排序
   // Tabbed-fence state (see layout.h FenceLayout::tab_group).
   std::string tab_group_;
   std::wstring tab_title_;
@@ -755,14 +791,16 @@ class FenceWindow {
   std::vector<BYTE> panel_chrome_;
   int panel_chrome_w_ = 0;
   int panel_chrome_h_ = 0;
-  COLORREF panel_chrome_bg_ = 0;
-  COLORREF panel_chrome_bg_top_ = 0;
-  COLORREF panel_chrome_accent_ = 0;
-  BYTE panel_chrome_alpha_ = 0;
-  bool panel_chrome_light_ = false;
-  int panel_chrome_radius_ = -1;
-  int panel_chrome_specular_ = -1;
+  // Full preset snapshot the chrome was built for. The hit test compares
+  // EVERY field (colours, per-stop alphas, texture/sheen/edge/decor/
+  // ornament, plate, shadow, radii — see SamePresetForChrome in the .cpp):
+  // chameleon can change any of them under the same style_id when the
+  // wallpaper flips light/dark, so a partial key would serve stale chrome.
+  FenceStylePreset panel_chrome_preset_{};
   std::string panel_chrome_style_;
+  std::string panel_chrome_ornament_id_;
+  int panel_chrome_radius_ = -1;  // scaled radius the chrome was built at
+  int panel_chrome_dpi_ = 0;      // DPI the chrome was built at (decor sizes)
   // Drop-shadow sibling window state (see SyncShadow in the .cpp).
   HWND shadow_hwnd_ = nullptr;
   HDC shadow_dc_ = nullptr;
@@ -779,6 +817,7 @@ class FenceWindow {
   int shadow_key_h_ = -1;
   int shadow_key_radius_ = -1;
   int shadow_key_blur_ = -1;
+  int shadow_key_dy_ = -1;
   bool shadow_key_light_ = false;
   DWORD shadow_key_shadow_ = 0;
   BYTE shadow_blit_alpha_ = 0;  // last SourceConstantAlpha used on the shadow
