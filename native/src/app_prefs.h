@@ -5,9 +5,9 @@
 
 struct AppPrefs {
   bool auto_organize_on_startup = false;
-  // 监视桌面变化：新文件/删除后刷新图标。**不再**触发规则整理——规则只在
-  // 手动「一键整理 / 重新整理」时执行，避免自动把新文件钉进分区。
-  bool auto_organize_watch = true;
+  // 监视桌面变化：恒为开启（设置开关已移除，存量 auto_organize_watch
+  // 忽略）。新文件/删除后只刷新图标，**不**触发规则整理——规则只在手动
+  // 「一键整理 / 重新整理」时执行，避免自动把新文件钉进分区。
   // 0 = record until toggle/stop; >0 = ffmpeg -t seconds auto-stop.
   int record_seconds = 0;
   // Soft file-size cap in MiB (P2-38). 0 = unlimited; default 2048.
@@ -69,7 +69,8 @@ struct AppPrefs {
   // U1 dock.items — independent dock item list (Python dock.items). No longer
   // borrows the system_software fence pins.
   std::vector<std::wstring> dock_items;
-  bool check_update_on_startup = true;
+  // 启动时检查更新 / 关窗驻留托盘：恒为开启（设置开关已移除，
+  // 存量配置中的 check_update_on_startup / close_to_tray 忽略）。
   // Opt-in: ShellExecute runas hotkey helper for elevated/fullscreen FG (P1-28).
   // Default false — never UAC on every cold start (market: normal-priv always-on).
   bool elevate_hotkey_helper = false;
@@ -78,10 +79,6 @@ struct AppPrefs {
   long long update_notified_at = 0;
   // Desktop background cascade menu (Python desktop_right_click_menu).
   bool desktop_right_click_menu = true;
-  // Settings → 常规 (Python MainWindow general prefs).
-  bool close_to_tray = true;
-  // One-shot "close vs minimize-to-tray" prompt (Python close_behavior_prompted).
-  bool close_behavior_prompted = false;
   // Running-session marker (Python session_active).
   bool session_active = false;
   bool show_fences = true;          // always on; UI toggle removed

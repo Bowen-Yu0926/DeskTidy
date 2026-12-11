@@ -45,7 +45,6 @@ class App {
   void OpenNotes();
   void OpenPathsInNotes(const std::vector<std::wstring>& paths);
   void RequestQuit();
-  void HandleSettingsClose();
   void OpenTodos();
   void OpenSearch();
   // After 账号浮窗 hides: cancel band-settle Raise and sink fences under apps.
@@ -119,7 +118,6 @@ class App {
   void OrganizeReassign();
   void OnOrganizeDone(struct OrganizeJobResult* job);
   void SetOrganizeStartup(bool on);
-  void SetOrganizeWatch(bool on);
   void SetDockVisible(bool on);
   void SetPublicVisible(bool on);
   void SetPetVisible(bool on);

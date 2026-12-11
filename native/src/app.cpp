@@ -1179,7 +1179,6 @@ bool App::Init(HINSTANCE instance) {
       },
       [this]() { ShowAppHelp(settings_.Hwnd()); },
       [this](bool on) { SetOrganizeStartup(on); },
-      [this](bool on) { SetOrganizeWatch(on); },
       [this]() { ConfigureScreenRecord(settings_.Hwnd()); },
       [this]() { PushOrganizePage(&settings_, pins_, rules_, fences_, current_page_); });
   settings_.SetOnOrganizeReassign([this]() { OrganizeReassign(); });
@@ -1331,16 +1330,11 @@ bool App::Init(HINSTANCE instance) {
       // 已由 page_display_mode 取代：这里只做一次归一，
       // 旧布尔值不再决定行为。
       ApplyPageDisplayMode();
-    } else if (id == L"check_update_on_startup") {
-      prefs_.check_update_on_startup = value;
     } else if (id == L"auto_snapshot_on_change") {
       // Feature removed — ignore leftover prefs / stale UI.
     } else if (id == L"desktop_right_click_menu") {
       prefs_.desktop_right_click_menu = value;
       SyncNativeShellVerbs(prefs_.desktop_right_click_menu);
-    } else if (id == L"close_to_tray") {
-      prefs_.close_to_tray = value;
-      prefs_.close_behavior_prompted = true;
     } else if (id == L"show_fences" || id == L"double_click_hide") {
       // Feature removed: fences always visible; desktop dbl-click hide gone.
       prefs_.show_fences = true;
@@ -1986,8 +1980,7 @@ bool App::Init(HINSTANCE instance) {
   RefreshDesktopIcons();
   RefreshSettingsList();
   settings_.SetToggles(dock_visible_, pet_visible_, IsNativeAutostartEnabled());
-  settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup,
-                             prefs_.auto_organize_watch);
+  settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup);
   // 启动时将持久化分页显示模式（宠物气泡 vs 右侧灵动岛）同步到宠物，
   // 防止 pet.json 旧的 show_page_bubbles=true 导致灵动岛与宠物 Dock 同时出现。
   pet_.SetShowPageBubbles(prefs_.page_display_mode == "pet");
@@ -2064,7 +2057,6 @@ bool App::Init(HINSTANCE instance) {
                               kMsgDesktopBlankDown, kMsgDesktopPaste,
                               kMsgDesktopBlankRClick, kMsgDesktopRubberMove,
                               kMsgDesktopRubberUp);
-  settings_.SetOnExit([this]() { HandleSettingsClose(); });
   settings_.SetOnHideToTray([this]() {
     // P2-1: tray balloon (Shell_NotifyIcon NIF_INFO), not the custom toast.
     ShowTrayBalloon(L"DeskTidy", L"程序已最小化到系统托盘，继续在后台运行。");
@@ -2075,8 +2067,7 @@ bool App::Init(HINSTANCE instance) {
     // fences/page bar and flashes the desktop every time settings.html loads).
     RefreshSettingsList();
     settings_.SetToggles(dock_visible_, pet_visible_, IsNativeAutostartEnabled());
-    settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup,
-                               prefs_.auto_organize_watch);
+    settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup);
     settings_.SetPageNames(page_names_, false);
     settings_.SetCurrentPage(current_page_, false);
     PushExtensionSettings();
@@ -2116,10 +2107,8 @@ bool App::Init(HINSTANCE instance) {
     prefs_.first_run_guide_done = after_guide.first_run_guide_done;
     prefs_.last_seen_version = after_guide.last_seen_version;
   }
-  // 旧实现会在这里把 auto_organize_watch 强制改成 true（「Fences 式」默认值
-  // 迁移）。这条迁移现在已无意义——监视文件不再自动套规则——而且它会覆盖
-  // 用户手动关闭的选择，正是"关了开关还是被整理"的元凶。只保留标记文件，
-  // 不再改写偏好。
+  // 监视桌面变化已恒开启、无开关（存量 auto_organize_watch 忽略）；此处
+  // 只保留旧默认值迁移的标记文件，不再改写偏好。
   {
     const std::wstring marker =
         JoinPath(NativeDataDir(), L"organize_watch_fences_default.done");
@@ -2135,8 +2124,7 @@ bool App::Init(HINSTANCE instance) {
     }
   }
   // U6: one-time first-run organize (independent of auto_organize_on_startup).
-  // P1-29: startup auto-organize 仍要求 auto_organize_watch——它是"启动时"
-  // 这条路的附加保险，与"新文件是否自动套规则"无关。
+  // 监视桌面变化恒开启；startup auto-organize 只看 auto_organize_on_startup。
   boot_lap("before first_organize check");
   const bool first_organize = !prefs_.first_run_organize_done;
   if (first_organize) {
@@ -2144,13 +2132,13 @@ bool App::Init(HINSTANCE instance) {
     prefs_.first_run_organize_done = true;
     SaveAppPrefs(prefs_);
     boot_lap("first_organize done");
-  } else if (prefs_.auto_organize_on_startup && prefs_.auto_organize_watch) {
+  } else if (prefs_.auto_organize_on_startup) {
     OrganizeVirtual(true);
   }
   // P1-25: reclaim orphan ffmpeg left by a previous crash.
   AdoptOrphanScreenRecord();
-  // Deferred quiet update check (Python _startup_deferred_update_check).
-  if (prefs_.check_update_on_startup && message_hwnd_) {
+  // Deferred quiet update check — always on (no settings toggle).
+  if (message_hwnd_) {
     update_timer_ = SetTimer(message_hwnd_, kTimerUpdate, 4000, nullptr);
   }
   boot_lap("Init done");
@@ -4127,9 +4115,7 @@ void App::PushExtensionSettings() {
                              ? std::vector<std::wstring>{L"desktop.ini",
                                                          L"DeskTidy"}
                              : prefs_.exclude_patterns;
-  ext.check_update_on_startup = prefs_.check_update_on_startup;
   ext.desktop_right_click_menu = prefs_.desktop_right_click_menu;
-  ext.close_to_tray = prefs_.close_to_tray && prefs_.close_behavior_prompted;
   ext.show_fences = prefs_.show_fences;
   ext.double_click_hide = prefs_.double_click_hide;
   ext.enable_public_desktop = prefs_.enable_public_desktop;
@@ -5055,8 +5041,7 @@ void App::ImportPrefs() {
   SaveAppPrefs(prefs_);
   ApplyLoadedGeneralPrefs();
   ApplyUiThemeId(prefs_.ui_theme);
-  settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup,
-                             prefs_.auto_organize_watch);
+  settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup);
   MistAlert(settings_.Hwnd(), L"导入完成",
             L"配置已导入，部分选项可能需要重启生效。", MistMsgTone::Info);
 }
@@ -5080,29 +5065,6 @@ void App::RequestQuit() {
   prefs_.session_active = false;
   SaveAppPrefs(prefs_);
   PostQuitMessage(0);
-}
-
-void App::HandleSettingsClose() {
-  // Only reached when close_to_tray is false. First close asks once and
-  // remembers (Python closeEvent → close_behavior_prompted).
-  if (!prefs_.close_behavior_prompted) {
-    const bool keep_background = MistConfirm(
-        settings_.Hwnd(), L"后台运行",
-        L"关闭 DeskTidy 窗口后是否在系统托盘后台继续运行？\n\n"
-        L"「是」：隐藏到托盘，桌面分区继续工作，此选择将被记住。\n"
-        L"「否」：按退出流程处理（分区整理会保留）。",
-        MistMsgTone::Info);
-    prefs_.close_behavior_prompted = true;
-    prefs_.close_to_tray = keep_background;
-    SaveAppPrefs(prefs_);
-    PushExtensionSettings();
-    if (keep_background) {
-      settings_.Hide();
-      TrimMemory();
-      return;
-    }
-  }
-  RequestQuit();
 }
 
 void App::HideOffPageFences() {
@@ -5397,9 +5359,6 @@ void App::ApplyDockPrefs() {
 }
 
 void App::MaybeStartupUpdateCheck() {
-  if (!prefs_.check_update_on_startup) {
-    return;
-  }
   // Async worker; result lands on kMsgUpdateCheckDone (never blocks startup).
   StartUpdateCheckAsync(message_hwnd_, /*force=*/false, /*interactive=*/false);
 }
@@ -8343,8 +8302,7 @@ void App::OnDesktopContentRefresh() {
   //
   // 这里刻意**不**调用 OrganizeVirtual：规则（分类映射 / 扩展名 / 分区 kind）
   // 只在用户主动点「一键整理」「重新整理」时生效。监视桌面变化只负责让新图标
-  // 出现，不替用户决定它属于哪个分区。旧实现把 auto_organize_watch 当作
-  // 「自动套规则」开关，语义反了——用户关掉它才能避免新文件被规则抢走。
+  // 出现，不替用户决定它属于哪个分区（监视恒开启，但永不自动套规则）。
   RefreshDesktopIcons();
   // Folder→Desktop copy churn can leave a mapped fence with an empty layered
   // buffer or buried under DefView. Only re-Present when dirty / buried —
@@ -8908,11 +8866,6 @@ void App::OnOrganizeDone(OrganizeJobResult* job) {
 
 void App::SetOrganizeStartup(bool on) {
   prefs_.auto_organize_on_startup = on;
-  SaveAppPrefs(prefs_);
-}
-
-void App::SetOrganizeWatch(bool on) {
-  prefs_.auto_organize_watch = on;
   SaveAppPrefs(prefs_);
 }
 

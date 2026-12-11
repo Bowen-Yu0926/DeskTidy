@@ -624,8 +624,7 @@ std::wstring SettingsWindow::BuildStateJson() const {
                       (autostart_on_ ? L"true" : L"false") +
                       L",\"org_startup\":" +
                       (org_startup_on_ ? L"true" : L"false") +
-                      L",\"org_watch\":" +
-                      (org_watch_on_ ? L"true" : L"false") + L",\"fences\":[";
+                      L",\"fences\":[";
   for (size_t i = 0; i < fence_names_.size(); ++i) {
     if (i) {
       json += L',';
@@ -831,12 +830,8 @@ std::wstring SettingsWindow::BuildStateJson() const {
     json += JsonEscape(SerializeFilenameRules(filename_rules));
   }
   json += L"\"";
-  json += L",\"check_update_on_startup\":";
-  json += flag(ext_.check_update_on_startup);
   json += L",\"desktop_right_click_menu\":";
   json += flag(ext_.desktop_right_click_menu);
-  json += L",\"close_to_tray\":";
-  json += flag(ext_.close_to_tray);
   json += L",\"show_fences\":";
   json += flag(ext_.show_fences);
   json += L",\"double_click_hide\":";
@@ -1268,9 +1263,6 @@ void SettingsWindow::OnWebMessage(const std::wstring& json) {
     } else if (id == L"org_startup" && on_org_startup_) {
       org_startup_on_ = value;
       on_org_startup_(value);
-    } else if (id == L"org_watch" && on_org_watch_) {
-      org_watch_on_ = value;
-      on_org_watch_(value);
     } else if (on_ext_toggle_) {
       on_ext_toggle_(id, value);
     }
@@ -1646,12 +1638,8 @@ bool SettingsWindow::ApplyExtToggleLocal(const std::wstring& id, bool value) {
     ext_.search_include_hidden = value;
   } else if (id == L"pet_show_bubbles") {
     ext_.pet_show_bubbles = value;
-  } else if (id == L"check_update_on_startup") {
-    ext_.check_update_on_startup = value;
   } else if (id == L"desktop_right_click_menu") {
     ext_.desktop_right_click_menu = value;
-  } else if (id == L"close_to_tray") {
-    ext_.close_to_tray = value;
   } else if (id == L"show_fences") {
     ext_.show_fences = value;
   } else if (id == L"double_click_hide") {
@@ -1692,9 +1680,8 @@ void SettingsWindow::SetToggles(bool dock_on, bool pet_on, bool autostart_on) {
   PushState();
 }
 
-void SettingsWindow::SetOrganizePrefs(bool startup_on, bool watch_on) {
+void SettingsWindow::SetOrganizePrefs(bool startup_on) {
   org_startup_on_ = startup_on;
-  org_watch_on_ = watch_on;
   PushState();
 }
 
@@ -1733,7 +1720,7 @@ void SettingsWindow::SetHandlers(VoidFn on_add, IndexFn on_remove, VoidFn on_sea
                                  BoolFn on_pet, VoidFn on_edit_rules,
                                  BoolFn on_autostart, VoidFn on_whitelist,
                                  VoidFn on_page_folders, VoidFn on_help,
-                                 BoolFn on_org_startup, BoolFn on_org_watch,
+                                 BoolFn on_org_startup,
                                  VoidFn on_record_cfg, VoidFn on_org_preview) {
   on_add_ = std::move(on_add);
   on_remove_ = std::move(on_remove);
@@ -1749,7 +1736,6 @@ void SettingsWindow::SetHandlers(VoidFn on_add, IndexFn on_remove, VoidFn on_sea
   on_page_folders_ = std::move(on_page_folders);
   on_help_ = std::move(on_help);
   on_org_startup_ = std::move(on_org_startup);
-  on_org_watch_ = std::move(on_org_watch);
   on_record_cfg_ = std::move(on_record_cfg);
   on_org_preview_ = std::move(on_org_preview);
 }
@@ -1859,15 +1845,10 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       ResizeWebView();
       return 0;
     case WM_CLOSE:
-      if (ext_.close_to_tray) {
-        Hide();
-        if (on_hide_to_tray_) {
-          on_hide_to_tray_();
-        }
-      } else if (on_exit_) {
-        on_exit_();
-      } else {
-        Hide();
+      // 关闭设置窗恒驻留系统托盘（无开关）；真正退出走托盘菜单「退出」。
+      Hide();
+      if (on_hide_to_tray_) {
+        on_hide_to_tray_();
       }
       return 0;
     case WM_DESTROY:

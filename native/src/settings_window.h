@@ -35,7 +35,7 @@ class SettingsWindow {
   bool ApplyExtToggleLocal(const std::wstring& id, bool value);
   void ApplyStyle(COLORREF background, COLORREF accent, COLORREF title);
   void SetToggles(bool dock_on, bool pet_on, bool autostart_on);
-  void SetOrganizePrefs(bool startup_on, bool watch_on);
+  void SetOrganizePrefs(bool startup_on);
   struct OrgFileRow {
     std::wstring name;
     std::wstring type;
@@ -102,9 +102,7 @@ class SettingsWindow {
     // editable single-line forms ("cat=fence; ..." / "cat=p1,p2; ...").
     std::wstring category_fence_map_text;
     std::wstring filename_rules_text;
-    bool check_update_on_startup = true;
     bool desktop_right_click_menu = true;
-    bool close_to_tray = true;
   bool show_fences = true;
   bool double_click_hide = false;
     bool enable_public_desktop = true;
@@ -239,8 +237,7 @@ class SettingsWindow {
     std::vector<SnapCard> snapshots;
   };
   void SetExtensionState(const ExtState& ext);
-  void SetOnExit(VoidFn fn) { on_exit_ = std::move(fn); }
-  // Fired when close-to-tray hides the window (P2-1 tray tip + trim).
+  // Fired when WM_CLOSE hides the window to tray (P2-1 tray tip + trim).
   void SetOnHideToTray(VoidFn fn) { on_hide_to_tray_ = std::move(fn); }
   // Fired after settings.html is ready (each Navigate). App should re-push
   // extension state so snapshot/fence cards are not lost across reloads.
@@ -310,7 +307,7 @@ class SettingsWindow {
                    BoolFn on_dock, BoolFn on_pet, VoidFn on_edit_rules,
                    BoolFn on_autostart, VoidFn on_whitelist = {},
                    VoidFn on_page_folders = {}, VoidFn on_help = {},
-                   BoolFn on_org_startup = {}, BoolFn on_org_watch = {},
+                   BoolFn on_org_startup = {},
                    VoidFn on_record_cfg = {}, VoidFn on_org_preview = {});
   // Optional: recompute pins for every desktop item ("重新整理").
   void SetOnOrganizeReassign(VoidFn fn) { on_org_reassign_ = std::move(fn); }
@@ -371,7 +368,6 @@ class SettingsWindow {
   VoidFn on_page_folders_;
   VoidFn on_help_;
   BoolFn on_org_startup_;
-  BoolFn on_org_watch_;
   VoidFn on_record_cfg_;
   VoidFn on_org_preview_;
   VoidFn on_snap_save_;
@@ -382,7 +378,6 @@ class SettingsWindow {
   VoidFn on_theme_;
   VoidFn on_hotkeys_;
   VoidFn on_hotkey_help_;
-  VoidFn on_exit_;
   VoidFn on_hide_to_tray_;
   VoidFn on_ready_;
   std::function<void(const std::wstring&)> on_command_;
@@ -417,7 +412,6 @@ class SettingsWindow {
   bool pet_on_ = true;
   bool autostart_on_ = true;
   bool org_startup_on_ = false;
-  bool org_watch_on_ = false;
   int selected_ = 0;
   std::wstring focus_sub_;
   int64_t msg_token_ = 0;

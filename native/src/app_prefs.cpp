@@ -267,8 +267,6 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   AppPrefs prefs;
   prefs.auto_organize_on_startup =
       ParseBoolField(json, "auto_organize_on_startup", false);
-  prefs.auto_organize_watch =
-      ParseBoolField(json, "auto_organize_watch", true);
   prefs.record_seconds = ParseIntField(json, "record_seconds", 0);
   if (prefs.record_seconds < 0) {
     prefs.record_seconds = 0;
@@ -387,8 +385,6 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   }
   prefs.dock_visible = ParseBoolField(json, "dock_visible", false);
   prefs.dock_items = ParseStringArrayField(json, "dock_items");
-  prefs.check_update_on_startup =
-      ParseBoolField(json, "check_update_on_startup", true);
   const std::string notified = ParseStringField(json, "update_notified_tag");
   if (!notified.empty()) {
     prefs.update_notified_tag = WidenUtf8(notified);
@@ -398,9 +394,6 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   // auto_snapshot_on_change removed — ignore if present in older prefs files.
   // Always on; settings toggle removed (parity: shell verbs stay registered).
   prefs.desktop_right_click_menu = true;
-  prefs.close_to_tray = ParseBoolField(json, "close_to_tray", true);
-  prefs.close_behavior_prompted =
-      ParseBoolField(json, "close_behavior_prompted", false);
   prefs.session_active = ParseBoolField(json, "session_active", false);
   prefs.show_fences = true;  // always shown; ignore persisted false
   prefs.double_click_hide = false;  // feature removed
@@ -493,8 +486,6 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
   std::ostringstream out;
   out << "{\n  \"auto_organize_on_startup\": "
       << (prefs.auto_organize_on_startup ? "true" : "false")
-      << ",\n  \"auto_organize_watch\": "
-      << (prefs.auto_organize_watch ? "true" : "false")
       << ",\n  \"record_seconds\": " << prefs.record_seconds
       << ",\n  \"record_max_mb\": " << prefs.record_max_mb
       << ",\n  \"record_quality\": " << prefs.record_quality
@@ -551,17 +542,11 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << ",\n  \"dock_edge\": " << prefs.dock_edge
       << ",\n  \"dock_opacity\": " << prefs.dock_opacity
       << ",\n  \"dock_visible\": " << (prefs.dock_visible ? "true" : "false")
-      << ",\n  \"check_update_on_startup\": "
-      << (prefs.check_update_on_startup ? "true" : "false")
       << ",\n  \"update_notified_tag\": \""
       << EscapeJson(NarrowUtf8(prefs.update_notified_tag))
       << "\",\n  \"update_notified_at\": " << prefs.update_notified_at
       << ",\n  \"desktop_right_click_menu\": "
       << (prefs.desktop_right_click_menu ? "true" : "false")
-      << ",\n  \"close_to_tray\": "
-      << (prefs.close_to_tray ? "true" : "false")
-      << ",\n  \"close_behavior_prompted\": "
-      << (prefs.close_behavior_prompted ? "true" : "false")
       << ",\n  \"session_active\": "
       << (prefs.session_active ? "true" : "false")
       << ",\n  \"show_fences\": " << (prefs.show_fences ? "true" : "false")

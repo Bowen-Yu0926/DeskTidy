@@ -761,13 +761,9 @@ void MigratePythonPrefs(const std::string& json) {
   AppPrefs prefs = LoadAppPrefs();
 
   FindBool(json, "auto_organize_on_startup", &prefs.auto_organize_on_startup);
-  FindBool(json, "auto_organize_watch", &prefs.auto_organize_watch);
-  FindBool(json, "check_update_on_startup", &prefs.check_update_on_startup);
   FindBool(json, "show_fences", &prefs.show_fences);
   FindBool(json, "show_page_indicator", &prefs.show_page_indicator);
   FindBool(json, "double_click_hide", &prefs.double_click_hide);
-  FindBool(json, "close_to_tray", &prefs.close_to_tray);
-  FindBool(json, "close_behavior_prompted", &prefs.close_behavior_prompted);
   FindBool(json, "desktop_right_click_menu", &prefs.desktop_right_click_menu);
   FindBool(json, "enable_public_desktop", &prefs.enable_public_desktop);
   // Existing Python profiles: treat missing first-run keys as already done.
