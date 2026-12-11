@@ -1162,8 +1162,7 @@ void FenceWindow::PresentLayered() {
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
     // Panel alphas are CSS-spec values: blend linearly (AssumeLinear) or
-    // GDI+ gamma-corrected compositing amplifies the translucent stops
-    // (same fix as the icon plate, see draw_plate in Paint).
+    // GDI+ gamma-corrected compositing amplifies the translucent stops.
     g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
     const float fw = (std::max)(2.f, static_cast<float>(w) - 1.5f);
     const float fh = (std::max)(2.f, static_cast<float>(h) - 1.5f);
@@ -8580,7 +8579,7 @@ void FenceWindow::Paint(HDC hdc) {
           Gdiplus::LinearGradientBrush chip(
               Gdiplus::PointF(rf.X, rf.Y),
               Gdiplus::PointF(rf.X, rf.GetBottom()), c_top, c_bot);
-          // CSS-alpha surface: linear blend (gamma fix, see draw_plate).
+          // CSS-alpha surface: linear blend (gamma fix, see panel chrome).
           g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
           g.FillPath(&chip, &path);
           Gdiplus::Pen rim(
@@ -8602,16 +8601,17 @@ void FenceWindow::Paint(HDC hdc) {
           g.DrawLine(&bar_pen, bar_x, bar_y, bar_x + bar_w, bar_y);
         } else {
           // Unselected tabs get the preset's plate at 55% strength
-          // (成套主题：页签淡底与图标底衬同源同色), hover deepens it.
+          // (页签淡底仍用 plate；图标格已去底衬，见下方 paint_cell),
+          // hover deepens it.
           {
             const Gdiplus::Color pc = ArgbColor(plate_);
             const int pa = pc.GetA() * 55 / 100 + (hov ? 40 : 0);
             Gdiplus::SolidBrush chip(Gdiplus::Color(
                 static_cast<BYTE>((std::min)(255, pa)), pc.GetR(), pc.GetG(),
                 pc.GetB()));
-          // Same mockup2 CSS-alpha surface as the icon plate: blend
-          // linearly, or Paint's gamma-corrected compositing amplifies
-          // the dark presets' .07 wash into a solid tile (see draw_plate).
+          // CSS-alpha surface: blend linearly, or Paint's gamma-corrected
+          // compositing amplifies the dark presets' faint wash into a
+          // solid tile.
           g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
           g.FillPath(&chip, &path);
           if (hov) {
@@ -8835,7 +8835,7 @@ void FenceWindow::Paint(HDC hdc) {
       (std::max)(0, static_cast<int>(rc.bottom) - header - pad - footer_reserve);
   // Modern pill scrollbar with DPI scaling and hover/drag expansion.
   // Drawn AFTER the cells (invoked past ResetClip below): painting it
-  // here let the rightmost column's icon plates cover the thumb's
+  // here let the rightmost column's icons cover the thumb's
   // right edge.
   auto draw_scrollbar = [&]() {
   if (content_h_ > view && view > 0) {
@@ -8929,10 +8929,47 @@ void FenceWindow::Paint(HDC hdc) {
       Gdiplus::Color(light_panel_ ? 48 : 96,
                      light_panel_ ? 255 : 0, light_panel_ ? 255 : 0,
                      light_panel_ ? 255 : 0));
+  // 去框后标签直接落在面板上：浅色高透主题（云白 αmid142 / 琉璃 45 /
+  // 跟随壁纸浅态借云白 142）壁纸透出时深色字可能压在深色壁纸上，给标签
+  // 一圈极淡白晕兜底。青瓷 αmid180 面板足够实、深色组 αmid>=202，均只
+  // 保留上面原有的单向柔影，不加晕。判据用 alpha_mid_ 而非 style_id，
+  // 跟随壁纸明暗切换自动跟随。
+  const bool caption_halo = light_panel_ && alpha_mid_ <= 150;
+  Gdiplus::SolidBrush cap_halo(Gdiplus::Color(60, 255, 255, 255));
+  Gdiplus::SolidBrush cap_halo_cut(Gdiplus::Color(25, 255, 255, 255));
+  // 标签绘制（grid/list 共用）：光晕 = 四向 1px 偏移半透明重绘（仅标签
+  // 本身多 4 次 DrawString，无路径/缓存开销；剪切/拖拽幽灵态同步降
+  // alpha），非光晕主题 = 原单向柔影。最后画正文。
+  auto draw_caption = [&](const std::wstring& name, const Gdiplus::RectF& box,
+                          Gdiplus::StringFormat* fmt,
+                          Gdiplus::SolidBrush* brush, bool ghost) {
+    if (caption_halo) {
+      Gdiplus::SolidBrush* halo = ghost ? &cap_halo_cut : &cap_halo;
+      const float d = 1.f;
+      const float offs[4][2] = {{-d, 0.f}, {d, 0.f}, {0.f, -d}, {0.f, d}};
+      for (const auto& o : offs) {
+        Gdiplus::RectF hb = box;
+        hb.X += o[0];
+        hb.Y += o[1];
+        g.DrawString(name.c_str(), -1, caption_font_, hb, fmt, halo);
+      }
+    } else {
+      Gdiplus::RectF sb = box;
+      sb.Y += 1.f;
+      g.DrawString(name.c_str(), -1, caption_font_, sb, fmt, &cap_shadow);
+    }
+    g.DrawString(name.c_str(), -1, caption_font_, box, fmt, brush);
+  };
 
   // Selection / focus / hover chrome brushes + pens, built once per Present.
   // PaintSelectionChrome used to allocate a SolidBrush + Pen per cell.
-  // 琉璃的选中框改走强调色（#3D7EA6）——近全透明面板上白框几乎不可见。
+  // 图标格去底衬（2026-12-11 用户确认去框版）：常态不画 plate 底 /
+  // plate_edge 描边 / 顶高光，图标+标签直接落在面板上；状态层级 =
+  // 常态无框 < hover accent α64 淡晕（无描边）< 选中 α110 底 + α220
+  // 描边，焦点 α52 底 + α110 环（键盘焦点指示，沿用校准值）。alpha
+  // 均沿用今早底衬校准（c49ab1e），常态 plate 不再参与图标格绘制
+  // （plate 字段保留：页签淡底与灵动岛/Dock 槽位仍用，见页签分支）。
+  // 琉璃的选中框走强调色——近全透明面板上白框几乎不可见。
   Gdiplus::SolidBrush chrome_sel_brush(
       Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_sel_pen(
@@ -8943,45 +8980,8 @@ void FenceWindow::Paint(HDC hdc) {
       Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   Gdiplus::SolidBrush chrome_hover_brush(
       Gdiplus::Color(64, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
-  Gdiplus::Pen chrome_hover_pen(
-      Gdiplus::Color(90, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
   chrome_sel_pen.SetLineJoin(Gdiplus::LineJoinRound);
   chrome_focus_pen.SetLineJoin(Gdiplus::LineJoinRound);
-  chrome_hover_pen.SetLineJoin(Gdiplus::LineJoinRound);
-
-  // Icon-cell plate (mockup2 material upgrade): the preset's plate ARGB
-  // backing under every occupied cell — light presets get a translucent
-  // white tile (the order/readability win), dark presets a whisper of
-  // tint. Hairline edge + 1px top inset highlight, same language as the
-  // panel chrome. Selection/hover/focus chrome paints over the plate.
-  Gdiplus::SolidBrush plate_brush(Gdiplus::Color(
-      static_cast<BYTE>((plate_ >> 24) & 0xFF),
-      static_cast<BYTE>((plate_ >> 16) & 0xFF),
-      static_cast<BYTE>((plate_ >> 8) & 0xFF),
-      static_cast<BYTE>(plate_ & 0xFF)));
-  // Plate hairline is the preset's plate_edge （云白冰蓝 α28 / 曜石蓝 α36 /
-  // 青瓷黛绿 α26 / 暮金金 α46 / 深海青 α42 / 琉璃白 α48).
-  Gdiplus::Pen plate_edge(ArgbColor(plate_edge_), 1.0f);
-  plate_edge.SetLineJoin(Gdiplus::LineJoinRound);
-  Gdiplus::Pen plate_hilite(light_panel_ ? Gdiplus::Color(64, 255, 255, 255)
-                                         : Gdiplus::Color(26, 255, 255, 255),
-                            1.0f);
-  auto draw_plate = [&](int l, int t, int r, int btm, int rad) {
-    // Plate alphas are CSS-spec values from mockup2 (dark presets a 9–10%
-    // whisper of tint). Paint's CompositingQualityHighQuality makes GDI+
-    // gamma-correct its alpha blending, which amplifies a low-alpha light
-    // plate over a dark panel ~3.5x (measured on device: sunset's 9% warm
-    // plate rendered at ~32% effective, a solid tan tile) and washes out
-    // the per-preset tint, so switching presets looked like the plate
-    // never changed. Blend the plate linearly (AssumeLinear = no gamma)
-    // so the preset alpha means what the spec says; every other Paint
-    // element keeps the gamma blending its alphas were tuned under.
-    g.SetCompositingQuality(Gdiplus::CompositingQualityAssumeLinear);
-    PaintSelectionChrome(g, plate_brush, &plate_edge, l, t, r, btm, rad);
-    const int inset = (std::min)(rad, (r - l) / 2);
-    g.DrawLine(&plate_hilite, l + inset, t + 1, r - inset, t + 1);
-    g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
-  };
 
   // Selected-caption ink height cache. MeasureString with an 8-line box used to
   // run for every selected cell on every Present. Keyed by (hwnd, index, name,
@@ -9062,21 +9062,23 @@ void FenceWindow::Paint(HDC hdc) {
     Gdiplus::SolidBrush* name_brush =
         (is_cut || is_drag_src) ? &name_brush_cut : &name_brush_normal;
     if (list) {
-      draw_plate(b.left + 2, b.top + 1, b.right - 2, b.bottom - 1,
-                 S((std::min)(plate_radius_, 8)));
+      // 去框：常态无底衬；状态晕染几何 = 原底衬矩形（行内缩 2/1px）与
+      // 原底衬圆角，命中矩形不变（IconContentRect 仍整行）。
+      const int chrome_rad = S((std::min)(plate_radius_, 8));
       if (is_sel) {
         PaintSelectionChrome(g, chrome_sel_brush, &chrome_sel_pen,
                              b.left + 2, b.top + 1, b.right - 2,
-                             b.bottom - 1, S(4));
+                             b.bottom - 1, chrome_rad);
       } else if (is_focus) {
         // Ctrl+Arrow focus (not selected) — lighter ring than full selection.
         PaintSelectionChrome(g, chrome_focus_brush, &chrome_focus_pen,
                              b.left + 2, b.top + 1, b.right - 2,
-                             b.bottom - 1, S(4));
+                             b.bottom - 1, chrome_rad);
       } else if (is_hover) {
-        PaintSelectionChrome(g, chrome_hover_brush, &chrome_hover_pen,
+        // Hover 淡晕无描边（去框版口径）。
+        PaintSelectionChrome(g, chrome_hover_brush, nullptr,
                              b.left + 2, b.top + 1, b.right - 2,
-                             b.bottom - 1, S(4));
+                             b.bottom - 1, chrome_rad);
       }
       const int iy = b.top + ((b.bottom - b.top) - icon) / 2;
       if (cell.icon) {
@@ -9089,15 +9091,16 @@ void FenceWindow::Paint(HDC hdc) {
                            static_cast<Gdiplus::REAL>(b.top),
                            static_cast<Gdiplus::REAL>(lw),
                            static_cast<Gdiplus::REAL>(b.bottom - b.top));
-      g.DrawString(cell.item.name.c_str(), -1, caption_font_, label, &list_fmt,
-                   name_brush);
+      draw_caption(cell.item.name, label, &list_fmt, name_brush,
+                   is_cut || is_drag_src);
       return;
     }
 
-    // One geometry source for plate / icon / caption / chrome / hit-test:
-    // plate hugs icon + caption shelf, centred in the cell; a selected
-    // cell's expanded caption paints over the plate's bottom edge instead
-    // of stretching it over the row below.
+    // One geometry source for cell rect / icon / caption / chrome /
+    // hit-test: geom.plate (原底衬矩形，去框后只作几何口径) hugs icon +
+    // caption shelf, centred in the cell; a selected cell's expanded
+    // caption paints past its bottom edge instead of stretching the
+    // chrome over the row below. Hit box stays geom.plate (unchanged).
     const GridCellGeom geom = GridGeom(b);
     const int label_w =
         (std::max)(1, static_cast<int>(geom.plate.right - geom.plate.left) -
@@ -9106,8 +9109,8 @@ void FenceWindow::Paint(HDC hdc) {
     int label_h = geom.label_h;
     int ink_h = geom.label_h;
     const int plate_b = geom.plate.bottom;
-    draw_plate(geom.plate.left, geom.plate.top, geom.plate.right, plate_b,
-               S(plate_radius_));
+    // 去框：常态不画任何底衬；下方状态晕染矩形/圆角与原底衬一致。
+    const int chrome_rad = S(plate_radius_);
     if (is_sel) {
       ink_h = cached_sel_ink(i, cell.item.name, label_w, font_px, g);
       if (ink_h < line_h) {
@@ -9125,23 +9128,24 @@ void FenceWindow::Paint(HDC hdc) {
         ink_h = label_h;
       }
       // Hug glyph + caption ink (not empty 2-line shelf). Translucent
-      // accent. Labels hidden: no caption ink either — hug the plate.
+      // accent. Labels hidden: no caption ink either — hug the cell rect.
       const int chrome_b =
           show_labels_ ? (std::max)(plate_b, label_top + ink_h + S(3))
                        : plate_b;
       PaintSelectionChrome(g, chrome_sel_brush, &chrome_sel_pen,
                            geom.plate.left, geom.plate.top, geom.plate.right,
-                           chrome_b, S(6));
+                           chrome_b, chrome_rad);
     } else if (is_focus) {
-      const int chrome_b = plate_b;  // same clamp as the plate (R3)
+      const int chrome_b = plate_b;  // clamp to the cell rect (R3)
       PaintSelectionChrome(g, chrome_focus_brush, &chrome_focus_pen,
                            geom.plate.left, geom.plate.top, geom.plate.right,
-                           chrome_b, S(6));
+                           chrome_b, chrome_rad);
     } else if (is_hover) {
-      const int chrome_b = plate_b;  // same clamp as the plate (R3)
-      PaintSelectionChrome(g, chrome_hover_brush, &chrome_hover_pen,
+      const int chrome_b = plate_b;  // clamp to the cell rect (R3)
+      // Hover 淡晕无描边（去框版口径）。
+      PaintSelectionChrome(g, chrome_hover_brush, nullptr,
                            geom.plate.left, geom.plate.top, geom.plate.right,
-                           chrome_b, S(6));
+                           chrome_b, chrome_rad);
     }
 
     if (cell.icon) {
@@ -9165,14 +9169,10 @@ void FenceWindow::Paint(HDC hdc) {
       ellipsis_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsLineLimit);
       fmt = &ellipsis_fmt;
     }
-    // Soft caption shadow (readability on light wallpapers).
+    // Caption halo / soft shadow + text (see draw_caption).
     if (show_labels_) {
-      Gdiplus::RectF sb = label;
-      sb.Y += 1.f;
-      g.DrawString(cell.item.name.c_str(), -1, caption_font_, sb, fmt,
-                   &cap_shadow);
-      g.DrawString(cell.item.name.c_str(), -1, caption_font_, label, fmt,
-                   name_brush);
+      draw_caption(cell.item.name, label, fmt, name_brush,
+                   is_cut || is_drag_src);
     }
   };
 

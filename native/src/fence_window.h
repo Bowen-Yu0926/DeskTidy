@@ -417,14 +417,15 @@ class FenceWindow {
   // Caption shelf only (Explorer: second click on name starts rename).
   bool IconLabelRect(size_t index, RECT* out) const;
   // Compact grid metrics: a row is only as tall as its tallest idle caption
-  // (1 line vs the preset 2), while every plate in that row keeps the same
-  // height and icon baseline. CellHeightPx() is the 2-line maximum.
+  // (1 line vs the preset 2), while every cell rect in that row keeps the
+  // same height and icon baseline. CellHeightPx() is the 2-line maximum.
   int GridLabelLinePx() const;
   int GridRowHeightPx(int label_lines) const;
   int GridLabelLines(Cell& cell, int label_width);
-  // Single source of grid-cell geometry (plate / icon / caption) so paint,
-  // hit-test and rename all agree: plate hugs icon + the row's caption shelf
-  // and is centred in the cell; icon is centred in the plate.
+  // Single source of grid-cell geometry (cell rect / icon / caption) so
+  // paint, hit-test and rename all agree: plate (原底衬矩形，去框后仅作
+  // 几何/命中口径，常态不绘制) hugs icon + the row's caption shelf and
+  // is centred in the cell; icon is centred in it.
   struct GridCellGeom {
     RECT plate{};
     int icon_x = 0;
@@ -563,7 +564,7 @@ class FenceWindow {
   std::string style_id_ = "navy";
   COLORREF bg_ = RGB(42, 46, 53);       // gradient bottom stop (preset)
   COLORREF bg_top_ = RGB(58, 64, 74);   // gradient top stop (preset bg_top)
-  DWORD plate_ = 0x1AFFFFFF;            // icon-cell plate ARGB (preset)
+  DWORD plate_ = 0x1AFFFFFF;            // preset plate ARGB (tab wash; icon cells frameless)
   DWORD shadow_ = 0x6B05070C;           // drop-shadow ARGB, alpha = peak
   COLORREF accent_ = RGB(76, 141, 255);
   COLORREF title_color_ = RGB(255, 255, 255);
@@ -584,8 +585,8 @@ class FenceWindow {
   DWORD sheen_color_ = 0;
   FenceEdge edge_ = FenceEdge::kFlat;
   DWORD edge_color_ = 0;
-  int plate_radius_ = 10;
-  DWORD plate_edge_ = 0;
+  int plate_radius_ = 10;  // hover/focus/selected chrome radius (原底衬圆角)
+  DWORD plate_edge_ = 0;   // retained preset field (chrome cache key; island/Dock slots)
   FenceTitleDot title_dot_ = FenceTitleDot::kRound;
   FenceDecor decor_ = FenceDecor::kNone;
   DWORD decor_color_ = 0;
