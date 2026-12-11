@@ -7,6 +7,7 @@
 #include "log.h"
 #include "paths_util.h"
 #include "update_check.h"
+#include "theme_surface.h"
 
 #include <windowsx.h>
 
@@ -30,10 +31,19 @@ struct TipCtx {
   RECT btn_skip{};
 };
 
+// 首运行引导仅 accent 联动（底维持中性，DESIGN）：主按钮 accent 底
+// + on-accent 字；无预设槽时原 mist 蓝兜底。
 void DrawMistButton(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) {
-  const COLORREF fill = primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xFF, 0xFF, 0xFF);
-  const COLORREF border = primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xDC, 0xE3, 0xE9);
-  const COLORREF fg = primary ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x22, 0x30, 0x3E);
+  theme_surface::Palette pal;
+  const bool themed = theme_surface::CurrentPalette(&pal);
+  const COLORREF fill =
+      primary ? (themed ? theme_surface::ButtonFill(pal.accent)
+                        : RGB(0x4F, 0x7E, 0xC4))
+              : RGB(0xFF, 0xFF, 0xFF);
+  const COLORREF border = primary ? fill : RGB(0xDC, 0xE3, 0xE9);
+  const COLORREF fg =
+      primary ? (themed ? pal.on_accent : RGB(0xFF, 0xFF, 0xFF))
+              : RGB(0x22, 0x30, 0x3E);
   HBRUSH br = CreateSolidBrush(fill);
   HPEN pen = CreatePen(PS_SOLID, 1, border);
   HGDIOBJ oldb = SelectObject(hdc, br);
@@ -79,8 +89,11 @@ LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       DeleteObject(card_br);
       DeleteObject(card_pen);
 
-      // left inlay
-      HBRUSH inl = CreateSolidBrush(RGB(0x4F, 0x7E, 0xC4));
+      // left inlay (theme accent)
+      theme_surface::Palette pal;
+      const bool themed = theme_surface::CurrentPalette(&pal);
+      HBRUSH inl =
+          CreateSolidBrush(themed ? pal.accent : RGB(0x4F, 0x7E, 0xC4));
       RECT ir{card.left, card.top + 8, card.left + 3, card.bottom - 8};
       FillRect(hdc, &ir, inl);
       DeleteObject(inl);

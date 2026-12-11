@@ -1,10 +1,13 @@
 #pragma once
 
 #include <Windows.h>
+#include <cstdint>
 
 #include <functional>
 #include <string>
 #include <vector>
+
+struct FenceStylePreset;
 
 // 屏幕右侧边缘液态玻璃灵动岛（合并原顶部灵动岛 + 右侧分页条，严格桌面层永不置顶）。
 // 收起态：贴齐右缘的纤薄胶囊指示条；悬停展开：时间 + 全部分页切换 + 快捷工具。
@@ -37,7 +40,10 @@ class DynamicIsland {
   void SetFolders(std::vector<FolderEntry> folders);
   void SetTools(std::vector<ToolEntry> tools);
   void SetCurrentPage(int current_page);
-  void SetLightTheme(bool light);
+  // 配色跟随分区预设（与宠物 Dock 页签同源，见 App::ApplyChromeTheme）：
+  // 底色渐变/强调色/文字/底衬/描边全部从预设派生，不再跟随 UI 主题明暗。
+  // 指针指向静态预设表或变色龙运行时预设（后者原地刷新，故每次调用都重绘）。
+  void SetFenceStyle(const FenceStylePreset* preset);
   void SetAnchorY(int y);
   void AttachToDesktopLayer();
   void RefreshLayer();
@@ -71,7 +77,8 @@ class DynamicIsland {
 
   HWND hwnd_ = nullptr;
   bool want_visible_ = false;
-  bool light_theme_ = true;
+  const FenceStylePreset* preset_ = nullptr;  // null → DefaultFenceStyle()
+  uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
   bool dragging_ = false;
   bool drag_moved_ = false;
   int drag_start_y_ = 0;

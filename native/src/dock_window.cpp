@@ -6,6 +6,8 @@
 #include "icon_actions.h"
 #include "shell_context_menu.h"
 #include "toast.h"
+#include "fence_style.h"
+#include "theme_surface.h"
 
 #include <CommCtrl.h>
 #include <Shellapi.h>
@@ -431,6 +433,16 @@ void DockWindow::SetOpacity(float opacity) {
     opacity = 1.0f;
   }
   fill_alpha_ = static_cast<BYTE>(opacity * 255.f + 0.5f);
+  Present();
+}
+
+void DockWindow::SetFenceStyle(const FenceStylePreset* preset) {
+  preset_ = preset;
+  const uint32_t fp = preset ? theme_surface::Fingerprint(*preset) : 0;
+  if (fp == preset_fp_) {
+    return;  // SyncPageChrome 重推同一预设不重绘
+  }
+  preset_fp_ = fp;
   Present();
 }
 
@@ -870,43 +882,84 @@ void DockWindow::Paint(HDC hdc) {
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     Gdiplus::GraphicsPath path;
     AddRoundRect(&path, w, h, pill_rad);
-    // 液态玻璃 Dock 胶囊：通透底色 + 顶部柔和漫射光泽 + 4 段双镜面高光描边
-    const BYTE base_a = static_cast<BYTE>((std::max)(
-        72, (std::min)(210, static_cast<int>(fill_alpha_) * 78 / 100)));
-    const BYTE top_a = static_cast<BYTE>((std::min)(225, static_cast<int>(base_a) + 14));
-    Gdiplus::LinearGradientBrush fill(
-        Gdiplus::Point(0, 0), Gdiplus::Point(0, h),
-        Gdiplus::Color(top_a, 26, 31, 38),
-        Gdiplus::Color(base_a, 17, 20, 25));
-    g.FillPath(&fill, &path);
+    // 成套主题派生：三停靠渐变，alpha = dock_alpha × 用户不透明度
+    // （fill_alpha_/255）；边 edge_color + 内 plate_edge，光
+    // sheen_color。无预设时回退原深色玻璃。
+    theme_surface::Palette pal;
+    const bool themed = preset_ != nullptr;
+    if (themed) {
+      pal = theme_surface::Derive(*preset_);
+    }
+    auto cr = [](COLORREF c, int a) {
+      return Gdiplus::Color(
+          static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+          GetRValue(c), GetGValue(c), GetBValue(c));
+    };
+    auto argb = [](DWORD v) {
+      return Gdiplus::Color(static_cast<BYTE>(v >> 24),
+                            static_cast<BYTE>(v >> 16),
+                            static_cast<BYTE>(v >> 8), static_cast<BYTE>(v));
+    };
+    if (themed) {
+      const int scale = fill_alpha_;
+      auto scaled = [scale](int a) { return a * scale / 255; };
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::Point(0, 0), Gdiplus::Point(0, h),
+          cr(pal.bg_top, scaled(pal.AlphaTop(pal.dock_alpha))),
+          cr(pal.bg_bottom, scaled(pal.AlphaBottom(pal.dock_alpha))));
+      Gdiplus::Color stops[3] = {
+          cr(pal.bg_top, scaled(pal.AlphaTop(pal.dock_alpha))),
+          cr(pal.bg_mid, scaled(pal.AlphaMid(pal.dock_alpha))),
+          cr(pal.bg_bottom, scaled(pal.AlphaBottom(pal.dock_alpha)))};
+      Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+      fill.SetInterpolationColors(stops, pos, 3);
+      g.FillPath(&fill, &path);
+    } else {
+      const BYTE base_a = static_cast<BYTE>((std::max)(
+          72, (std::min)(210, static_cast<int>(fill_alpha_) * 78 / 100)));
+      const BYTE top_a =
+          static_cast<BYTE>((std::min)(225, static_cast<int>(base_a) + 14));
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::Point(0, 0), Gdiplus::Point(0, h),
+          Gdiplus::Color(top_a, 26, 31, 38),
+          Gdiplus::Color(base_a, 17, 20, 25));
+      g.FillPath(&fill, &path);
+    }
 
     // 顶部微光泽漫射（裁切在胶囊内）
     const Gdiplus::GraphicsState clip_state = g.Save();
     g.SetClip(&path, Gdiplus::CombineModeIntersect);
     const int sheen_h = (std::max)(8, h / 2);
-    Gdiplus::LinearGradientBrush sheen(
-        Gdiplus::Point(0, 0), Gdiplus::Point(0, sheen_h),
-        Gdiplus::Color(34, 255, 255, 255),
-        Gdiplus::Color(0, 255, 255, 255));
-    g.FillRectangle(&sheen, 0, 0, w, sheen_h);
+    {
+      const Gdiplus::Color sc =
+          themed ? argb(pal.sheen) : Gdiplus::Color(34, 255, 255, 255);
+      Gdiplus::LinearGradientBrush sheen(
+          Gdiplus::Point(0, 0), Gdiplus::Point(0, sheen_h), sc,
+          Gdiplus::Color(0, sc.GetR(), sc.GetG(), sc.GetB()));
+      g.FillRectangle(&sheen, 0, 0, w, sheen_h);
+    }
     g.Restore(clip_state);
 
-    // 4 段对角线双镜面高光描边（左上主高光 + 右下二次反光）
-    Gdiplus::LinearGradientBrush rim_b(
-        Gdiplus::PointF(0.f, 0.f),
-        Gdiplus::PointF(static_cast<float>(w), static_cast<float>(h)),
-        Gdiplus::Color(150, 255, 255, 255),
-        Gdiplus::Color(86, 255, 255, 255));
-    Gdiplus::Color rim_colors[4] = {
-        Gdiplus::Color(155, 255, 255, 255),
-        Gdiplus::Color(50, 255, 255, 255),
-        Gdiplus::Color(30, 255, 255, 255),
-        Gdiplus::Color(88, 255, 255, 255),
-    };
-    Gdiplus::REAL rim_pos[4] = {0.0f, 0.35f, 0.72f, 1.0f};
-    rim_b.SetInterpolationColors(rim_colors, rim_pos, 4);
-    Gdiplus::Pen edge(&rim_b, 1.15f);
-    g.DrawPath(&edge, &path);
+    if (themed) {
+      Gdiplus::Pen edge(argb(pal.edge), 1.15f);
+      g.DrawPath(&edge, &path);
+    } else {
+      Gdiplus::LinearGradientBrush rim_b(
+          Gdiplus::PointF(0.f, 0.f),
+          Gdiplus::PointF(static_cast<float>(w), static_cast<float>(h)),
+          Gdiplus::Color(150, 255, 255, 255),
+          Gdiplus::Color(86, 255, 255, 255));
+      Gdiplus::Color rim_colors[4] = {
+          Gdiplus::Color(155, 255, 255, 255),
+          Gdiplus::Color(50, 255, 255, 255),
+          Gdiplus::Color(30, 255, 255, 255),
+          Gdiplus::Color(88, 255, 255, 255),
+      };
+      Gdiplus::REAL rim_pos[4] = {0.0f, 0.35f, 0.72f, 1.0f};
+      rim_b.SetInterpolationColors(rim_colors, rim_pos, 4);
+      Gdiplus::Pen edge(&rim_b, 1.15f);
+      g.DrawPath(&edge, &path);
+    }
 
     // 1px 内折射边
     if (w > 4 && h > 4) {
@@ -920,12 +973,17 @@ void DockWindow::Paint(HDC hdc) {
       inner.AddArc(1.f + iw - id, 1.f + ih - id, static_cast<float>(id), static_cast<float>(id), 0.f, 90.f);
       inner.AddArc(1.f, 1.f + ih - id, static_cast<float>(id), static_cast<float>(id), 90.f, 90.f);
       inner.CloseFigure();
-      Gdiplus::LinearGradientBrush inner_b(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, static_cast<float>(h)),
-          Gdiplus::Color(40, 255, 255, 255),
-          Gdiplus::Color(10, 255, 255, 255));
-      Gdiplus::Pen inner_pen(&inner_b, 1.0f);
-      g.DrawPath(&inner_pen, &inner);
+      if (themed) {
+        Gdiplus::Pen inner_pen(argb(pal.plate_edge), 1.0f);
+        g.DrawPath(&inner_pen, &inner);
+      } else {
+        Gdiplus::LinearGradientBrush inner_b(
+            Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, static_cast<float>(h)),
+            Gdiplus::Color(40, 255, 255, 255),
+            Gdiplus::Color(10, 255, 255, 255));
+        Gdiplus::Pen inner_pen(&inner_b, 1.0f);
+        g.DrawPath(&inner_pen, &inner);
+      }
     }
 
     for (size_t i = 0; i < slots_.size(); ++i) {
@@ -947,12 +1005,21 @@ void DockWindow::Paint(HDC hdc) {
         const BYTE a_top = static_cast<BYTE>(68.f * t + 0.5f);
         const BYTE a_bot = static_cast<BYTE>(28.f * t + 0.5f);
         const BYTE a_rim = static_cast<BYTE>(125.f * t + 0.5f);
+        // 悬停晕 = plate 色，描边 = accent（无主题时原白晕）。
+        const COLORREF plate_rgb = theme_surface::RgbOf(pal.plate);
+        const Gdiplus::Color glow_top =
+            themed ? cr(plate_rgb, (std::max)(static_cast<int>(a_top), 70))
+                   : Gdiplus::Color(a_top, 255, 255, 255);
+        const Gdiplus::Color glow_bot =
+            themed ? cr(plate_rgb, a_bot)
+                   : Gdiplus::Color(a_bot, 255, 255, 255);
         Gdiplus::LinearGradientBrush glow_br(
-            Gdiplus::Point(hx, hy), Gdiplus::Point(hx, hy + btn),
-            Gdiplus::Color(a_top, 255, 255, 255),
-            Gdiplus::Color(a_bot, 255, 255, 255));
+            Gdiplus::Point(hx, hy), Gdiplus::Point(hx, hy + btn), glow_top,
+            glow_bot);
         g.FillPath(&glow_br, &hpath);
-        Gdiplus::Pen hrim(Gdiplus::Color(a_rim, 255, 255, 255), 1.0f);
+        Gdiplus::Pen hrim(themed ? cr(pal.accent, a_rim)
+                                 : Gdiplus::Color(a_rim, 255, 255, 255),
+                          1.0f);
         g.DrawPath(&hrim, &hpath);
       }
     }

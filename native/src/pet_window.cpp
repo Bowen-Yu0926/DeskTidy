@@ -3,6 +3,7 @@
 
 #include "desktop_shell.h"
 #include "fence_style.h"
+#include "theme_surface.h"
 #include "pet_lines.h"
 #include "display_geom.h"
 #include "paths_util.h"
@@ -36,7 +37,7 @@ constexpr int kSpriteMaxW = 220;
 // ---- Floating dock page chrome (design A refined, approved 2026-12-10) ----
 // One frosted pill bar above the pet's head holds every chrome item as a
 // segment; the selected page is a white (dark presets: lifted) capsule
-// inside the bar with an amber underline — the one warm accent. This
+// inside the bar with a theme-accent underline (成套主题联动). This
 // replaced the hanging-tag design, whose strings/holes read as fiddly
 // small parts at resident size. Geometry mirrors mockup2.html scheme A:
 // 5px bar padding, 2px segment gap, 13px labels with 18px side padding.
@@ -413,30 +414,6 @@ bool PresentTransparent(HWND hwnd, std::function<void(Gdiplus::Graphics&, int, i
   return true;
 }
 
-void DrawRoundChip(Gdiplus::Graphics& g, const Gdiplus::RectF& r, bool active,
-                   bool soft_border, bool hovered = false) {
-  const Gdiplus::REAL rad =
-      (std::max)(6.f, (std::min)(r.Height * 0.5f, 12.f));
-  Gdiplus::GraphicsPath path;
-  path.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
-  path.AddArc(r.X + r.Width - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
-  path.AddArc(r.X + r.Width - rad * 2, r.Y + r.Height - rad * 2, rad * 2,
-              rad * 2, 0, 90);
-  path.AddArc(r.X, r.Y + r.Height - rad * 2, rad * 2, rad * 2, 90, 90);
-  path.CloseFigure();
-  Gdiplus::SolidBrush fill(
-      active ? Gdiplus::Color(244, 231, 238, 247)
-      : hovered ? Gdiplus::Color(250, 231, 238, 247)
-                : Gdiplus::Color(230, 255, 255, 255));
-  g.FillPath(&fill, &path);
-  if (active || soft_border || hovered) {
-    Gdiplus::Pen pen(active || hovered ? Gdiplus::Color(220, 79, 126, 196)
-                                       : Gdiplus::Color(150, 220, 227, 233),
-                     active ? 1.5f : 1.0f);
-    g.DrawPath(&pen, &path);
-  }
-}
-
 void AddRoundRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r,
                       float rad) {
   path.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
@@ -449,6 +426,13 @@ void AddRoundRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r,
 
 Gdiplus::Color CrColor(COLORREF cr, BYTE alpha) {
   return Gdiplus::Color(alpha, GetRValue(cr), GetGValue(cr), GetBValue(cr));
+}
+
+Gdiplus::Color ArgbColor(DWORD argb) {
+  return Gdiplus::Color(static_cast<BYTE>(argb >> 24),
+                        static_cast<BYTE>(argb >> 16),
+                        static_cast<BYTE>(argb >> 8),
+                        static_cast<BYTE>(argb));
 }
 
 // Blend two COLORREFs; t is the weight of `b` (0..1).
@@ -2405,12 +2389,13 @@ void PetWindow::CreateBuoy(HINSTANCE instance) {
 }
 
 void PetWindow::SetToolFlags(bool record, bool minutes, bool calculator,
-                             bool todo, bool totp) {
+                             bool todo, bool totp, bool note) {
   tool_record_ = record;
   tool_minutes_ = minutes;
   tool_calculator_ = calculator;
   tool_todo_ = todo;
   tool_totp_ = totp;
+  tool_note_ = note;
   RebuildChromeItems();
   if (pages_) {
     PlacePages();
@@ -2558,7 +2543,8 @@ void PetWindow::RebuildChromeItems() {
     item.label = ChipLabel(f.name.empty() ? L"文件夹" : f.name, 0);
     chrome_.push_back(std::move(item));
   }
-  // Python float_bar_tool_flags — never +/−/note/search/shot on the float bar.
+  // Enabled feature entries. Search/organize/screenshot remain island /
+  // hotkey actions; note and enabled extensions must survive pet mode.
   auto add_tool = [&](bool on, const wchar_t* id, const wchar_t* label) {
     if (!on) {
       return;
@@ -2569,6 +2555,7 @@ void PetWindow::RebuildChromeItems() {
     item.label = label;
     chrome_.push_back(std::move(item));
   };
+  add_tool(tool_note_, L"note", L"笔记");
   add_tool(tool_record_, L"record", L"录屏");
   add_tool(tool_minutes_, L"minutes", L"纪要");
   add_tool(tool_calculator_, L"calculator", L"计算");
@@ -2917,8 +2904,22 @@ void PetWindow::PlacePages() {
 
 void PetWindow::SetPageBarStyle(const FenceStylePreset* preset) {
   page_bar_preset_ = preset;
+  const uint32_t fp = preset ? theme_surface::Fingerprint(*preset) : 0;
+  if (fp == page_bar_preset_fp_) {
+    return;  // 同预设重推不清气泡缓存、不重绘 Dock/菜单
+  }
+  page_bar_preset_fp_ = fp;
+  // 气泡位图缓存按预设指纹失效（隐藏期切换/变色龙原地刷新不留旧色）；
+  // Dock/菜单可见时即时重绘，气泡可见时标脏走下一帧 Present。
+  bubble_pargb_.clear();
+  if (!bubble_text_.empty()) {
+    present_dirty_ = true;
+  }
   if (pages_ && IsWindowVisible(pages_)) {
     PaintPages(nullptr);
+  }
+  if (menu_ && IsWindowVisible(menu_)) {
+    PaintMenu(nullptr);
   }
 }
 
@@ -2938,41 +2939,45 @@ void PetWindow::PaintPages(HDC) {
   const FenceStylePreset& st =
       page_bar_preset_ ? *page_bar_preset_ : DefaultFenceStyle();
 
-  // ---- Palette derived from the page-bar preset ----
-  // Light presets: frosted bar in the preset's own panel colour at
-  // ~83% (mockup mist #F3F6F8 at 82%), white hairline, unselected ink
-  // is the preset title colour weakened toward the panel, selected
-  // capsule pure white with accent ink. Dark presets: the preset's
-  // panel colour kept near-opaque (the bar is small and must stay
-  // legible), hairlines lifted toward white, capsule a lifted panel
-  // tone with accent ink. In both families the amber underline under
-  // the capsule is the one warm accent — #E8A33D, constant across
-  // presets, taking over the old tag grommet's role.
+  // ---- Palette derived from the preset (theme_surface 同源派生) ----
+  // 条体 = 三停靠渐变抬到 dock_alpha（下止点 −14；云白 212 / 曜石
+  // 240 / 青瓷 226 / 暮金 230 / 深海 234 / 琉璃 168 逐套不同），
+  // 边 = edge_color，内高光 = sheen_color；未选中字 = muted（title
+  // 弱化 32%），悬停 = title，悬停晕 = plate（α 下限 70）。
+  // 选中胶囊：浅主题白胶囊 + accent 字，深主题提亮面板色胶囊 +
+  // title 白字（DESIGN）；胶囊圆角 = tab_radius。下划线由常驻琥珀
+  // #E8A33D 改为主题 accent（成套感最便宜的一笔）。
+  const theme_surface::Palette pal = theme_surface::Derive(st);
   const Gdiplus::Color acc = CrColor(st.accent, 255);
   const Gdiplus::Color ttl = CrColor(st.title, 255);
-  Gdiplus::Color bar_fill, bar_border, bar_highlight, ink, ink_hover,
-      hover_fill, capsule_fill, capsule_ring;
+  const Gdiplus::Color bar_top = CrColor(
+      pal.bg_top, static_cast<BYTE>(pal.AlphaTop(pal.dock_alpha)));
+  const Gdiplus::Color bar_mid = CrColor(
+      pal.bg_mid, static_cast<BYTE>(pal.AlphaMid(pal.dock_alpha)));
+  const Gdiplus::Color bar_bot = CrColor(
+      pal.bg_bottom, static_cast<BYTE>(pal.AlphaBottom(pal.dock_alpha)));
+  const Gdiplus::Color bar_border = ArgbColor(pal.edge);
+  const Gdiplus::Color bar_highlight = ArgbColor(pal.sheen);
+  const Gdiplus::Color ink = CrColor(pal.muted, 255);
+  const Gdiplus::Color ink_hover = ttl;
+  const Gdiplus::Color hover_fill = ArgbColor(pal.PlateArgb(70));
+  Gdiplus::Color capsule_fill, capsule_ring, capsule_ink;
   if (st.light) {
-    bar_fill = CrColor(st.background, 212);
-    bar_border = Gdiplus::Color(191, 255, 255, 255);     // white 75%
-    bar_highlight = Gdiplus::Color(90, 255, 255, 255);   // inset top light
-    ink = BlendCr(st.title, st.background, 0.30f, 255);
-    ink_hover = ttl;
-    hover_fill = Gdiplus::Color(120, 255, 255, 255);
     capsule_fill = Gdiplus::Color(255, 255, 255, 255);
-    capsule_ring = Gdiplus::Color(255, 220, 227, 233);   // #DCE3E9
+    capsule_ring = ArgbColor(theme_surface::WithAlpha(
+        pal.plate_edge, (std::max)(theme_surface::AlphaOf(pal.plate_edge),
+                                   120)));
+    // 白胶囊上的 accent 字调到 >=4.5（云白原色 4.24）。
+    capsule_ink = CrColor(theme_surface::AccentForBase(
+                              pal.accent, RGB(255, 255, 255)),
+                          255);
   } else {
-    bar_fill = CrColor(st.background, 224);
-    bar_border = BlendCr(st.background, RGB(255, 255, 255), 0.18f, 255);
-    bar_highlight = Gdiplus::Color(28, 255, 255, 255);
-    ink = BlendCr(st.title, st.background, 0.35f, 255);
-    ink_hover = ttl;
-    hover_fill = Gdiplus::Color(26, 255, 255, 255);
-    capsule_fill = BlendCr(st.background, RGB(255, 255, 255), 0.16f, 255);
-    capsule_ring = BlendCr(st.background, RGB(255, 255, 255), 0.28f, 255);
+    capsule_fill = BlendCr(pal.bg_mid, RGB(255, 255, 255), 0.16f, 255);
+    capsule_ring = BlendCr(pal.bg_mid, RGB(255, 255, 255), 0.28f, 255);
+    capsule_ink = ttl;
   }
-  const Gdiplus::Color amber(255, 232, 163, 61);  // #E8A33D
-  const Gdiplus::Color shadow_ink(255, 31, 46, 61);
+  const Gdiplus::Color shadow_ink = CrColor(theme_surface::RgbOf(pal.shadow),
+                                            255);
 
   // ---- One-shot appear animation: whole-bar fade + rise ----
   // Same 180ms ease-out curve, alpha ramp (110→235) and 5px rise as
@@ -3036,11 +3041,20 @@ void PetWindow::PaintPages(HDC) {
             alpha_s));
         g.FillPath(&sh, &path);
       }
-      // Bar body: frosted fill, hairline, inset top highlight.
+      // Bar body: preset gradient at dock_alpha, edge, inset sheen.
       Gdiplus::GraphicsPath body;
       AddRoundRectPath(body, r, rad);
-      Gdiplus::SolidBrush fill(WithAlphaF(bar_fill, alpha_s));
-      g.FillPath(&fill, &body);
+      {
+        Gdiplus::LinearGradientBrush fill(
+            Gdiplus::PointF(r.X, r.Y), Gdiplus::PointF(r.X, r.Y + r.Height),
+            WithAlphaF(bar_top, alpha_s), WithAlphaF(bar_bot, alpha_s));
+        Gdiplus::Color stops[3] = {WithAlphaF(bar_top, alpha_s),
+                                   WithAlphaF(bar_mid, alpha_s),
+                                   WithAlphaF(bar_bot, alpha_s)};
+        Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+        fill.SetInterpolationColors(stops, pos, 3);
+        g.FillPath(&fill, &body);
+      }
       Gdiplus::Pen border(WithAlphaF(bar_border, alpha_s), 1.f);
       g.DrawPath(&border, &body);
       Gdiplus::GraphicsPath inset;
@@ -3068,7 +3082,8 @@ void PetWindow::PaintPages(HDC) {
                            static_cast<float>(r.top),
                            static_cast<float>(r.right - r.left),
                            static_cast<float>(r.bottom - r.top)),
-            kDockSegH * 0.5f);
+            (std::min)(static_cast<float>(pal.tab_radius),
+                       kDockSegH * 0.5f));
         Gdiplus::SolidBrush wash(WithAlphaF(hover_fill, alpha_s));
         g.FillPath(&wash, &path);
       }
@@ -3077,7 +3092,8 @@ void PetWindow::PaintPages(HDC) {
     // Selected capsule (slides between segments on a page switch).
     if (have_capsule) {
       const Gdiplus::RectF cap(cap_x, cap_y, cap_w, cap_h);
-      const float rad = cap.Height * 0.5f;
+      const float rad = (std::min)(static_cast<float>(pal.tab_radius),
+                                   cap.Height * 0.5f);
       static const float kCapExpand[3] = {3.f, 1.5f, 0.f};
       static const BYTE kCapAlpha[3] = {8, 12, 16};
       for (int i = 0; i < 3; ++i) {
@@ -3100,7 +3116,8 @@ void PetWindow::PaintPages(HDC) {
       g.FillPath(&fill, &path);
       Gdiplus::Pen ring(WithAlphaF(capsule_ring, alpha_s), 1.f);
       g.DrawPath(&ring, &path);
-      // Amber underline, centred, 3.5px off the capsule's bottom edge.
+      // Theme-accent underline (was constant amber #E8A33D), centred,
+      // 3.5px off the capsule's bottom edge.
       const float uw = 12.f;
       const float uh = 2.5f;
       Gdiplus::GraphicsPath under;
@@ -3109,8 +3126,8 @@ void PetWindow::PaintPages(HDC) {
           Gdiplus::RectF(cap.X + (cap.Width - uw) * 0.5f,
                          cap.Y + cap.Height - 3.5f - uh, uw, uh),
           uh * 0.5f);
-      Gdiplus::SolidBrush amber_br(WithAlphaF(amber, alpha_s));
-      g.FillPath(&amber_br, &under);
+      Gdiplus::SolidBrush accent_br(WithAlphaF(acc, alpha_s));
+      g.FillPath(&accent_br, &under);
     }
 
     // Labels. During a slide the outgoing/incoming inks crossfade so
@@ -3130,10 +3147,11 @@ void PetWindow::PaintPages(HDC) {
       const Gdiplus::Font* item_font = &font;
       if (current) {
         item_font = &font_bold;
-        item_ink = sliding ? LerpColor(ink, acc, slide_e) : acc;
+        item_ink = sliding ? LerpColor(ink, capsule_ink, slide_e)
+                           : capsule_ink;
       } else if (sliding && i == dock_slide_from_index_) {
         item_font = &font_bold;
-        item_ink = LerpColor(acc, ink, slide_e);
+        item_ink = LerpColor(capsule_ink, ink, slide_e);
       }
       const Gdiplus::RectF text_rc(
           static_cast<float>(r.left), static_cast<float>(r.top),
@@ -3500,13 +3518,16 @@ void PetWindow::PaintMenu(HDC) {
   int pw = 0;
   int ph = 0;
   LayoutPanel(&items, &pw, &ph);
+  const FenceStylePreset& st =
+      page_bar_preset_ ? *page_bar_preset_ : DefaultFenceStyle();
+  const theme_surface::Palette pal = theme_surface::Derive(st);
   PresentTransparent(menu_, [&](Gdiplus::Graphics& g, int, int) {
-    // Panel background: one soft white rounded card (the old ⋯ panel let
-    // its circles float on the desktop; a merged panel needs a body).
+    // Panel background: preset gradient at bubble_alpha (菜单面与气泡
+    // 同口径), edge_color hairline, radius 16 (DESIGN 菜单圆角).
     {
       const Gdiplus::RectF bg(0.f, 0.f, static_cast<float>(pw),
                               static_cast<float>(ph));
-      const float rr = 12.f;
+      const float rr = 16.f;
       Gdiplus::GraphicsPath path;
       path.AddArc(bg.X, bg.Y, rr * 2, rr * 2, 180, 90);
       path.AddArc(bg.X + bg.Width - rr * 2, bg.Y, rr * 2, rr * 2, 270, 90);
@@ -3514,9 +3535,23 @@ void PetWindow::PaintMenu(HDC) {
                   rr * 2, rr * 2, 0, 90);
       path.AddArc(bg.X, bg.Y + bg.Height - rr * 2, rr * 2, rr * 2, 90, 90);
       path.CloseFigure();
-      Gdiplus::SolidBrush fill(Gdiplus::Color(248, 255, 255, 255));
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, bg.Height),
+          CrColor(pal.bg_top,
+                  static_cast<BYTE>(pal.AlphaTop(pal.bubble_alpha))),
+          CrColor(pal.bg_bottom,
+                  static_cast<BYTE>(pal.AlphaBottom(pal.bubble_alpha))));
+      Gdiplus::Color stops[3] = {
+          CrColor(pal.bg_top,
+                  static_cast<BYTE>(pal.AlphaTop(pal.bubble_alpha))),
+          CrColor(pal.bg_mid,
+                  static_cast<BYTE>(pal.AlphaMid(pal.bubble_alpha))),
+          CrColor(pal.bg_bottom,
+                  static_cast<BYTE>(pal.AlphaBottom(pal.bubble_alpha)))};
+      Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+      fill.SetInterpolationColors(stops, pos, 3);
       g.FillPath(&fill, &path);
-      Gdiplus::Pen pen(Gdiplus::Color(200, 220, 227, 233), 1.f);
+      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f);
       g.DrawPath(&pen, &path);
     }
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
@@ -3538,14 +3573,15 @@ void PetWindow::PaintMenu(HDC) {
       const float x = static_cast<float>(rc.left);
       const float y = static_cast<float>(rc.top);
       const float d = static_cast<float>(rc.right - rc.left);
-      Gdiplus::SolidBrush fill(hot ? Gdiplus::Color(255, 231, 238, 247)
-                                   : Gdiplus::Color(235, 255, 255, 255));
+      // 槽位 = plate（α 下限 70），悬停 = accent 洗 + accent 边。
+      Gdiplus::SolidBrush fill(
+          hot ? CrColor(pal.accent, 56) : ArgbColor(pal.PlateArgb(70)));
       g.FillEllipse(&fill, x, y, d, d);
-      Gdiplus::Pen pen(hot ? Gdiplus::Color(220, 79, 126, 196)
-                           : Gdiplus::Color(150, 220, 227, 233),
+      Gdiplus::Pen pen(hot ? CrColor(pal.accent, 220)
+                           : ArgbColor(pal.plate_edge),
                        hot ? 1.5f : 1.0f);
       g.DrawEllipse(&pen, x, y, d, d);
-      Gdiplus::SolidBrush ink(Gdiplus::Color(255, 55, 65, 81));
+      Gdiplus::SolidBrush ink(CrColor(hot ? pal.accent : pal.ink, 255));
       g.DrawString(text, -1, &font, Gdiplus::RectF(x, y, d, d), &fmt, &ink);
     };
 
@@ -3555,9 +3591,22 @@ void PetWindow::PaintMenu(HDC) {
             static_cast<float>(item.rc.left), static_cast<float>(item.rc.top),
             static_cast<float>(item.rc.right - item.rc.left),
             static_cast<float>(item.rc.bottom - item.rc.top));
-        DrawRoundChip(g, r, item.hot, true);
-        Gdiplus::SolidBrush ink(item.hot ? Gdiplus::Color(255, 79, 126, 196)
-                                         : Gdiplus::Color(255, 55, 65, 81));
+        {
+          const float chip_rad =
+              (std::min)(static_cast<float>(pal.tab_radius), r.Height * 0.5f);
+          Gdiplus::GraphicsPath chip;
+          AddRoundRectPath(chip, r, chip_rad);
+          Gdiplus::SolidBrush chip_fill(
+              item.hot ? CrColor(pal.accent, 56)
+                       : ArgbColor(pal.PlateArgb(70)));
+          g.FillPath(&chip_fill, &chip);
+          Gdiplus::Pen chip_pen(item.hot ? CrColor(pal.accent, 220)
+                                         : ArgbColor(pal.plate_edge),
+                                item.hot ? 1.5f : 1.0f);
+          g.DrawPath(&chip_pen, &chip);
+        }
+        Gdiplus::SolidBrush ink(CrColor(item.hot ? pal.accent : pal.ink,
+                                        255));
         g.DrawString(item.label.c_str(), -1, &pill_font, r, &fmt, &ink);
       } else {
         draw_circle(item.rc, item.label.c_str(), item.hot,
@@ -5352,8 +5401,13 @@ void PetWindow::StampOverlayProps(BYTE* bits, int w, int h) {
 bool PetWindow::EnsureBubbleBitmap() {
   const int win_w = ScaledW();
   const int dpi = current_dpi_ > 0 ? current_dpi_ : 96;
+  const FenceStylePreset& st =
+      page_bar_preset_ ? *page_bar_preset_ : DefaultFenceStyle();
+  const theme_surface::Palette pal = theme_surface::Derive(st);
+  const uint32_t style_fp = theme_surface::Fingerprint(st);
   if (!bubble_pargb_.empty() && bubble_cache_text_ == bubble_text_ &&
-      bubble_cache_w_ == win_w && bubble_cache_dpi_ == dpi) {
+      bubble_cache_w_ == win_w && bubble_cache_dpi_ == dpi &&
+      bubble_cache_style_fp_ == style_fp) {
     return true;
   }
   EnsureGdiplus();
@@ -5404,7 +5458,7 @@ bool PetWindow::EnsureBubbleBitmap() {
     Gdiplus::Graphics g(&bmp);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-    const float rad = 14.f * s;
+    const float rad = (std::min)(20.f * s, body_h * 0.5f);
     auto round_rect_path = [](Gdiplus::GraphicsPath& path,
                               const Gdiplus::RectF& r, float rr) {
       path.AddArc(r.X, r.Y, rr * 2, rr * 2, 180, 90);
@@ -5418,7 +5472,7 @@ bool PetWindow::EnsureBubbleBitmap() {
                               static_cast<float>(margin),
                               static_cast<float>(body_w),
                               static_cast<float>(body_h));
-    // Soft shadow (the toast's hard-offset shadow, alpha-softened for the
+    // Soft shadow in the preset shadow colour (alpha-softened for the
     // premultiplied stamp).
     {
       Gdiplus::RectF sh = body;
@@ -5426,15 +5480,34 @@ bool PetWindow::EnsureBubbleBitmap() {
       sh.Y += 2.f * s;
       Gdiplus::GraphicsPath p;
       round_rect_path(p, sh, rad);
-      Gdiplus::SolidBrush br(Gdiplus::Color(110, 120, 128, 140));
+      const COLORREF sh_c = theme_surface::RgbOf(pal.shadow);
+      Gdiplus::SolidBrush br(Gdiplus::Color(
+          110, GetRValue(sh_c), GetGValue(sh_c), GetBValue(sh_c)));
       g.FillPath(&br, &p);
     }
+    // Body: preset three-stop gradient at bubble_alpha (下止点 −14),
+    // edge_color hairline. Radius 20 per DESIGN 气泡圆角.
     {
       Gdiplus::GraphicsPath p;
       round_rect_path(p, body, rad);
-      Gdiplus::SolidBrush br(Gdiplus::Color(255, 255, 255, 255));
-      g.FillPath(&br, &p);
-      Gdiplus::Pen pen(Gdiplus::Color(255, 206, 199, 190), 1.f);
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(body.X, body.Y),
+          Gdiplus::PointF(body.X, body.Y + body.Height),
+          CrColor(pal.bg_top,
+                  static_cast<BYTE>(pal.AlphaTop(pal.bubble_alpha))),
+          CrColor(pal.bg_bottom,
+                  static_cast<BYTE>(pal.AlphaBottom(pal.bubble_alpha))));
+      Gdiplus::Color stops[3] = {
+          CrColor(pal.bg_top,
+                  static_cast<BYTE>(pal.AlphaTop(pal.bubble_alpha))),
+          CrColor(pal.bg_mid,
+                  static_cast<BYTE>(pal.AlphaMid(pal.bubble_alpha))),
+          CrColor(pal.bg_bottom,
+                  static_cast<BYTE>(pal.AlphaBottom(pal.bubble_alpha)))};
+      Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+      fill.SetInterpolationColors(stops, pos, 3);
+      g.FillPath(&fill, &p);
+      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f);
       g.DrawPath(&pen, &p);
     }
     // Tail: centered, tip at the bottom of the bubble band (the sprite's
@@ -5447,12 +5520,16 @@ bool PetWindow::EnsureBubbleBitmap() {
           {cx - tail_half, body_bottom - 1.f},
           {cx + tail_half, body_bottom - 1.f},
           {cx, body_bottom + static_cast<float>(tail_h)}};
-      Gdiplus::SolidBrush br(Gdiplus::Color(255, 255, 255, 255));
+      // Tail in the body's bottom-stop colour/alpha — same surface.
+      const Gdiplus::Color tail_c = CrColor(
+          pal.bg_bottom,
+          static_cast<BYTE>(pal.AlphaBottom(pal.bubble_alpha)));
+      Gdiplus::SolidBrush br(tail_c);
       g.FillPolygon(&br, pts, 3);
-      Gdiplus::Pen pen(Gdiplus::Color(255, 206, 199, 190), 1.f);
+      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f);
       g.DrawLine(&pen, pts[0], pts[2]);
       g.DrawLine(&pen, pts[2], pts[1]);
-      Gdiplus::Pen seam(Gdiplus::Color(255, 255, 255, 255), 1.5f * s);
+      Gdiplus::Pen seam(tail_c, 1.5f * s);
       g.DrawLine(&seam, cx - tail_half + 1.f, body_bottom - 1.f,
                  cx + tail_half - 1.f, body_bottom - 1.f);
     }
@@ -5468,7 +5545,7 @@ bool PetWindow::EnsureBubbleBitmap() {
       fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
       fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
       fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-      Gdiplus::SolidBrush ink(Gdiplus::Color(255, 46, 48, 54));
+      Gdiplus::SolidBrush ink(CrColor(pal.ink, 255));
       g.DrawString(bubble_text_.c_str(), -1, &font, body, &fmt, &ink);
     }
   }
@@ -5481,6 +5558,7 @@ bool PetWindow::EnsureBubbleBitmap() {
   bubble_cache_text_ = bubble_text_;
   bubble_cache_w_ = win_w;
   bubble_cache_dpi_ = dpi;
+  bubble_cache_style_fp_ = style_fp;
   return true;
 }
 

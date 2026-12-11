@@ -1,12 +1,15 @@
 #pragma once
 
 #include <Windows.h>
+#include <cstdint>
 
 #include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
+
+struct FenceStylePreset;
 
 class SearchWindow {
  public:
@@ -22,6 +25,9 @@ class SearchWindow {
   void Hide();
   // Push current UI theme vars to the overlay page (light/dark follow).
   void ApplyUiTheme(const std::string& ui_theme);
+  // 成套主题联动：窗体底/输入框/选中行/高亮/文字从预设派生
+  // （底 alpha 下限 232 保可读），隐藏期切换下次 Show 读最新预设。
+  void ApplyFenceStyle(const FenceStylePreset* preset);
   HWND Hwnd() const { return hwnd_; }
   struct Options {
     bool desktop = true;
@@ -95,6 +101,9 @@ class SearchWindow {
   int64_t nav_token_ = 0;
   std::wstring theme_script_id_;
   std::string theme_script_theme_;
+  const FenceStylePreset* preset_ = nullptr;
+  uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
+  bool preset_pushed_ = false;  // ExecuteScript landed while web-ready
   int pending_ctx_index_ = -1;
   POINT pending_ctx_pt_{};
   bool web_available_ = false;

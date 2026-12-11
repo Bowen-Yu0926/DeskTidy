@@ -1,5 +1,7 @@
 #include "ui_theme.h"
 
+#include "theme_surface.h"
+
 #include <cstdio>
 #include <string>
 
@@ -148,10 +150,12 @@ std::string NormalizeUiTheme(const std::string& id) {
   if (id == "obsidian" || id == "graphite" || id == "dark" || id == "black" ||
       id == "navy" || id == "sky" || id == "cyberpunk" ||
       id == "midnight" || id == "lavender" || id == "purple" ||
+      id == "slate" || id == "gray" || id == "grey" ||
       id == "liquid_glass" || id == "glass" || id == "liquid") {
     return "obsidian";
   }
   if (id == "mica" || id == "mist" || id == "light" || id == "white" ||
+      id == "cloud" || id == "celadon" || id == "cream" ||
       id == "aurora" || id == "mint" || id == "matcha" ||
       id == "sunset" || id == "peach" || id == "latte") {
     return "mica";
@@ -227,6 +231,39 @@ std::unordered_map<std::string, std::string> UiThemeCssVars(const std::string& i
   // Success (batch-3): muted family green; no per-palette field needed.
   out["success"] = dark ? "#5FBF8F" : "#1F7A4D";
   out["success-soft"] = dark ? "rgba(95, 191, 143, 0.16)" : "#E6F2EA";
+  // 成套主题 accent 注入（DESIGN 联动盘点：设置页/对话框/帮助仅 accent
+  // 注入，页面底维持 mist/obsidian 保长文可读）。当前预设由
+  // App::ApplyChromeTheme 写入 theme_surface 全局槽；槽为空（DeskNote
+  // 进程不联动 / 极早期）时保持上面的界面主题 accent 不变。
+  // 口径：accent 作文字压内容底调整到对比度 ≥4.5（AccentForBase，
+  // 原样成立的组合零调整）；primary 底白字恒定，压暗到白字 ≥4.5；
+  // soft/border/侧栏晕染用预设 accent 原色（图形强调不调）。
+  // 语义色 danger/warn/success 不染（跨主题恒定）。
+  if (const FenceStylePreset* preset = theme_surface::CurrentPreset()) {
+    const COLORREF raw = preset->accent;
+    const COLORREF content =
+        dark ? RGB(0x16, 0x1A, 0x20) : RGB(0xF3, 0xF6, 0xF8);
+    const COLORREF accent = theme_surface::AccentForBase(raw, content);
+    const COLORREF primary = theme_surface::PrimaryAccent(raw);
+    out["accent"] = theme_surface::Hex(accent);
+    out["accent-soft"] = theme_surface::Rgba(raw, 36);  // ≈0.14
+    out["accent-hover"] = theme_surface::Hex(theme_surface::Blend(
+        accent, dark ? RGB(255, 255, 255) : RGB(0, 0, 0), 0.12f));
+    out["accent-deep"] = out["accent-hover"];
+    out["primary"] = theme_surface::Hex(primary);
+    out["primary-hover"] =
+        theme_surface::Hex(theme_surface::Blend(primary, RGB(0, 0, 0), 0.10f));
+    out["nav-active"] = theme_surface::Hex(accent);
+    out["inlay"] = theme_surface::Hex(raw);
+    out["info"] = theme_surface::Hex(accent);
+    out["info-soft"] = out["accent-soft"];
+    out["chip-on"] = out["accent-soft"];
+    out["chip-on-border"] = theme_surface::Rgba(raw, 107);   // ≈0.42
+    out["accent-border"] = theme_surface::Rgba(raw, 115);    // ≈0.45
+    out["sidebar-hover"] = theme_surface::Rgba(raw, 31);     // ≈0.12
+    out["sidebar-active"] = theme_surface::Rgba(raw, 46);    // ≈0.18
+    out["sidebar-line"] = theme_surface::Rgba(raw, 46);
+  }
   return out;
 }
 
@@ -247,9 +284,9 @@ namespace {
 
 // {type:"ui_theme",theme,vars} JSON shared by the push script and the
 // document-created pre-inject script — one payload shape.
-std::wstring UiThemeJson() {
-  const std::string id = CurrentUiTheme();
-  const auto vars = UiThemeCssVars(id);
+std::wstring UiThemeJsonFor(
+    const std::unordered_map<std::string, std::string>& vars,
+    const std::string& id) {
   // Keys/values are ASCII (hex / rgba / shadow lists) — widen byte-wise.
   auto widen = [](const std::string& s) {
     return std::wstring(s.begin(), s.end());
@@ -285,19 +322,28 @@ UiThemeRgb RgbFromHex(const char* hex) {
 
 }  // namespace
 
-std::wstring UiThemePushScript() {
-  return L"(function(){try{var m=" + UiThemeJson() +
+std::wstring UiThemePushScriptFor(
+    const std::unordered_map<std::string, std::string>& vars,
+    const std::string& theme_id) {
+  return L"(function(){try{var m=" + UiThemeJsonFor(vars, theme_id) +
          L";if(typeof window.applyUiTheme==='function')"
          L"{window.applyUiTheme(m);}}catch(e){}})();";
 }
 
-std::wstring UiThemeDocumentCreatedScript() {
+std::wstring UiThemePushScript() {
+  return UiThemePushScriptFor(UiThemeCssVars(CurrentUiTheme()),
+                              CurrentUiTheme());
+}
+
+std::wstring UiThemeDocumentCreatedScriptFor(
+    const std::unordered_map<std::string, std::string>& vars,
+    const std::string& theme_id) {
   // Mirrors the pages' applyUiTheme body exactly (vars on :root,
   // colorScheme, body.theme-dark) because at document-created time the
   // page script has not run yet. <body> usually does not exist either,
   // so the class toggle is queued on DOMContentLoaded; vars/colorScheme
   // land on <html> immediately, which is what the first paint reads.
-  return L"(function(){try{var m=" + UiThemeJson() +
+  return L"(function(){try{var m=" + UiThemeJsonFor(vars, theme_id) +
          L";window.__dtUiTheme=m;"
          L"var dark=!!(m&&m.theme==='obsidian');"
          L"var root=document.documentElement;"
@@ -310,6 +356,11 @@ std::wstring UiThemeDocumentCreatedScript() {
          L"else{document.addEventListener('DOMContentLoaded',applyBody);}"
          L"if(typeof window.applyUiTheme==='function')"
          L"{window.applyUiTheme(m);}}catch(e){}})();";
+}
+
+std::wstring UiThemeDocumentCreatedScript() {
+  return UiThemeDocumentCreatedScriptFor(UiThemeCssVars(CurrentUiTheme()),
+                                         CurrentUiTheme());
 }
 
 bool CurrentUiThemeIsDark() { return CurrentUiTheme() == "obsidian"; }

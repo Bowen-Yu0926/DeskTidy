@@ -2,6 +2,7 @@
 #include "desktop_dblclick.h"
 
 #include "log.h"
+#include "theme_surface.h"
 
 #include <Shellapi.h>
 #include <ShlObj.h>
@@ -483,6 +484,10 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
   // 0x0 hidden host window. Doing so gives the system an invisible foreground,
   // which steals input focus from all other applications and makes mouse clicks
   // fail until another window is activated.
+  // 成套主题：菜单体安全染色（字/选中/圆角系统绘制，不联动清单；
+  // 本仓无自绘上下文菜单，extras 与 shell 项同为原生渲染，底色是
+  // 唯一可同源派生的部分，见 theme_surface::ApplyMenuTint）。
+  HBRUSH menu_tint = theme_surface::ApplyMenuTint(menu);
   int cmd = 0;
   {
     ScopedDesktopPopupMenuGuard menu_guard(track);
@@ -550,6 +555,9 @@ int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
   g_pending_extras = nullptr;
   g_desktidy_extras_injected = false;
   DestroyMenu(menu);
+  if (menu_tint) {
+    DeleteObject(menu_tint);
+  }
   return result;
 }
 
@@ -595,6 +603,7 @@ int TrackFallbackDesktopMenu(HWND owner, POINT screen,
     DestroyMenu(menu);
     return 0;
   }
+  HBRUSH menu_tint = theme_surface::ApplyMenuTint(menu);
   int cmd = 0;
   {
     ScopedDesktopPopupMenuGuard menu_guard(track);
@@ -607,6 +616,9 @@ int TrackFallbackDesktopMenu(HWND owner, POINT screen,
     PostMessageW(owner, WM_NULL, 0, 0);
   }
   DestroyMenu(menu);
+  if (menu_tint) {
+    DeleteObject(menu_tint);
+  }
 
   switch (cmd) {
     case kRefresh: {
@@ -854,6 +866,7 @@ std::string TrackMoveToPageThenFenceMenu(
   if (!track) {
     track = owner ? owner : GetDesktopWindow();
   }
+  HBRUSH menu_tint = theme_surface::ApplyMenuTint(root);
   int cmd = 0;
   {
     ScopedDesktopPopupMenuGuard menu_guard(track);
@@ -862,6 +875,9 @@ std::string TrackMoveToPageThenFenceMenu(
   }
   ReleaseCapture();
   DestroyMenu(root);
+  if (menu_tint) {
+    DeleteObject(menu_tint);
+  }
   if (cmd <= 0 || cmd >= static_cast<int>(cmd_ids.size())) {
     return {};
   }

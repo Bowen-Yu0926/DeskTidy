@@ -6,6 +6,7 @@
 #include "mist_msg.h"
 #include "prompt_text.h"
 #include "toast.h"
+#include "theme_surface.h"
 
 #include <ShlObj.h>
 #include <windowsx.h>
@@ -738,11 +739,30 @@ void RenameFence(int idx) {
 // ---------------------------------------------------------------------------
 // Painting.
 // ---------------------------------------------------------------------------
+// 工具栏按钮：主按钮 accent 底 + on-accent 字，次按钮 plate 合成底
+// + title 字（成套主题派生；无预设槽时原 mist 蓝兜底）。
 void DrawMistBtn(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) {
-  const COLORREF fill = primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xFF, 0xFF, 0xFF);
+  theme_surface::Palette pal;
+  const bool themed = theme_surface::CurrentPalette(&pal);
+  const COLORREF fill =
+      primary ? (themed ? theme_surface::ButtonFill(pal.accent)
+                        : RGB(0x4F, 0x7E, 0xC4))
+              : (themed ? theme_surface::CompositeOver(
+                              theme_surface::RgbOf(pal.plate),
+                              (std::max)(theme_surface::AlphaOf(pal.plate),
+                                         70),
+                              pal.bg_mid)
+                        : RGB(0xFF, 0xFF, 0xFF));
   const COLORREF border =
-      primary ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xDC, 0xE3, 0xE9);
-  const COLORREF fg = primary ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x22, 0x30, 0x3E);
+      primary ? fill
+              : (themed ? theme_surface::CompositeOver(
+                              theme_surface::RgbOf(pal.plate_edge),
+                              theme_surface::AlphaOf(pal.plate_edge),
+                              pal.bg_mid)
+                        : RGB(0xDC, 0xE3, 0xE9));
+  const COLORREF fg =
+      primary ? (themed ? pal.on_accent : RGB(0xFF, 0xFF, 0xFF))
+              : (themed ? pal.ink : RGB(0x22, 0x30, 0x3E));
   HBRUSH br = CreateSolidBrush(fill);
   HPEN pen = CreatePen(PS_SOLID, 1, border);
   HGDIOBJ oldb = SelectObject(hdc, br);
@@ -758,19 +778,18 @@ void DrawMistBtn(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) {
   DrawTextW(hdc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
-COLORREF StyleColor(const std::string& style_id) {
-  const auto* p = FenceStyleById(style_id);
-  return p ? p->background : RGB(60, 70, 90);
-}
-
 void PaintEditor(HWND hwnd, HDC hdc) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
-  HBRUSH bg = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
+  // 工具栏底 = 当前预设 bg_mid、字 title（画布保持中性桌面色，
+  // 分区预览在其上按主题 alpha 合成，所见即所得）。
+  theme_surface::Palette pal;
+  const bool themed = theme_surface::CurrentPalette(&pal);
+  HBRUSH bg = CreateSolidBrush(themed ? pal.bg_mid : RGB(0xED, 0xF1, 0xF4));
   FillRect(hdc, &rc, bg);
   DeleteObject(bg);
   SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
+  SetTextColor(hdc, themed ? pal.ink : RGB(0x22, 0x30, 0x3E));
   RECT title{12, 6, rc.right - 12, 26};
   DrawTextW(hdc, L"拖动移动 · 右下角缩放 · 双击改名 · Ctrl点选多选 · 页签右键分页管理",
             -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -781,16 +800,29 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   for (size_t i = 0; i < g_page_tabs.size(); ++i) {
     const bool cur = static_cast<int>(i) == g_edit_page;
     const RECT& r = g_page_tabs[i];
-    HBRUSH br = CreateSolidBrush(cur ? RGB(0x4F, 0x7E, 0xC4) : RGB(0xFF, 0xFF, 0xFF));
+    HBRUSH br = CreateSolidBrush(
+        cur ? (themed ? theme_surface::ButtonFill(pal.accent)
+                    : RGB(0x4F, 0x7E, 0xC4))
+            : (themed ? theme_surface::CompositeOver(
+                            theme_surface::RgbOf(pal.plate),
+                            (std::max)(theme_surface::AlphaOf(pal.plate), 70),
+                            pal.bg_mid)
+                      : RGB(0xFF, 0xFF, 0xFF)));
     FillRect(hdc, &r, br);
     DeleteObject(br);
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
+    HPEN pen = CreatePen(PS_SOLID, 1,
+                         themed ? theme_surface::CompositeOver(
+                                      theme_surface::RgbOf(pal.plate_edge),
+                                      theme_surface::AlphaOf(pal.plate_edge),
+                                      pal.bg_mid)
+                                : RGB(0xDC, 0xE3, 0xE9));
     HGDIOBJ oldp = SelectObject(hdc, pen);
     SelectObject(hdc, GetStockObject(NULL_BRUSH));
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
     SelectObject(hdc, oldp);
     DeleteObject(pen);
-    SetTextColor(hdc, cur ? RGB(0xFF, 0xFF, 0xFF) : RGB(0x22, 0x30, 0x3E));
+    SetTextColor(hdc, cur ? (themed ? pal.on_accent : RGB(0xFF, 0xFF, 0xFF))
+                          : (themed ? pal.ink : RGB(0x22, 0x30, 0x3E)));
     const std::wstring label =
         (cur ? L"● " : L"") + g_state->page_names[i];
     RECT tr = r;
@@ -799,16 +831,26 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   }
   {
     const RECT& r = g_new_page_tab;
-    HBRUSH br = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
+    HBRUSH br = CreateSolidBrush(
+        themed ? theme_surface::CompositeOver(
+                     theme_surface::RgbOf(pal.plate),
+                     (std::max)(theme_surface::AlphaOf(pal.plate), 70),
+                     pal.bg_mid)
+               : RGB(0xFF, 0xFF, 0xFF));
     FillRect(hdc, &r, br);
     DeleteObject(br);
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
+    HPEN pen = CreatePen(PS_SOLID, 1,
+                         themed ? theme_surface::CompositeOver(
+                                      theme_surface::RgbOf(pal.plate_edge),
+                                      theme_surface::AlphaOf(pal.plate_edge),
+                                      pal.bg_mid)
+                                : RGB(0xDC, 0xE3, 0xE9));
     HGDIOBJ oldp = SelectObject(hdc, pen);
     SelectObject(hdc, GetStockObject(NULL_BRUSH));
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
     SelectObject(hdc, oldp);
     DeleteObject(pen);
-    SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
+    SetTextColor(hdc, themed ? pal.ink : RGB(0x22, 0x30, 0x3E));
     RECT tr = r;
     DrawTextW(hdc, L"+", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   }
@@ -848,25 +890,67 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     DeleteObject(gp);
   }
 
-  // Fences on the current page.
+  // Fences on the current page: 预览即主题渲染——每分区按自身预设
+  // 三停靠渐变以面板 alpha 合成到中性桌面色上（琉璃极透、曜石近实
+  // 一眼可辨），圆角 radius、边 edge_color、标题 title 墨 + accent
+  // 徽记点。选中框/手柄用当前主题 accent。
   if (g_state) {
+    const COLORREF desk_c = RGB(0xF3, 0xF6, 0xF8);
     for (int idx : PageFenceIndices()) {
       const auto& f = g_state->fences[static_cast<size_t>(idx)];
       FencePageGeometry geo = GeomOf(idx);
       RECT r{};
       RectToCanvas(hwnd, geo.x, geo.y, geo.w, geo.h, &r);
-      HBRUSH br = CreateSolidBrush(StyleColor(f.style_id));
-      FillRect(hdc, &r, br);
-      DeleteObject(br);
+      const FenceStylePreset* fp = FenceStyleById(f.style_id);
+      const FenceStylePreset& fst = fp ? *fp : DefaultFenceStyle();
+      const theme_surface::Palette fpal = theme_surface::Derive(fst);
+      const int fh_px = (std::max)(1, static_cast<int>(r.bottom - r.top));
+      const int mid_y = r.top + fh_px * fst.mid_pos / 100;
+      auto band = [&](int y0, int y1, COLORREF c0, int a0, COLORREF c1,
+                      int a1) {
+        // 8 条横带近似渐变（GDI 无三停靠 alpha 渐变，预览足够）。
+        const int steps = 8;
+        for (int i = 0; i < steps; ++i) {
+          const int yy0 = y0 + (y1 - y0) * i / steps;
+          const int yy1 = y0 + (y1 - y0) * (i + 1) / steps;
+          if (yy1 <= yy0) continue;
+          const float t = (i + 0.5f) / steps;
+          const COLORREF c = theme_surface::CompositeOver(
+              theme_surface::Blend(c0, c1, t),
+              static_cast<int>(a0 + (a1 - a0) * t + 0.5f), desk_c);
+          RECT br2{r.left, yy0, r.right, yy1};
+          HBRUSH br = CreateSolidBrush(c);
+          FillRect(hdc, &br2, br);
+          DeleteObject(br);
+        }
+      };
+      band(r.top, mid_y, fst.bg_top, fst.alpha_top, fst.bg_mid,
+           fst.alpha_mid);
+      band(mid_y, r.bottom, fst.bg_mid, fst.alpha_mid, fst.background,
+           fst.alpha_bottom);
+      {
+        const int rr = (std::min)(fst.radius, fh_px / 2);
+        HPEN pen = CreatePen(
+            PS_SOLID, 1,
+            theme_surface::CompositeOver(
+                theme_surface::RgbOf(fpal.edge),
+                (std::max)(theme_surface::AlphaOf(fpal.edge), 90), desk_c));
+        HGDIOBJ old = SelectObject(hdc, pen);
+        SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RoundRect(hdc, r.left, r.top, r.right, r.bottom, rr * 2, rr * 2);
+        SelectObject(hdc, old);
+        DeleteObject(pen);
+      }
       if (IsSelected(idx)) {
-        HPEN pen = CreatePen(PS_SOLID, 2, RGB(0x4F, 0x7E, 0xC4));
+        const COLORREF sel_c = themed ? pal.accent : RGB(0x4F, 0x7E, 0xC4);
+        HPEN pen = CreatePen(PS_SOLID, 2, sel_c);
         HGDIOBJ old = SelectObject(hdc, pen);
         SelectObject(hdc, GetStockObject(NULL_BRUSH));
         Rectangle(hdc, r.left, r.top, r.right, r.bottom);
         SelectObject(hdc, old);
         DeleteObject(pen);
         RECT hnd{r.right - kHandle, r.bottom - kHandle, r.right, r.bottom};
-        HBRUSH hb = CreateSolidBrush(RGB(0x4F, 0x7E, 0xC4));
+        HBRUSH hb = CreateSolidBrush(sel_c);
         FillRect(hdc, &hnd, hb);
         DeleteObject(hb);
       }
@@ -874,7 +958,14 @@ void PaintEditor(HWND hwnd, HDC hdc) {
       if (!geo.visible) {
         label += L" (隐藏)";
       }
-      SetTextColor(hdc, RGB(255, 255, 255));
+      // 标题徽记点（accent）+ title 墨，与分区标题同语言。
+      {
+        HBRUSH dot = CreateSolidBrush(fst.accent);
+        RECT dr{r.left + 6, r.top + 6, r.left + 12, r.top + 12};
+        FillRect(hdc, &dr, dot);
+        DeleteObject(dot);
+      }
+      SetTextColor(hdc, fst.title);
       DrawTextW(hdc, label.c_str(), -1, &r,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
@@ -885,7 +976,7 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   for (size_t i = 0; i < g_style_chips.size() && i < styles.size(); ++i) {
     const RECT& r = g_style_chips[i];
     const auto* st = styles[i];
-    HBRUSH br = CreateSolidBrush(st->background);
+    HBRUSH br = CreateSolidBrush(st->bg_mid);
     FillRect(hdc, &r, br);
     DeleteObject(br);
     HPEN pen = CreatePen(PS_SOLID, 1, st->accent);
@@ -894,7 +985,7 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
     SelectObject(hdc, old);
     DeleteObject(pen);
-    SetTextColor(hdc, st->light ? RGB(0x22, 0x30, 0x3E) : RGB(0xFF, 0xFF, 0xFF));
+    SetTextColor(hdc, st->title);
     RECT tr = r;
     DrawTextW(hdc, st->name, -1, &tr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

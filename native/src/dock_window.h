@@ -1,12 +1,15 @@
 #pragma once
 
 #include "desktop_items.h"
+#include <cstdint>
 
 #include <Windows.h>
 
 #include <functional>
 #include <string>
 #include <vector>
+
+struct FenceStylePreset;
 
 // Bottom-edge shortcut dock in the desktop band.
 class DockWindow {
@@ -34,6 +37,9 @@ class DockWindow {
   // edge: "bottom" | "left" | "right"
   void SetEdge(const std::wstring& edge);
   void SetOpacity(float opacity);  // 0.4 – 1.0
+  // 成套主题联动：胶囊底/边/悬停从预设派生（dock_alpha × 用户
+  // 不透明度），图标本体不染。
+  void SetFenceStyle(const FenceStylePreset* preset);
   void AttachToDesktopLayer();
   // Re-measure chrome for the dock's current monitor DPI (WM_DPICHANGED).
   void RelayoutForDpi();
@@ -96,6 +102,8 @@ class DockWindow {
   bool want_visible_ = false;
   std::wstring edge_ = L"bottom";
   BYTE fill_alpha_ = 217;  // ≈ 0.85
+  const FenceStylePreset* preset_ = nullptr;
+  uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
   int hover_index_ = -1;
   int press_index_ = -1;
   Metrics metrics_{};

@@ -4,6 +4,7 @@
 #include "log.h"
 #include "mist_msg.h"
 #include "paths_util.h"
+#include "theme_surface.h"
 
 #include <ShlObj.h>
 #include <commdlg.h>
@@ -137,13 +138,15 @@ LRESULT CALLBACK CaptureTipProc(HWND hwnd, UINT msg, WPARAM wparam,
       HDC hdc = BeginPaint(hwnd, &ps);
       RECT rc{};
       GetClientRect(hwnd, &rc);
-      HBRUSH bg = CreateSolidBrush(RGB(45, 45, 45));
+      theme_surface::Palette pal;
+      const bool themed = theme_surface::CurrentPalette(&pal);
+      HBRUSH bg = CreateSolidBrush(themed ? pal.bg_mid : RGB(45, 45, 45));
       FillRect(hdc, &rc, bg);
       DeleteObject(bg);
       wchar_t text[64]{};
       GetWindowTextW(hwnd, text, 64);
       SetBkMode(hdc, TRANSPARENT);
-      SetTextColor(hdc, RGB(255, 255, 255));
+      SetTextColor(hdc, themed ? pal.ink : RGB(255, 255, 255));
       HFONT tip_font = CreateFontW(
           -TbSx(kTbTipFont96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -525,8 +528,18 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
   const Gdiplus::REAL s = cell * 0.28f;
   const Gdiplus::REAL stroke =
       static_cast<Gdiplus::REAL>((std::max)(2, TbSx(kTbIconStroke96)));
+  // 选中工具 = 主题 accent，图标字 = title（标注色板本身不染）。
+  theme_surface::Palette pal;
+  const bool themed = theme_surface::CurrentPalette(&pal);
   const Gdiplus::Color ink =
-      active ? Gdiplus::Color(255, 7, 193, 96) : Gdiplus::Color(255, 45, 45, 45);
+      active ? (themed ? Gdiplus::Color(255, GetRValue(pal.accent),
+                                        GetGValue(pal.accent),
+                                        GetBValue(pal.accent))
+                       : Gdiplus::Color(255, 7, 193, 96))
+             : (themed ? Gdiplus::Color(255, GetRValue(pal.ink),
+                                        GetGValue(pal.ink),
+                                        GetBValue(pal.ink))
+                       : Gdiplus::Color(255, 45, 45, 45));
   Gdiplus::Pen pen(ink, stroke);
   pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound,
                  Gdiplus::DashCapRound);
@@ -636,7 +649,11 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
       // Floppy / save glyph.
       g.DrawRectangle(&pen, cx - s, cy - s, s * 2.f, s * 2.f);
       g.FillRectangle(&br, cx - s * 0.55f, cy - s, s * 1.1f, s * 0.7f);
-      Gdiplus::SolidBrush hole(Gdiplus::Color(255, 245, 245, 245));
+      Gdiplus::SolidBrush hole(
+          themed ? Gdiplus::Color(255, GetRValue(pal.bg_mid),
+                                  GetGValue(pal.bg_mid),
+                                  GetBValue(pal.bg_mid))
+                 : Gdiplus::Color(255, 245, 245, 245));
       g.FillRectangle(&hole, cx - s * 0.55f, cy + s * 0.15f, s * 1.1f, s * 0.7f);
       break;
     }
@@ -2049,17 +2066,54 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
               90.f);
   path.AddArc(0.f, h - radius * 2, radius * 2, radius * 2, 90.f, 90.f);
   path.CloseFigure();
-  Gdiplus::SolidBrush bg(Gdiplus::Color(250, 250, 250, 250));
-  g.FillPath(&bg, &path);
-  Gdiplus::Pen edge(Gdiplus::Color(200, 200, 200), 1.f);
-  g.DrawPath(&edge, &path);
+  // 浮条底 = 预设渐变（bubble_alpha 面口径；窗体不透明，取中点
+  // 合成色渐变），边 edge_color，选中 accent 洗。
+  theme_surface::Palette pal;
+  const bool themed = theme_surface::CurrentPalette(&pal);
+  if (themed) {
+    auto cr = [](COLORREF c, int a) {
+      return Gdiplus::Color(
+          static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+          GetRValue(c), GetGValue(c), GetBValue(c));
+    };
+    Gdiplus::LinearGradientBrush fill(
+        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, h),
+        cr(pal.bg_top, pal.AlphaTop(pal.bubble_alpha)),
+        cr(pal.bg_bottom, pal.AlphaBottom(pal.bubble_alpha)));
+    Gdiplus::Color stops[3] = {
+        cr(pal.bg_top, pal.AlphaTop(pal.bubble_alpha)),
+        cr(pal.bg_mid, pal.AlphaMid(pal.bubble_alpha)),
+        cr(pal.bg_bottom, pal.AlphaBottom(pal.bubble_alpha))};
+    Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+    fill.SetInterpolationColors(stops, pos, 3);
+    g.FillPath(&fill, &path);
+    Gdiplus::Pen edge(Gdiplus::Color(
+                          static_cast<BYTE>(pal.edge >> 24),
+                          static_cast<BYTE>(pal.edge >> 16),
+                          static_cast<BYTE>(pal.edge >> 8),
+                          static_cast<BYTE>(pal.edge)),
+                      1.f);
+    g.DrawPath(&edge, &path);
+  } else {
+    Gdiplus::SolidBrush bg(Gdiplus::Color(250, 250, 250, 250));
+    g.FillPath(&bg, &path);
+    Gdiplus::Pen edge(Gdiplus::Color(200, 200, 200), 1.f);
+    g.DrawPath(&edge, &path);
+  }
 
   auto paint_btn = [&](int id, bool active) {
     RECT r = TbButtonRect(id);
     const bool hover = (tb_hover_id_ == id);
     if (active || hover) {
-      Gdiplus::SolidBrush hi(active ? Gdiplus::Color(55, 7, 193, 96)
-                                    : Gdiplus::Color(40, 0, 0, 0));
+      Gdiplus::SolidBrush hi(
+          active ? (themed ? Gdiplus::Color(55, GetRValue(pal.accent),
+                                            GetGValue(pal.accent),
+                                            GetBValue(pal.accent))
+                           : Gdiplus::Color(55, 7, 193, 96))
+                 : (themed ? Gdiplus::Color(40, GetRValue(pal.accent),
+                                            GetGValue(pal.accent),
+                                            GetBValue(pal.accent))
+                           : Gdiplus::Color(40, 0, 0, 0)));
       Gdiplus::GraphicsPath cell;
       const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(r.left);
       const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(r.top);
@@ -2494,11 +2548,17 @@ void CaptureOverlay::PaintContent(HDC hdc) {
   DeleteDC(mem);
 
   if (have_hole) {
-    HPEN outer = CreatePen(PS_SOLID, 1, RGB(0, 120, 60));
+    theme_surface::Palette pal;
+    const bool themed = theme_surface::CurrentPalette(&pal);
+    const COLORREF sel_c = themed ? pal.accent : RGB(7, 193, 96);
+    HPEN outer = CreatePen(
+        PS_SOLID, 1,
+        themed ? theme_surface::Blend(sel_c, RGB(0, 0, 0), 0.35f)
+               : RGB(0, 120, 60));
     HGDIOBJ old_pen = SelectObject(hdc, outer);
     HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     Rectangle(hdc, hole.left, hole.top, hole.right, hole.bottom);
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(7, 193, 96));
+    HPEN pen = CreatePen(PS_SOLID, 2, sel_c);
     SelectObject(hdc, pen);
     Rectangle(hdc, hole.left + 1, hole.top + 1, hole.right - 1,
               hole.bottom - 1);
@@ -2514,7 +2574,7 @@ void CaptureOverlay::PaintContent(HDC hdc) {
           {hole.left, hole.bottom - 1},
           {hole.right - 1, hole.bottom - 1},
       };
-      HBRUSH handle_br = CreateSolidBrush(RGB(7, 193, 96));
+      HBRUSH handle_br = CreateSolidBrush(sel_c);
       HPEN handle_pen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
       HGDIOBJ old_hpen = SelectObject(hdc, handle_pen);
       HGDIOBJ old_hbr = SelectObject(hdc, handle_br);

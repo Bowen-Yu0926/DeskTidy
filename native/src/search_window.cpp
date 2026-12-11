@@ -7,6 +7,8 @@
 #include "paths_util.h"
 #include "shell_context_menu.h"
 #include "ui_theme.h"
+#include "fence_style.h"
+#include "theme_surface.h"
 #include "tool_paths.h"
 
 #include <ShlObj.h>
@@ -23,6 +25,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -478,25 +481,87 @@ std::vector<std::wstring> FdSearchRoots(
   return hits;
 }
 
-// Theme-following host brushes, cached per theme id. The old brushes are
-// deleted only on the UI thread between obtaining the new pair and the
-// caller's SetClassLongPtrW, so no erase can observe a dangling brush.
-HBRUSH SearchThemeBrush(bool content) {
+// 搜索面 CSS 变量：mist/obsidian 骨架 + 预设表面派生（DESIGN 搜索框：
+// 窗体底跟主题渐变抬 α 至 ≥232 保可读，输入框 plate 底，选中行
+// accent 洗，关键词高亮 accent，结果文字 title/次级弱化）。
+// accent 文字压 bg_mid 调整到 ≥4.5（云白 3.97 → 微压暗，其余原样）。
+std::unordered_map<std::string, std::string> SearchCssVars(
+    const FenceStylePreset* preset) {
+  auto vars = UiThemeCssVars(CurrentUiTheme());
+  if (!preset) {
+    return vars;
+  }
+  const theme_surface::Palette pal = theme_surface::Derive(*preset);
+  const int alpha = (std::max)(pal.bubble_alpha, 232);
+  vars["card"] = theme_surface::Rgba(pal.bg_top, alpha);
+  vars["hover"] = theme_surface::Rgba(pal.bg_mid, alpha);
+  vars["row-hover"] = vars["hover"];
+  vars["bg"] = theme_surface::Rgba(pal.bg_bottom, alpha);
+  vars["content"] = theme_surface::Rgba(pal.bg_mid, alpha);
+  vars["window"] = theme_surface::Rgba(pal.bg_bottom, alpha);
+  const std::string plate = theme_surface::Rgba(
+      theme_surface::RgbOf(pal.plate),
+      (std::max)(theme_surface::AlphaOf(pal.plate), 70));
+  vars["row"] = plate;
+  vars["chip"] = plate;
+  vars["card-sub"] = plate;
+  const std::string border = theme_surface::Rgba(
+      theme_surface::RgbOf(pal.edge),
+      (std::max)(theme_surface::AlphaOf(pal.edge), 90));
+  vars["border"] = border;
+  vars["border-strong"] = border;
+  vars["border-hover"] = border;
+  vars["text"] = theme_surface::Hex(pal.ink);
+  vars["muted"] = theme_surface::Hex(pal.muted);
+  vars["faint"] = vars["muted"];
+  vars["titlebar"] = theme_surface::Rgba(pal.bg_mid, alpha);
+  vars["titlebar-text"] = theme_surface::Hex(pal.ink);
+  vars["titlebar-muted"] = theme_surface::Hex(pal.muted);
+  const COLORREF accent =
+      theme_surface::AccentForBase(pal.accent, pal.bg_mid);
+  vars["accent"] = theme_surface::Hex(accent);
+  vars["accent-deep"] = vars["accent"];
+  vars["info"] = vars["accent"];
+  vars["nav-active"] = vars["accent"];
+  return vars;
+}
+
+std::string SearchThemeKey(const FenceStylePreset* preset) {
+  std::string key = CurrentUiTheme();
+  if (preset) {
+    key += ":";
+    key += std::to_string(theme_surface::Fingerprint(*preset));
+  }
+  return key;
+}
+
+// Theme-following host brushes, cached per theme+preset fingerprint.
+// The old brushes are deleted only on the UI thread between obtaining
+// the new pair and the caller's SetClassLongPtrW, so no erase can
+// observe a dangling brush.
+HBRUSH SearchThemeBrush(bool content, const FenceStylePreset* preset) {
   static HBRUSH window_brush = nullptr;
   static HBRUSH content_brush = nullptr;
   static std::string cached_theme;
-  if (cached_theme != CurrentUiTheme()) {
-    cached_theme = CurrentUiTheme();
+  const std::string key = SearchThemeKey(preset);
+  if (cached_theme != key) {
+    cached_theme = key;
     if (window_brush) {
       DeleteObject(window_brush);
     }
     if (content_brush) {
       DeleteObject(content_brush);
     }
-    const UiThemeRgb w = CurrentUiThemeWindowRgb();
-    const UiThemeRgb c = CurrentUiThemeContentRgb();
-    window_brush = CreateSolidBrush(RGB(w.r, w.g, w.b));
-    content_brush = CreateSolidBrush(RGB(c.r, c.g, c.b));
+    if (preset) {
+      const theme_surface::Palette pal = theme_surface::Derive(*preset);
+      window_brush = CreateSolidBrush(pal.bg_bottom);
+      content_brush = CreateSolidBrush(pal.bg_mid);
+    } else {
+      const UiThemeRgb w = CurrentUiThemeWindowRgb();
+      const UiThemeRgb c = CurrentUiThemeContentRgb();
+      window_brush = CreateSolidBrush(RGB(w.r, w.g, w.b));
+      content_brush = CreateSolidBrush(RGB(c.r, c.g, c.b));
+    }
   }
   return content ? content_brush : window_brush;
 }
@@ -532,7 +597,7 @@ bool SearchWindow::Create(HINSTANCE instance) {
     wc.lpfnWndProc = SearchWindow::WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = SearchThemeBrush(false);
+    wc.hbrBackground = SearchThemeBrush(false, preset_);
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
     registered = true;
@@ -564,7 +629,7 @@ bool SearchWindow::CreateWebView() {
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = SearchThemeBrush(true);
+    wc.hbrBackground = SearchThemeBrush(true, preset_);
     wc.lpszClassName = kHostClass;
     RegisterClassExW(&wc);
     host_reg = true;
@@ -814,23 +879,32 @@ void SearchWindow::NotifyAllDrivesPref() {
 void SearchWindow::ApplyHostTheme() {
   if (hwnd_) {
     SetClassLongPtrW(hwnd_, GCLP_HBRBACKGROUND,
-                     reinterpret_cast<LONG_PTR>(SearchThemeBrush(false)));
+                     reinterpret_cast<LONG_PTR>(SearchThemeBrush(false, preset_)));
   }
   if (host_) {
     SetClassLongPtrW(host_, GCLP_HBRBACKGROUND,
-                     reinterpret_cast<LONG_PTR>(SearchThemeBrush(true)));
+                     reinterpret_cast<LONG_PTR>(SearchThemeBrush(true, preset_)));
   }
   if (controller_) {
     Microsoft::WRL::ComPtr<ICoreWebView2Controller2> c2;
     if (SUCCEEDED(static_cast<ICoreWebView2Controller*>(controller_)
                       ->QueryInterface(IID_PPV_ARGS(&c2))) &&
         c2) {
-      const UiThemeRgb rgb = CurrentUiThemeContentRgb();
       COREWEBVIEW2_COLOR bg{};
-      bg.A = 255;
-      bg.R = rgb.r;
-      bg.G = rgb.g;
-      bg.B = rgb.b;
+      if (preset_) {
+        const theme_surface::Palette pal =
+            theme_surface::Derive(*preset_);
+        bg.A = static_cast<BYTE>((std::max)(pal.bubble_alpha, 232));
+        bg.R = GetRValue(pal.bg_mid);
+        bg.G = GetGValue(pal.bg_mid);
+        bg.B = GetBValue(pal.bg_mid);
+      } else {
+        const UiThemeRgb rgb = CurrentUiThemeContentRgb();
+        bg.A = 255;
+        bg.R = rgb.r;
+        bg.G = rgb.g;
+        bg.B = rgb.b;
+      }
       c2->put_DefaultBackgroundColor(bg);
     }
   }
@@ -844,18 +918,20 @@ void SearchWindow::RefreshThemePreInject() {
     return;
   }
   auto* web = static_cast<ICoreWebView2*>(webview_);
-  if (!theme_script_id_.empty() &&
-      theme_script_theme_ == CurrentUiTheme()) {
-    return;  // already registered for this theme
+  const std::string key = SearchThemeKey(preset_);
+  if (!theme_script_id_.empty() && theme_script_theme_ == key) {
+    return;  // already registered for this theme+preset
   }
   if (!theme_script_id_.empty()) {
     web->RemoveScriptToExecuteOnDocumentCreated(theme_script_id_.c_str());
     theme_script_id_.clear();
   }
-  theme_script_theme_ = CurrentUiTheme();
+  theme_script_theme_ = key;
   const auto state = shared_state_;
   web->AddScriptToExecuteOnDocumentCreated(
-      UiThemeDocumentCreatedScript().c_str(),
+      UiThemeDocumentCreatedScriptFor(SearchCssVars(preset_),
+                                      CurrentUiTheme())
+          .c_str(),
       Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
           [this, state](HRESULT result, LPCWSTR id) -> HRESULT {
             if (state && state->alive.load() && SUCCEEDED(result) && id) {
@@ -874,7 +950,32 @@ void SearchWindow::ApplyUiTheme(const std::string& ui_theme) {
     return;
   }
   static_cast<ICoreWebView2*>(webview_)
-      ->ExecuteScript(UiThemePushScript().c_str(), nullptr);
+      ->ExecuteScript(UiThemePushScriptFor(SearchCssVars(preset_),
+                                           CurrentUiTheme())
+                          .c_str(),
+                      nullptr);
+}
+
+void SearchWindow::ApplyFenceStyle(const FenceStylePreset* preset) {
+  preset_ = preset;
+  const uint32_t fp = preset ? theme_surface::Fingerprint(*preset) : 0;
+  if (fp != preset_fp_) {
+    preset_fp_ = fp;
+    preset_pushed_ = false;
+  } else if (preset_pushed_) {
+    return;  // 同预设且已推送：不重复 ExecuteScript
+  }
+  ApplyHostTheme();
+  RefreshThemePreInject();
+  if (!webview_ || !web_ready_) {
+    return;
+  }
+  preset_pushed_ = true;
+  static_cast<ICoreWebView2*>(webview_)
+      ->ExecuteScript(UiThemePushScriptFor(SearchCssVars(preset_),
+                                           CurrentUiTheme())
+                          .c_str(),
+                      nullptr);
 }
 
 void SearchWindow::PushProgress(int pct, const std::wstring& status,

@@ -35,6 +35,15 @@ std::wstring UiThemePushScript();
 // Registering this before Navigate() kills the dark-theme first-frame
 // white flash (the page's light :root defaults never paint).
 std::wstring UiThemeDocumentCreatedScript();
+// Variants carrying caller-derived vars (search overlay: preset surface
+// colours over the mist/obsidian skeleton). Same payload shape and
+// dark flag semantics (theme id decides body.theme-dark).
+std::wstring UiThemePushScriptFor(
+    const std::unordered_map<std::string, std::string>& vars,
+    const std::string& theme_id);
+std::wstring UiThemeDocumentCreatedScriptFor(
+    const std::unordered_map<std::string, std::string>& vars,
+    const std::string& theme_id);
 
 struct UiThemeRgb {
   unsigned char r;

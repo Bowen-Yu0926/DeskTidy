@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+struct FenceStylePreset;
+
 #include "totp.h"
 #include "vault_totp_http.h"
 
@@ -41,6 +43,9 @@ class TotpWidget {
 
   void SetPosition(int x, int y);
   void SetLightTheme(bool light);
+  // 成套主题联动：底/字/槽位/进度环从预设派生（bubble_alpha 面），
+  // 验证码数字 title、进度环 accent、过期警示保留语义红。
+  void SetFenceStyle(const FenceStylePreset* preset);
   void AttachToDesktopLayer();
   void RefreshLayer();
 
@@ -116,6 +121,8 @@ class TotpWidget {
   HWND hwnd_ = nullptr;
   bool want_visible_ = false;
   bool light_theme_ = true;
+  const FenceStylePreset* preset_ = nullptr;
+  uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
   bool dragging_ = false;
   bool tracking_leave_ = false;
   POINT drag_offset_{};

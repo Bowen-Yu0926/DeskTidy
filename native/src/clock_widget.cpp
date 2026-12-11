@@ -4,6 +4,8 @@
 #include "desktop_shell.h"
 #include "display_geom.h"
 #include "prompt_text.h"
+#include "fence_style.h"
+#include "theme_surface.h"
 
 #include <Windowsx.h>
 #include <objidl.h>
@@ -179,6 +181,19 @@ void ClockWidget::UpdateSizeForContent() {
 void ClockWidget::SetLightTheme(bool light) {
   if (light_theme_ == light) return;
   light_theme_ = light;
+  if (hwnd_ && IsWindowVisible(hwnd_)) {
+    Present();
+  }
+}
+
+void ClockWidget::SetFenceStyle(const FenceStylePreset* preset) {
+  preset_ = preset;
+  const uint32_t fp =
+      preset ? theme_surface::Fingerprint(*preset) : 0;
+  if (fp == preset_fp_) {
+    return;
+  }
+  preset_fp_ = fp;
   if (hwnd_ && IsWindowVisible(hwnd_)) {
     Present();
   }
@@ -430,46 +445,92 @@ void ClockWidget::Present() {
 
     const float fw = static_cast<float>(w) - 1.5f;
     const float fh = static_cast<float>(h) - 1.5f;
-    const float rad = static_cast<float>(S(20));
+    // 成套主题派生：三停靠渐变抬到 island_alpha（常驻面口径），
+    // 圆角 = 预设 radius，边 edge_color，光 sheen_color；
+    // 无预设时回退原明暗二分（极早期/未接线）。
+    const FenceStylePreset* preset = preset_;
+    theme_surface::Palette pal;
+    const bool themed = preset != nullptr;
+    if (themed) {
+      pal = theme_surface::Derive(*preset);
+    }
+    const float rad = themed ? static_cast<float>(S(pal.radius))
+                             : static_cast<float>(S(20));
+    auto cr = [](COLORREF c, int a) {
+      return Gdiplus::Color(
+          static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+          GetRValue(c), GetGValue(c), GetBValue(c));
+    };
+    auto argb = [](DWORD v) {
+      return Gdiplus::Color(static_cast<BYTE>(v >> 24),
+                            static_cast<BYTE>(v >> 16),
+                            static_cast<BYTE>(v >> 8), static_cast<BYTE>(v));
+    };
 
     Gdiplus::GraphicsPath card;
     AddRoundRectPath(&card, 0.5f, 0.5f, fw, fh, rad);
 
-    // 自适应浅色/深色主题的液态玻璃底色 + 顶部漫射光泽
-    Gdiplus::LinearGradientBrush fill(
-        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
-        light_theme_ ? Gdiplus::Color(224, 255, 255, 255)
-                     : Gdiplus::Color(186, 26, 31, 38),
-        light_theme_ ? Gdiplus::Color(204, 244, 247, 252)
-                     : Gdiplus::Color(168, 17, 20, 25));
-    g.FillPath(&fill, &card);
+    if (themed) {
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
+          cr(pal.bg_top, pal.AlphaTop(pal.island_alpha)),
+          cr(pal.bg_bottom, pal.AlphaBottom(pal.island_alpha)));
+      Gdiplus::Color stops[3] = {
+          cr(pal.bg_top, pal.AlphaTop(pal.island_alpha)),
+          cr(pal.bg_mid, pal.AlphaMid(pal.island_alpha)),
+          cr(pal.bg_bottom, pal.AlphaBottom(pal.island_alpha))};
+      Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+      fill.SetInterpolationColors(stops, pos, 3);
+      g.FillPath(&fill, &card);
+    } else {
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
+          light_theme_ ? Gdiplus::Color(224, 255, 255, 255)
+                       : Gdiplus::Color(186, 26, 31, 38),
+          light_theme_ ? Gdiplus::Color(204, 244, 247, 252)
+                       : Gdiplus::Color(168, 17, 20, 25));
+      g.FillPath(&fill, &card);
+    }
 
     const Gdiplus::GraphicsState st = g.Save();
     g.SetClip(&card, Gdiplus::CombineModeIntersect);
-    Gdiplus::LinearGradientBrush sheen(
-        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.3f, fh * 0.45f),
-        Gdiplus::Color(light_theme_ ? 110 : 46, 255, 255, 255),
-        Gdiplus::Color(0, 255, 255, 255));
-    g.FillRectangle(&sheen, 0.f, 0.f, fw + 1.f, fh * 0.45f);
+    {
+      const Gdiplus::Color sc =
+          themed ? argb(pal.sheen)
+                 : Gdiplus::Color(light_theme_ ? 110 : 46, 255, 255, 255);
+      Gdiplus::LinearGradientBrush sheen(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.3f, fh * 0.45f),
+          sc, Gdiplus::Color(0, sc.GetR(), sc.GetG(), sc.GetB()));
+      g.FillRectangle(&sheen, 0.f, 0.f, fw + 1.f, fh * 0.45f);
+    }
     g.Restore(st);
 
-    // 4 段对角线双镜面高光描边
-    Gdiplus::LinearGradientBrush rim_b(
-        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-        light_theme_ ? Gdiplus::Color(230, 255, 255, 255)
-                     : Gdiplus::Color(200, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(85, 34, 48, 62)
-                     : Gdiplus::Color(120, 255, 255, 255));
-    Gdiplus::Color rim_cols[4] = {
-        light_theme_ ? Gdiplus::Color(240, 255, 255, 255) : Gdiplus::Color(205, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(55, 34, 48, 62)     : Gdiplus::Color(48, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(42, 34, 48, 62)     : Gdiplus::Color(36, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(78, 34, 48, 62)     : Gdiplus::Color(130, 255, 255, 255),
-    };
-    Gdiplus::REAL rim_pos[4] = {0.f, 0.36f, 0.72f, 1.f};
-    rim_b.SetInterpolationColors(rim_cols, rim_pos, 4);
-    Gdiplus::Pen rim(&rim_b, 1.15f);
-    g.DrawPath(&rim, &card);
+    if (themed) {
+      Gdiplus::Pen rim(argb(pal.edge), 1.15f);
+      g.DrawPath(&rim, &card);
+      Gdiplus::GraphicsPath inner;
+      AddRoundRectPath(&inner, 2.f, 2.f, fw - 3.f, fh - 3.f,
+                       (std::max)(1.f, rad - 1.5f));
+      Gdiplus::Pen inner_pen(argb(pal.plate_edge), 1.f);
+      g.DrawPath(&inner_pen, &inner);
+    } else {
+      Gdiplus::LinearGradientBrush rim_b(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
+          light_theme_ ? Gdiplus::Color(230, 255, 255, 255)
+                       : Gdiplus::Color(200, 255, 255, 255),
+          light_theme_ ? Gdiplus::Color(85, 34, 48, 62)
+                       : Gdiplus::Color(120, 255, 255, 255));
+      Gdiplus::Color rim_cols[4] = {
+          light_theme_ ? Gdiplus::Color(240, 255, 255, 255) : Gdiplus::Color(205, 255, 255, 255),
+          light_theme_ ? Gdiplus::Color(55, 34, 48, 62)     : Gdiplus::Color(48, 255, 255, 255),
+          light_theme_ ? Gdiplus::Color(42, 34, 48, 62)     : Gdiplus::Color(36, 255, 255, 255),
+          light_theme_ ? Gdiplus::Color(78, 34, 48, 62)     : Gdiplus::Color(130, 255, 255, 255),
+      };
+      Gdiplus::REAL rim_pos[4] = {0.f, 0.36f, 0.72f, 1.f};
+      rim_b.SetInterpolationColors(rim_cols, rim_pos, 4);
+      Gdiplus::Pen rim(&rim_b, 1.15f);
+      g.DrawPath(&rim, &card);
+    }
 
     SYSTEMTIME lt{};
     GetLocalTime(&lt);
@@ -492,12 +553,19 @@ void ClockWidget::Present() {
                         Gdiplus::UnitPixel);
     Gdiplus::Font f_date(face, static_cast<float>(S(13)), Gdiplus::FontStyleRegular,
                          Gdiplus::UnitPixel);
-    Gdiplus::SolidBrush ink_main(light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
-                                              : Gdiplus::Color(248, 255, 255, 255));
-    Gdiplus::SolidBrush ink_muted(light_theme_ ? Gdiplus::Color(225, 92, 113, 133)
-                                               : Gdiplus::Color(196, 226, 232, 240));
-    Gdiplus::SolidBrush accent(light_theme_ ? Gdiplus::Color(255, 79, 126, 196)
-                                            : Gdiplus::Color(245, 122, 162, 247));
+    // 数字 = title，次级 = muted，秒/倒计时强调 = accent。
+    Gdiplus::SolidBrush ink_main(
+        themed ? cr(pal.ink, 255)
+               : (light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
+                               : Gdiplus::Color(248, 255, 255, 255)));
+    Gdiplus::SolidBrush ink_muted(
+        themed ? cr(pal.muted, 255)
+               : (light_theme_ ? Gdiplus::Color(225, 92, 113, 133)
+                               : Gdiplus::Color(196, 226, 232, 240)));
+    Gdiplus::SolidBrush accent(
+        themed ? cr(pal.accent, 255)
+               : (light_theme_ ? Gdiplus::Color(255, 79, 126, 196)
+                               : Gdiplus::Color(245, 122, 162, 247)));
 
     Gdiplus::StringFormat fmt_left;
     fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
@@ -519,9 +587,11 @@ void ClockWidget::Present() {
     int days = 0;
     if (!countdown_date_.empty() && CalcCountdownDays(countdown_date_, &days)) {
       const float sep_y = static_cast<float>(S(kBaseH - 4));
-      Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(36, 34, 48, 62)
-                                    : Gdiplus::Color(42, 255, 255, 255),
-                       1.f);
+      Gdiplus::Pen sep(
+          themed ? cr(pal.ink, pal.light ? 36 : 48)
+                 : (light_theme_ ? Gdiplus::Color(36, 34, 48, 62)
+                                 : Gdiplus::Color(42, 255, 255, 255)),
+          1.f);
       g.DrawLine(&sep, static_cast<float>(S(18)), sep_y, fw - S(18), sep_y);
 
       std::wstring cd_text;

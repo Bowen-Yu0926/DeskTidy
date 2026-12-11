@@ -7,6 +7,7 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -45,9 +46,11 @@ class PetWindow {
   void SetOnTool(std::function<void(const std::wstring&)> fn) {
     on_tool_ = std::move(fn);
   }
-  // Python float_bar_tool_flags: record / minutes / calculator / todo.
+  // Dock tool entries. App passes feature-enabled state; the pet Dock is
+  // the pagination chrome in pet mode, so enabled tools must not be lost
+  // merely because the right-side island is hidden.
   void SetToolFlags(bool record, bool minutes, bool calculator, bool todo,
-                    bool totp = false);
+                    bool totp = false, bool note = false);
   void SetPages(const std::vector<std::wstring>& names, int current);
   struct FolderChip {
     std::wstring name;
@@ -76,7 +79,7 @@ class PetWindow {
     Kind kind = Kind::Page;
     int page_index = 0;
     std::wstring label;
-    std::wstring tool_id;  // record / minutes / calculator / todo
+    std::wstring tool_id;  // note / record / minutes / calculator / todo / totp
     std::wstring folder_path;
   };
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -280,6 +283,8 @@ class PetWindow {
   bool tool_todo_ = false;
   // 验证器入口：Dock 条支持它之后，宠物模式不再需要强制显示右侧栏。
   bool tool_totp_ = false;
+  // DeskNote 入口：灵动岛有「笔记」，宠物 Dock 接管分页时也要有。
+  bool tool_note_ = false;
   bool show_page_bubbles_ = true;
   float size_scale_ = 1.f;
   HBITMAP sprite_ = nullptr;
@@ -493,6 +498,8 @@ class PetWindow {
   std::wstring bubble_cache_text_;
   int bubble_cache_w_ = 0;
   int bubble_cache_dpi_ = 0;
+  uint32_t bubble_cache_style_fp_ = 0;  // theme_surface::Fingerprint
+  uint32_t page_bar_preset_fp_ = 0;     // SetPageBarStyle repaint guard
   // ---- Pet-particle sprites (built once, lazily) ----
   std::vector<BYTE> fx_heart_;
   std::vector<BYTE> fx_leaf_;

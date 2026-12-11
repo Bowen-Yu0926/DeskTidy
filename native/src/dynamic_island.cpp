@@ -3,6 +3,8 @@
 #include "desktop_dblclick.h"
 #include "desktop_shell.h"
 #include "display_geom.h"
+#include "fence_style.h"
+#include "theme_surface.h"
 
 #include <Shellapi.h>
 #include <Windowsx.h>
@@ -38,6 +40,48 @@ void EnsureGdiplusIsland() {
     Gdiplus::GdiplusStartupInput input;
     Gdiplus::GdiplusStartup(&token, &input, nullptr);
   }
+}
+
+// ---- 预设派生小工具（与 pet_window Dock 的 CrColor/BlendCr 同口径） ----
+Gdiplus::Color CrColor(COLORREF cr, BYTE alpha) {
+  return Gdiplus::Color(alpha, GetRValue(cr), GetGValue(cr), GetBValue(cr));
+}
+
+// a 向 b 混合 t（0=a，1=b）。
+Gdiplus::Color BlendCr(COLORREF a, COLORREF b, float t, BYTE alpha) {
+  auto ch = [t](int x, int y) {
+    return static_cast<BYTE>(x + (y - x) * t + 0.5f);
+  };
+  return Gdiplus::Color(alpha, ch(GetRValue(a), GetRValue(b)),
+                        ch(GetGValue(a), GetGValue(b)),
+                        ch(GetBValue(a), GetBValue(b)));
+}
+
+// ARGB DWORD（预设 plate/shadow 字段）→ Gdiplus::Color，可覆盖 alpha。
+Gdiplus::Color ArgbColor(DWORD argb) {
+  return Gdiplus::Color(static_cast<BYTE>(argb >> 24),
+                        static_cast<BYTE>(argb >> 16),
+                        static_cast<BYTE>(argb >> 8),
+                        static_cast<BYTE>(argb));
+}
+
+// 强调色底上的文字色：按相对亮度在白/深墨间取对比度高者。深色预设的
+// accent 普遍是高亮色（曜石 #82ACF9 等），白字压上去只有 ~2:1，必须
+// 用深墨；浅色预设 accent 压深过，白字成立。奶油焦糖居中，深墨略胜。
+Gdiplus::Color OnAccentInk(COLORREF accent) {
+  auto lum = [](int r, int g, int b) {
+    auto f = [](int v) {
+      const double s = v / 255.0;
+      return s <= 0.03928 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const double la = lum(GetRValue(accent), GetGValue(accent),
+                        GetBValue(accent));
+  const double white_ratio = 1.05 / (la + 0.05);
+  const double dark_ratio = (la + 0.05) / (lum(31, 46, 61) + 0.05);
+  return white_ratio >= dark_ratio ? Gdiplus::Color(255, 255, 255, 255)
+                                   : Gdiplus::Color(255, 31, 46, 61);
 }
 
 void AddRoundRectPath(Gdiplus::GraphicsPath* p, float x, float y, float w,
@@ -197,9 +241,17 @@ void DynamicIsland::SetCurrentPage(int current_page) {
   }
 }
 
-void DynamicIsland::SetLightTheme(bool light) {
-  if (light_theme_ == light) return;
-  light_theme_ = light;
+void DynamicIsland::SetFenceStyle(const FenceStylePreset* preset) {
+  preset_ = preset;
+  const uint32_t fp =
+      preset ? theme_surface::Fingerprint(*preset) : 0;
+  if (fp == preset_fp_) {
+    return;
+  }
+  preset_fp_ = fp;
+  // 不做同指针早退（变色龙原地刷新指针不变）：指纹守卫在上方，
+  // 色值变了指纹必变。隐藏时不画，SetVisible 显示时 Present()
+  // 读的是最新 preset_，不会是旧色。
   if (hwnd_ && IsWindowVisible(hwnd_)) {
     Present();
   }
@@ -663,54 +715,109 @@ void DynamicIsland::Present() {
 
     const float fw = static_cast<float>(w) - 1.5f;
     const float fh = static_cast<float>(h) - 1.5f;
-    const float rad = expand_t_ < 0.35f ? (fw * 0.5f) : static_cast<float>(S(18));
+
+    // ---- Palette derived from the fence preset (theme_surface 同源派生) ----
+    // 底 = 三停靠渐变抬到 island_alpha（下止点 −14，DESIGN 岛派生；
+    // 琉璃 176 为可读下限、曜石 242 近实，逐套不同不共用一档）；
+    // 字 = title，次级字弱化 32%；槽位 = plate（α 下限 70）+
+    // plate_edge；边 = edge_color 材质边；光影 = sheen_color 按
+    // sheen 类型落位；圆角 = radius（收起胶囊恒半宽）。
+    const FenceStylePreset& st =
+        preset_ ? *preset_ : DefaultFenceStyle();
+    const theme_surface::Palette pal = theme_surface::Derive(st);
+    const bool light = st.light;
+    const float rad = expand_t_ < 0.35f
+                          ? (fw * 0.5f)
+                          : static_cast<float>(S(st.radius));
 
     Gdiplus::GraphicsPath card;
     AddRoundRectPath(&card, 0.5f, 0.5f, fw, fh, rad);
 
-    // 自适应浅色/深色主题的液态玻璃底色 + 顶部漫射光泽
-    Gdiplus::LinearGradientBrush fill(
-        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
-        light_theme_ ? Gdiplus::Color(232, 255, 255, 255)
-                     : Gdiplus::Color(206, 17, 20, 25),
-        light_theme_ ? Gdiplus::Color(214, 242, 246, 252)
-                     : Gdiplus::Color(192, 11, 14, 18));
-    g.FillPath(&fill, &card);
+    {
+      Gdiplus::LinearGradientBrush fill(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
+          CrColor(pal.bg_top,
+                  static_cast<BYTE>(pal.AlphaTop(pal.island_alpha))),
+          CrColor(pal.bg_bottom,
+                  static_cast<BYTE>(pal.AlphaBottom(pal.island_alpha))));
+      Gdiplus::Color stops[3] = {
+          CrColor(pal.bg_top,
+                  static_cast<BYTE>(pal.AlphaTop(pal.island_alpha))),
+          CrColor(pal.bg_mid,
+                  static_cast<BYTE>(pal.AlphaMid(pal.island_alpha))),
+          CrColor(pal.bg_bottom,
+                  static_cast<BYTE>(pal.AlphaBottom(pal.island_alpha)))};
+      Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+      fill.SetInterpolationColors(stops, pos, 3);
+      g.FillPath(&fill, &card);
+    }
 
-    const Gdiplus::GraphicsState st = g.Save();
+    const Gdiplus::GraphicsState st_clip = g.Save();
     g.SetClip(&card, Gdiplus::CombineModeIntersect);
-    Gdiplus::LinearGradientBrush sheen(
-        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw * 0.35f, fh * 0.38f),
-        Gdiplus::Color(light_theme_ ? 105 : 42, 255, 255, 255),
-        Gdiplus::Color(0, 255, 255, 255));
-    g.FillRectangle(&sheen, 0.f, 0.f, fw + 1.f, fh * 0.38f);
-    g.Restore(st);
+    {
+      // sheen 材质光：强度/色取 sheen_color 原值，落位按类型
+      // （刃光斜带 / 底辉光 / 其余顶部漫射），与分区同语言。
+      const Gdiplus::Color sc = ArgbColor(st.sheen_color);
+      const Gdiplus::Color sc0(0, sc.GetR(), sc.GetG(), sc.GetB());
+      if (st.sheen == FenceSheen::kBlade) {
+        Gdiplus::LinearGradientBrush blade(
+            Gdiplus::PointF(0.f, 0.f),
+            Gdiplus::PointF((std::max)(fw * 0.9f, static_cast<float>(S(90))),
+                            fh * 0.55f),
+            sc0, sc0);
+        Gdiplus::Color cols[4] = {sc0, sc,
+                                  Gdiplus::Color(
+                                      static_cast<BYTE>(sc.GetA() / 3),
+                                      sc.GetR(), sc.GetG(), sc.GetB()),
+                                  sc0};
+        Gdiplus::REAL pos[4] = {0.f, 0.32f, 0.45f, 0.75f};
+        blade.SetInterpolationColors(cols, pos, 4);
+        g.FillRectangle(&blade, 0.f, 0.f, fw + 1.f, fh + 1.f);
+      } else if (st.sheen == FenceSheen::kBottomGlow) {
+        const float glow_h = fh * 0.45f;
+        Gdiplus::LinearGradientBrush glow(
+            Gdiplus::PointF(0.f, fh - glow_h), Gdiplus::PointF(0.f, fh), sc0,
+            sc);
+        g.FillRectangle(&glow, 0.f, fh - glow_h, fw + 1.f, glow_h + 1.f);
+      } else if (st.sheen != FenceSheen::kNone) {
+        Gdiplus::LinearGradientBrush wash(
+            Gdiplus::PointF(0.f, 0.f),
+            Gdiplus::PointF(fw * 0.35f, fh * 0.38f), sc, sc0);
+        g.FillRectangle(&wash, 0.f, 0.f, fw + 1.f, fh * 0.38f);
+      }
+    }
+    g.Restore(st_clip);
 
-    // 4 段对角线双镜面高光描边
-    Gdiplus::LinearGradientBrush rim_b(
-        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(fw, fh),
-        light_theme_ ? Gdiplus::Color(240, 255, 255, 255)
-                     : Gdiplus::Color(198, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(82, 34, 48, 62)
-                     : Gdiplus::Color(118, 255, 255, 255));
-    Gdiplus::Color cols[4] = {
-        light_theme_ ? Gdiplus::Color(245, 255, 255, 255) : Gdiplus::Color(202, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(50, 34, 48, 62)     : Gdiplus::Color(48, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(36, 34, 48, 62)     : Gdiplus::Color(32, 255, 255, 255),
-        light_theme_ ? Gdiplus::Color(76, 34, 48, 62)     : Gdiplus::Color(124, 255, 255, 255),
-    };
-    Gdiplus::REAL pos[4] = {0.f, 0.36f, 0.72f, 1.f};
-    rim_b.SetInterpolationColors(cols, pos, 4);
-    Gdiplus::Pen rim(&rim_b, 1.15f);
-    g.DrawPath(&rim, &card);
+    // 材质边：edge_color 原值描边；辉光边加外晕、折射/釉边加内发丝，
+    // 与分区 edge 语言一致（岛无外投影面，不另开阴影窗）。
+    {
+      if (st.edge == FenceEdge::kGlow) {
+        Gdiplus::Pen halo(ArgbColor(theme_surface::WithAlpha(st.edge_color, 44)),
+                          2.5f);
+        g.DrawPath(&halo, &card);
+      }
+      Gdiplus::Pen rim(ArgbColor(st.edge_color), 1.15f);
+      g.DrawPath(&rim, &card);
+      if (st.edge == FenceEdge::kRefract || st.edge == FenceEdge::kGlaze) {
+        Gdiplus::GraphicsPath inner;
+        AddRoundRectPath(&inner, 2.f, 2.f, fw - 3.f, fh - 3.f,
+                         (std::max)(1.f, rad - 1.5f));
+        Gdiplus::Pen inner_pen(
+            ArgbColor(theme_surface::WithAlpha(
+                st.edge_color, theme_surface::AlphaOf(st.edge_color) / 3)),
+            1.f);
+        g.DrawPath(&inner_pen, &inner);
+      }
+    }
 
-    Gdiplus::SolidBrush accent_br(light_theme_ ? Gdiplus::Color(248, 79, 126, 196)
-                                              : Gdiplus::Color(248, 122, 162, 247));
-    Gdiplus::SolidBrush ink_main(light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
-                                              : Gdiplus::Color(248, 255, 255, 255));
-    Gdiplus::SolidBrush ink_muted(light_theme_ ? Gdiplus::Color(220, 92, 113, 133)
-                                               : Gdiplus::Color(190, 203, 213, 225));
-    Gdiplus::SolidBrush white_ink(Gdiplus::Color(255, 255, 255, 255));
+    Gdiplus::SolidBrush accent_br(CrColor(st.accent, 248));
+    Gdiplus::SolidBrush ink_main(CrColor(pal.ink, 255));
+    Gdiplus::SolidBrush ink_muted(CrColor(pal.muted, 255));
+    // 强调色底（选中页胶囊/悬停工具）上的文字，按 accent 亮度选白/深墨。
+    Gdiplus::SolidBrush on_accent_ink(CrColor(pal.on_accent, 255));
+    const Gdiplus::Color plate_c = ArgbColor(pal.PlateArgb(70));
+    const Gdiplus::Color hover_c =
+        CrColor(st.accent, light ? 36 : 52);  // 悬停淡强调色晕
 
     if (expand_t_ < 0.45f) {
       // 收起态：右侧纤薄胶囊，显示顶部蓝点 + 各页指示胶囊点（当前页拉长高亮）
@@ -728,8 +835,7 @@ void DynamicIsland::Present() {
         if (on) {
           g.FillPath(&accent_br, &dp);
         } else {
-          Gdiplus::SolidBrush dim(light_theme_ ? Gdiplus::Color(96, 34, 48, 62)
-                                               : Gdiplus::Color(115, 255, 255, 255));
+          Gdiplus::SolidBrush dim(CrColor(st.title, light ? 96 : 115));
           g.FillPath(&dim, &dp);
         }
         py += dh + static_cast<float>(S(8));
@@ -766,6 +872,59 @@ void DynamicIsland::Present() {
 
       const float pad_x = static_cast<float>(S(kPadX));
       const float pad_y = static_cast<float>(S(kPadY));
+      {
+        // 母题呼应（岛头徽记位）：青瓷「瓷」印章 / 云白·琉璃环点 /
+        // 曜石角刻度 / 暮金铆钉 / 深海小波纹，与分区 decor 同源；
+        // 饰品 PNG 微缩可选不强求，此处用 title_dot/decor 矢量徽记。
+        const float mx = pad_x;
+        const float my = pad_y + static_cast<float>(S(3));
+        const float ms = static_cast<float>(S(14));
+        const Gdiplus::Color dc = ArgbColor(st.decor_color);
+        if (st.title_dot == FenceTitleDot::kSeal) {
+          Gdiplus::SolidBrush seal(CrColor(st.accent, 255));
+          Gdiplus::GraphicsPath sp;
+          AddRoundRectPath(&sp, mx, my, ms, ms, 3.f);
+          g.FillPath(&seal, &sp);
+          Gdiplus::Font f_seal(face, static_cast<float>(S(10)),
+                               Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+          Gdiplus::SolidBrush seal_ink(CrColor(pal.on_accent, 255));
+          g.DrawString(L"瓷", -1, &f_seal,
+                       Gdiplus::RectF(mx, my, ms, ms), &fmt_c, &seal_ink);
+        } else if (st.title_dot == FenceTitleDot::kRing) {
+          Gdiplus::Pen ring(CrColor(st.accent, 220), 1.6f);
+          g.DrawEllipse(&ring, mx + 1.f, my + 1.f, ms - 2.f, ms - 2.f);
+          Gdiplus::SolidBrush dot(CrColor(st.accent, 255));
+          const float dr = static_cast<float>(S(2));
+          g.FillEllipse(&dot, mx + ms * 0.5f - dr, my + ms * 0.5f - dr,
+                        dr * 2.f, dr * 2.f);
+        } else if (st.decor == FenceDecor::kCornerTicks) {
+          Gdiplus::Pen tick(dc, 2.f);
+          tick.SetStartCap(Gdiplus::LineCapRound);
+          tick.SetEndCap(Gdiplus::LineCapRound);
+          g.DrawLine(&tick, mx, my, mx + ms, my);
+          g.DrawLine(&tick, mx, my, mx, my + ms);
+        } else if (st.decor == FenceDecor::kRivetsGoldLine) {
+          Gdiplus::SolidBrush rivet(dc);
+          g.FillEllipse(&rivet, mx + ms * 0.22f, my + ms * 0.22f,
+                        ms * 0.56f, ms * 0.56f);
+          Gdiplus::SolidBrush glint(Gdiplus::Color(255, 255, 240, 205));
+          g.FillEllipse(&glint, mx + ms * 0.36f, my + ms * 0.30f,
+                        ms * 0.20f, ms * 0.20f);
+        } else if (st.decor == FenceDecor::kWave) {
+          Gdiplus::Pen wave(dc, 1.8f);
+          wave.SetStartCap(Gdiplus::LineCapRound);
+          wave.SetEndCap(Gdiplus::LineCapRound);
+          Gdiplus::PointF pts[9];
+          for (int i = 0; i < 9; ++i) {
+            const float x = mx + ms * i / 8.f;
+            const float y = my + ms * 0.5f +
+                            static_cast<float>(S(2)) *
+                                std::sin(i / 8.f * 6.28318f);
+            pts[i] = Gdiplus::PointF(x, y);
+          }
+          g.DrawLines(&wave, pts, 9);
+        }
+      }
       g.DrawString(time_buf, -1, &f_time,
                    Gdiplus::RectF(pad_x, pad_y, fw - pad_x * 2.f,
                                   static_cast<float>(S(22))),
@@ -793,21 +952,22 @@ void DynamicIsland::Present() {
         const float rw = static_cast<float>(r.right - r.left);
         const float rh = static_cast<float>(r.bottom - r.top);
         Gdiplus::GraphicsPath bp;
-        AddRoundRectPath(&bp, rx, ry, rw, rh, rh * 0.48f);
+        AddRoundRectPath(
+            &bp, rx, ry, rw, rh,
+            (std::min)(static_cast<float>(S(pal.tab_radius)), rh * 0.5f));
 
         if (hs.kind == SlotKind::Page) {
           last_page_bottom = r.bottom;
           const bool on = (hs.index == current_page_);
           if (on) {
             g.FillPath(&accent_br, &bp);
-          } else if (hov) {
-            Gdiplus::SolidBrush hb(light_theme_ ? Gdiplus::Color(24, 34, 48, 62)
-                                                : Gdiplus::Color(42, 255, 255, 255));
-            g.FillPath(&hb, &bp);
           } else {
-            Gdiplus::SolidBrush nb(light_theme_ ? Gdiplus::Color(12, 34, 48, 62)
-                                                : Gdiplus::Color(18, 255, 255, 255));
+            // 常态 = 预设 plate 底衬（同分区图标格），悬停 = 淡强调色晕；
+            // 发丝边保证琉璃等近白底衬在近白岛面上仍有轮廓。
+            Gdiplus::SolidBrush nb(hov ? hover_c : plate_c);
             g.FillPath(&nb, &bp);
+            Gdiplus::Pen np(ArgbColor(pal.plate_edge), 0.9f);
+            g.DrawPath(&np, &bp);
           }
           const std::wstring& lbl =
               hs.index < static_cast<int>(page_names_.size())
@@ -815,25 +975,23 @@ void DynamicIsland::Present() {
                   : L"页";
           g.DrawString(lbl.c_str(), -1, &f_page,
                        Gdiplus::RectF(rx, ry, rw, rh), &fmt_c,
-                       on ? &white_ink : &ink_main);
+                       on ? &on_accent_ink : &ink_main);
         } else if (hs.kind == SlotKind::Folder && hs.index >= 0 &&
                    hs.index < static_cast<int>(folders_.size())) {
           last_folder_bottom = r.bottom;
-          Gdiplus::SolidBrush fb(
-              hov ? (light_theme_ ? Gdiplus::Color(235, 79, 126, 196)
-                        : Gdiplus::Color(235, 122, 162, 247))
-                  : (light_theme_ ? Gdiplus::Color(16, 34, 48, 62)
-                                  : Gdiplus::Color(24, 255, 255, 255)));
+          Gdiplus::SolidBrush fb(hov ? CrColor(st.accent, 235) : plate_c);
           g.FillPath(&fb, &bp);
+          if (!hov) {
+            Gdiplus::Pen fp(ArgbColor(pal.plate_edge), 0.9f);
+            g.DrawPath(&fp, &bp);
+          }
           // 绘制简洁文件夹线框图标
           const float isz = static_cast<float>(S(12));
           const float ix = rx + static_cast<float>(S(10));
           const float iy = ry + (rh - isz) * 0.5f;
-          Gdiplus::Pen fpen(
-              hov ? Gdiplus::Color(255, 255, 255, 255)
-                  : (light_theme_ ? Gdiplus::Color(210, 59, 130, 246)
-                                  : Gdiplus::Color(220, 147, 197, 253)),
-              1.35f);
+          Gdiplus::Pen fpen(hov ? OnAccentInk(st.accent)
+                                : CrColor(st.accent, 220),
+                            1.35f);
           fpen.SetLineJoin(Gdiplus::LineJoinRound);
           Gdiplus::PointF fpts[6] = {
               {ix, iy + isz * 0.22f},
@@ -848,37 +1006,81 @@ void DynamicIsland::Present() {
           const float text_w = (std::max)(1.f, rx + rw - text_x - static_cast<float>(S(6)));
           g.DrawString(folders_[static_cast<size_t>(hs.index)].name.c_str(), -1,
                        &f_tool, Gdiplus::RectF(text_x, ry, text_w, rh), &fmt_l,
-                       hov ? &white_ink : &ink_main);
+                       hov ? &on_accent_ink : &ink_main);
         } else if (hs.kind == SlotKind::Tool && hs.index >= 0 &&
                    hs.index < static_cast<int>(tools_.size())) {
-          Gdiplus::SolidBrush tb(
-              hov ? (light_theme_ ? Gdiplus::Color(235, 79, 126, 196)
-                        : Gdiplus::Color(235, 122, 162, 247))
-                  : (light_theme_ ? Gdiplus::Color(20, 34, 48, 62)
-                                  : Gdiplus::Color(30, 255, 255, 255)));
+          Gdiplus::SolidBrush tb(hov ? CrColor(st.accent, 235) : plate_c);
           g.FillPath(&tb, &bp);
-          Gdiplus::Pen tp(
-              hov ? Gdiplus::Color(180, 255, 255, 255)
-                  : (light_theme_ ? Gdiplus::Color(36, 34, 48, 62)
-                                  : Gdiplus::Color(55, 255, 255, 255)),
-              0.9f);
+          Gdiplus::Pen tp(hov ? Gdiplus::Color(180, 255, 255, 255)
+                              : ArgbColor(pal.plate_edge),
+                          0.9f);
           g.DrawPath(&tp, &bp);
           g.DrawString(tools_[static_cast<size_t>(hs.index)].label.c_str(), -1,
                        &f_tool, Gdiplus::RectF(rx, ry, rw, rh), &fmt_c,
-                       hov ? &white_ink : &ink_main);
+                       hov ? &on_accent_ink : &ink_main);
         }
       }
 
-      Gdiplus::Pen sep(light_theme_ ? Gdiplus::Color(32, 34, 48, 62)
-                                    : Gdiplus::Color(42, 255, 255, 255),
-                       1.f);
+      // 分隔母题：暮金金线渐隐 / 深海波纹 / 青瓷印章点 / 云白·琉璃
+      // 环点居中，其余发丝线（与分区 decor 同语言）。
+      auto draw_sep = [&](float sep_y) {
+        const float x0 = pad_x + static_cast<float>(S(6));
+        const float x1 = fw - pad_x - static_cast<float>(S(6));
+        const Gdiplus::Color dc = ArgbColor(st.decor_color);
+        if (st.decor == FenceDecor::kRivetsGoldLine) {
+          const Gdiplus::Color trans(0, dc.GetR(), dc.GetG(), dc.GetB());
+          Gdiplus::LinearGradientBrush line(Gdiplus::PointF(x0, sep_y),
+                                            Gdiplus::PointF(x1, sep_y),
+                                            trans, trans);
+          Gdiplus::Color cols[3] = {
+              trans,
+              Gdiplus::Color(170, dc.GetR(), dc.GetG(), dc.GetB()), trans};
+          Gdiplus::REAL pos[3] = {0.f, 0.5f, 1.f};
+          line.SetInterpolationColors(cols, pos, 3);
+          Gdiplus::Pen pen(&line, 1.f);
+          g.DrawLine(&pen, x0, sep_y, x1, sep_y);
+        } else if (st.decor == FenceDecor::kWave) {
+          Gdiplus::Pen pen(dc, 1.4f);
+          pen.SetStartCap(Gdiplus::LineCapRound);
+          pen.SetEndCap(Gdiplus::LineCapRound);
+          const int steps =
+              (std::max)(8, static_cast<int>((x1 - x0) / 4.f));
+          std::vector<Gdiplus::PointF> pts;
+          pts.reserve(static_cast<size_t>(steps) + 1);
+          for (int i = 0; i <= steps; ++i) {
+            const float x = x0 + (x1 - x0) * i / steps;
+            const float y = sep_y + static_cast<float>(S(2)) *
+                                        std::sin((x - x0) /
+                                                 static_cast<float>(S(16)) *
+                                                 6.28318f);
+            pts.push_back(Gdiplus::PointF(x, y));
+          }
+          g.DrawLines(&pen, pts.data(), static_cast<INT>(pts.size()));
+        } else {
+          Gdiplus::Pen sep(CrColor(st.title, light ? 32 : 42), 1.f);
+          g.DrawLine(&sep, x0, sep_y, x1, sep_y);
+          const float cx = (x0 + x1) * 0.5f;
+          if (st.title_dot == FenceTitleDot::kSeal) {
+            Gdiplus::SolidBrush seal(CrColor(st.accent, 235));
+            const float ss = static_cast<float>(S(7));
+            Gdiplus::GraphicsPath sp;
+            AddRoundRectPath(&sp, cx - ss * 0.5f, sep_y - ss * 0.5f, ss, ss,
+                             2.f);
+            g.FillPath(&seal, &sp);
+          } else if (st.title_dot == FenceTitleDot::kRing) {
+            Gdiplus::Pen ring(CrColor(st.accent, 200), 1.3f);
+            const float ss = static_cast<float>(S(8));
+            g.DrawEllipse(&ring, cx - ss * 0.5f, sep_y - ss * 0.5f, ss, ss);
+            Gdiplus::SolidBrush dot(CrColor(st.accent, 235));
+            g.FillEllipse(&dot, cx - 1.5f, sep_y - 1.5f, 3.f, 3.f);
+          }
+        }
+      };
       if (last_page_bottom > 0 && (!folders_.empty() || !tools_.empty())) {
-        const float sep_y = static_cast<float>(last_page_bottom + S(kSepGap) / 2);
-        g.DrawLine(&sep, pad_x + S(6), sep_y, fw - pad_x - S(6), sep_y);
+        draw_sep(static_cast<float>(last_page_bottom + S(kSepGap) / 2));
       }
       if (last_folder_bottom > 0 && !tools_.empty()) {
-        const float sep_y = static_cast<float>(last_folder_bottom + S(kSepGap) / 2);
-        g.DrawLine(&sep, pad_x + S(6), sep_y, fw - pad_x - S(6), sep_y);
+        draw_sep(static_cast<float>(last_folder_bottom + S(kSepGap) / 2));
       }
     }
   }

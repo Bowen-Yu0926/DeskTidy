@@ -18,6 +18,8 @@
 #include "display_geom.h"
 #include "log.h"
 #include "toast.h"
+#include "fence_style.h"
+#include "theme_surface.h"
 #include "vault_crypto.h"
 #include "vault_http.h"
 
@@ -55,6 +57,30 @@ void AddRoundRectPath(Gdiplus::GraphicsPath* p, float x, float y, float w,
   p->AddArc(x + w - d, y + h - d, d, d, 0.f, 90.f);
   p->AddArc(x, y + h - d, d, d, 90.f, 90.f);
   p->CloseFigure();
+}
+
+// GDI+ 直通 alpha → ULW 预乘（主题底 bubble_alpha<255 后必需，
+// 与灵动岛/时钟同口径的条件预乘，避免二次压暗）。
+void PremultiplyLayer(void* bits, int w, int h) {
+  auto* px = static_cast<uint32_t*>(bits);
+  const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
+  for (size_t i = 0; i < total; ++i) {
+    const uint32_t c = px[i];
+    const uint32_t a = (c >> 24) & 0xFFu;
+    if (a == 0) {
+      px[i] = 0;
+    } else if (a < 255) {
+      uint32_t r = (c >> 16) & 0xFFu;
+      uint32_t g = (c >> 8) & 0xFFu;
+      uint32_t b = c & 0xFFu;
+      if (r > a || g > a || b > a) {
+        r = (r * a + 127u) / 255u;
+        g = (g * a + 127u) / 255u;
+        b = (b * a + 127u) / 255u;
+        px[i] = (a << 24) | (r << 16) | (g << 8) | b;
+      }
+    }
+  }
 }
 
 // 头像底色：按名称哈希取色，保证同一账号每次颜色一致。
@@ -258,6 +284,19 @@ void TotpWidget::SetPosition(int x, int y) {
 void TotpWidget::SetLightTheme(bool light) {
   if (light_theme_ == light) return;
   light_theme_ = light;
+  if (hwnd_ && IsWindowVisible(hwnd_)) {
+    Present();
+  }
+}
+
+void TotpWidget::SetFenceStyle(const FenceStylePreset* preset) {
+  preset_ = preset;
+  const uint32_t fp =
+      preset ? theme_surface::Fingerprint(*preset) : 0;
+  if (fp == preset_fp_) {
+    return;
+  }
+  preset_fp_ = fp;
   if (hwnd_ && IsWindowVisible(hwnd_)) {
     Present();
   }
@@ -837,34 +876,68 @@ void TotpWidget::Present() {
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 
-  // 卡片底板
+  // 卡片底板：成套主题派生（bubble_alpha 面；无预设回退明暗二分）。
   const float fw = static_cast<float>(w) - 1.5f;
   const float fh = static_cast<float>(h) - 1.5f;
-  const float rad = static_cast<float>(S(16));
+  theme_surface::Palette pal;
+  const bool themed = preset_ != nullptr;
+  if (themed) {
+    pal = theme_surface::Derive(*preset_);
+  }
+  const float rad =
+      static_cast<float>(S(themed ? pal.radius : 16));
+  auto cr = [](COLORREF c, int a) {
+    return Gdiplus::Color(
+        static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+        GetRValue(c), GetGValue(c), GetBValue(c));
+  };
+  auto argb = [](DWORD v) {
+    return Gdiplus::Color(static_cast<BYTE>(v >> 24),
+                          static_cast<BYTE>(v >> 16),
+                          static_cast<BYTE>(v >> 8), static_cast<BYTE>(v));
+  };
 
   Gdiplus::GraphicsPath card;
   AddRoundRectPath(&card, 0.5f, 0.5f, fw, fh, rad);
 
-  const Gdiplus::Color bg = light_theme_ ? Gdiplus::Color(255, 255, 255, 255)
-                                         : Gdiplus::Color(255, 26, 31, 38);
   const Gdiplus::Color border =
-      light_theme_ ? Gdiplus::Color(255, 220, 227, 233)
-                   : Gdiplus::Color(255, 38, 45, 55);
+      themed ? argb(pal.plate_edge)
+             : (light_theme_ ? Gdiplus::Color(255, 220, 227, 233)
+                             : Gdiplus::Color(255, 38, 45, 55));
+  if (themed) {
+    Gdiplus::LinearGradientBrush fill(
+        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
+        cr(pal.bg_top, pal.AlphaTop(pal.bubble_alpha)),
+        cr(pal.bg_bottom, pal.AlphaBottom(pal.bubble_alpha)));
+    Gdiplus::Color stops[3] = {
+        cr(pal.bg_top, pal.AlphaTop(pal.bubble_alpha)),
+        cr(pal.bg_mid, pal.AlphaMid(pal.bubble_alpha)),
+        cr(pal.bg_bottom, pal.AlphaBottom(pal.bubble_alpha))};
+    Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
+    fill.SetInterpolationColors(stops, pos, 3);
+    g.FillPath(&fill, &card);
+    Gdiplus::Pen edge_pen(argb(pal.edge), 1.f);
+    g.DrawPath(&edge_pen, &card);
+  } else {
+    Gdiplus::SolidBrush bg_brush(light_theme_
+                                     ? Gdiplus::Color(255, 255, 255, 255)
+                                     : Gdiplus::Color(255, 26, 31, 38));
+    g.FillPath(&bg_brush, &card);
+    Gdiplus::Pen border_pen(border, 1.f);
+    g.DrawPath(&border_pen, &card);
+  }
 
-  Gdiplus::SolidBrush bg_brush(bg);
-  g.FillPath(&bg_brush, &card);
-
-  Gdiplus::Pen border_pen(border, 1.f);
-  g.DrawPath(&border_pen, &card);
-
-  // 标题
+  // 标题 / 数字 = title，次级 = muted，进度环 = accent。
   const Gdiplus::Color text_main =
-      light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
-                   : Gdiplus::Color(255, 238, 242, 247);
+      themed ? cr(pal.ink, 255)
+             : (light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
+                             : Gdiplus::Color(255, 238, 242, 247));
   const Gdiplus::Color text_dim =
-      light_theme_ ? Gdiplus::Color(255, 92, 113, 133)
-                   : Gdiplus::Color(255, 154, 167, 181);
-  const Gdiplus::Color accent = Gdiplus::Color(255, 79, 126, 196);
+      themed ? cr(pal.muted, 255)
+             : (light_theme_ ? Gdiplus::Color(255, 92, 113, 133)
+                             : Gdiplus::Color(255, 154, 167, 181));
+  const Gdiplus::Color accent =
+      themed ? cr(pal.accent, 255) : Gdiplus::Color(255, 79, 126, 196);
 
   Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
   Gdiplus::Font font_title(&ff, static_cast<Gdiplus::REAL>(S(14)),
@@ -922,6 +995,7 @@ void TotpWidget::Present() {
                                 static_cast<float>(RowHeight())),
                  &sf_center, &dim_brush);
 
+    PremultiplyLayer(layer_bits_, w, h);
     HDC screen = GetDC(nullptr);
     POINT origin{wr.left, wr.top};
     SIZE sz{w, h};
@@ -956,9 +1030,12 @@ void TotpWidget::Present() {
       AddRoundRectPath(&hover, static_cast<float>(S(8)), top + S(2),
                        static_cast<float>(w - S(16)),
                        static_cast<float>(row_h - S(4)),
-                       static_cast<float>(S(8)));
-      Gdiplus::SolidBrush hb(light_theme_ ? Gdiplus::Color(255, 237, 241, 244)
-                                          : Gdiplus::Color(255, 33, 40, 50));
+                       static_cast<float>(S(themed ? pal.plate_radius : 8)));
+      // 悬停槽位 = plate（α 下限 70）。
+      Gdiplus::SolidBrush hb(
+          themed ? argb(pal.PlateArgb(70))
+                 : (light_theme_ ? Gdiplus::Color(255, 237, 241, 244)
+                                 : Gdiplus::Color(255, 33, 40, 50)));
       g.FillPath(&hb, &hover);
     }
 
@@ -1019,8 +1096,9 @@ void TotpWidget::Present() {
 
     Gdiplus::Font font_code(&ff, code_px, Gdiplus::FontStyleBold,
                             Gdiplus::UnitPixel);
+    // 验证码数字 = title（DESIGN）；过期警示保留语义红。
     Gdiplus::SolidBrush code_brush(expiring ? Gdiplus::Color(255, 217, 48, 37)
-                                            : accent);
+                                            : text_main);
     Gdiplus::StringFormat sf_right;
     sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
     sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -1049,6 +1127,7 @@ void TotpWidget::Present() {
   }
 
   // 提交
+  PremultiplyLayer(layer_bits_, w, h);
   HDC screen = GetDC(nullptr);
   POINT origin{wr.left, wr.top};
   SIZE sz{w, h};

@@ -1,6 +1,7 @@
 #include "fence_region_overlay.h"
 
 #include "display_geom.h"
+#include "theme_surface.h"
 
 #include <windowsx.h>
 
@@ -175,10 +176,15 @@ void FenceRegionOverlay::Paint(HDC hdc) {
   }
   RECT sel{(std::min)(start_.x, end_.x), (std::min)(start_.y, end_.y),
            (std::max)(start_.x, end_.x), (std::max)(start_.y, end_.y)};
-  HBRUSH clear = CreateSolidBrush(RGB(60, 120, 200));
+  // 框选填充/描边 = 主题 accent（压暗填充、原色描边）。
+  theme_surface::Palette pal;
+  const bool themed = theme_surface::CurrentPalette(&pal);
+  HBRUSH clear = CreateSolidBrush(
+      themed ? theme_surface::Blend(pal.accent, RGB(0, 0, 0), 0.25f)
+             : RGB(60, 120, 200));
   FillRect(hdc, &sel, clear);
   DeleteObject(clear);
-  HPEN pen = CreatePen(PS_SOLID, 2, RGB(120, 200, 255));
+  HPEN pen = CreatePen(PS_SOLID, 2, themed ? pal.accent : RGB(120, 200, 255));
   HGDIOBJ old = SelectObject(hdc, pen);
   SelectObject(hdc, GetStockObject(NULL_BRUSH));
   Rectangle(hdc, sel.left, sel.top, sel.right, sel.bottom);

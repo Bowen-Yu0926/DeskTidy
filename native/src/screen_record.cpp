@@ -10,6 +10,7 @@
 #include "paths_util.h"
 #include "prompt_text.h"
 #include "toast.h"
+#include "theme_surface.h"
 #include "tool_paths.h"
 
 #include <Shellapi.h>
@@ -517,7 +518,10 @@ void PaintBadge(HWND hwnd, HDC hdc) {
   RECT time_rc{0, 0, time_w, rc.bottom};
   RECT left{time_w, 0, time_w + btn_w - 1, rc.bottom};
   RECT right{time_w + btn_w + 1, 0, rc.right, rc.bottom};
-  HBRUSH time_br = CreateSolidBrush(RGB(28, 28, 32));
+  // 时间段底 = 预设 bg_mid、字 title；暂停/停止/录制边框语义色保留。
+  theme_surface::Palette pal;
+  const bool themed = theme_surface::CurrentPalette(&pal);
+  HBRUSH time_br = CreateSolidBrush(themed ? pal.bg_mid : RGB(28, 28, 32));
   HBRUSH pause_br =
       CreateSolidBrush(g_paused ? RGB(180, 140, 40) : RGB(40, 120, 80));
   HBRUSH stop_br = CreateSolidBrush(RGB(180, 32, 32));
@@ -533,12 +537,13 @@ void PaintBadge(HWND hwnd, HDC hdc) {
                            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
   HGDIOBJ old_font = SelectObject(hdc, font);
   SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, RGB(255, 255, 255));
+  SetTextColor(hdc, themed ? pal.ink : RGB(255, 255, 255));
   const DWORD ms = ElapsedRecMs();
   const int sec = static_cast<int>(ms / 1000);
   wchar_t clock[32];
   swprintf_s(clock, L"REC %02d:%02d", sec / 60, sec % 60);
   DrawTextW(hdc, clock, -1, &time_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  SetTextColor(hdc, RGB(255, 255, 255));  // 语义色段白字
   const std::wstring pause =
       g_paused ? Tr("record_resume") : Tr("record_pause");
   const std::wstring stop = Tr("record_stop");

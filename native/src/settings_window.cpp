@@ -886,11 +886,48 @@ std::wstring SettingsWindow::BuildStateJson() const {
     if (i) {
       json += L',';
     }
+    const auto& t = ext_.themes[i];
     json += L"{\"id\":\"";
-    json += JsonEscape(WidenUtf8(ext_.themes[i].id));
+    json += JsonEscape(WidenUtf8(t.id));
     json += L"\",\"name\":\"";
-    json += JsonEscape(ext_.themes[i].name);
-    json += L"\"}";
+    json += JsonEscape(t.name);
+    json += L"\"";
+    if (!t.bg.empty()) {
+      json += L",\"bg\":\"" + JsonEscape(t.bg) + L"\"";
+      json += L",\"bg_top\":\"" + JsonEscape(t.bg_top) + L"\"";
+      json += L",\"bg_mid\":\"" + JsonEscape(t.bg_mid) + L"\"";
+      json += L",\"mid_pos\":" + std::to_wstring(t.mid_pos);
+      json += L",\"accent\":\"" + JsonEscape(t.accent) + L"\"";
+      json += L",\"text\":\"" + JsonEscape(t.text) + L"\"";
+      json += L",\"plate\":\"" + JsonEscape(t.plate) + L"\"";
+      json += L",\"plate_edge\":\"" + JsonEscape(t.plate_edge) + L"\"";
+      json += L",\"plate_radius\":" + std::to_wstring(t.plate_radius);
+      json += L",\"alpha\":" + std::to_wstring(t.alpha);
+      json += L",\"alpha_top\":" + std::to_wstring(t.alpha_top);
+      json += L",\"alpha_mid\":" + std::to_wstring(t.alpha_mid);
+      json += L",\"alpha_bottom\":" + std::to_wstring(t.alpha_bottom);
+      json += L",\"radius\":" + std::to_wstring(t.radius);
+      json += L",\"tab_radius\":" + std::to_wstring(t.tab_radius);
+      json += L",\"light\":" + std::wstring(t.light ? L"true" : L"false");
+      json += L",\"texture\":" + std::to_wstring(t.texture);
+      json += L",\"texture_alpha\":" + std::to_wstring(t.texture_alpha);
+      json += L",\"sheen\":" + std::to_wstring(t.sheen);
+      json += L",\"sheen_color\":\"" + JsonEscape(t.sheen_color) + L"\"";
+      json += L",\"edge\":" + std::to_wstring(t.edge);
+      json += L",\"edge_color\":\"" + JsonEscape(t.edge_color) + L"\"";
+      json += L",\"decor\":" + std::to_wstring(t.decor);
+      json += L",\"decor_color\":\"" + JsonEscape(t.decor_color) + L"\"";
+      json += L",\"title_dot\":" + std::to_wstring(t.title_dot);
+      json += L",\"ornament\":" + std::to_wstring(t.ornament);
+      json += L",\"ornament_id\":\"" +
+              JsonEscape(WidenUtf8(t.ornament_id)) + L"\"";
+      json += L",\"island_alpha\":" + std::to_wstring(t.island_alpha);
+      json += L",\"dock_alpha\":" + std::to_wstring(t.dock_alpha);
+      json += L",\"bubble_alpha\":" + std::to_wstring(t.bubble_alpha);
+      json += L",\"shadow_blur\":" + std::to_wstring(t.shadow_blur);
+      json += L",\"shadow_dy\":" + std::to_wstring(t.shadow_dy);
+    }
+    json += L"}";
   }
   json += L"],\"ui_themes\":[";
   for (size_t i = 0; i < ext_.ui_themes.size(); ++i) {

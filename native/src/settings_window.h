@@ -130,6 +130,47 @@ class SettingsWindow {
     struct ThemeOption {
       std::string id;
       std::wstring name;
+      // Preset colours for the settings-page mini-fence preview (fence
+      // themes only; ui_themes leave these empty). The page renders the
+      // preview from these fields — not from a hard-coded table — so a
+      // preset retune (incl. chameleon's wallpaper-sampled colours and the
+      // upcoming theme bundles) flows into the preview automatically.
+      std::wstring bg;      // "#RRGGBB" gradient bottom stop
+      std::wstring bg_top;  // "#RRGGBB" gradient top stop
+      std::wstring bg_mid;  // "#RRGGBB" gradient middle stop
+      int mid_pos = 50;     // middle stop position percent
+      std::wstring accent;  // "#RRGGBB"
+      std::wstring text;    // "#RRGGBB" title/caption ink
+      std::wstring plate;   // "rgba(r,g,b,a)" icon-cell backing plate
+      std::wstring plate_edge;  // "rgba(r,g,b,a)" plate hairline
+      int plate_radius = 10;    // plate corner radius px @96 DPI
+      int alpha = 255;      // panel alpha 0..255 (representative = mid)
+      int alpha_top = 255;  // per-stop panel alphas (成套主题逐套透明度)
+      int alpha_mid = 255;
+      int alpha_bottom = 255;
+      int radius = 20;      // corner radius px @96 DPI
+      int tab_radius = 12;  // tab capsule radius px @96 DPI
+      bool light = false;
+      // Material language enums (FenceTexture/FenceSheen/FenceEdge/
+      // FenceDecor/FenceTitleDot/FenceOrnament values) + ornament asset
+      // stem, so the settings preview can render the full theme without
+      // a hard-coded table.
+      int texture = 0;
+      int texture_alpha = 0;
+      int sheen = 0;
+      std::wstring sheen_color;  // "rgba(r,g,b,a)"
+      int edge = 0;
+      std::wstring edge_color;   // "rgba(r,g,b,a)"
+      int decor = 0;
+      std::wstring decor_color;  // "rgba(r,g,b,a)"
+      int title_dot = 0;
+      int ornament = 0;
+      std::string ornament_id;   // cloud/obsidian/celadon/sunset/navy/glass
+      int island_alpha = 255;
+      int dock_alpha = 255;
+      int bubble_alpha = 255;
+      int shadow_blur = 9;
+      int shadow_dy = 6;
     };
     std::vector<ThemeOption> themes;
     std::vector<ThemeOption> ui_themes;
@@ -153,7 +194,7 @@ class SettingsWindow {
       // Grid pitch percent, title bar visibility, idle fade.
       int cell_scale = 100;
       // Sort key + direction (direction is ignored when sort_by == "manual").
-      std::string sort_by = "name";
+      std::string sort_by = "manual";  // 预设化：固定手动
       bool sort_desc = false;
       // Corner radius px @96 DPI; -1 = follow the style preset.
       int radius = -1;

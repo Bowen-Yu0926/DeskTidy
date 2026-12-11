@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+struct FenceStylePreset;
+
 namespace Gdiplus {
 class FontFamily;
 class Font;
@@ -59,7 +61,6 @@ class PageBar {
   void ScaleForDpi(int old_dpi, int new_dpi);
   void ApplyStyle(COLORREF background, COLORREF accent, COLORREF title,
                   const std::string& style_id = "");
-  bool IsLiquidGlass() const { return style_id_ == "liquid_glass"; }
   using StyleFn = std::function<void(const std::string&)>;
   void SetOnSetStyle(StyleFn fn) { on_set_style_ = std::move(fn); }
   void SetOnPage(PageFn fn) { on_page_ = std::move(fn); }
@@ -175,6 +176,9 @@ class PageBar {
   POINT drag_grab_{};
   POINT press_pt_{};
   std::string style_id_ = "navy";
+  // 成套主题预设（ApplyStyle 按 style_id 解析；与宠物 Dock 同派生，
+  // 不再单独维护配色）。变色龙为运行时预设指针，原地刷新后重绘即新色。
+  const FenceStylePreset* preset_ = nullptr;
   COLORREF bg_ = RGB(24, 26, 32);
   COLORREF accent_ = RGB(70, 130, 200);
   COLORREF title_ = RGB(230, 230, 230);

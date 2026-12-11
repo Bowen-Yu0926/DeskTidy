@@ -1,10 +1,13 @@
 #pragma once
 
 #include <Windows.h>
+#include <cstdint>
 
 #include <memory>
 #include <string>
 #include <vector>
+
+struct FenceStylePreset;
 
 class TodoWindow {
  public:
@@ -25,6 +28,10 @@ class TodoWindow {
   void Hide();
   // Match Python DesktopTodoWidget theme palette (settings ui_theme).
   void ApplyUiTheme(const std::string& ui_theme);
+  // 成套主题联动：卡片底/字/accent 从预设派生（页面侧 card 以
+  // 0.88 alpha 呈现，完成态语义绿保留）；隐藏期切换下次 PushState
+  // 读最新预设。
+  void ApplyFenceStyle(const FenceStylePreset* preset);
   HWND Hwnd() const { return hwnd_; }
 
  private:
@@ -54,6 +61,8 @@ class TodoWindow {
   POINT win_origin_{};
   std::vector<Item> items_;
   std::string ui_theme_ = "mist";
+  const FenceStylePreset* preset_ = nullptr;
+  uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
   bool dirty_ = false;
   bool loaded_ = false;
 };

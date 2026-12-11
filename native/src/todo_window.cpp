@@ -6,6 +6,8 @@
 #include "mist_webview.h"
 #include "paths_util.h"
 #include "ui_theme.h"
+#include "fence_style.h"
+#include "theme_surface.h"
 
 #include <Windows.h>
 
@@ -727,11 +729,35 @@ void TodoWindow::ApplyUiTheme(const std::string& ui_theme) {
   PushState();
 }
 
+void TodoWindow::ApplyFenceStyle(const FenceStylePreset* preset) {
+  preset_ = preset;
+  const uint32_t fp = preset ? theme_surface::Fingerprint(*preset) : 0;
+  if (fp == preset_fp_) {
+    return;  // 同预设重推不重发整包 state；显示时 PushState 读最新
+  }
+  preset_fp_ = fp;
+  PushState();
+}
+
 void TodoWindow::PushState() {
   if (!webview_ || !web_ready_) {
     return;
   }
-  const auto vars = UiThemeCssVars(ui_theme_);
+  auto vars = UiThemeCssVars(ui_theme_);
+  if (preset_) {
+    // 成套主题派生：card = bg_mid（页面以 0.88 alpha 呈现，≈bubble
+    // 面），字 title/muted，accent 压 bg_mid 调整到 ≥4.5，边 edge。
+    const theme_surface::Palette pal = theme_surface::Derive(*preset_);
+    vars["card"] = theme_surface::Hex(pal.bg_mid);
+    vars["accent-soft"] = theme_surface::Rgba(pal.accent, 41);
+    vars["border"] = theme_surface::Rgba(
+        theme_surface::RgbOf(pal.edge),
+        (std::max)(theme_surface::AlphaOf(pal.edge), 90));
+    vars["text"] = theme_surface::Hex(pal.ink);
+    vars["muted"] = theme_surface::Hex(pal.muted);
+    vars["accent"] = theme_surface::Hex(
+        theme_surface::AccentForBase(pal.accent, pal.bg_mid));
+  }
   auto hex = [&](const char* key, const wchar_t* fallback) -> std::wstring {
     const auto it = vars.find(key);
     if (it == vars.end()) {

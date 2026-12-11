@@ -29,6 +29,7 @@
 #include "cli_ipc.h"
 #include "fence_keys.h"
 #include "fence_style.h"
+#include "theme_surface.h"
 #include "layout_editor.h"
 #include "python_layout_sync.h"
 #include "shell_clipboard.h"
@@ -1684,6 +1685,12 @@ bool App::Init(HINSTANCE instance) {
         return;
       }
       OpenTodos();
+    } else if (id == L"note") {
+      if (!prefs_.notepad_enabled) {
+        ShowToast(L"DeskNote 未启用 — 请在设置 → 扩展功能中打开");
+        return;
+      }
+      OpenNotes();
     } else if (id == L"totp") {
       // 左侧标签点一下 → 打开（或收起）验证器浮窗
       ToggleTotpWidget();
@@ -1871,7 +1878,7 @@ bool App::Init(HINSTANCE instance) {
   clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   totp_widget_.SetLightTheme(light_ui);
   totp_widget_.SetPosition(prefs_.totp_widget_x, prefs_.totp_widget_y);
-  dynamic_island_.SetLightTheme(light_ui);
+  dynamic_island_.SetFenceStyle(FenceStyleById(prefs_.theme_id));
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
   page_bar_.SetAnchorY(prefs_.page_bar_anchor_y);
   public_host_.SetIconZoom(prefs_.public_icon_zoom);
@@ -4171,7 +4178,10 @@ void App::PushExtensionSettings() {
   ext.page_display_mode = prefs_.page_display_mode == "edge" ? "edge" : "pet";
   ext.lang = CurrentLang() ? CurrentLang() : "zh";
   ext.app_version = NativeDisplayVersion();
-  ext.theme_id = prefs_.theme_id;
+  // Normalise so a stored retired id (mica/slate/cream) reaches the
+  // settings page as its mapped successor (cloud/obsidian/cloud).
+  ext.theme_id = NormalizeFenceStyleId(
+      prefs_.theme_id.empty() ? "obsidian" : prefs_.theme_id);
   // Normalise so a stored pre-2026-12 id (aurora/midnight/rose) reaches the
   // settings page as its mapped successor instead of a value with no option.
   ext.page_bar_style = NormalizeFenceStyleId(
@@ -4185,6 +4195,53 @@ void App::PushExtensionSettings() {
     SettingsWindow::ExtState::ThemeOption opt;
     opt.id = s->id;
     opt.name = s->name;
+    auto hex = [](COLORREF c) {
+      wchar_t buf[8] = {};
+      swprintf_s(buf, L"#%02X%02X%02X", GetRValue(c), GetGValue(c),
+                 GetBValue(c));
+      return std::wstring(buf);
+    };
+    opt.bg = hex(s->background);
+    opt.bg_top = hex(s->bg_top);
+    opt.bg_mid = hex(s->bg_mid);
+    opt.mid_pos = s->mid_pos;
+    opt.accent = hex(s->accent);
+    opt.text = hex(s->title);
+    auto rgba = [](DWORD argb) {
+      wchar_t buf[40] = {};
+      swprintf_s(buf, L"rgba(%u,%u,%u,%.3f)",
+                 static_cast<unsigned>((argb >> 16) & 0xFF),
+                 static_cast<unsigned>((argb >> 8) & 0xFF),
+                 static_cast<unsigned>(argb & 0xFF),
+                 static_cast<double>((argb >> 24) & 0xFF) / 255.0);
+      return std::wstring(buf);
+    };
+    opt.plate = rgba(s->plate);
+    opt.plate_edge = rgba(s->plate_edge);
+    opt.plate_radius = s->plate_radius;
+    opt.alpha = static_cast<int>(s->alpha);
+    opt.alpha_top = s->alpha_top;
+    opt.alpha_mid = s->alpha_mid;
+    opt.alpha_bottom = s->alpha_bottom;
+    opt.radius = s->radius;
+    opt.tab_radius = s->tab_radius;
+    opt.light = s->light;
+    opt.texture = static_cast<int>(s->texture);
+    opt.texture_alpha = s->texture_alpha;
+    opt.sheen = static_cast<int>(s->sheen);
+    opt.sheen_color = rgba(s->sheen_color);
+    opt.edge = static_cast<int>(s->edge);
+    opt.edge_color = rgba(s->edge_color);
+    opt.decor = static_cast<int>(s->decor);
+    opt.decor_color = rgba(s->decor_color);
+    opt.title_dot = static_cast<int>(s->title_dot);
+    opt.ornament = static_cast<int>(s->ornament);
+    opt.ornament_id = s->ornament_id ? s->ornament_id : "";
+    opt.island_alpha = s->island_alpha;
+    opt.dock_alpha = s->dock_alpha;
+    opt.bubble_alpha = s->bubble_alpha;
+    opt.shadow_blur = s->shadow_blur;
+    opt.shadow_dy = s->shadow_dy;
     ext.themes.push_back(std::move(opt));
   }
   ext.ui_themes.clear();
@@ -4351,9 +4408,8 @@ void App::SetAllFenceStyle(const std::wstring& style_id) {
       fence->SetStyleId(id);
     }
   }
-  if (const auto* opt = FenceStyleById(id)) {
-    page_bar_.ApplyStyle(opt->background, opt->accent, opt->title, id);
-  }
+  // 页签/Dock/灵动岛一并即时跟随新预设（此前只更新了 page_bar）。
+  ApplyChromeTheme();
   PersistLayouts();
   PushExtensionSettings();
   const auto* opt = FenceStyleById(id);
@@ -5543,17 +5599,45 @@ void App::OnUpdateProgress(int pct) {
 }
 
 void App::ApplyChromeTheme() {
-  // 页签/宠物 Dock 配色直接跟随当前分区主题，不再独立维护页签颜色。
+  // 成套主题联动链（DESIGN 联动盘点）：当前预设一处切换，全部联动面
+  // 同源派生即时重绘；隐藏面只存预设指针/读全局槽，显示时读最新，
+  // 不留旧色。变色龙壁纸变化也走这里（采样色原地刷新后重推）。
+  // 不联动：DeskNote 全窗、正文底、宠物/图标本体、语义色、系统
+  // 原生菜单（shell 菜单仅底色安全染色，见 theme_surface）。
   const FenceStylePreset* style = FenceStyleById(prefs_.theme_id);
   if (!style) {
     style = &DefaultFenceStyle();
   }
-  const std::string style_id =
-      prefs_.theme_id.empty() ? "obsidian" : prefs_.theme_id;
+  const std::string style_id = NormalizeFenceStyleId(
+      prefs_.theme_id.empty() ? "obsidian" : prefs_.theme_id);
+  // 全局槽先行：模态面（布局编辑器/首运行/截图/快照/对话框）打开时
+  // 读槽，CSS accent 注入（UiThemeCssVars）也读槽。
+  theme_surface::SetCurrentPreset(style);
   page_bar_.ApplyStyle(style->background, style->accent, style->title,
                        style_id);
-  pet_.SetPageBarStyle(style);
+  pet_.SetPageBarStyle(style);  // Dock 页签 + 气泡 + 右键菜单
+  dynamic_island_.SetFenceStyle(style);
+  dock_.SetFenceStyle(style);          // 底部快捷 Dock
+  clock_widget_.SetFenceStyle(style);  // 时钟悬浮
+  totp_widget_.SetFenceStyle(style);   // TOTP 面板
+  search_.ApplyFenceStyle(style);      // 搜索框
+  todos_.ApplyFenceStyle(style);       // todo 悬浮
+  RefreshToastTheme();                 // toast（可见时）
   settings_.ApplyStyle(style->background, style->accent, style->title);
+  // 设置页/对话框 accent 注入：底维持 mist/obsidian，仅 accent 链
+  // 跟预设（UiThemeCssVars 读全局槽）；设置窗开着切换时即时生效。
+  // SyncPageChrome 高频进入，只在预设指纹/ui 主题变化时推送。
+  {
+    static uint32_t last_fp = 0;
+    static std::string last_ui;
+    const uint32_t fp = theme_surface::Fingerprint(*style);
+    if (fp != last_fp || last_ui != prefs_.ui_theme) {
+      last_fp = fp;
+      last_ui = prefs_.ui_theme;
+      settings_.ApplyUiThemeVars(UiThemeCssVars(prefs_.ui_theme));
+    }
+  }
+  ApplyTrayThemeIcon();  // 托盘图标 accent 同源
 }
 
 void App::SyncPageChrome() {
@@ -5568,8 +5652,14 @@ void App::SyncPageChrome() {
   // 验证器入口：只要浮窗处于启用状态就在左侧标签里显示，
   // 点击后打开/收起浮窗（ToggleTotpWidget）。
   const bool tool_totp = prefs_.totp_widget_enabled;
-  pet_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo,
-                    tool_totp);
+  // Pet Dock and the right-side island are mutually exclusive pagination
+  // chromes. *_on_bar is the island's opt-in display choice; applying it
+  // again here made enabled extensions vanish in pet mode (and note had
+  // no Dock flag at all). In pet mode, feature-enabled is the gate, same
+  // as minutes/TOTP. The island list below keeps its *_on_bar choices.
+  pet_.SetToolFlags(prefs_.record_enabled, tool_minutes,
+                    prefs_.calculator_enabled, prefs_.todos_enabled,
+                    tool_totp, prefs_.notepad_enabled);
   page_bar_.SetToolFlags(tool_record, tool_minutes, tool_calculator, tool_todo,
                          false, tool_totp);
   page_bar_.SetChromeStyle(prefs_.page_chrome_style == "tabs"
@@ -5717,7 +5807,8 @@ void App::CreateFenceOnPage(int page, bool switch_to_page) {
   layout.page = page;
   layout.pages = {page};
   layout.organize_kinds = {"file"};
-  layout.style_id = prefs_.theme_id.empty() ? "navy" : prefs_.theme_id; // 跟随当前分区样式，不联动全局主题
+  layout.style_id = NormalizeFenceStyleId(
+      prefs_.theme_id.empty() ? "navy" : prefs_.theme_id); // 跟随当前分区样式，不联动全局主题
   if (!SpawnFence(layout)) {
     return;
   }
@@ -5923,7 +6014,6 @@ void App::ApplyUiThemeId(const std::string& ui_theme) {
   const bool light_ui = (id == "mica");
   clock_widget_.SetLightTheme(light_ui);
   totp_widget_.SetLightTheme(light_ui);
-  dynamic_island_.SetLightTheme(light_ui);
   ApplyTrayThemeIcon();
   ApplyChromeTheme();
   PushExtensionSettings();
@@ -5959,8 +6049,16 @@ void App::ApplyTrayThemeIcon() {
   if (!tray_added_) {
     return;
   }
+  // ApplyChromeTheme 经 SyncPageChrome 高频进入：accent 未变不重建
+  // 图标（零每帧/每同步开销）。
+  static COLORREF last_accent = CLR_INVALID;
+  const COLORREF accent = TrayAccentColor();
+  if (accent == last_accent && nid_.hIcon) {
+    return;
+  }
+  last_accent = accent;
   HICON old = nid_.hIcon;
-  nid_.hIcon = CreateBrandMarkIcon(32, TrayAccentColor());
+  nid_.hIcon = CreateBrandMarkIcon(32, accent);
   if (!nid_.hIcon) {
     nid_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   }
@@ -8060,6 +8158,9 @@ void App::SetPage(int page) {
     if (prefs_.record_enabled && prefs_.record_on_bar) {
       island_tools.push_back({L"record", L"录屏"});
     }
+    if (prefs_.totp_widget_enabled) {
+      island_tools.push_back({L"totp", L"验证器"});
+    }
     dynamic_island_.SetTools(std::move(island_tools));
   }
   if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
@@ -9031,7 +9132,8 @@ void App::AddFenceAtRect(const RECT& screen) {
   layout.pages = {current_page_};
   // Align with page-bar create: default file landing zone (empty = 不参与整理).
   layout.organize_kinds = {"file"};
-  layout.style_id = prefs_.theme_id.empty() ? "navy" : prefs_.theme_id; // 跟随当前分区样式，不联动全局主题
+  layout.style_id = NormalizeFenceStyleId(
+      prefs_.theme_id.empty() ? "navy" : prefs_.theme_id); // 跟随当前分区样式，不联动全局主题
   if (!SpawnFence(layout)) {
     return;
   }
@@ -10097,7 +10199,8 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             fence->RefreshStyleFromPreset();
           }
         }
-        if (self->prefs_.page_bar_style == kChameleonStyleId) {
+        if (self->prefs_.page_bar_style == kChameleonStyleId ||
+            self->prefs_.theme_id == kChameleonStyleId) {
           self->ApplyChromeTheme();
         }
         self->PushExtensionSettings();

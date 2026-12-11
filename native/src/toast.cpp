@@ -2,6 +2,7 @@
 
 #include "desktop_shell.h"
 #include "display_geom.h"
+#include "theme_surface.h"
 
 #include <algorithm>
 #include <functional>
@@ -101,7 +102,7 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
     g_last_y = y;
   }
   if (ww != g_rgn_ww || hh != g_rgn_hh) {
-    const int rad = ToastScale(16);
+    const int rad = ToastScale(28);  // 圆角 14（DESIGN toast）
     HRGN rgn = CreateRoundRectRgn(0, 0, ww + 1, hh + 1, rad, rad);
     if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
       DeleteObject(rgn);
@@ -157,24 +158,41 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       RECT rc{};
       GetClientRect(hwnd, &rc);
 
-      // Deep space acrylic capsule background with glow border
-      HBRUSH br = CreateSolidBrush(RGB(17, 20, 25));
-      HPEN pen = CreatePen(PS_SOLID, 1,
-                           g_clickable ? RGB(122, 162, 247) : RGB(52, 63, 79));
+      // 成套主题派生：底 = bg_mid（GDI 面取中点色，整窗 alpha =
+      // bubble_alpha 见 ShowToastImpl），字 = title，可点击强调 =
+      // accent，边 = edge 色合成到中点底。槽为空（deskNote）保持
+      // 原深色兜底。语义图标 toast 本无，不染。
+      theme_surface::Palette pal;
+      const bool themed = theme_surface::CurrentPalette(&pal);
+      const COLORREF bg_c = themed ? pal.bg_mid : RGB(17, 20, 25);
+      const COLORREF edge_c =
+          themed ? theme_surface::CompositeOver(
+                       theme_surface::RgbOf(pal.edge),
+                       theme_surface::AlphaOf(pal.edge), bg_c)
+                 : RGB(52, 63, 79);
+      HBRUSH br = CreateSolidBrush(bg_c);
+      HPEN pen = CreatePen(
+          PS_SOLID, 1,
+          g_clickable ? (themed ? pal.accent : RGB(122, 162, 247)) : edge_c);
       HGDIOBJ old_br = SelectObject(hdc, br);
       HGDIOBJ old_pen = SelectObject(hdc, pen);
-      const int rad = ToastScale(16);
+      const int rad = ToastScale(28);  // 圆角 14
       RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
       SelectObject(hdc, old_pen);
       SelectObject(hdc, old_br);
       DeleteObject(pen);
       DeleteObject(br);
 
-      // Subtle top inner specular rim
-      HPEN glow = CreatePen(PS_SOLID, 1, RGB(70, 84, 110));
+      // 顶部内高光：sheen 色合成到中点底（无主题时原辉光色）。
+      const COLORREF sheen_c =
+          themed ? theme_surface::CompositeOver(
+                       theme_surface::RgbOf(pal.sheen),
+                       theme_surface::AlphaOf(pal.sheen), bg_c)
+                 : RGB(70, 84, 110);
+      HPEN glow = CreatePen(PS_SOLID, 1, sheen_c);
       HGDIOBJ old_glow = SelectObject(hdc, glow);
-      MoveToEx(hdc, rc.left + rad, rc.top + 1, nullptr);
-      LineTo(hdc, rc.right - rad, rc.top + 1);
+      MoveToEx(hdc, rc.left + rad / 2, rc.top + 1, nullptr);
+      LineTo(hdc, rc.right - rad / 2, rc.top + 1);
       SelectObject(hdc, old_glow);
       DeleteObject(glow);
 
@@ -185,7 +203,9 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                                L"Microsoft YaHei UI");
       HGDIOBJ old_f = SelectObject(hdc, font);
       SetBkMode(hdc, TRANSPARENT);
-      SetTextColor(hdc, g_clickable ? RGB(147, 180, 249) : RGB(238, 242, 247));
+      SetTextColor(hdc, g_clickable
+                            ? (themed ? pal.accent : RGB(147, 180, 249))
+                            : (themed ? pal.ink : RGB(238, 242, 247)));
       RECT text = rc;
       InflateRect(&text, -ToastScale(12), -ToastScale(4));
       DrawTextW(hdc, g_text.c_str(), -1, &text,
@@ -291,7 +311,15 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     return;
   }
   PlaceToastWindow(g_hwnd, g_follow, g_clear_above);
-  SetLayeredWindowAttributes(g_hwnd, 0, 235, LWA_ALPHA);
+  {
+    // 整窗 alpha = bubble_alpha（云白 232 … 琉璃 196 … 曜石 244）；
+    // 无主题槽时保持原 235。
+    theme_surface::Palette pal;
+    const BYTE alpha = theme_surface::CurrentPalette(&pal)
+                           ? static_cast<BYTE>(pal.bubble_alpha)
+                           : static_cast<BYTE>(235);
+    SetLayeredWindowAttributes(g_hwnd, 0, alpha, LWA_ALPHA);
+  }
   if (g_follow) {
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     AttachOverlayToDesktop(g_hwnd, true);
@@ -349,4 +377,16 @@ void ShowActionToast(const std::wstring& text, std::function<void()> on_click) {
 
 void UpdateToastText(const std::wstring& text, UINT duration_ms) {
   UpdateToastTextImpl(text, duration_ms);
+}
+
+void RefreshToastTheme() {
+  if (g_hwnd && IsWindow(g_hwnd)) {
+    theme_surface::Palette pal;
+    if (theme_surface::CurrentPalette(&pal)) {
+      SetLayeredWindowAttributes(g_hwnd, 0,
+                                 static_cast<BYTE>(pal.bubble_alpha),
+                                 LWA_ALPHA);
+    }
+    InvalidateRect(g_hwnd, nullptr, TRUE);
+  }
 }

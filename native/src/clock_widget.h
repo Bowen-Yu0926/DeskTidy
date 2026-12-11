@@ -2,8 +2,11 @@
 
 #include <Windows.h>
 
+#include <cstdint>
 #include <functional>
 #include <string>
+
+struct FenceStylePreset;
 
 // 桌面层液态玻璃时钟与倒数日挂件（纯 Win32 + GDI+ ULW，严格桌面层永不置顶）。
 class ClockWidget {
@@ -24,6 +27,9 @@ class ClockWidget {
 
   void SetPosition(int x, int y);
   void SetLightTheme(bool light);
+  // 成套主题联动：底/字/accent 从预设派生（island_alpha 面），
+  // 覆盖 SetLightTheme 的明暗二分；隐藏期切换显示时读最新预设。
+  void SetFenceStyle(const FenceStylePreset* preset);
   void SetCountdown(const std::wstring& title, const std::wstring& date_ymd);
   void AttachToDesktopLayer();
   void RefreshLayer();
@@ -48,6 +54,8 @@ class ClockWidget {
   HWND hwnd_ = nullptr;
   bool want_visible_ = false;
   bool light_theme_ = true;
+  const FenceStylePreset* preset_ = nullptr;
+  uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
   bool dragging_ = false;
   POINT drag_offset_{};
   int saved_x_ = 0;
