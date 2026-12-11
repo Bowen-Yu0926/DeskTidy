@@ -60,6 +60,9 @@ class PetWindow {
   void SetOnFolder(std::function<void(const std::wstring&)> fn) {
     on_folder_ = std::move(fn);
   }
+  // Right-click menu 关闭： App hides the pet (bubble cluster hides
+  // with it) through the same pet_visible switch as Settings/tray.
+  void SetOnClose(std::function<void()> fn) { on_close_ = std::move(fn); }
   // Settings parity with Python desktop_pet.
   void SetShowPageBubbles(bool on);
   bool ShowPageBubbles() const { return show_page_bubbles_; }
@@ -199,17 +202,20 @@ class PetWindow {
   void PlaceMenu();
   void PaintMenu(HDC hdc);
   void RunMenuAction(int index);
-  // Right-click panel (VPet-style): replaces the persistent ⋯ button and
-  // the Win32 context menu. One panel carries everything both used to
-  // offer — actions, character switching, and the full pose list.
+  // Right-click panel (2026-12-11 slim-down): character-name header +
+  // 待机 pill + the character's own rest-activity pill (only when it
+  // has a wait/sleep pack; packs without one show 待机 alone).
+  // 待机 returns to idle (wakes from rest); the rest pill always
+  // shows its own name, accent-filled while resting, and clicking it
+  // while already resting does not re-trigger. Character switching
+  // lives in Settings; anything the mouse triggers directly
+  // （摸摸/跌落/拎起/删除/过渡） is not a menu entry.
   struct PanelItem {
-    enum class Kind { Action, Character, Pose };
-    Kind kind = Kind::Action;
-    int index = 0;           // action index / character index
-    std::wstring pose;       // Kind::Pose only
-    std::wstring label;      // glyph or pill text
-    bool hot = false;        // current character / current pose
-    RECT rc{};               // panel-window coordinates
+    int index = 0;        // 0 = 待机， 1 = rest, 2 = 关闭 (hover identity)
+    std::wstring label;   // pill text
+    bool hot = false;     // current state (accent fill)
+    bool muted = false;   // 关闭： de-emphasised so it is not hit by accident
+    RECT rc{};            // panel-window coordinates
   };
   void LayoutPanel(std::vector<PanelItem>* items, int* out_w,
                    int* out_h) const;
@@ -226,11 +232,17 @@ class PetWindow {
   // at its feet. Coordinates are pages-window local; the pet anchor
   // (centre-x / feet-y) inside the window is recorded in
   // dock_anchor_x_/dock_anchor_y_ so PlacePages can seat the window
-  // on the pet. dock_mirror_ flips the cluster to the pet's left.
+  // on the pet. The cluster defaults to the pet's right (2026-12-11);
+  // PlacePages shifts the pet left near the right edge, and only
+  // when the right side genuinely cannot fit (shifting would push
+  // the pet out of the work area / narrow screen) does the whole
+  // cluster mirror to the left (dock_on_left_). The pet's own
+  // facing never flips either way.
   void LayoutDock(std::vector<RECT>* out_segs, std::vector<RECT>* out_bars,
                   int* out_w, int* out_h) const;
-  // True while the cluster should fade out of the way (fall / trash /
-  // hold / dragging) so big pet motions never fight the bubbles.
+  // True while the cluster should fade out of the way (fall / hold /
+  // dragging) so big pet motions never fight the bubbles. Trash is
+  // excluded: deleting must not make the cluster vanish.
   bool DockAvoiding() const;
   // Current selected-bubble rect for a layout, or its eased position
   // mid-transition on a page switch. False when no page is selected.
@@ -250,7 +262,6 @@ class PetWindow {
   void PaintPages(HDC hdc, const RECT* target_rect = nullptr);
   void PersistPrefs();
   void LoadPrefs();
-  std::vector<int> VisibleMenuIndices() const;
   static std::vector<std::wstring> PetAssetRoots();
 
   HWND hwnd_ = nullptr;
@@ -281,8 +292,10 @@ class PetWindow {
   PageFn on_create_fence_;
   std::function<void(const std::wstring&)> on_tool_;
   std::function<void(const std::wstring&)> on_folder_;
+  std::function<void()> on_close_;
   HWND menu_ = nullptr;
   bool menu_open_ = false;
+  int menu_hover_ = -1;  // hovered pill index, -1 = none
   int pose_hold_ticks_ = 0;
   std::vector<std::wstring> page_names_;
   std::vector<ChromeItem> chrome_;
@@ -373,7 +386,9 @@ class PetWindow {
   float pos_x_ = 0.f;
   float pos_y_ = 0.f;
   bool falling_ = false;
-  // 1 = face right (default art), -1 = face left (mirrored) — P1-14.
+  // Fixed facing (2026-12-11): always 1 = sprite as authored. The
+  // old drag-direction flip (P1-14) is gone; the flip caches below
+  // stay only as dormant plumbing for the facing_ < 0 branches.
   int facing_ = 1;
   HWND buoy_ = nullptr;
   HWND pages_ = nullptr;
@@ -386,10 +401,18 @@ class PetWindow {
   // Selected-bubble transition on page switch: start tick (0 =
   // settled) and the rect it eases from, in pages-window coordinates.
   // Bubble-cluster placement state, written by LayoutDock/PlacePages:
-  // mirror = cluster on the pet's left; anchor = pet centre-x/feet-y
-  // in window coordinates; fade = avoidance opacity 0..1 (animated by
-  // the dock timer toward DockAvoiding()'s target).
-  mutable bool dock_mirror_ = false;
+  // anchor = pet centre-x/feet-y in window coordinates; right_extent
+  // = cluster width right of the anchor, reserved against the work
+  // area's right edge by drag/physics/PlacePages clamps (0 = bubbles
+  // off / not laid out yet); fade = avoidance opacity 0..1 (animated
+  // by the dock timer toward DockAvoiding()'s target).
+  int dock_right_extent_ = 0;
+  // Mirrored-cluster state: true only while the right side cannot
+  // fit (see PlacePages space check, with hysteresis so it never
+  // flip-flops). dock_left_extent_ is the left-side reserve used by
+  // drag/physics/snap clamps while mirrored (0 on the right side).
+  bool dock_on_left_ = false;
+  int dock_left_extent_ = 0;
   mutable int dock_anchor_x_ = 0;
   mutable int dock_anchor_y_ = 0;
   float dock_fade_ = 1.f;
@@ -456,7 +479,6 @@ class PetWindow {
   DWORD last_interact_ms_ = 0;
   DWORD state_until_ms_ = 0;
   bool post_trash_wait_ = false;
-  bool cursor_was_near_ = false;
   struct Heart {
     float fx = 0.f;
     float fy = 0.f;

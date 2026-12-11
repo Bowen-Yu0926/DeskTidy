@@ -161,22 +161,10 @@ const std::unordered_map<std::string, std::wstring>& MapZh() {
       {"wl_remove_item", L"移出整理白名单"},
       {"menu_move_page", L"移动到分页"},
       {"notes_open_in_notepad", L"用记事本打开"},
-      // 宠物右键菜单（pet_window LayoutPanel）：姿态药丸/角色圈/动作圈
-      // 此前直接显示内部 id（idle/wait/…），现统一走 i18n。角色名与
-      // 设置页 PET_META 口径一致，菜单圈内只取首字。
-      {"pet_pose_idle", L"待机"},
-      {"pet_pose_sleep", L"睡觉"},
-      {"pet_pose_wait", L"等待"},
-      {"pet_pose_pet", L"摸摸"},
-      {"pet_pose_fall", L"跌落"},
-      {"pet_pose_hold", L"拎起"},
-      {"pet_pose_trash", L"删除"},
-      {"pet_pose_enter", L"过渡"},
-      {"pet_pose_lie", L"躺下"},
-      {"pet_pose_dizzy", L"晕乎"},
-      {"pet_pose_play", L"玩耍"},
-      {"pet_pose_walk", L"走动"},
-      {"pet_pose_stand", L"站立"},
+      // 宠物右键菜单（2026-12-11 精简）：角色名头部 + 待机 +
+      // 角色专属等待（始终显示专属名，休息中选中实底；待机承担
+      // 回待机/叫醒）。角色名与设置页 PET_META 一致；角色切换在
+      // 设置页，菜单不再放角色圈与鼠标直达姿态。
       {"pet_char_hoodie", L"卫衣少年"},
       {"pet_char_voyage", L"出海少女"},
       {"pet_char_xianjian", L"白衣剑仙"},
@@ -185,11 +173,18 @@ const std::unordered_map<std::string, std::wstring>& MapZh() {
       {"pet_char_philosopher", L"老哲"},
       {"pet_char_mech", L"大铁"},
       {"pet_char_gufeng", L"古风"},
-      {"pet_action_pet", L"摸"},
-      {"pet_action_wait", L"游"},
-      {"pet_action_sleep", L"眠"},
-      {"pet_action_wake", L"起"},
-      {"pet_action_fall", L"落"},
+      {"pet_menu_idle", L"待机"},
+      {"pet_menu_close", L"关闭"},
+      {"pet_tray_show", L"显示宠物"},
+      {"pet_tray_hide", L"隐藏宠物"},
+      {"pet_wait_hoodie", L"趴着打游戏"},
+      {"pet_wait_voyage", L"捉蝴蝶"},
+      {"pet_wait_xianjian", L"树下小憩"},
+      {"pet_wait_jiaojiao", L"抱香蕉"},
+      {"pet_wait_blackcat", L"舔爪洗脸"},
+      {"pet_wait_philosopher", L"研读卷轴"},
+      {"pet_wait_mech", L"蒸汽泄压"},
+      {"pet_wait_generic", L"休息一下"},
       {"pet_menu_hint", L"右键我可以打开菜单哦"},
       // 宠物 Dock 工具位短标签（与菜单相邻，此前写死中文）。
       {"pet_dock_note", L"笔记"},
@@ -337,22 +332,10 @@ const std::unordered_map<std::string, std::wstring>& MapEn() {
       {"wl_remove_item", L"Remove from Organize Whitelist"},
       {"menu_move_page", L"Move to Page"},
       {"notes_open_in_notepad", L"Open in Notepad"},
-      // Pet right-click menu (pet_window LayoutPanel): pose pills /
-      // character circles / action circles. Character names mirror the
-      // settings-page PET_META names; the menu circle shows the initial.
-      {"pet_pose_idle", L"Idle"},
-      {"pet_pose_sleep", L"Sleep"},
-      {"pet_pose_wait", L"Wait"},
-      {"pet_pose_pet", L"Pet"},
-      {"pet_pose_fall", L"Fall"},
-      {"pet_pose_hold", L"Hold"},
-      {"pet_pose_trash", L"Trash"},
-      {"pet_pose_enter", L"Enter"},
-      {"pet_pose_lie", L"Lie"},
-      {"pet_pose_dizzy", L"Dizzy"},
-      {"pet_pose_play", L"Play"},
-      {"pet_pose_walk", L"Walk"},
-      {"pet_pose_stand", L"Stand"},
+      // Pet right-click menu (2026-12-11 slim-down): character-name
+      // header + Idle + the character's own rest activity (always
+      // its own name, accent-filled while resting; Idle doubles as
+      // wake). Character switching lives in Settings.
       {"pet_char_hoodie", L"Hoodie"},
       {"pet_char_voyage", L"Voyage"},
       {"pet_char_xianjian", L"Swordsman"},
@@ -361,11 +344,18 @@ const std::unordered_map<std::string, std::wstring>& MapEn() {
       {"pet_char_philosopher", L"Philosopher"},
       {"pet_char_mech", L"Mech"},
       {"pet_char_gufeng", L"Gufeng"},
-      {"pet_action_pet", L"Pet"},
-      {"pet_action_wait", L"Wait"},
-      {"pet_action_sleep", L"Nap"},
-      {"pet_action_wake", L"Up"},
-      {"pet_action_fall", L"Fall"},
+      {"pet_menu_idle", L"Idle"},
+      {"pet_menu_close", L"Close"},
+      {"pet_tray_show", L"Show pet"},
+      {"pet_tray_hide", L"Hide pet"},
+      {"pet_wait_hoodie", L"Game lying down"},
+      {"pet_wait_voyage", L"Chase butterflies"},
+      {"pet_wait_xianjian", L"Nap under the tree"},
+      {"pet_wait_jiaojiao", L"Hug a banana"},
+      {"pet_wait_blackcat", L"Wash face"},
+      {"pet_wait_philosopher", L"Read the scroll"},
+      {"pet_wait_mech", L"Vent steam"},
+      {"pet_wait_generic", L"Take a rest"},
       {"pet_menu_hint", L"Right-click me to open the menu"},
       // Pet Dock tool-slot short labels (next to the menu; were
       // hard-coded Chinese).

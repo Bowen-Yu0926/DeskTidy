@@ -72,17 +72,22 @@ constexpr DWORD kDockAnimMs = 180;
 // frame is guaranteed a repaint before the dock goes quiet.
 constexpr DWORD kDockAnimGraceMs = 40;
 constexpr float kDockRisePx = 5.f;  // appear rise distance (bubble: 5px)
-constexpr int kActionBtn = 30;
-constexpr int kActionGap = 4;
-constexpr int kActionPad = 6;
-constexpr int kMenuActions = 4;
+// Right-click menu (2026-12-11 slim-down): header with the current
+// character's name + one wide pill — the character's own rest
+// activity. Anything the mouse triggers directly （摸摸/跌落/拎起/
+// 删除/过渡/待机…) is not a menu entry; character switching lives
+// in Settings.
+constexpr int kMenuPad = 10;
+constexpr int kMenuHeaderH = 20;
+constexpr int kMenuPillH = 34;
+constexpr int kMenuGap = 6;
+constexpr int kMenuW = 152;
 // P1/P4/P5 — physics & AI constants aligned with Python pet_widget.py.
 constexpr float kGravityPxPerSec = 1600.f;
 constexpr float kThrowMinPxPerSec = 180.f;
 constexpr float kThrowMaxPxPerSec = 980.f;
 constexpr int kDragThresholdPx = 6;
 constexpr int kSnapThresholdPx = 24;
-constexpr int kCursorNoticePx = 110;
 constexpr float kLonelySoftSec = 35.f;
 constexpr float kLonelyHardSec = 90.f;
 // Design @96 DPI; runtime uses GroundMarginPx() (DPI + sprite-relative).
@@ -677,7 +682,10 @@ TrashPropSpec TrashPropSpecFor(const std::wstring& character, bool dense) {
     return {0.55f, 0.50f, 0.45f, 0.58f, 0.34f, 0.11f, 1.4f};  // legacy pack
   }
   if (character == L"hoodie") {
-    return {2.28f, 0.82f, 0.36f, 0.55f, 0.22f, 0.20f, 1.4f};
+    // start_y 0.36 -> 0.34: shoe-graft fix grew the trash canvas
+    // 396 -> 420px at the bottom, so the hand sits higher as a
+    // fraction of H; 0.36 * 396 / 420 = 0.339 keeps the spawn on it.
+    return {2.28f, 0.82f, 0.34f, 0.55f, 0.22f, 0.20f, 1.4f};
   }
   if (_wcsicmp(character.c_str(), L"voyage") == 0) {
     return {2.46f, 0.66f, 0.50f, 0.42f, 0.30f, 0.11f, 0.95f};
@@ -1061,20 +1069,6 @@ void PetWindow::PersistPrefs() {
       << ",\n  \"pos_y\": " << static_cast<int>(std::lround(pos_y_))
       << "\n}\n";
   AtomicWriteUtf8File(JoinPath(NativeDataDir(), L"pet.json"), out.str());
-}
-
-std::vector<int> PetWindow::VisibleMenuIndices() const {
-  // Indices: 0 pet, 1 wait, 2 sleep (xianjian only — its rest pose), 3 fall.
-  std::vector<int> out;
-  out.push_back(0);
-  if (character_ != L"xianjian" && HasPose(L"wait")) {
-    out.push_back(1);
-  }
-  if (character_ == L"xianjian" && HasPose(L"sleep")) {
-    out.push_back(2);
-  }
-  out.push_back(3);
-  return out;
 }
 
 void PetWindow::LoadCharacters() {
@@ -1858,9 +1852,6 @@ void PetWindow::EnterSleep(DWORD now) {
     SetPose(L"sleep");
     state_until_ms_ = now + dwell;
   }
-  // Tall sleep (tree) expands under the cursor → would edge-trigger an
-  // immediate wake on the next Tick. Treat cursor as already-near.
-  cursor_was_near_ = true;
   LogLine(L"[pet] idle→sleep");
   Say("sleep");
 }
@@ -2046,34 +2037,12 @@ void PetWindow::RunAi(DWORD now) {
     return;
   }
 
-  // Cursor reaction: face cursor / wake from sleep on approach (Python _on_ai).
-  POINT cur{};
-  GetCursorPos(&cur);
-  RECT rc{};
-  GetWindowRect(hwnd_, &rc);
-  const int cx = (rc.left + rc.right) / 2;
-  // Sleep-with-tree is tall: measure from the character body (lower half),
-  // not the canopy center — otherwise expanding under the cursor wakes
-  // instantly (flash then "消失").
-  const int cy =
-      (pose_ == L"sleep" || pose_ == L"lie")
-          ? (rc.top + (rc.bottom - rc.top) * 72 / 100)
-          : ((rc.top + rc.bottom) / 2);
-  const int dx = cur.x - cx;
-  const int dy = cur.y - cy;
-  const bool cursor_near = dx * dx + dy * dy < kCursorNoticePx * kCursorNoticePx;
-  if (cursor_near && !cursor_was_near_) {
-    if (pose_ == L"sleep") {
-      ExitRest(now);
-    }
-    mood_ = (std::min)(100.f, mood_ + 1.5f);
-  }
-  // 等待/站立等状态下保持单一默认自然朝向（facing_ = 1），不跟随鼠标翻转
-  if (!dragging_ && facing_ != 1) {
+  // 朝向固定（2026-12-11 用户反馈）：不跟随鼠标位置翻转/转向，
+  // 鼠标靠近也不唤醒睡眠——动画只由点击/拖拽/菜单/自主计时驱动。
+  if (facing_ != 1) {
     facing_ = 1;
     present_dirty_ = true;
   }
-  cursor_was_near_ = cursor_near;
 }
 
 void PetWindow::SpawnHearts(int count) {
@@ -2349,12 +2318,31 @@ void PetWindow::StepPhysics(DWORD elapsed_ms) {
     vel_y_ += kGravityPxPerSec * dt;
     pos_y_ += vel_y_ * dt;
     pos_x_ += vel_x_ * dt;
-    if (pos_x_ < static_cast<float>(work.left)) {
-      pos_x_ = static_cast<float>(work.left);
+    // Left wall reserves the cluster extent while it is mirrored
+    // to the left (right side cannot fit); on the default right
+    // side there is no left reserve.
+    int left_limit = static_cast<int>(work.left);
+    if (dock_left_extent_ > 0) {
+      left_limit = (std::max)(
+          left_limit, static_cast<int>(work.left) - ww / 2 +
+                          dock_left_extent_);
+    }
+    if (pos_x_ < static_cast<float>(left_limit)) {
+      pos_x_ = static_cast<float>(left_limit);
       vel_x_ = -vel_x_ * 0.35f;
     }
-    if (pos_x_ + ww > static_cast<float>(work.right)) {
-      pos_x_ = static_cast<float>(work.right - ww);
+    // Right wall reserves the bubble cluster's right-side extent
+    // (default side), so a throw bounces off the reserve boundary
+    // instead of landing under where the bubbles need to be.
+    int right_limit = static_cast<int>(work.right) - ww;
+    if (dock_right_extent_ > 0) {
+      right_limit = (std::min)(
+          right_limit,
+          static_cast<int>(work.right) - ww / 2 - dock_right_extent_);
+    }
+    right_limit = (std::max)(static_cast<int>(work.left), right_limit);
+    if (pos_x_ > static_cast<float>(right_limit)) {
+      pos_x_ = static_cast<float>(right_limit);
       vel_x_ = -vel_x_ * 0.35f;
     }
     if (pos_y_ < static_cast<float>(work.top)) {
@@ -2448,13 +2436,35 @@ void PetWindow::EndDrag(POINT release) {
   // instead of being pulled back to the primary monitor.
   POINT center{(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
   const RECT work = WorkAreaAtPoint(center);
-  if (rc.left - work.left < kSnapThresholdPx) {
-    rc.right = work.left + (rc.right - rc.left);
-    rc.left = work.left;
+  {
+    // Left snap lands on the cluster-reserve boundary while the
+    // cluster is mirrored left; otherwise the plain work edge.
+    const int rc_w0 = static_cast<int>(rc.right - rc.left);
+    int min_left = static_cast<int>(work.left);
+    if (dock_left_extent_ > 0) {
+      min_left = (std::max)(min_left, static_cast<int>(work.left) -
+                                          rc_w0 / 2 + dock_left_extent_);
+    }
+    if (rc.left - min_left < kSnapThresholdPx) {
+      rc.right = min_left + rc_w0;
+      rc.left = min_left;
+    }
   }
-  if (work.right - rc.right < kSnapThresholdPx) {
-    rc.left = work.right - (rc.right - rc.left);
-    rc.right = work.right;
+  // Right snap lands on the cluster-reserve boundary, not the work
+  // edge: the cluster defaults to the pet's right, so snapping the
+  // pet itself to the edge would leave no room for the bubbles.
+  {
+    const int rc_w = static_cast<int>(rc.right - rc.left);
+    int max_left = static_cast<int>(work.right) - rc_w;
+    if (dock_right_extent_ > 0) {
+      max_left = (std::min)(max_left, static_cast<int>(work.right) -
+                                          rc_w / 2 - dock_right_extent_);
+    }
+    max_left = (std::max)(static_cast<int>(work.left), max_left);
+    if (max_left - rc.left < kSnapThresholdPx) {
+      rc.left = max_left;
+      rc.right = rc.left + rc_w;
+    }
   }
   if (rc.top - work.top < kSnapThresholdPx) {
     rc.bottom = work.top + (rc.bottom - rc.top);
@@ -2490,7 +2500,6 @@ void PetWindow::EndDrag(POINT release) {
     if (pose_ != L"sleep") {
       SetPose(L"sleep");
     }
-    cursor_was_near_ = true;
     const DWORD base = character_ == L"xianjian" ? 18000u : 14000u;
     const DWORD span = character_ == L"xianjian" ? 12000u : 10000u;
     state_until_ms_ = now + base + static_cast<DWORD>(rand() % span);
@@ -2901,8 +2910,12 @@ void PetWindow::CreatePages(HINSTANCE instance) {
 }
 
 bool PetWindow::DockAvoiding() const {
-  return dragging_ || falling_ || pose_ == L"fall" || pose_ == L"trash" ||
-         pose_ == L"hold";
+  // Trash deliberately excluded (user feedback 2026-12-11): deleting a
+  // file must not make the bubble cluster vanish — the pet stays put
+  // during the throw, so the cluster keeps showing and stays clickable
+  // (the prop may cross a bubble briefly; that beats disappearing).
+  // Drag/fall keep the fade: the pet itself is moving then.
+  return dragging_ || falling_ || pose_ == L"fall" || pose_ == L"hold";
 }
 
 void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
@@ -3001,13 +3014,13 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
     max_x = (std::max)(max_x, static_cast<float>(r.right));
     min_y = (std::min)(min_y, static_cast<float>(r.top));
   }
-  // Tool buttons at the feet. With bubbles present they start beside
-  // the pet and run outward; tools alone centre under the pet.
+  // Tool buttons at the feet on the cluster's side (canonical right
+  // here; mirrored with the bubbles when dock_on_left_): start
+  // beside the pet and run outward, with or without page bubbles.
   const int tool_d = S(kToolBtnD);
   const int tool_gap = S(kToolBtnGap);
   if (nt > 0) {
-    const int row_w = nt * tool_d + (nt - 1) * tool_gap;
-    int x = nu > 0 ? static_cast<int>(pet_w * 0.5f) + S(16.f) : -row_w / 2;
+    int x = static_cast<int>(pet_w * 0.5f) + S(16.f);
     const int y = -tool_d + S(4.f);  // circle bottom ~at the feet line
     for (int i : tools) {
       segs[static_cast<size_t>(i)] = RECT{x, y, x + tool_d, y + tool_d};
@@ -3025,6 +3038,25 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
     if (out_segs) *out_segs = std::move(segs);
     return;
   }
+  // Mirror to the pet's left when PlacePages' space check decided
+  // the right side cannot fit: canonical right-side rects reflect
+  // around the anchor (pet centre-x), so bubbles cascade down the
+  // left side and tools row along the left feet. Pet facing is
+  // untouched — only the cluster moves.
+  if (dock_on_left_) {
+    for (RECT& r : segs) {
+      if (r.right <= r.left || r.bottom <= r.top) {
+        continue;
+      }
+      const LONG l = -r.right;
+      const LONG rr = -r.left;
+      r.left = l;
+      r.right = rr;
+    }
+    const float old_min = min_x;
+    min_x = -max_x;
+    max_x = -old_min;
+  }
   // Window = cluster bounds + shadow margins; anchor recorded inside.
   const int win_w = static_cast<int>(std::ceil(max_x - min_x)) +
                     2 * S(kDockShadowX);
@@ -3040,14 +3072,10 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
     r.right += off_x;
     r.top += off_y;
     r.bottom += off_y;
-    if (dock_mirror_) {
-      const LONG l = win_w - r.right;
-      const LONG rr = win_w - r.left;
-      r.left = l;
-      r.right = rr;
-    }
   }
-  dock_anchor_x_ = dock_mirror_ ? win_w - off_x : off_x;
+  // Default side is the pet's right; dock_on_left_ (set only by
+  // PlacePages' space check) mirrors the whole cluster left.
+  dock_anchor_x_ = off_x;
   dock_anchor_y_ = off_y;
   if (out_segs) {
     *out_segs = std::move(segs);
@@ -3199,6 +3227,8 @@ void PetWindow::PlacePages() {
   // 上层 app.cpp 已按 page_display_mode 决定是否把 pet_hosts 算作接管方，
   // 这里再兜一层：只要本窗口还在被调用，开关关闭就不能显示任何东西。
   if (!show_page_bubbles_) {
+    dock_right_extent_ = 0;  // island mode: no side reserve
+    dock_left_extent_ = 0;
     HidePages();
     return;
   }
@@ -3216,6 +3246,8 @@ void PetWindow::PlacePages() {
     RebuildChromeItems();
   }
   if (chrome_.empty()) {
+    dock_right_extent_ = 0;  // nothing to reserve room for
+    dock_left_extent_ = 0;
     HidePages();
     return;
   }
@@ -3225,30 +3257,86 @@ void PetWindow::PlacePages() {
   const int pet_h = ScaledH();
   const RECT work = WorkAreaAtPoint({static_cast<LONG>(pos_x_) + pet_w / 2,
                                      static_cast<LONG>(pos_y_) + pet_h / 2});
-  const int pet_cx = static_cast<int>(pos_x_) + pet_w / 2;
   const int feet_y = static_cast<int>(pos_y_) + pet_h;
-  // Mirror decision: cluster on the right unless it would spill past
-  // the work-area right edge and the left side fits it better (pet
-  // body itself never mirrors). Layout width is mirror-invariant, so
-  // measure once, decide, then re-layout only if the side flips.
+  // Side decision (2026-12-11 user feedback, overlap fix): the
+  // cluster defaults to the pet's right and stays there whenever
+  // the right side can show it in full — near the right edge the
+  // pet itself shifts left to make room (bubbles never clamp back
+  // over the pet's body). Only when the right side genuinely
+  // cannot fit — shifting left would push the pet out of the work
+  // area (narrow screen), or the pet is mid-fall past the reserve
+  // boundary — does the whole cluster mirror to the left, and only
+  // if the left actually has the room. Hysteresis (24px) applies
+  // only mid-fall, so the cluster never flip-flops while the pet is
+  // moving; once landed it flips back the moment the right fits.
+  // Pet facing stays fixed regardless.
   int w = 80;
   int h = kDockFallbackH;
   LayoutChrome(nullptr, &w, &h);
-  const int right_room = static_cast<int>(work.right) - pet_cx;
-  const int left_room = pet_cx - static_cast<int>(work.left);
-  const int need = dock_mirror_ ? dock_anchor_x_ : w - dock_anchor_x_;
-  const bool want_mirror =
-      dock_mirror_ ? (left_room < need && right_room >= need)
-                   : (right_room < need && left_room > right_room);
-  if (want_mirror != dock_mirror_) {
-    dock_mirror_ = want_mirror;
-    dock_slide_tick_ = 0;  // geometry flipped under any transition
-    LayoutChrome(nullptr, &w, &h);
+  // Far extent = anchor to the cluster's outer edge on its side
+  // (same magnitude mirrored); near extent is just shadow margin.
+  const int far_extent =
+      (std::max)(dock_anchor_x_, w - dock_anchor_x_);
+  int pet_cx = static_cast<int>(pos_x_) + pet_w / 2;
+  const int space_r = static_cast<int>(work.right) - pet_cx;
+  const int space_l = pet_cx - static_cast<int>(work.left);
+  // Right fits (with the pet shifting left) iff the shifted pet
+  // still lies fully inside the work area.
+  const bool right_fits_with_shift =
+      static_cast<int>(work.right) - far_extent - pet_w / 2 >=
+      static_cast<int>(work.left);
+  bool want_left = dock_on_left_;
+  if (!dock_on_left_) {
+    if (!right_fits_with_shift && space_l > space_r) {
+      want_left = true;  // narrow screen: left has more room
+    } else if (falling_ && space_r < far_extent &&
+               space_l >= far_extent) {
+      want_left = true;  // mid-fall past the reserve: don't clamp
+                         // the cluster back over the pet
+    }
+  } else {
+    // 24px hysteresis only while falling (position still moving);
+    // once landed, flip back as soon as the right side fits exactly,
+    // otherwise a pet resting in the 24px band keeps the cluster
+    // mirrored forever.
+    if (space_r >= far_extent + (falling_ ? 24 : 0)) {
+      want_left = false;  // right comfortably fits again
+    } else if (space_l < far_extent && space_r > space_l + 32) {
+      want_left = false;  // left stopped fitting, right clearly wins
+    }
   }
-  // Seat the window so its recorded pet anchor (centre-x / feet-y)
-  // lands on the pet. The speech bubble grows above the head on the
-  // pet's own surface; the cluster hangs beside the body, so the two
-  // never stack — no BubbleExtraH step (that was the old bar's rule).
+  if (want_left != dock_on_left_) {
+    dock_on_left_ = want_left;
+    dock_slide_tick_ = 0;  // no capsule slide across the flip
+    LayoutChrome(nullptr, &w, &h);  // mirrored geometry/anchor
+  }
+  dock_right_extent_ = dock_on_left_ ? 0 : far_extent;
+  dock_left_extent_ = dock_on_left_ ? far_extent : 0;
+  if (!dock_on_left_) {
+    const int max_pet_x =
+        (std::max)(static_cast<int>(work.left),
+                   static_cast<int>(work.right) - pet_w / 2 -
+                       dock_right_extent_);
+    if (!falling_ && static_cast<int>(pos_x_) > max_pet_x) {
+      pos_x_ = static_cast<float>(max_pet_x);
+      pet_cx = static_cast<int>(pos_x_) + pet_w / 2;
+      Present();       // pet window follows before the dock seats
+      PersistPrefs();  // shifted position is the new resting spot
+    }
+  } else if (!falling_) {
+    // Mirrored: symmetric shift — pet moves right so the left-side
+    // cluster stays fully inside the work area.
+    const int min_pet_x =
+        (std::min)(static_cast<int>(work.right) - pet_w,
+                   static_cast<int>(work.left) - pet_w / 2 +
+                       dock_left_extent_);
+    if (static_cast<int>(pos_x_) < min_pet_x) {
+      pos_x_ = static_cast<float>(min_pet_x);
+      pet_cx = static_cast<int>(pos_x_) + pet_w / 2;
+      Present();
+      PersistPrefs();
+    }
+  }
   int x = pet_cx - dock_anchor_x_;
   int y = feet_y - dock_anchor_y_;
   x = (std::max)(static_cast<int>(work.left),
@@ -3711,7 +3799,8 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
   }
   if (msg == WM_TIMER && wparam == kDockAnimTimerId) {
     // Dock animation drive: appear fade, selected-bubble transition,
-    // avoidance fade (fall/trash/hold), float micro-motion. Float
+    // avoidance fade (drag/fall/hold; trash keeps the cluster),
+    // float micro-motion. Float
     // stops under reduced-motion / game suspension; the timer then
     // only runs while a one-shot transition is in flight.
     const DWORD now = GetTickCount();
@@ -3879,142 +3968,67 @@ void PetWindow::CreateMenu(HINSTANCE instance) {
 
 void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
                             int* out_h) const {
-  // Sections, top to bottom: action circles (the old ⋯ panel), character
-  // circles and the pose pills (both from the old right-click menu — no
-  // entry is lost in the merge).
-  const int pad = kActionPad;
-  const int sec_gap = 6;
-  const int pill_h = 22;
-  const std::vector<int> visible = VisibleMenuIndices();
-  const int rows_a = (std::max)(1, (static_cast<int>(visible.size()) + 1) / 2);
-  const int w_actions = 2 * kActionBtn + kActionGap;
-  const int n_chars = static_cast<int>(character_ids_.size());
-  const int w_chars =
-      n_chars > 0 ? n_chars * kActionBtn + (n_chars - 1) * kActionGap : 0;
-  const int n_poses = static_cast<int>(pose_names_.size());
-  const int pill_w = 56;
-  const int w_poses = n_poses > 0 ? 2 * pill_w + kActionGap : 0;
-  const int content_w = (std::max)(w_actions, (std::max)(w_chars, w_poses));
-  const int rows_p = (n_poses + 1) / 2;
-  int y = pad;
+  // Pills under the character-name header: 待机 (back to idle /
+  // wake from rest), the character's own rest activity (only when
+  // it has a wait/sleep pack; xianjian's rest is its tree sleep),
+  // and 关闭 (hide the pet + bubble cluster; reopen from Settings
+  // 启用桌面宠物 or the tray 显示宠物）. The rest pill always shows
+  // its own name and is accent-filled while resting; 待机 is
+  // accent-filled while idle; 关闭 is muted against misclicks.
+  // No character circles (Settings switches characters) and
+  // nothing the mouse triggers directly （摸摸/跌落/拎起/删除/过渡）.
+  const bool has_rest = HasPose(L"wait") || HasPose(L"sleep");
+  const int pills = has_rest ? 3 : 2;
+  const int w = kMenuW;
+  const int h = kMenuPad + kMenuHeaderH + kMenuGap +
+                pills * kMenuPillH + (pills - 1) * kMenuGap + kMenuPad;
   if (items) {
     items->clear();
-    // 动作圈文案走 i18n：中文单字（摸/游/眠/起/落），英文短词
-    // （Pet/Wait/Nap/Up/Fall，30px 圈内 10px 字号可容）。睡眠圈仅
-    // 剑仙可见（VisibleMenuIndices），故统一用「眠/Nap」。
-    const std::wstring glyphs[kMenuActions] = {
-        Tr("pet_action_pet"),
-        pose_ == L"wait" ? Tr("pet_action_wake") : Tr("pet_action_wait"),
-        pose_ == L"sleep" ? Tr("pet_action_wake") : Tr("pet_action_sleep"),
-        Tr("pet_action_fall"),
-    };
-    for (size_t slot = 0; slot < visible.size(); ++slot) {
-      const int action = visible[slot];
-      if (action < 0 || action >= kMenuActions) {
-        continue;
-      }
+    const bool resting =
+        pose_ == L"wait" || pose_ == L"sleep" ||
+        (pose_ == L"enter" && !enter_reverse_ &&
+         (enter_target_ == L"wait" || enter_target_ == L"sleep"));
+    const bool idle_now =
+        pose_ == L"idle" ||
+        (pose_ == L"enter" && enter_reverse_ && enter_target_ == L"idle");
+    int y = kMenuPad + kMenuHeaderH + kMenuGap;
+    PanelItem idle;
+    idle.index = 0;
+    idle.label = Tr("pet_menu_idle");
+    idle.hot = idle_now;
+    idle.rc = {kMenuPad, y, w - kMenuPad, y + kMenuPillH};
+    items->push_back(idle);
+    if (has_rest) {
+      y += kMenuPillH + kMenuGap;
       PanelItem it;
-      it.kind = PanelItem::Kind::Action;
-      it.index = action;
-      it.label = glyphs[action];
-      const int col = static_cast<int>(slot) % 2;
-      const int row = static_cast<int>(slot) / 2;
-      it.rc = {pad + col * (kActionBtn + kActionGap),
-               y + row * (kActionBtn + kActionGap),
-               pad + col * (kActionBtn + kActionGap) + kActionBtn,
-               y + row * (kActionBtn + kActionGap) + kActionBtn};
+      it.index = 1;
+      it.hot = resting;
+      // Per-character rest name; unknown packs fall back to generic.
+      const char* key = "pet_wait_generic";
+      if (character_ == L"hoodie") key = "pet_wait_hoodie";
+      else if (character_ == L"voyage") key = "pet_wait_voyage";
+      else if (character_ == L"xianjian") key = "pet_wait_xianjian";
+      else if (character_ == L"jiaojiao") key = "pet_wait_jiaojiao";
+      else if (character_ == L"blackcat") key = "pet_wait_blackcat";
+      else if (character_ == L"philosopher") key = "pet_wait_philosopher";
+      else if (character_ == L"mech") key = "pet_wait_mech";
+      it.label = Tr(key);
+      it.rc = {kMenuPad, y, w - kMenuPad, y + kMenuPillH};
       items->push_back(it);
+      y += kMenuPillH + kMenuGap;
     }
-  }
-  y += rows_a * kActionBtn + (rows_a - 1) * kActionGap;
-  if (n_chars > 0) {
-    y += sec_gap;
-    if (items) {
-      // 角色圈取 i18n 角色名首字（中文与设置页 PET_META 一致：
-      // 卫/出/白/蕉/墨/哲/大；英文取首字母）。未知角色（用户自备
-      // 素材包）无译名，回退 id 首字。
-      auto char_glyph = [](const std::wstring& id) -> std::wstring {
-        const char* key = nullptr;
-        if (id == L"hoodie") key = "pet_char_hoodie";
-        else if (id == L"voyage") key = "pet_char_voyage";
-        else if (id == L"xianjian") key = "pet_char_xianjian";
-        else if (id == L"jiaojiao") key = "pet_char_jiaojiao";
-        else if (id == L"blackcat") key = "pet_char_blackcat";
-        else if (id == L"philosopher") key = "pet_char_philosopher";
-        else if (id == L"mech") key = "pet_char_mech";
-        else if (id == L"gufeng") key = "pet_char_gufeng";
-        if (key) {
-          const std::wstring name = Tr(key);
-          if (!name.empty()) {
-            return name.substr(0, 1);
-          }
-        }
-        return id.empty() ? L"?" : id.substr(0, 1);
-      };
-      for (int i = 0; i < n_chars; ++i) {
-        PanelItem it;
-        it.kind = PanelItem::Kind::Character;
-        it.index = i;
-        it.label = char_glyph(character_ids_[static_cast<size_t>(i)]);
-        it.hot = character_ids_[static_cast<size_t>(i)] == character_;
-        it.rc = {pad + i * (kActionBtn + kActionGap), y,
-                 pad + i * (kActionBtn + kActionGap) + kActionBtn,
-                 y + kActionBtn};
-        items->push_back(it);
-      }
-    }
-    y += kActionBtn;
-  }
-  if (n_poses > 0) {
-    y += sec_gap;
-    const int pill_full = (content_w - kActionGap) / 2;
-    if (items) {
-      for (int i = 0; i < n_poses; ++i) {
-        PanelItem it;
-        it.kind = PanelItem::Kind::Pose;
-        it.index = i;
-        it.pose = pose_names_[static_cast<size_t>(i)];
-        // 姿态药丸显示译名而非内部 id（此前 idle/wait/pet/… 英文
-        // 直出，是「菜单里有英文」的根因）。未知姿态（用户素材包）
-        // 无译名，回退 id 原样。
-        it.label = it.pose;
-        {
-          const std::wstring& p = it.pose;
-          const char* key = nullptr;
-          if (p == L"idle") key = "pet_pose_idle";
-          else if (p == L"sleep") key = "pet_pose_sleep";
-          else if (p == L"wait") key = "pet_pose_wait";
-          else if (p == L"pet") key = "pet_pose_pet";
-          else if (p == L"fall") key = "pet_pose_fall";
-          else if (p == L"hold") key = "pet_pose_hold";
-          else if (p == L"trash") key = "pet_pose_trash";
-          else if (p == L"enter") key = "pet_pose_enter";
-          else if (p == L"lie") key = "pet_pose_lie";
-          else if (p == L"dizzy") key = "pet_pose_dizzy";
-          else if (p == L"play") key = "pet_pose_play";
-          else if (p == L"walk") key = "pet_pose_walk";
-          else if (p == L"stand") key = "pet_pose_stand";
-          if (key) {
-            it.label = Tr(key);
-          }
-        }
-        it.hot = it.pose == pose_;
-        const int col = i % 2;
-        const int row = i / 2;
-        it.rc = {pad + col * (pill_full + kActionGap),
-                 y + row * (pill_h + kActionGap),
-                 pad + col * (pill_full + kActionGap) + pill_full,
-                 y + row * (pill_h + kActionGap) + pill_h};
-        items->push_back(it);
-      }
-    }
-    y += rows_p * pill_h + (rows_p - 1) * kActionGap;
+    PanelItem close;
+    close.index = 2;
+    close.label = Tr("pet_menu_close");
+    close.muted = true;
+    close.rc = {kMenuPad, y, w - kMenuPad, y + kMenuPillH};
+    items->push_back(close);
   }
   if (out_w) {
-    *out_w = content_w + pad * 2;
+    *out_w = w;
   }
   if (out_h) {
-    *out_h = y + pad;
+    *out_h = h;
   }
 }
 
@@ -4155,7 +4169,10 @@ void PetWindow::PlaceMenu() {
 }
 
 void PetWindow::ToggleMenuPanel() {
+  // Every pack gets the menu: 待机 + 关闭 always there, the rest
+  // pill only when the pack has a wait/sleep pose.
   menu_open_ = !menu_open_;
+  menu_hover_ = -1;
   PlaceMenu();
 }
 
@@ -4164,28 +4181,12 @@ void PetWindow::CloseMenuPanel() {
     return;
   }
   menu_open_ = false;
+  menu_hover_ = -1;
   PlaceMenu();
 }
 
 void PetWindow::ActivatePanelItem(const PanelItem& item) {
-  if (item.kind == PanelItem::Kind::Action) {
-    RunMenuAction(item.index);  // closes the panel itself
-    return;
-  }
-  if (item.kind == PanelItem::Kind::Character) {
-    CloseMenuPanel();
-    if (item.index >= 0 &&
-        item.index < static_cast<int>(character_ids_.size())) {
-      SetCharacter(character_ids_[static_cast<size_t>(item.index)]);
-    }
-    return;
-  }
-  // Pose pick: same semantics the old context menu had (explicit pick
-  // persists; SetPose itself no-ops on an empty pack lookup).
-  CloseMenuPanel();
-  falling_ = false;
-  SetPose(item.pose);
-  PersistPrefs();
+  RunMenuAction(item.index);  // closes the panel itself
 }
 
 void PetWindow::PaintMenu(HDC) {
@@ -4199,20 +4200,30 @@ void PetWindow::PaintMenu(HDC) {
   const FenceStylePreset& st =
       page_bar_preset_ ? *page_bar_preset_ : DefaultFenceStyle();
   const theme_surface::Palette pal = theme_surface::Derive(st);
+  // Header = current character name (i18n; unknown packs show their id).
+  std::wstring char_name = character_;
+  {
+    const char* key = nullptr;
+    if (character_ == L"hoodie") key = "pet_char_hoodie";
+    else if (character_ == L"voyage") key = "pet_char_voyage";
+    else if (character_ == L"xianjian") key = "pet_char_xianjian";
+    else if (character_ == L"jiaojiao") key = "pet_char_jiaojiao";
+    else if (character_ == L"blackcat") key = "pet_char_blackcat";
+    else if (character_ == L"philosopher") key = "pet_char_philosopher";
+    else if (character_ == L"mech") key = "pet_char_mech";
+    else if (character_ == L"gufeng") key = "pet_char_gufeng";
+    if (key) {
+      char_name = Tr(key);
+    }
+  }
   PresentTransparent(menu_, [&](Gdiplus::Graphics& g, int, int) {
-    // Panel background: preset gradient at bubble_alpha (菜单面与气泡
-    // 同口径), edge_color hairline, radius 16 (DESIGN 菜单圆角).
+    // Glass panel in the bubble-cluster language: preset gradient at
+    // bubble_alpha, edge hairline, top specular sheen, radius 16.
     {
       const Gdiplus::RectF bg(0.f, 0.f, static_cast<float>(pw),
                               static_cast<float>(ph));
-      const float rr = 16.f;
       Gdiplus::GraphicsPath path;
-      path.AddArc(bg.X, bg.Y, rr * 2, rr * 2, 180, 90);
-      path.AddArc(bg.X + bg.Width - rr * 2, bg.Y, rr * 2, rr * 2, 270, 90);
-      path.AddArc(bg.X + bg.Width - rr * 2, bg.Y + bg.Height - rr * 2,
-                  rr * 2, rr * 2, 0, 90);
-      path.AddArc(bg.X, bg.Y + bg.Height - rr * 2, rr * 2, rr * 2, 90, 90);
-      path.CloseFigure();
+      AddRoundRectPath(path, bg, 16.f);
       Gdiplus::LinearGradientBrush fill(
           Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, bg.Height),
           CrColor(pal.bg_top,
@@ -4229,102 +4240,148 @@ void PetWindow::PaintMenu(HDC) {
       Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
       fill.SetInterpolationColors(stops, pos, 3);
       g.FillPath(&fill, &path);
+      // Specular sheen along the top edge, clipped to the panel.
+      Gdiplus::Region clip(&path);
+      g.SetClip(&clip);
+      Gdiplus::LinearGradientBrush sheen(
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, 26.f),
+          Gdiplus::Color(52, 255, 255, 255), Gdiplus::Color(0, 255, 255, 255));
+      g.FillRectangle(&sheen, bg);
+      g.ResetClip();
       Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f);
       g.DrawPath(&pen, &path);
     }
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
     const Gdiplus::FontFamily* face =
         family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif();
-    Gdiplus::Font bold(face, 11.f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::Font regular(face, 10.f, Gdiplus::FontStyleBold,
-                          Gdiplus::UnitPixel);
-    Gdiplus::Font pill_font(face, 10.f, Gdiplus::FontStyleRegular,
+    Gdiplus::Font header_font(face, 11.f, Gdiplus::FontStyleBold,
+                              Gdiplus::UnitPixel);
+    Gdiplus::Font pill_font(face, 12.f, Gdiplus::FontStyleBold,
                             Gdiplus::UnitPixel);
     Gdiplus::StringFormat fmt;
     fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
     fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
     fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-
-    auto draw_circle = [&](const RECT& rc, const wchar_t* text, bool hot,
-                           const Gdiplus::Font& font) {
-      const float x = static_cast<float>(rc.left);
-      const float y = static_cast<float>(rc.top);
-      const float d = static_cast<float>(rc.right - rc.left);
-      // 槽位 = plate（α 下限 70），悬停 = accent 洗 + accent 边。
-      Gdiplus::SolidBrush fill(
-          hot ? CrColor(pal.accent, 56) : ArgbColor(pal.PlateArgb(70)));
-      g.FillEllipse(&fill, x, y, d, d);
-      Gdiplus::Pen pen(hot ? CrColor(pal.accent, 220)
-                           : ArgbColor(pal.plate_edge),
-                       hot ? 1.5f : 1.0f);
-      g.DrawEllipse(&pen, x, y, d, d);
-      Gdiplus::SolidBrush ink(CrColor(hot ? pal.accent : pal.ink, 255));
-      g.DrawString(text, -1, &font, Gdiplus::RectF(x, y, d, d), &fmt, &ink);
-    };
-
+    // Header: accent dot + character name, left aligned.
+    {
+      const float dot_d = 7.f;
+      const float dot_x = static_cast<float>(kMenuPad) + 2.f;
+      const float dot_y = static_cast<float>(kMenuPad) +
+                          (kMenuHeaderH - dot_d) * 0.5f;
+      Gdiplus::SolidBrush dot(CrColor(pal.accent, 255));
+      g.FillEllipse(&dot, dot_x, dot_y, dot_d, dot_d);
+      Gdiplus::StringFormat left_fmt;
+      left_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+      left_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+      left_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+      left_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+      Gdiplus::SolidBrush ink(CrColor(pal.ink, 255));
+      g.DrawString(char_name.c_str(), -1, &header_font,
+                   Gdiplus::RectF(dot_x + dot_d + 6.f,
+                                  static_cast<float>(kMenuPad),
+                                  static_cast<float>(pw) - dot_x - dot_d -
+                                      6.f - kMenuPad,
+                                  static_cast<float>(kMenuHeaderH)),
+                   &left_fmt, &ink);
+    }
     for (const auto& item : items) {
-      if (item.kind == PanelItem::Kind::Pose) {
-        const Gdiplus::RectF r(
-            static_cast<float>(item.rc.left), static_cast<float>(item.rc.top),
-            static_cast<float>(item.rc.right - item.rc.left),
-            static_cast<float>(item.rc.bottom - item.rc.top));
-        {
-          const float chip_rad =
-              (std::min)(static_cast<float>(pal.tab_radius), r.Height * 0.5f);
-          Gdiplus::GraphicsPath chip;
-          AddRoundRectPath(chip, r, chip_rad);
-          Gdiplus::SolidBrush chip_fill(
-              item.hot ? CrColor(pal.accent, 56)
-                       : ArgbColor(pal.PlateArgb(70)));
-          g.FillPath(&chip_fill, &chip);
-          Gdiplus::Pen chip_pen(item.hot ? CrColor(pal.accent, 220)
-                                         : ArgbColor(pal.plate_edge),
-                                item.hot ? 1.5f : 1.0f);
-          g.DrawPath(&chip_pen, &chip);
-        }
-        Gdiplus::SolidBrush ink(CrColor(item.hot ? pal.accent : pal.ink,
-                                        255));
-        g.DrawString(item.label.c_str(), -1, &pill_font, r, &fmt, &ink);
+      const Gdiplus::RectF r(
+          static_cast<float>(item.rc.left), static_cast<float>(item.rc.top),
+          static_cast<float>(item.rc.right - item.rc.left),
+          static_cast<float>(item.rc.bottom - item.rc.top));
+      const bool hover = item.index == menu_hover_;
+      Gdiplus::GraphicsPath chip;
+      AddRoundRectPath(chip, r, r.Height * 0.5f);
+      if (item.hot) {
+        // Resting: accent gradient fill (selected-bubble language).
+        Gdiplus::LinearGradientBrush fill(
+            Gdiplus::PointF(r.X, r.Y), Gdiplus::PointF(r.X, r.Y + r.Height),
+            CrColor(pal.accent, 235), CrColor(pal.accent, 200));
+        g.FillPath(&fill, &chip);
       } else {
-        draw_circle(item.rc, item.label.c_str(), item.hot,
-                    item.kind == PanelItem::Kind::Character ? bold : regular);
+        Gdiplus::SolidBrush fill(
+            hover ? CrColor(pal.accent, 64)
+                  : ArgbColor(pal.PlateArgb(item.muted ? 36 : 70)));
+        g.FillPath(&fill, &chip);
       }
+      Gdiplus::Pen pen(
+          item.hot || hover ? CrColor(pal.accent, 220)
+                            : ArgbColor(pal.plate_edge),
+          item.hot || hover ? 1.5f : 1.0f);
+      g.DrawPath(&pen, &chip);
+      Gdiplus::SolidBrush ink(CrColor(
+          item.hot ? pal.on_accent
+                   : (item.muted && !hover ? pal.muted : pal.ink),
+          255));
+      g.DrawString(item.label.c_str(), -1, &pill_font, r, &fmt, &ink);
     }
   });
 }
 
 void PetWindow::RunMenuAction(int index) {
   menu_open_ = false;
+  menu_hover_ = -1;
   PlaceMenu();
   const DWORD now = GetTickCount();
+  const bool resting =
+      pose_ == L"wait" || pose_ == L"sleep" ||
+      (pose_ == L"enter" && !enter_reverse_ &&
+       (enter_target_ == L"wait" || enter_target_ == L"sleep"));
   if (index == 0) {
-    EnterPet(now);
-  } else if (index == 1) {
-    falling_ = false;
-    const bool in_wait =
-        pose_ == L"wait" ||
-        (pose_ == L"enter" && !enter_reverse_ && enter_target_ == L"wait");
-    if (in_wait) {
-      ExitRest(now);
+    // 待机： back to idle. From rest this is the wake path (reversed
+    // enter segment); from anything else (pet/trash/fall/idle) it
+    // cancels the current sequence and reschedules idle.
+    last_interact_ms_ = now;
+    if (resting) {
+      falling_ = false;
+      if (pose_ == L"enter") {
+        // Still settling into rest — cancel the segment outright
+        // instead of reversing a rest pose we never reached.
+        enter_done_ = false;
+        enter_reverse_ = false;
+        enter_target_.clear();
+        post_trash_wait_ = false;
+        ScheduleIdle(now);
+      } else {
+        ExitRest(now);
+      }
       Say("wake");
-    } else if (HasPose(L"wait")) {
-      EnterWait(now);
+    } else if (pose_ == L"enter" && enter_reverse_ &&
+               enter_target_ == L"idle") {
+      // Already on the way back to idle — let the segment finish.
+    } else {
+      enter_done_ = false;
+      enter_reverse_ = false;
+      enter_target_.clear();
+      post_trash_wait_ = false;
+      ScheduleIdle(now);
     }
-  } else if (index == 2) {
-    falling_ = false;
-    const bool in_sleep =
-        pose_ == L"sleep" ||
-        (pose_ == L"enter" && !enter_reverse_ && enter_target_ == L"sleep");
-    if (in_sleep) {
-      ExitRest(now);
-      Say("wake");
-    } else if (HasPose(L"sleep")) {
-      EnterSleep(now);
+    return;
+  }
+  if (index == 2) {
+    // 关闭： hide pet + bubble cluster via App's pet_visible switch
+    // (persisted in layout state, same as Settings 启用桌面宠物）.
+    // Reopen from Settings or the tray 显示宠物 entry.
+    if (on_close_) {
+      on_close_();
+    } else {
+      Hide();
     }
-  } else if (index == 3) {
-    Say("fall");
-    StartFall();
+    return;
+  }
+  // Rest activity: the character's own wait (xianjian: tree sleep).
+  // Already resting (or entering rest) — do not re-trigger.
+  if (resting) {
+    return;
+  }
+  falling_ = false;
+  if (character_ == L"xianjian" && HasPose(L"sleep")) {
+    EnterSleep(now);
+  } else if (HasPose(L"wait")) {
+    EnterWait(now);
+  } else if (HasPose(L"sleep")) {
+    EnterSleep(now);
   }
 }
 
@@ -4363,6 +4420,32 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
     BeginPaint(hwnd, &ps);
     EndPaint(hwnd, &ps);
     self->PaintMenu(nullptr);
+    return 0;
+  }
+  if (msg == WM_MOUSEMOVE) {
+    const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    std::vector<PanelItem> items;
+    self->LayoutPanel(&items, nullptr, nullptr);
+    int hover = -1;
+    for (const auto& item : items) {
+      if (PtInRect(&item.rc, pt)) {
+        hover = item.index;
+        break;
+      }
+    }
+    if (hover != self->menu_hover_) {
+      self->menu_hover_ = hover;
+      self->PaintMenu(nullptr);
+    }
+    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+    TrackMouseEvent(&tme);
+    return 0;
+  }
+  if (msg == WM_MOUSELEAVE) {
+    if (self->menu_hover_ != -1) {
+      self->menu_hover_ = -1;
+      self->PaintMenu(nullptr);
+    }
     return 0;
   }
   if (msg == WM_LBUTTONUP) {
@@ -5455,34 +5538,36 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         const RECT work = WorkAreaAtPoint(pt);
         const int ww = ScaledW();
         const int hh = ScaledH();
+        // Drag limits reserve the cluster extent on whichever side
+        // it currently sits (default right; left only when the
+        // right side cannot fit), so releasing at an edge never
+        // needs a jump and the cluster never clamps over the pet.
+        int max_x = static_cast<int>(work.right) - ww;
+        if (dock_right_extent_ > 0) {
+          max_x = (std::min)(max_x, static_cast<int>(work.right) - ww / 2 -
+                                        dock_right_extent_);
+        }
+        max_x = (std::max)(static_cast<int>(work.left), max_x);
+        int min_x = static_cast<int>(work.left);
+        if (dock_left_extent_ > 0) {
+          min_x = (std::max)(min_x, static_cast<int>(work.left) - ww / 2 +
+                                        dock_left_extent_);
+        }
+        min_x = (std::min)(min_x, max_x);
         const int new_x = (std::max)(
-            static_cast<int>(work.left),
-            (std::min)(static_cast<int>(pt.x - drag_offset_.x),
-                       static_cast<int>(work.right) - ww));
+            min_x,
+            (std::min)(static_cast<int>(pt.x - drag_offset_.x), max_x));
         const int new_y = (std::max)(
             static_cast<int>(work.top),
             (std::min)(static_cast<int>(pt.y - drag_offset_.y),
                        static_cast<int>(work.bottom) - hh));
         if (new_x != static_cast<int>(pos_x_) ||
             new_y != static_cast<int>(pos_y_)) {
-          // P1-14: face the drag direction as the pet is pulled left/right.
-          bool facing_changed = false;
-          if (new_x != static_cast<int>(pos_x_)) {
-            const int f = new_x > static_cast<int>(pos_x_) ? 1 : -1;
-            if (f != facing_) {
-              facing_ = f;
-              facing_changed = true;
-            }
-          }
+          // 朝向固定（2026-12-11 用户反馈）：拖拽方向不再翻转宠物。
           pos_x_ = static_cast<float>(new_x);
           pos_y_ = static_cast<float>(new_y);
           PushDragSample(pt);
-          // Facing flip needs a full Paint; otherwise move the last DIB only.
-          if (facing_changed || !present_content_valid_) {
-            Present();
-          } else {
-            PresentMoveOnly();
-          }
+          PresentMoveOnly();  // falls back to Present when stale
         }
       }
       return 0;
