@@ -793,41 +793,87 @@
   @media (max-width: 560px) {
     .fence-grid { grid-template-columns: 1fr; }
   }
+  /* ── 布局快照：卡片列表 + 放大预览（与六主题/气泡簇同语言：
+     玻璃面板、发丝边、accent 选中、桌面感预览画布） ── */
   .snap-grid {
     display: flex; flex-wrap: wrap; gap: 14px; align-content: flex-start;
     min-height: 200px; margin: 10px 0 14px;
   }
   .snap-tile {
-    width: 248px; border: 1px solid var(--border); border-radius: 12px;
-    background: var(--card-sub); padding: 10px; box-sizing: border-box; cursor: pointer;
+    width: 252px; border: 1px solid var(--border); border-radius: 16px;
+    background: linear-gradient(180deg, var(--card) 0%, var(--card-sub) 100%);
+    padding: 10px; box-sizing: border-box; cursor: pointer;
     display: flex; flex-direction: column; gap: 8px;
+    box-shadow: var(--shadow-sm);
+    transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
   }
-  .snap-tile:hover { border-color: var(--accent); background: var(--accent-soft); }
-  .snap-tile.sel { box-shadow: 0 0 0 2px var(--accent) inset; background: var(--accent-soft); }
+  .snap-tile:hover {
+    transform: translateY(-2px); border-color: var(--accent);
+    box-shadow: var(--shadow-md);
+  }
+  .snap-tile.sel {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent) inset, var(--shadow-md);
+  }
   .snap-tile .st-thumb {
-    height: 118px; border-radius: 10px; border: 1px solid var(--border);
-    background: var(--card-sub); position: relative; overflow: hidden;
+    height: 122px; border-radius: 12px; border: 1px solid var(--border);
+    position: relative; overflow: hidden;
+    background:
+      radial-gradient(120% 90% at 85% -10%, var(--accent-soft) 0%, transparent 55%),
+      linear-gradient(160deg, var(--hover) 0%, var(--card-sub) 100%);
   }
-  /* Shared schematic chrome — cards AND enlarged preview modal. */
+  /* Shared schematic chrome — cards AND enlarged preview modal.
+     桌面画布：壁纸感渐变 + 底部任务栏条，分区是玻璃小窗，
+     空白区一眼读作「桌面空位」而非弹窗留白。 */
   .st-thumb .st-desk {
-    position: absolute; inset: 8px; border-radius: 6px;
-    background: linear-gradient(160deg, var(--hover) 0%, var(--card-sub) 100%);
-    border: 1px solid var(--border-hover); overflow: hidden;
+    position: absolute; inset: 8px; border-radius: 8px;
+    background:
+      radial-gradient(90% 70% at 88% 0%, rgba(255,255,255,0.55) 0%, transparent 55%),
+      radial-gradient(70% 60% at 6% 100%, rgba(120,180,160,0.35) 0%, transparent 60%),
+      linear-gradient(150deg, #A9C6DE 0%, #C9DCD8 52%, #E4DCC6 100%);
+    border: 1px solid rgba(15,23,42,0.22);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.65),
+      inset 0 0 0 1px rgba(255,255,255,0.18), 0 4px 14px rgba(15,23,42,0.16);
+    overflow: hidden;
+  }
+  .st-thumb .st-desk::after {
+    /* 任务栏示意条：锚定桌面底边，强化整桌比例感 */
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4.5%;
+    min-height: 5px; max-height: 16px;
+    background: linear-gradient(180deg, rgba(255,255,255,0.42), rgba(255,255,255,0.20));
+    border-top: 1px solid rgba(255,255,255,0.55);
+    backdrop-filter: blur(2px);
   }
   .st-thumb .st-fence {
-    position: absolute; border-radius: 4px; border: 1.5px solid;
-    box-sizing: border-box; overflow: hidden; min-width: 10px; min-height: 8px;
+    position: absolute; border-radius: 6px; border: 1px solid;
+    box-sizing: border-box; overflow: hidden; min-width: 12px; min-height: 9px;
+    box-shadow: 0 3px 10px rgba(15,23,42,0.28),
+      inset 0 1px 0 rgba(255,255,255,0.45);
   }
   .st-thumb .st-fence .st-bar {
     height: 14%; min-height: 3px; max-height: 10px; opacity: 0.55;
   }
+  .st-thumb .st-fence .st-fence-head {
+    display: flex; align-items: center; gap: 5px;
+    padding: 4px 7px 2px; min-height: 16px;
+  }
+  .st-thumb .st-fence .st-fence-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.35);
+  }
+  .st-thumb .st-fence .st-fence-title {
+    font-size: 11px; font-weight: 700; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .st-thumb .st-fence .st-pins {
-    display: flex; flex-wrap: wrap; gap: 3px; padding: 3px 4px; align-content: flex-start;
+    display: flex; flex-wrap: wrap; gap: 3px; padding: 3px 5px;
+    align-content: flex-start;
   }
   .st-thumb .st-fence .st-pin {
     width: 10px; height: 10px; border-radius: 2px; background: rgba(255,255,255,0.45);
     border: 1px solid rgba(15,23,42,0.2); flex-shrink: 0; box-sizing: border-box;
     object-fit: contain; image-rendering: auto; display: block;
+    filter: drop-shadow(0 1px 1px rgba(15,23,42,0.30));
   }
   .st-thumb .st-fence .st-pin.img {
     background: transparent; border-color: rgba(15,23,42,0.15);
@@ -840,72 +886,168 @@
   .st-thumb .st-icon.img {
     background: transparent; border-color: rgba(15,23,42,0.12);
   }
-  .snap-preview-card .st-thumb .st-icon { width: 16px; height: 16px; border-radius: 3px; }
-  .snap-preview-card .st-thumb .st-fence .st-pin { width: 14px; height: 14px; }
+  /* 浮标（分区外散落图标）：光晕底衬 + 定位点，位置一眼可辨 */
+  .st-thumb .st-float {
+    position: absolute; z-index: 2; pointer-events: none;
+    transform: translate(-50%, -50%);
+    display: flex; flex-direction: column; align-items: center; gap: 1px;
+  }
+  .st-thumb .st-float img {
+    width: 14px; height: 14px; object-fit: contain; display: block;
+    filter: drop-shadow(0 1px 2px rgba(15,23,42,0.45));
+  }
+  .st-thumb .st-float i {
+    width: 4px; height: 4px; border-radius: 50%;
+    background: rgba(255,255,255,0.95);
+    box-shadow: 0 0 0 1px rgba(15,23,42,0.35), 0 1px 3px rgba(15,23,42,0.4);
+  }
+  .snap-preview-card .st-thumb .st-float img { width: 20px; height: 20px; }
+  .snap-preview-card .st-thumb .st-fence { border-radius: 10px; }
+  .snap-preview-card .st-thumb .st-fence .st-pin { width: 15px; height: 15px; }
   .st-thumb .st-empty {
-    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    color: var(--muted); font-size: 12px; font-weight: 600;
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 4px;
+    color: var(--muted); font-size: 12px; font-weight: 600; text-align: center;
+    padding: 12px;
+  }
+  .st-thumb .st-empty .st-empty-sub {
+    font-size: 11px; font-weight: 500; color: var(--faint);
+  }
+  /* 元信息 chips（分区/钉选/浮标/页数）：弹窗与卡片共用 */
+  .snap-meta-chips {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  }
+  .snap-meta-chips .snap-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 9px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--nav-active);
+    border: 1px solid transparent;
+    font-size: 11px; font-weight: 700; line-height: 1.55; white-space: nowrap;
+  }
+  .snap-meta-chips .snap-chip b { font-weight: 800; }
+  .snap-tile .snap-meta-chips .snap-chip {
+    background: var(--card); border-color: var(--border); color: var(--muted);
+    font-weight: 600; padding: 1px 8px;
   }
   .snap-preview-overlay {
     display: none; position: fixed; inset: 0; z-index: 80;
-    background: rgba(15, 23, 42, 0.45); align-items: center; justify-content: center;
+    background: rgba(10, 16, 28, 0.48);
+    backdrop-filter: blur(6px) saturate(1.15);
+    align-items: center; justify-content: center;
     padding: 24px;
   }
   .snap-preview-overlay.show { display: flex; }
   .snap-preview-card {
-    background: var(--card); color: var(--text); border-radius: 16px; border: 1px solid var(--border);
-    box-shadow: var(--shadow-lg);
-    width: min(720px, 100%); max-height: 90vh; overflow: auto; padding: 16px 18px 18px;
+    background:
+      radial-gradient(120% 60% at 90% -10%, var(--accent-soft) 0%, transparent 55%),
+      linear-gradient(180deg, var(--card) 0%, var(--card-sub) 130%);
+    color: var(--text); border-radius: 20px; border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg), inset 0 1px 0 rgba(255,255,255,0.35);
+    width: min(800px, 100%); max-height: 92vh; overflow: auto;
+    padding: 20px 22px 18px;
     position: relative;
   }
   .snap-preview-card .snap-preview-head {
     display: flex; align-items: flex-start; justify-content: space-between;
-    gap: 12px; margin: 0 0 6px;
+    gap: 14px; margin: 0 0 10px;
   }
-  .snap-preview-card .snap-preview-head h3 { margin: 0; font-size: 16px; flex: 1; min-width: 0; }
+  .snap-preview-card .snap-preview-titles { flex: 1; min-width: 0; }
+  .snap-preview-card .snap-preview-kicker {
+    display: block; color: var(--accent-hover); font-size: 11px;
+    font-weight: 700; letter-spacing: 2px; margin-bottom: 3px;
+  }
+  .snap-preview-card .snap-preview-head h3 {
+    margin: 0; font-size: 19px; font-weight: 700; line-height: 1.25;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .snap-preview-card .snap-preview-x {
-    flex-shrink: 0; width: 28px; height: 28px; border-radius: 8px;
+    flex-shrink: 0; width: 30px; height: 30px; border-radius: 999px;
     border: 1px solid var(--border); background: var(--card); color: var(--muted);
     font-size: 16px; line-height: 1; cursor: pointer; padding: 0;
     transition: all 140ms ease;
   }
-  .snap-preview-card .snap-preview-x:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-  .snap-preview-card .hint { margin: 0 0 12px; }
+  .snap-preview-card .snap-preview-x:hover {
+    background: var(--accent-soft); border-color: var(--accent);
+    color: var(--accent); transform: rotate(90deg);
+  }
+  .snap-preview-card .snap-preview-meta { margin: 0 0 14px; }
   .snap-preview-card .st-thumb {
-    height: min(400px, 56vh); border-radius: 12px; border: 1px solid var(--border);
-    background: var(--card-sub); position: relative; overflow: hidden; margin-bottom: 14px;
+    height: min(430px, 58vh); border-radius: 16px; border: 1px solid var(--border);
+    position: relative; overflow: hidden; margin-bottom: 16px;
+    background:
+      radial-gradient(110% 80% at 88% -10%, var(--accent-soft) 0%, transparent 55%),
+      linear-gradient(165deg, var(--hover) 0%, var(--card-sub) 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.4),
+      inset 0 0 0 1px rgba(255,255,255,0.12);
   }
-  /* desk 尺寸由 JS 按内容/桌面比例 letterbox，避免扁长分区被竖向拉高 */
+  /* desk 尺寸由 JS 按整桌工作区比例 letterbox 居中（fitDesk），
+     分区相对位置/比例与实机一致，不挤角落。 */
   .snap-preview-card .st-thumb .st-desk {
-    inset: auto; border-radius: 8px;
+    inset: auto; border-radius: 10px;
   }
+  .snap-preview-card .snap-preview-res {
+    position: absolute; right: 12px; bottom: 10px; z-index: 3;
+    padding: 2px 9px; border-radius: 999px;
+    background: rgba(10,16,28,0.45); color: rgba(255,255,255,0.92);
+    font-size: 11px; font-weight: 600; letter-spacing: 0.4px;
+    pointer-events: none; backdrop-filter: blur(3px);
+  }
+  .snap-preview-card .snap-preview-res[hidden] { display: none !important; }
+  /* 页签：分段胶囊轨道，选中 accent 渐变实底（同气泡簇选中态） */
   .snap-preview-pages {
-    display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px;
+    display: inline-flex; flex-wrap: wrap; gap: 2px; margin: 0 0 12px;
+    padding: 3px; border-radius: 999px;
+    background: var(--card-sub); border: 1px solid var(--border);
+    box-shadow: inset 0 1px 3px rgba(15,23,42,0.08);
   }
   .snap-preview-pages[hidden] { display: none !important; }
   .snap-preview-pages button {
-    border: 1px solid var(--border); background: var(--card-sub); color: var(--text); border-radius: 999px;
-    padding: 0 12px; font: inherit; font-size: 12px; font-weight: 700;
-    cursor: pointer;
-    min-height: 28px; height: 28px;
+    border: 0; background: transparent; color: var(--muted);
+    border-radius: 999px; padding: 0 16px;
+    font: inherit; font-size: 12.5px; font-weight: 700;
+    cursor: pointer; min-height: 30px; height: 30px;
+    transition: all 140ms ease;
   }
-  .snap-preview-pages button:hover {
-    border-color: var(--accent); color: var(--accent);
-  }
+  .snap-preview-pages button:hover { color: var(--accent-hover); }
   .snap-preview-pages button.on {
-    background: var(--primary); border-color: var(--primary); color: #fff;
+    background: linear-gradient(180deg, var(--accent) 0%, var(--primary) 100%);
+    color: #fff;
+    box-shadow: 0 3px 10px rgba(79,126,196,0.38),
+      inset 0 1px 0 rgba(255,255,255,0.45);
   }
-  .snap-preview-card .row { justify-content: flex-end; }
+  .snap-preview-card .snap-preview-foot {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  .snap-preview-card .snap-preview-foot .snap-foot-hint {
+    flex: 1; min-width: 180px; color: var(--muted);
+    font-size: 12px; line-height: 1.45;
+  }
+  .snap-preview-card .snap-preview-foot .btn { min-height: 36px; padding: 0 20px; }
+  .snap-preview-card .snap-preview-foot .btn.primary {
+    padding: 0 24px; font-size: 13.5px;
+    background: linear-gradient(180deg, var(--accent) 0%, var(--primary) 100%);
+    box-shadow: 0 6px 16px rgba(79,126,196,0.36),
+      inset 0 1px 0 rgba(255,255,255,0.45);
+  }
+  .snap-preview-card .snap-preview-foot .btn.primary:hover {
+    background: linear-gradient(180deg, var(--accent) 0%, var(--primary-hover) 100%);
+    box-shadow: 0 8px 20px rgba(79,126,196,0.44),
+      inset 0 1px 0 rgba(255,255,255,0.45);
+  }
   .snap-tile .st-title {
-    font-weight: 700; font-size: 13px; color: var(--text);
+    font-weight: 700; font-size: 13.5px; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .snap-tile .st-meta { font-size: 11px; color: var(--muted); line-height: 1.35; min-height: 2.6em; }
-  .snap-tile .st-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .snap-tile .st-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; }
   .snap-tile .st-acts .btn { min-height: 28px; height: 28px; padding: 0 12px; font-size: 12px; }
+  .snap-tile .st-acts .btn.danger { margin-left: auto; }
   .snap-empty {
-    width: 100%; text-align: center; color: var(--muted); padding: 28px 16px;
-    font-size: 13px; line-height: 1.5;
+    width: 100%; text-align: center; color: var(--muted); padding: 36px 16px;
+    font-size: 13px; line-height: 1.6;
+    border: 1px dashed var(--border-hover); border-radius: 16px;
+    background:
+      radial-gradient(90% 90% at 50% 0%, var(--accent-soft) 0%, transparent 60%),
+      var(--card-sub);
   }
   .page-folders-list {
     display: flex; flex-direction: column; gap: 6px; margin-top: 10px;
@@ -1229,13 +1371,17 @@
       <div id="snap-preview-overlay" class="snap-preview-overlay" role="dialog" aria-modal="true">
         <div class="snap-preview-card">
           <div class="snap-preview-head">
-            <h3 id="snap-preview-title">布局预览</h3>
+            <div class="snap-preview-titles">
+              <span class="snap-preview-kicker">布局快照 · 放大预览</span>
+              <h3 id="snap-preview-title">布局预览</h3>
+            </div>
             <button type="button" class="snap-preview-x" id="snap-preview-x" title="关闭" aria-label="关闭">×</button>
           </div>
-          <p class="hint" id="snap-preview-meta"></p>
+          <div class="snap-meta-chips snap-preview-meta" id="snap-preview-meta"></div>
           <div class="snap-preview-pages" id="snap-preview-pages" hidden></div>
           <div class="st-thumb" id="snap-preview-thumb"></div>
-          <div class="row">
+          <div class="snap-preview-foot">
+            <span class="snap-foot-hint">应用后将按快照恢复分区位置、样式与分页，当前布局会被覆盖。</span>
             <button type="button" class="btn" id="snap-preview-close">关闭</button>
             <button type="button" class="btn primary" id="snap-preview-apply">应用此快照</button>
           </div>
@@ -2549,9 +2695,49 @@
     el.appendChild(wrap);
   }
 
+  // meta 形如「3 分区 / 49 钉选 / 1 浮标 · 2 页」→ chips；解析不出
+  // 的片段原样成 chip，不丢信息。
+  function renderSnapMetaChips(el, meta) {
+    if (!el) return;
+    el.innerHTML = '';
+    String(meta || '').split(/\s*[/·]\s*/).forEach((part) => {
+      const t = part.trim();
+      if (!t) return;
+      const chip = document.createElement('span');
+      chip.className = 'snap-chip';
+      const m = t.match(/^(\d+)\s*(.+)$/);
+      if (m) {
+        const b = document.createElement('b');
+        b.textContent = m[1];
+        chip.appendChild(b);
+        chip.appendChild(document.createTextNode(' ' + m[2]));
+      } else {
+        chip.textContent = t;
+      }
+      el.appendChild(chip);
+    });
+  }
+
+  // 分区玻璃渐变：三停靠（bgTop→bgMid→bg）同主题卡/气泡簇口径，
+  // 不再纯色平涂；边框取 edgeColor 发丝边。
+  function snapFencePaint(el, colors) {
+    const top = colors.bgTop || colors.bg;
+    const mid = colors.bgMid || colors.bg;
+    const midPos = (typeof colors.midPos === 'number') ? colors.midPos : 50;
+    el.style.background = 'linear-gradient(180deg,' + top + ' 0%,' +
+      mid + ' ' + midPos + '%,' + colors.bg + ' 100%)';
+    el.style.borderColor = colors.edgeColor || colors.accent;
+  }
+
   function paintSnapThumb(thumbEl, it, large, focusOverride) {
     if (!thumbEl) return;
     thumbEl.innerHTML = '';
+    if (large && Number(it && it.work_w) > 80 && Number(it && it.work_h) > 80) {
+      const res = document.createElement('span');
+      res.className = 'snap-preview-res';
+      res.textContent = '桌面 ' + it.work_w + ' × ' + it.work_h;
+      thumbEl.appendChild(res);
+    }
     const boxes = Array.isArray(it && it.preview) ? it.preview : [];
     const icons = Array.isArray(it && it.icons) ? it.icons : [];
     const pageNames = Array.isArray(it && it.page_names) ? it.page_names : [];
@@ -2569,7 +2755,15 @@
     if (!pageBoxes.length && !pageIcons.length) {
       const empty = document.createElement('div');
       empty.className = 'st-empty';
-      empty.textContent = large && multiPage ? '本页无分区' : '暂无预览';
+      const et = document.createElement('div');
+      et.textContent = large && multiPage ? '本页无分区' : '暂无预览';
+      empty.appendChild(et);
+      if (large) {
+        const es = document.createElement('div');
+        es.className = 'st-empty-sub';
+        es.textContent = multiPage ? '切到其他页查看分区布局' : '这份快照没有可预览的分区';
+        empty.appendChild(es);
+      }
       thumbEl.appendChild(empty);
       return;
     }
@@ -2674,8 +2868,7 @@
         el.style.width = '92%';
         el.style.top = top + '%';
         el.style.height = h + '%';
-        el.style.background = colors.bg;
-        el.style.borderColor = colors.accent;
+        snapFencePaint(el, colors);
         const bar = document.createElement('div');
         bar.className = 'st-bar';
         bar.style.background = colors.accent;
@@ -2718,19 +2911,26 @@
       el.style.top = ((r.y - minY) / spanH * 100) + '%';
       el.style.width = Math.max(4, r.w / spanW * 100) + '%';
       el.style.height = Math.max(4, r.h / spanH * 100) + '%';
-      el.style.background = colors.bg;
-      el.style.borderColor = colors.accent;
+      snapFencePaint(el, colors);
       el.title = b.title || '';
-      const bar = document.createElement('div');
-      bar.className = 'st-bar';
-      bar.style.background = colors.accent;
-      el.appendChild(bar);
       if (large) {
-        const lab = document.createElement('div');
-        lab.style.cssText = 'padding:4px 6px;font-size:11px;font-weight:700;color:' +
-          (colors.text || '#fff') + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+        const head = document.createElement('div');
+        head.className = 'st-fence-head';
+        const dot = document.createElement('span');
+        dot.className = 'st-fence-dot';
+        dot.style.background = colors.accent;
+        const lab = document.createElement('span');
+        lab.className = 'st-fence-title';
+        lab.style.color = colors.text || '#fff';
         lab.textContent = (b.title || '分区') + (b.collapsed ? ' · 已折叠' : '');
-        el.appendChild(lab);
+        head.appendChild(dot);
+        head.appendChild(lab);
+        el.appendChild(head);
+      } else {
+        const bar = document.createElement('div');
+        bar.className = 'st-bar';
+        bar.style.background = colors.accent;
+        el.appendChild(bar);
       }
       appendFencePins(el, b.icon_count, large, b.pin_thumbs);
       desk.appendChild(el);
@@ -2742,14 +2942,20 @@
         x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
       if (inside) return;
       if (!(ic && ic.thumb)) return; // no blank white square for unresolved icons
+      const wrap = document.createElement('span');
+      wrap.className = 'st-float';
+      wrap.title = '浮标（分区外图标）';
       const img = document.createElement('img');
-      img.className = 'st-icon img';
       img.alt = '';
       img.draggable = false;
       img.src = ic.thumb;
-      img.style.left = ((x - minX) / spanW * 100) + '%';
-      img.style.top = ((y - minY) / spanH * 100) + '%';
-      desk.appendChild(img);
+      const dot = document.createElement('i');
+      wrap.appendChild(img);
+      wrap.appendChild(dot);
+      // 图标左上角坐标 + 半个图标（24px 逻辑）取中心，定位点压真实位置。
+      wrap.style.left = ((x + 24 - minX) / spanW * 100) + '%';
+      wrap.style.top = ((y + 24 - minY) / spanH * 100) + '%';
+      desk.appendChild(wrap);
     });
   }
 
@@ -2774,8 +2980,8 @@
     const meta = document.getElementById('snap-preview-meta');
     const thumb = document.getElementById('snap-preview-thumb');
     const pagesEl = document.getElementById('snap-preview-pages');
-    if (title) title.textContent = (it.name || '快照') + ' · 放大预览';
-    if (meta) meta.textContent = it.meta || '';
+    if (title) title.textContent = it.name || '快照';
+    renderSnapMetaChips(meta, it.meta);
     const boxes = Array.isArray(it.preview) ? it.preview : [];
     const pageNames = Array.isArray(it.page_names) ? it.page_names : [];
     // Prefer saved page list; fall back to pages that actually have fences.
@@ -2859,7 +3065,7 @@
       el.innerHTML =
         '<div class="st-thumb"></div>' +
         '<div class="st-title"></div>' +
-        '<div class="st-meta"></div>' +
+        '<div class="snap-meta-chips"></div>' +
         '<div class="st-acts">' +
         '<button type="button" class="btn" data-snap-preview>预览</button>' +
         '<button type="button" class="btn primary" data-snap-apply>应用</button>' +
@@ -2867,7 +3073,7 @@
         '</div>';
       paintSnapThumb(el.querySelector('.st-thumb'), it, false);
       el.querySelector('.st-title').textContent = it.name || ('快照 ' + (i + 1));
-      el.querySelector('.st-meta').textContent = it.meta || '';
+      renderSnapMetaChips(el.querySelector('.snap-meta-chips'), it.meta);
       el.addEventListener('click', (ev) => {
         if (ev.target.closest('button')) return;
         state.snap_selected = i;
@@ -3602,7 +3808,7 @@
   const PET_META = {
     hoodie: {
       name: '卫衣少年',
-      blurb: '卫衣少年：摸摸、玩手机、跌落、扔纸飞机；拖拽揪领，松开跌落'
+      blurb: '卫衣少年：摸摸、趴着打游戏、跌落、扔纸飞机；拖拽揪领，松开跌落'
     },
 
     voyage: {

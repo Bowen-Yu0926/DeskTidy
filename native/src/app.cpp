@@ -145,6 +145,8 @@ constexpr UINT kMsgDesktopBlankRClick = WM_APP + 58;
 constexpr UINT kMsgDesktopRubberMove = WM_APP + 59;
 constexpr UINT kMsgDesktopRubberUp = WM_APP + 61;
 constexpr UINT kMsgTotpShowUnlock = WM_APP + 162;
+// Esc closes the TOTP card (it is WS_EX_NOACTIVATE and never gets keys).
+constexpr UINT kMsgTotpHide = WM_APP + 164;
 // 管理员账号管理：后台线程完成后唤醒主线程
 constexpr UINT kMsgAdminDone = WM_APP + 163;
 constexpr WPARAM kAdminKindList = 1;
@@ -500,6 +502,17 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
       if (win) {
         return CallNextHookEx(nullptr, code, wparam, lparam);
       }
+    }
+  }
+  // Esc closes the TOTP card. Post only, never swallow: Esc still
+  // belongs to whatever app/fence has focus. The card itself is
+  // WS_EX_NOACTIVATE and never receives key messages.
+  if ((wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN) &&
+      g_app_for_hook && g_app_for_hook->MessageHwnd() &&
+      g_app_for_hook->TotpPanelVisible()) {
+    const auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
+    if (kb && kb->vkCode == VK_ESCAPE) {
+      PostMessageW(g_app_for_hook->MessageHwnd(), kMsgTotpHide, 0, 0);
     }
   }
   if (TryHandleFenceLlKey(wparam, lparam)) {
@@ -1010,9 +1023,13 @@ void App::WireFence(FenceWindow* fence) {
   fence->SetOnActivated([this](FenceWindow* self) {
     for (auto& f : fences_) {
       if (f && f.get() != self) {
+        // MA_NOACTIVATE: clicking this fence never steals keyboard focus
+        // from a rename EDIT in another fence — commit it explicitly.
+        f->FinishInlineRename(true, /*focus_loss=*/true);
         f->ClearSelection();
       }
     }
+    public_host_.FinishInlineRename(true, /*focus_loss=*/true);
     public_host_.ClearSelection();
   });
   fence->SetOnDissolve([this](FenceWindow* f) { DissolveFence(f); });
@@ -1692,6 +1709,7 @@ bool App::Init(HINSTANCE instance) {
                   SW_SHOWNORMAL);
   };
   pet_.SetOnFolder(open_folder);
+  pet_.SetOnClose([this]() { SetPetVisible(false); });
   dynamic_island_.SetOnFolder(open_folder);
   boot_lap("before public_host");
   public_host_.Create(instance);
@@ -1752,6 +1770,9 @@ bool App::Init(HINSTANCE instance) {
   // portal fences — paste/new via shell menu looked like a no-op until 刷新.
   public_host_.SetOnActivated([this]() {
     for (auto& f : fences_) {
+      if (f) {
+        f->FinishInlineRename(true, /*focus_loss=*/true);
+      }
       if (f && f->VisibleOnPage(current_page_)) {
         f->ClearSelection();
       }
@@ -3507,7 +3528,55 @@ void App::HandleCliAction(const std::wstring& action) {
   }
 }
 
-void App::OpenTodos() { todos_.Show(); }
+bool App::EntryAnchorRect(RECT* anchor) {
+  if (pet_visible_ && pet_.Hwnd() && IsWindowVisible(pet_.Hwnd()) &&
+      GetWindowRect(pet_.Hwnd(), anchor)) {
+    RECT pages_rc{};
+    if (pet_.PagesHwnd() && IsWindowVisible(pet_.PagesHwnd()) &&
+        GetWindowRect(pet_.PagesHwnd(), &pages_rc)) {
+      UnionRect(anchor, anchor, &pages_rc);
+    }
+    return true;
+  }
+  if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
+    // Visual rect, not the window rect: the island window carries
+    // shadow margins, anchoring to them offsets placed windows.
+    *anchor = dynamic_island_.VisualRect();
+    return true;
+  }
+  POINT cur{};
+  if (GetCursorPos(&cur)) {
+    *anchor = {cur.x, cur.y, cur.x, cur.y};
+    return true;
+  }
+  return false;
+}
+
+void App::OpenTodos() {
+  // 未钉住时避开当前页可见分区选位（贴近入口）；钉住时 TodoWindow
+  // 内部保持固定位置。分区移动/缩放后下次打开按新矩形重新避让。
+  std::vector<RECT> obstacles;
+  if (!fences_hidden_ && !icons_visible_intent_) {
+    for (auto& fence : fences_) {
+      if (!fence || !fence->Hwnd() ||
+          !fence->VisibleOnPage(current_page_) ||
+          !IsWindowVisible(fence->Hwnd())) {
+        continue;
+      }
+      // Tabbed fences: only the active member occupies the group's seat.
+      if (!fence->TabGroup().empty() && !fence->TabActive()) {
+        continue;
+      }
+      RECT rc{};
+      if (GetWindowRect(fence->Hwnd(), &rc)) {
+        obstacles.push_back(rc);
+      }
+    }
+  }
+  RECT anchor{};
+  const bool have_anchor = EntryAnchorRect(&anchor);
+  todos_.ShowPlaced(have_anchor ? &anchor : nullptr, obstacles);
+}
 void App::OpenSearch() {
   SearchWindow::Options opt;
   opt.desktop = prefs_.search_desktop;
@@ -4480,6 +4549,22 @@ void App::OnDesktopBlankDoubleClick() {
 }
 
 void App::OnDesktopBlankLeftDown(LPARAM screen_pt) {
+  // Defense in depth for the TOTP card: a click that lands on the card
+  // itself, or the tail of the click that just opened it, must never be
+  // treated as a desktop-blank click. (The hook misclassified card
+  // clicks as blank because the card is owned by Progman and its class
+  // name broke the DeskTidyNative prefix convention; both are fixed in
+  // the hook/widget, this guard keeps any residual race from eating
+  // the opening click or a copy-code click.)
+  if (totp_widget_.IsVisible()) {
+    POINT pt{GET_X_LPARAM(screen_pt), GET_Y_LPARAM(screen_pt)};
+    RECT card{};
+    if (totp_widget_.RecentlyShown(400) ||
+        (totp_widget_.Hwnd() && GetWindowRect(totp_widget_.Hwnd(), &card) &&
+         PtInRect(&card, pt))) {
+      return;
+    }
+  }
   // 点击桌面空白处 → 自动收起验证器浮窗（与分区、时钟右键菜单同款习惯）。
   // 只在浮窗可见时处理，避免无谓的重绘。
   if (totp_widget_.IsVisible()) {
@@ -4488,6 +4573,21 @@ void App::OnDesktopBlankLeftDown(LPARAM screen_pt) {
     prefs_.totp_panel_open = false;
     SaveAppPrefs(prefs_);
   }
+
+  // Clicking desktop blank must end any inline rename (commit, Explorer
+  // parity). It cannot rely on WM_KILLFOCUS: in organized mode SysListView
+  // is hidden and the click lands on WorkerW/Progman, which never takes
+  // keyboard focus, so the popup EDIT kept focus and hung on screen.
+  for (auto& fence : fences_) {
+    if (fence) {
+      fence->FinishInlineRename(true, /*focus_loss=*/true);
+      // Same focus trap: the quick-filter EDIT's WM_KILLFOCUS also never
+      // arrives on a desktop-blank click.
+      fence->CloseFilterEdit();
+    }
+  }
+  public_host_.FinishInlineRename(true, /*focus_loss=*/true);
+  dock_.FinishInlineRename(true);
 
   // Same as Explorer / Fences: click outside a fence drops icon selection
   // and clears keyboard activation (Ctrl+C… stop targeting that fence).
@@ -4519,6 +4619,18 @@ void App::OnDesktopBlankLeftDown(LPARAM screen_pt) {
 }
 
 void App::OnDesktopBlankRightClick(LPARAM screen_pt) {
+  // Same as blank left-click: end inline rename (focus never moves on its
+  // own in organized mode — see OnDesktopBlankLeftDown).
+  for (auto& fence : fences_) {
+    if (fence) {
+      fence->FinishInlineRename(true, /*focus_loss=*/true);
+      // Same focus trap: the quick-filter EDIT's WM_KILLFOCUS also never
+      // arrives on a desktop-blank click.
+      fence->CloseFilterEdit();
+    }
+  }
+  public_host_.FinishInlineRename(true, /*focus_loss=*/true);
+  dock_.FinishInlineRename(true);
   // Organized wallpaper blank: host Explorer Desktop background menu so Paste
   // / New / Undo seat floats (DefView listview is hidden — Fences parity).
   if (icons_visible_intent_) {
@@ -8890,6 +9002,10 @@ void App::SetPublicVisible(bool on) {
 void App::SetPetVisible(bool on) {
   pet_visible_ = on;
   pet_.SetVisible(!icons_visible_intent_ && pet_visible_);
+  // Keep the Settings 启用桌面宠物 toggle in sync when the pet is
+  // closed from its own right-click menu / tray.
+  settings_.SetToggles(dock_visible_, pet_visible_,
+                       IsNativeAutostartEnabled());
   if (pet_visible_ && !session_locked_ && !pet_timer_ && message_hwnd_) {
     pet_timer_ = SetTimer(message_hwnd_, kTimerPet, pet_tick_ms_, nullptr);
   }
@@ -9393,6 +9509,15 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       }
       return 0;
     }
+    case kMsgTotpHide: {
+      if (self->totp_widget_.IsVisible()) {
+        self->totp_widget_.Hide();
+        self->prefs_.totp_panel_open = false;
+        SaveAppPrefs(self->prefs_);
+        self->PushExtensionSettings();
+      }
+      return 0;
+    }
     case kMsgDesktopPaste:
       self->OnDesktopPaste(wparam != 0);
       return 0;
@@ -9794,6 +9919,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         AppendMenuW(menu, MF_STRING, 17, Tr("hk_organize").c_str());
         AppendMenuW(menu, MF_STRING, 13, Tr("peek").c_str());
         AppendMenuW(menu, MF_STRING, 18, L"折叠/展开所有分区");
+        AppendMenuW(menu, MF_STRING, 45,
+                    Tr(self->pet_visible_ ? "pet_tray_hide" : "pet_tray_show")
+                        .c_str());
         AppendMenuW(menu, MF_STRING, 7, Tr("screenshot").c_str());
         if (IsScreenRecording() || self->prefs_.record_enabled) {
           AppendMenuW(
@@ -9919,6 +10047,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             }
             break;
           }
+          case 45:
+            self->TogglePet();
+            break;
           case 29:
             self->RequestQuit();
             break;
@@ -10362,7 +10493,17 @@ void App::ToggleTotpWidget() {
   }
 
   std::vector<BYTE> key = EnsureTotpMasterKey();
-  totp_widget_.Show();
+  // Open next to the entry that was clicked — pet + bubble cluster in pet
+  // mode, the island in island mode, the cursor (tray menu) otherwise.
+  // The card used to appear at its saved/default spot near the top of
+  // the screen, far from the 验证器 button at the pet's feet.
+  RECT anchor{};
+  const bool have_anchor = EntryAnchorRect(&anchor);
+  if (have_anchor) {
+    totp_widget_.ShowNear(anchor);
+  } else {
+    totp_widget_.Show();
+  }
   totp_widget_.Reload(key);
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
@@ -10383,35 +10524,13 @@ void App::OpenTotpAddDialog() {
   }
 
   std::vector<BYTE> key = EnsureTotpMasterKey();
-  int degraded = 0;
-  const int saved = totp_widget_.AddEntries(entries, key, &degraded);
-  const int failed = static_cast<int>(entries.size()) - saved;
-  if (!key.empty()) {
-    SecureZeroMemory(key.data(), key.size());
-  }
+  const int total = static_cast<int>(entries.size());
+  const bool cloud = !key.empty() && VaultHttpLoggedIn();
 
-  if (saved == 0) {
-    MessageBoxW(nullptr, L"保存失败，请检查网络或稍后重试。",
-                L"添加验证器", MB_ICONWARNING | MB_OK);
-    return;
-  }
-  if (failed > 0 || degraded > 0) {
-    std::wstring msg = L"已添加 " + std::to_wstring(saved) + L" 个";
-    if (degraded > 0) {
-      msg += L"（其中 " + std::to_wstring(degraded) +
-             L" 个因云端同步失败已存本地，重启后仍可用）";
-    }
-    if (failed > 0) {
-      msg += L"，失败 " + std::to_wstring(failed) + L" 个";
-    }
-    msg += L"。";
-    MessageBoxW(nullptr, msg.c_str(), L"添加验证器",
-                MB_ICONINFORMATION | MB_OK);
-  }
-
-  // 添加成功后立即显示面板，让用户看到结果。
-  // 顺带确保功能处于启用态并刷新分页器——否则第一次添加的人
-  // 会看不到刚出现的「验证器」入口。
+  // 先显示面板并确保功能处于启用态、刷新分页器——否则第一次添加
+  // 的人会看不到刚出现的「验证器」入口。云端导入在后台逐条上传，
+  // 面板标题区显示「导入中…」，完成后再回调提示结果；同步导入
+  // 时整个程序冻住 N 次网络往返，就是用户说的「卡一下」。
   if (!totp_widget_.IsVisible()) {
     totp_widget_.Show();
   }
@@ -10420,6 +10539,37 @@ void App::OpenTotpAddDialog() {
   SaveAppPrefs(prefs_);
   PushExtensionSettings();
   SyncPageChrome();
+  if (cloud) {
+    ShowToast(L"正在导入 " + std::to_wstring(total) + L" 个验证器…");
+  }
+
+  totp_widget_.AddEntriesAsync(
+      entries, key, [this, total](int saved, int degraded) {
+        const int failed = total - saved;
+        if (saved == 0) {
+          MessageBoxW(nullptr, L"保存失败，请检查网络或稍后重试。",
+                      L"添加验证器", MB_ICONWARNING | MB_OK);
+          return;
+        }
+        if (failed > 0 || degraded > 0) {
+          std::wstring msg = L"已添加 " + std::to_wstring(saved) + L" 个";
+          if (degraded > 0) {
+            msg += L"（其中 " + std::to_wstring(degraded) +
+                   L" 个因云端同步失败已存本地，重启后仍可用）";
+          }
+          if (failed > 0) {
+            msg += L"，失败 " + std::to_wstring(failed) + L" 个";
+          }
+          msg += L"。";
+          MessageBoxW(nullptr, msg.c_str(), L"添加验证器",
+                      MB_ICONINFORMATION | MB_OK);
+          return;
+        }
+        ShowToast(L"已添加 " + std::to_wstring(saved) + L" 个验证器");
+      });
+  if (!key.empty()) {
+    SecureZeroMemory(key.data(), key.size());
+  }
 }
 
 // ============================================================================

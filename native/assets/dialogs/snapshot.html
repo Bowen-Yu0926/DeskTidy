@@ -14,41 +14,42 @@
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
-    background: var(--bg); color: var(--text); font-size: 13px;
+    background: radial-gradient(110% 60% at 90% -10%, var(--accent-soft) 0%, transparent 55%), var(--bg);
+    color: var(--text); font-size: 13px;
   }
   #wrap { height: 100%; display: flex; flex-direction: column; padding: 14px 16px 12px; }
-  .title { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
+  .title { font-size: 17px; font-weight: 700; margin: 0 0 12px; }
   .panel {
     flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px;
     animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .col {
-    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    background: linear-gradient(180deg, var(--card) 0%, var(--row) 140%); border: 1px solid var(--border); border-radius: 16px;
     padding: 12px; display: flex; flex-direction: column; min-height: 0; min-width: 0;
   }
   .col h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
   #list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
   .item {
-    padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px;
+    padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px;
     background: var(--row); cursor: pointer; transition: all 140ms ease; font-weight: 700;
   }
   .item:hover { background: var(--hover, #EDF1F4); }
-  .item.sel { background: var(--accent-soft); border-color: var(--accent); color: var(--text, #22303E); }
+  .item.sel { background: var(--accent-soft); border-color: var(--accent); color: var(--text, #22303E); box-shadow: 0 0 0 1px var(--accent) inset; }
   #preview {
     flex: 1; overflow: auto; white-space: pre-wrap; font-family: Consolas, "Cascadia Mono", monospace;
     font-size: 12px; color: var(--muted); background: var(--row); border: 1px solid var(--border);
-    border-radius: 10px; padding: 10px 12px; line-height: 1.5;
+    border-radius: 12px; padding: 12px 14px; line-height: 1.55;
   }
   .foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
   .btn {
-    border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 8px; height: 34px;
-    padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer;
+    border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 999px; height: 36px;
+    padding: 0 18px; font: inherit; font-weight: 600; cursor: pointer;
     transition: all 140ms ease;
   }
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
-  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.primary { background: linear-gradient(180deg, var(--accent) 0%, var(--primary) 100%); border-color: transparent; color: #fff; padding: 0 22px; box-shadow: 0 6px 16px rgba(79,126,196,0.32), inset 0 1px 0 rgba(255,255,255,0.45); }
   .btn.primary:hover { background: var(--primary-hover); }
-  .btn.danger { color: var(--danger); border-color: var(--danger-soft, #FDECEC); }
+  .btn.danger { color: var(--danger); border-color: var(--danger-soft, #FDECEC); margin-right: auto; }
   #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
   @media (max-width: 560px) {
     .panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }

@@ -46,6 +46,8 @@ class App {
   void OpenPathsInNotes(const std::vector<std::wstring>& paths);
   void RequestQuit();
   void OpenTodos();
+  // 入口锚点（宠物+气泡簇 / 灵动岛 / 光标），验证器与待办共用口径。
+  bool EntryAnchorRect(RECT* anchor);
   void OpenSearch();
   // After 账号浮窗 hides: cancel band-settle Raise and sink fences under apps.
   void SeatAllFencesUnderApps();
@@ -145,6 +147,7 @@ class App {
   void TogglePeek();
   // 验证器面板：切换显示 / 打开添加对话框。
   void ToggleTotpWidget();
+  bool TotpPanelVisible() const { return totp_widget_.IsVisible(); }
   void OpenTotpAddDialog();
   void OpenTotpAccountDialog(bool unlock_mode);
   void LogoutTotpAccount();
