@@ -86,3 +86,5 @@ native/tools/node_modules/
 
 # Pet v3 raw generation masters (kept local, frames are committed)
 native/tools/pet_anim_v3/videos/
+# One-off frame-cleanup backups: originals are already in git history
+native/tools/pet_anim_v3/*_backup_*/
