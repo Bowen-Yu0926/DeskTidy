@@ -3171,7 +3171,10 @@ void PetWindow::PaintPages(HDC) {
       }
       if (chrome_[static_cast<size_t>(i)].kind ==
           ChromeItem::Kind::Tool) {
-        tool_top = tool_top < 0 ? r.top : (std::min)(tool_top, r.top);
+        // RECT 成员是 LONG，与 int 是不同类型，std::min 无法推导
+        // （同函数里 upper_bottom 那行已做 static_cast，这里漏了）。
+        const int top = static_cast<int>(r.top);
+        tool_top = tool_top < 0 ? top : (std::min)(tool_top, top);
       } else {
         upper_bottom = (std::max)(upper_bottom, static_cast<int>(r.bottom));
       }
