@@ -1471,7 +1471,10 @@ bool App::Init(HINSTANCE instance) {
       SaveAppPrefs(prefs_);
       ApplyDockPrefs();
     } else if (id == L"theme_id") {
-      ApplyThemeId(NarrowUtf8(value));
+      // 分区样式只影响分区/页签/Dock/灵动岛，绝不能写 ui_theme——
+      // 那会把「分区主题」和「界面主题」绑死。365b17c 曾把 theme_id
+      // 接到 ApplyUiThemeId 上，换分区样式时界面深浅也跟着跳。
+      SetAllFenceStyle(value);
       return;
     } else if (id == L"ui_theme") {
       ApplyUiThemeId(NarrowUtf8(value));
@@ -5994,14 +5997,6 @@ void App::OpenLayoutEditor() {
   ApplyPageVisibility();
   RefreshSettingsList();
   ShowToast(L"布局已应用");
-}
-
-void App::ApplyGlobalThemeId(const std::string& theme_id) {
-  ApplyUiThemeId(theme_id);
-}
-
-void App::ApplyThemeId(const std::string& theme_id) {
-  ApplyUiThemeId(theme_id);
 }
 
 void App::ApplyUiThemeId(const std::string& ui_theme) {

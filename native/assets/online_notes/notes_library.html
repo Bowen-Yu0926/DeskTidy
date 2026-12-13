@@ -91,7 +91,11 @@
     position: relative;
     background: transparent;
     border: 1px solid transparent; border-radius: 9px;
-    padding: 6px 54px 6px 8px; margin: 1px 0; cursor: pointer;
+    /* 右侧留够 4 个操作按钮的宽度：关闭 23 + 删除 23 + 云标 21 +
+       更多 23 + 3 个 1px 间隙 ≈ 93px，再加 8px 呼吸位。
+       此前只留 54px（只够 2 个按钮），后加的两个按钮把标题压在了
+       下面——悬停时尤其明显。 */
+    padding: 6px 101px 6px 8px; margin: 1px 0; cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease;
     content-visibility: auto; contain-intrinsic-size: auto 46px;
   }

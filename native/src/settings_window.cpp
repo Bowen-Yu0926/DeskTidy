@@ -1497,7 +1497,8 @@ void SettingsWindow::DispatchAction(const std::wstring& json) {
     on_command_(L"toggle_page_lock:" +
                 std::to_wstring(JsonIntField(json, L"page", 0)));
   } else if (id == L"fence_apply_all" && on_ext_field_) {
-    // Reuse theme_id path → ApplyThemeId (all fences + default preset).
+    // Reuse theme_id path → SetAllFenceStyle (all fences + default preset).
+    // 只改分区配色，不碰界面深浅。
     const std::wstring style = JsonStringField(json, L"value");
     on_ext_field_(L"theme_id",
                   style.empty() ? WidenUtf8("navy") : style);
