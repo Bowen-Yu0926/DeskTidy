@@ -2041,7 +2041,17 @@ void NotesWindow::ApplyChrome() {
 }
 
 void NotesWindow::ApplyUiTheme(const std::string& ui_theme) {
-  ui_theme_ = NormalizeUiTheme(ui_theme);
+  // DeskNote 固定浅色（2026-12-13 用户决定），不再跟随 DeskTidy 的主题。
+  //
+  // 早先的行为是「DeskNote follows the DeskTidy UI theme」（2026-12-10
+  // 的决定），但它读的是共享的 app_prefs.json —— 用户在 DeskTidy 里
+  // 切深色，写作界面也跟着变黑，这与「便签是纸」的直觉相反。
+  //
+  // 参数保留是为了不改调用方（desknote_main.cpp 仍传 prefs.ui_theme），
+  // 这里直接忽略它的值。SetCurrentUiTheme("mica") 同样作用于 DeskNote
+  // 进程内的 mist 对话框与帮助窗口，保证整体一致。
+  (void)ui_theme;
+  ui_theme_ = "mica";
   SetCurrentUiTheme(ui_theme_);
   const auto vars = UiThemeCssVars(ui_theme_);
   auto pick = [&](const char* key, COLORREF fallback) -> COLORREF {

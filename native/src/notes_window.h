@@ -427,7 +427,7 @@ class NotesWindow {
   std::wstring font_face_ = L"Microsoft YaHei";
   HBRUSH rail_brush_ = nullptr;
   std::wstring path_;
-  std::string ui_theme_ = "mist";
+  std::string ui_theme_ = "mica";  // DeskNote 固定浅色，见 ApplyUiTheme
   // Encoding detected on Load(); Save() writes the same codec (P0-4).
   TextFileEncoding text_enc_ = TextFileEncoding::Utf8;
   std::vector<std::wstring> tab_paths_;

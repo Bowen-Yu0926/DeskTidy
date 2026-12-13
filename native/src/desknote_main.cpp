@@ -1,4 +1,3 @@
-#include "app_prefs.h"
 #include "desknote_launch.h"
 #include "elevated_save.h"
 #include "file_assoc.h"
@@ -253,12 +252,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     LogShutdown();
     return 1;
   }
-  {
-    AppPrefs prefs = LoadAppPrefs();
-    // DeskNote 跟随 DeskTidy 当前 UI 主题（深/浅），与 settings/todo 同源。
-    SetCurrentUiTheme(prefs.ui_theme);
-    notes.ApplyUiTheme(prefs.ui_theme);
-  }
+  // DeskNote 固定浅色（2026-12-13 用户决定），不再跟随 DeskTidy 的主题。
+  //
+  // 原先这里 LoadAppPrefs() 读共享的 app_prefs.json 并套用 ui_theme，
+  // 结果在 DeskTidy 里切深色时写作界面也跟着变黑。DeskNote 需要配置的
+  // 其它字段（搜索偏好等）由 NotesWindow 自己按需读取，这里不再加载。
+  SetCurrentUiTheme("mica");
+  notes.ApplyUiTheme("mica");
 
   if (cmd.paths.empty()) {
     notes.Present();
