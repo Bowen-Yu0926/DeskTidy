@@ -180,9 +180,48 @@ void ClearLegacy() {
   }
 }
 
+std::wstring ReadRegString(const std::wstring& subkey,
+                           const wchar_t* value_name) {
+  wchar_t buf[1024] = {};
+  DWORD size = sizeof(buf);
+  DWORD type = 0;
+  if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), value_name,
+                   RRF_RT_REG_SZ, &type, buf, &size) != ERROR_SUCCESS) {
+    return {};
+  }
+  return std::wstring(buf);
+}
+
+bool IsNoteAssocUpToDate() {
+  const std::wstring exe = NoteExe();
+  if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return false;
+  }
+  const std::wstring want_cmd = L"\"" + exe + L"\" \"%1\"";
+  const std::wstring want_ico = DeskNoteIconPath() + L",0";
+  const std::wstring got_prog_cmd = ReadRegString(
+      std::wstring(L"Software\\Classes\\") + kProgId + L"\\shell\\open\\command",
+      nullptr);
+  if (_wcsicmp(got_prog_cmd.c_str(), want_cmd.c_str()) != 0) return false;
+  const std::wstring got_ico = ReadRegString(
+      std::wstring(L"Software\\Classes\\") + kProgId + L"\\DefaultIcon",
+      nullptr);
+  if (_wcsicmp(got_ico.c_str(), want_ico.c_str()) != 0) return false;
+  const std::wstring got_app_cmd = ReadRegString(
+      std::wstring(L"Software\\Classes\\Applications\\") + kAppKey +
+          L"\\shell\\open\\command",
+      nullptr);
+  return _wcsicmp(got_app_cmd.c_str(), want_cmd.c_str()) == 0;
+}
+
 }  // namespace
 
 bool RegisterNoteFileAssociations() {
+  // 幂等快路径：路径与图标未变更时跳过写注册表与 SHChangeNotify(SHCNE_ASSOCCHANGED)，
+  // 避免每次启动强制刷新全系统图标缓存（冷启动可省 300~650ms）。
+  if (IsNoteAssocUpToDate()) {
+    return true;
+  }
   ClearLegacy();
   if (!WriteProgId()) {
     LogLineA("[assoc] WriteProgId FAILED (deskNote.exe missing?)");

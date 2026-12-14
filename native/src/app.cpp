@@ -1898,7 +1898,6 @@ bool App::Init(HINSTANCE instance) {
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
   public_host_.SetIconZoom(prefs_.public_icon_zoom);
   ApplyDockPrefs();
-  RegisterNoteFileAssociations();
   display_fp_ = DisplayFingerprint();
   display_work_ = PrimaryWorkArea();
   app_dpi_ = SystemDpi();
@@ -2059,7 +2058,21 @@ bool App::Init(HINSTANCE instance) {
   RebuildPublicItems();
   desktop_watch_.Reset();
   StartDesktopShellNotify();
-  SyncNativeShellVerbs(prefs_.desktop_right_click_menu);
+  // 文件关联、右键菜单注册表与 DeskNote 快捷方式均为幂等外围集成，移至后台线程执行，
+  // 不阻塞主线程首帧分区与灵动岛绘制。
+  {
+    const bool shell_menu = prefs_.desktop_right_click_menu;
+    const bool note_shortcuts = prefs_.notepad_enabled;
+    std::thread([shell_menu, note_shortcuts]() {
+      const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+      RegisterNoteFileAssociations();
+      SyncNativeShellVerbs(shell_menu);
+      SyncDeskNoteShortcuts(note_shortcuts);
+      if (hr == S_OK || hr == S_FALSE) {
+        CoUninitialize();
+      }
+    }).detach();
+  }
 
   // Win+D settle is driven by the keyboard hook. A tight restore timer
   // re-layered the fences and flashed the desktop.
@@ -2081,8 +2094,6 @@ bool App::Init(HINSTANCE instance) {
 
   CreateTrayIcon();
   ReregisterHotkeys();
-  // Refresh DeskNote.lnk → sibling deskNote.exe.
-  SyncDeskNoteShortcuts(prefs_.notepad_enabled);
   // Organized mode: Explorer icons off so fence pins are not duplicated.
   ReconcileNamespaceIconsOnStartup(true);
   SetDesktopIconsVisible(false);

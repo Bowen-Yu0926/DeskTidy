@@ -5,12 +5,17 @@
 
 #include <ShlObj.h>
 #include <shobjidl.h>
+#include <taskschd.h>
 
 #include <string>
 
+#pragma comment(lib, "taskschd.lib")
+#pragma comment(lib, "oleaut32.lib")
+
 namespace {
-// U5: mirror Python settings.py — HKCU Run value named "DeskTidy" is the single
-// source of truth (APP_NAME). Legacy Startup-folder shortcuts are migrated away.
+// U5: 优先使用当前用户无延迟登录计划任务（绕过 Windows HKCU\Run 的开机排队与
+// StartupDelay 节流，进桌面秒起，且无需 UAC）；仅当任务计划服务不可用时降级到 HKCU\Run。
+constexpr wchar_t kTaskName[] = L"DeskTidyAutostart";
 constexpr wchar_t kRunValueName[] = L"DeskTidy";
 constexpr wchar_t kShortcutName[] = L"DeskTidy Native.lnk";
 constexpr wchar_t kRunKeyPath[] =
@@ -130,16 +135,217 @@ void RemoveLegacyShortcuts() {
   }
 }
 
-bool RunValuePresent() {
+struct ComScope {
+  bool need_uninit = false;
+  ComScope() {
+    const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    need_uninit = (hr == S_OK || hr == S_FALSE);
+  }
+  ~ComScope() {
+    if (need_uninit) CoUninitialize();
+  }
+};
+
+struct BstrGuard {
+  BSTR b = nullptr;
+  explicit BstrGuard(const wchar_t* s) : b(s ? SysAllocString(s) : nullptr) {}
+  ~BstrGuard() {
+    if (b) SysFreeString(b);
+  }
+  operator BSTR() const { return b; }
+};
+
+bool ConnectTaskRoot(ITaskService** svc_out, ITaskFolder** root_out) {
+  *svc_out = nullptr;
+  *root_out = nullptr;
+  ITaskService* svc = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_TaskScheduler, nullptr,
+                                CLSCTX_INPROC_SERVER, IID_ITaskService,
+                                reinterpret_cast<void**>(&svc));
+  if (FAILED(hr) || !svc) return false;
+  VARIANT empty{};
+  VariantInit(&empty);
+  hr = svc->Connect(empty, empty, empty, empty);
+  if (FAILED(hr)) {
+    svc->Release();
+    return false;
+  }
+  ITaskFolder* root = nullptr;
+  BstrGuard root_path(L"\\");
+  hr = svc->GetFolder(root_path, &root);
+  if (FAILED(hr) || !root) {
+    svc->Release();
+    return false;
+  }
+  *svc_out = svc;
+  *root_out = root;
+  return true;
+}
+
+bool AutostartTaskEnabled() {
+  ComScope com;
+  ITaskService* svc = nullptr;
+  ITaskFolder* root = nullptr;
+  if (!ConnectTaskRoot(&svc, &root)) return false;
+
+  IRegisteredTask* task = nullptr;
+  BstrGuard name(kTaskName);
+  const HRESULT hr = root->GetTask(name, &task);
+  bool enabled = false;
+  if (SUCCEEDED(hr) && task) {
+    VARIANT_BOOL en = VARIANT_FALSE;
+    if (SUCCEEDED(task->get_Enabled(&en)) && en == VARIANT_TRUE) {
+      enabled = true;
+    }
+    task->Release();
+  }
+  root->Release();
+  svc->Release();
+  return enabled;
+}
+
+bool CreateOrUpdateAutostartTask(const std::wstring& exe) {
+  if (exe.empty()) return false;
+  ComScope com;
+  ITaskService* svc = nullptr;
+  ITaskFolder* root = nullptr;
+  if (!ConnectTaskRoot(&svc, &root)) {
+    LogLine(L"[autostart] TaskScheduler connect failed, will fallback to Run");
+    return false;
+  }
+
+  bool ok = false;
+  ITaskDefinition* def = nullptr;
+  if (SUCCEEDED(svc->NewTask(0, &def)) && def) {
+    IRegistrationInfo* reg = nullptr;
+    if (SUCCEEDED(def->get_RegistrationInfo(&reg)) && reg) {
+      BstrGuard desc(L"DeskTidy 桌面整理开机快速启动（无延迟）");
+      reg->put_Description(desc);
+      reg->Release();
+    }
+
+    IPrincipal* principal = nullptr;
+    if (SUCCEEDED(def->get_Principal(&principal)) && principal) {
+      principal->put_LogonType(TASK_LOGON_INTERACTIVE_TOKEN);
+      principal->put_RunLevel(TASK_RUNLEVEL_LUA);
+      principal->Release();
+    }
+
+    ITaskSettings* settings = nullptr;
+    if (SUCCEEDED(def->get_Settings(&settings)) && settings) {
+      settings->put_StartWhenAvailable(VARIANT_TRUE);
+      settings->put_DisallowStartIfOnBatteries(VARIANT_FALSE);
+      settings->put_StopIfGoingOnBatteries(VARIANT_FALSE);
+      settings->put_MultipleInstances(TASK_INSTANCES_IGNORE_NEW);
+      BstrGuard no_limit(L"PT0S");
+      settings->put_ExecutionTimeLimit(no_limit);
+      settings->Release();
+    }
+
+    ITriggerCollection* triggers = nullptr;
+    if (SUCCEEDED(def->get_Triggers(&triggers)) && triggers) {
+      ITrigger* trig = nullptr;
+      if (SUCCEEDED(triggers->Create(TASK_TRIGGER_LOGON, &trig)) && trig) {
+        ILogonTrigger* logon = nullptr;
+        if (SUCCEEDED(trig->QueryInterface(IID_ILogonTrigger,
+                                           reinterpret_cast<void**>(&logon))) &&
+            logon) {
+          BstrGuard id(L"DeskTidyLogon");
+          logon->put_Id(id);
+          // 显式清空延迟，进桌面即启动。
+          BstrGuard no_delay(L"");
+          logon->put_Delay(no_delay);
+          logon->Release();
+        }
+        trig->Release();
+      }
+      triggers->Release();
+    }
+
+    IActionCollection* actions = nullptr;
+    if (SUCCEEDED(def->get_Actions(&actions)) && actions) {
+      IAction* act = nullptr;
+      if (SUCCEEDED(actions->Create(TASK_ACTION_EXEC, &act)) && act) {
+        IExecAction* exec = nullptr;
+        if (SUCCEEDED(act->QueryInterface(IID_IExecAction,
+                                          reinterpret_cast<void**>(&exec))) &&
+            exec) {
+          BstrGuard path(exe.c_str());
+          exec->put_Path(path);
+          const size_t slash = exe.find_last_of(L"\\/");
+          if (slash != std::wstring::npos && slash > 0) {
+            const std::wstring dir = exe.substr(0, slash);
+            BstrGuard wd(dir.c_str());
+            exec->put_WorkingDirectory(wd);
+          }
+          exec->Release();
+        }
+        act->Release();
+      }
+      actions->Release();
+    }
+
+    IRegisteredTask* registered = nullptr;
+    BstrGuard name(kTaskName);
+    VARIANT empty{};
+    VariantInit(&empty);
+    const HRESULT hr = root->RegisterTaskDefinition(
+        name, def, TASK_CREATE_OR_UPDATE, empty, empty,
+        TASK_LOGON_INTERACTIVE_TOKEN, empty, &registered);
+    if (SUCCEEDED(hr) && registered) {
+      ok = true;
+      registered->Release();
+      LogLine(L"[autostart] registered logon task -> %s", exe.c_str());
+    } else {
+      LogLine(L"[autostart] RegisterTaskDefinition failed hr=0x%08x",
+              static_cast<unsigned>(hr));
+    }
+    def->Release();
+  }
+  root->Release();
+  svc->Release();
+  return ok;
+}
+
+bool DeleteAutostartTask() {
+  ComScope com;
+  ITaskService* svc = nullptr;
+  ITaskFolder* root = nullptr;
+  if (!ConnectTaskRoot(&svc, &root)) return false;
+  BstrGuard name(kTaskName);
+  const HRESULT hr = root->DeleteTask(name, 0);
+  root->Release();
+  svc->Release();
+  return SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+}
+
+bool RunValuePresent(bool* has_any_key_out = nullptr) {
+  if (has_any_key_out) *has_any_key_out = false;
   HKEY key = nullptr;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKeyPath, 0, KEY_QUERY_VALUE, &key) !=
       ERROR_SUCCESS) {
     return false;
   }
-  const LONG rc = RegQueryValueExW(key, kRunValueName, nullptr, nullptr, nullptr,
-                                   nullptr);
+  wchar_t buf[1024] = {};
+  DWORD type = 0;
+  DWORD size = sizeof(buf);
+  const LONG rc = RegQueryValueExW(key, kRunValueName, nullptr, &type,
+                                   reinterpret_cast<BYTE*>(buf), &size);
   RegCloseKey(key);
-  return rc == ERROR_SUCCESS;
+  if (rc != ERROR_SUCCESS) {
+    return false;
+  }
+  if (has_any_key_out) *has_any_key_out = true;
+  if ((type != REG_SZ && type != REG_EXPAND_SZ) || size <= sizeof(wchar_t)) {
+    return false;
+  }
+  std::wstring val(buf);
+  // 去掉首尾空白与引号，校验有效命令非空（防止空 REG_SZ 误判为已启用）
+  size_t a = 0;
+  while (a < val.size() && (val[a] == L' ' || val[a] == L'\t' || val[a] == L'"')) ++a;
+  size_t b = val.size();
+  while (b > a && (val[b - 1] == L' ' || val[b - 1] == L'\t' || val[b - 1] == L'"')) --b;
+  return b > a;
 }
 
 bool IsStartupApprovedDisabled() {
@@ -177,8 +383,10 @@ std::wstring NativeExePath() {
 }
 
 bool IsNativeAutostartEnabled() {
-  // U5: state = HKCU Run value presence (Python is_auto_start_enabled). Fall
-  // back to the legacy Startup lnk only for migration detection on old installs.
+  if (AutostartTaskEnabled()) {
+    return true;
+  }
+  // 兼容降级路径：HKCU Run 有效且未被任务管理器禁用
   if (RunValuePresent()) {
     return !IsStartupApprovedDisabled();
   }
@@ -194,17 +402,27 @@ bool IsNativeAutostartEnabled() {
 
 bool SetNativeAutostart(bool enable) {
   if (!enable) {
+    DeleteAutostartTask();
     const bool removed = RemoveRunValue();
     RemoveApproved();
     RemoveLegacyApproved();
     RemoveLegacyShortcuts();
-    return removed && !RunValuePresent();
+    return removed && !RunValuePresent() && !AutostartTaskEnabled();
   }
 
   const std::wstring exe = NativeExePath();
   if (exe.empty()) {
     return false;
   }
+  // 优先写入无延迟登录计划任务；成功后清理 Run 键避免开机重复启动。
+  if (CreateOrUpdateAutostartTask(exe)) {
+    RemoveRunValue();
+    RemoveApproved();
+    RemoveLegacyShortcuts();
+    RemoveLegacyApproved();
+    return true;
+  }
+  // 计划任务服务不可用时降级写 HKCU\Run
   const std::wstring command = L"\"" + exe + L"\"";
   if (!SetRunValue(command)) {
     return false;
@@ -252,18 +470,34 @@ void MigratePythonAutostartOnce() {
                           : GetFileAttributesW(native_lnk_path.c_str());
   const bool native_lnk =
       attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+  bool has_run_key = false;
+  const bool has_valid_run = RunValuePresent(&has_run_key);
 
-  if (!python_lnk && !native_lnk) {
+  // 已有旧 HKCU\Run 项（含损坏的空值）或旧启动快捷方式时，平滑升级为无延迟登录计划任务。
+  if (!python_lnk && !native_lnk && !has_run_key) {
     return;
   }
   const std::wstring exe = NativeExePath();
-  if (exe.empty() || !SetRunValue(L"\"" + exe + L"\"")) {
+  if (exe.empty()) {
+    return;
+  }
+  if (CreateOrUpdateAutostartTask(exe)) {
+    RemoveRunValue();
+    RemoveApproved();
+    RemoveLegacyShortcuts();
+    RemoveLegacyApproved();
+    LogLine(L"[autostart] upgraded to logon task -> %s (py_lnk=%d native_lnk=%d run_valid=%d)",
+            exe.c_str(), python_lnk ? 1 : 0, native_lnk ? 1 : 0,
+            has_valid_run ? 1 : 0);
+    return;
+  }
+  if (!SetRunValue(L"\"" + exe + L"\"")) {
     LogLine(L"[autostart] migration aborted: SetRunValue failed, keeping legacy shortcuts");
     return;
   }
   WriteApprovedEnabled();
   RemoveLegacyShortcuts();
   RemoveLegacyApproved();
-  LogLine(L"[autostart] migrated legacy shortcut → %s (py_lnk=%d native_lnk=%d)",
+  LogLine(L"[autostart] migrated legacy shortcut -> %s (py_lnk=%d native_lnk=%d)",
           exe.c_str(), python_lnk ? 1 : 0, native_lnk ? 1 : 0);
 }
