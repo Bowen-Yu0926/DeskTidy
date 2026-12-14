@@ -168,8 +168,8 @@
 <div id="wrap">
   <div id="card">
     <button id="close" title="关闭">×</button>
-    <h2 class="head-title" id="title">验证器云同步账号</h2>
-    <p class="head-sub" id="sub">独立于 DeskNote 的桌面验证器同步账号，密钥仅在本机端到端加密。</p>
+    <h2 class="head-title" id="title">云同步账号</h2>
+    <p class="head-sub" id="sub">DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。</p>
 
     <div class="tabs" id="tabs">
       <button class="tab active" data-tab="login">登录</button>
@@ -208,6 +208,7 @@
 
     <div class="actions">
       <button class="link-btn hidden" id="btn-local" type="button">仅使用本机模式</button>
+      <button class="link-btn" id="btn-browser-login" type="button">🌐 浏览器一键登录</button>
       <span class="spacer"></span>
       <button class="btn" id="btn-cancel" type="button">取消</button>
       <button class="btn primary" id="btn-submit" type="button">登录</button>
@@ -234,6 +235,7 @@
     busy = on;
     $('btn-submit').disabled = on;
     $('btn-cancel').disabled = on;
+    $('btn-browser-login').disabled = on;
     if (on) {
       $('btn-submit').textContent = mode === 'unlock' ? '解锁中…' : '登录中…';
     } else {
@@ -254,10 +256,11 @@
     $('adv-box').classList.toggle('hidden', isUnlock);
     // 登录页也保留本机模式入口：导入流程先提示登录，用户可明确改选只存本机。
     $('btn-local').classList.remove('hidden');
-    $('title').textContent = isUnlock ? '解锁桌面验证器' : '验证器云同步账号';
+    $('btn-browser-login').classList.toggle('hidden', isUnlock);
+    $('title').textContent = isUnlock ? '解锁桌面验证器' : '云同步账号';
     $('sub').textContent = isUnlock
       ? '重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。'
-      : '独立于 DeskNote 的桌面验证器同步账号，密钥仅在本机端到端加密。';
+      : 'DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。';
     $('lbl-pass').textContent = isUnlock ? '账号密码' : '密码';
     document.querySelectorAll('.tab').forEach((t) => {
       t.classList.toggle('active', t.dataset.tab === mode);
@@ -290,6 +293,14 @@
     // 与 cancel 区分：明确选择本机模式时调用方应继续（本地导入），
     // 取消/关闭则中止整个流程。
     post({ type: 'action', id: 'local' });
+  });
+
+  $('btn-browser-login').addEventListener('click', () => {
+    if (busy) return;
+    setError('');
+    const api_base = $('inp-api').value.trim();
+    setBusy(true);
+    post({ type: 'action', id: 'browser_login', api_base });
   });
 
   $('btn-cancel').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));

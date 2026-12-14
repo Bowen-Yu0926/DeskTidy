@@ -24,6 +24,7 @@ struct UnlockState {
   bool done = false;
   bool ok = false;
   VaultLoginError login_err = VaultLoginError::None;
+  std::wstring err_msg;
 };
 
 
@@ -963,6 +964,43 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         return false;   // 保持对话框打开，等异步结果
       }
 
+      if (id == L"browser_login") {
+        if (!apply_api_base()) {
+          clear_pass();
+          return false;
+        }
+        {
+          std::lock_guard<std::mutex> lk(unlock->mu);
+          if (unlock->busy) {
+            clear_pass();
+            return false;
+          }
+          unlock->busy = true;
+        }
+        MistWebDialogPostJson(
+            &dlg,
+            L"{\"type\":\"busy\",\"message\":\"已打开浏览器，请在星航导航完成登录授权（90 秒内有效）…\"}");
+
+        HWND hwnd = dlg.hwnd;
+        std::thread([unlock, hwnd]() mutable {
+          std::wstring err_msg;
+          const bool ok = VaultHttpBrowserHandoffLogin(&err_msg);
+          {
+            std::lock_guard<std::mutex> lk(unlock->mu);
+            unlock->busy = false;
+            unlock->ok = ok;
+            unlock->err_msg = std::move(err_msg);
+            unlock->done = true;
+          }
+          if (hwnd) {
+            PostMessageW(hwnd, WM_APP + 81, 3, 0);
+          }
+        }).detach();
+
+        clear_pass();
+        return false;
+      }
+
       if (id == L"register") {
         // 注册入口已在 UI 关闭：账号由站长在服务端手动创建。
         // 保留这个分支只为给越界调用一个明确答复，而不是静默失败。
@@ -977,21 +1015,31 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       return false;
     };
 
-    // 后台解锁线程完成后回到这里（主线程），把结果回填给 WebView。
+    // 后台解锁/登录线程完成后回到这里（主线程），把结果回填给 WebView。
     dlg.on_deferred = [&, unlock](WPARAM op, LPARAM) {
-      if (op != 1 && op != 2) return;
+      if (op != 1 && op != 2 && op != 3) return;
       bool ok = false;
       VaultLoginError login_err = VaultLoginError::None;
+      std::wstring err_msg;
       {
         std::lock_guard<std::mutex> lk(unlock->mu);
         if (!unlock->done) return;
         ok = unlock->ok;
         login_err = unlock->login_err;
+        err_msg = std::move(unlock->err_msg);
         unlock->done = false;
       }
       if (ok) {
         succeeded = true;
         MistWebDialogClose(&dlg);
+        return;
+      }
+      if (op == 3) {
+        const std::wstring msg =
+            err_msg.empty() ? L"浏览器一键登录失败，请重试。" : err_msg;
+        MistWebDialogPostJson(
+            &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
+                      MistJsonEscape(msg) + L"\"}");
         return;
       }
       if (op == 2) {

@@ -149,6 +149,8 @@ constexpr UINT kMsgTotpShowUnlock = WM_APP + 162;
 constexpr UINT kMsgTotpHide = WM_APP + 164;
 // 管理员账号管理：后台线程完成后唤醒主线程
 constexpr UINT kMsgAdminDone = WM_APP + 163;
+// 会话因 401 过期或外部登出被清空：唤醒主线程刷新设置页与验证器 UI
+constexpr UINT kMsgVaultSessionCleared = WM_APP + 165;
 constexpr WPARAM kAdminKindList = 1;
 constexpr WPARAM kAdminKindCreate = 2;
 constexpr WPARAM kAdminKindReset = 3;
@@ -1129,8 +1131,13 @@ bool App::Init(HINSTANCE instance) {
   // whose WndProc never handle kMsgUpdateCheckDone. Register the message
   // window so those entry points post results here instead of into the void.
   SetUpdateResultWindow(message_hwnd_);
-  // DeskTidy 桌面验证器使用独立会话文件，与 DeskNote 登录态完全解耦。
-  VaultHttpSetSessionFileName(L"desktidy_totp_session.json");
+  // DeskTidy 与 DeskNote 共用同一份本机 DPAPI 加密会话（account_vault_session.json），
+  // 一处登录/登出/401 过期，两款桌面端自动同步。
+  VaultHttpSetOnSessionCleared([hwnd = message_hwnd_]() {
+    if (hwnd) {
+      PostMessageW(hwnd, kMsgVaultSessionCleared, 0, 0);
+    }
+  });
   // Cut-ghost dimming tracks Explorer Preferred DropEffect changes.
   ChangeWindowMessageFilter(WM_COPYDATA, 1);
   ChangeWindowMessageFilter(kCliActionMsg, 1);
@@ -9510,6 +9517,13 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         SaveAppPrefs(self->prefs_);
         self->PushExtensionSettings();
       }
+      return 0;
+    }
+    case kMsgVaultSessionCleared: {
+      if (self->totp_widget_.Hwnd() && self->totp_widget_.IsVisible()) {
+        self->totp_widget_.Reload({});
+      }
+      self->PushExtensionSettings();
       return 0;
     }
     case kMsgDesktopPaste:

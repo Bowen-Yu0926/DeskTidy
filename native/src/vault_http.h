@@ -58,6 +58,12 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
                        const std::wstring& display_name,
                        std::wstring* error_msg);
 bool VaultHttpLogout();
+// 方案 A 跨端一键登录（网页 → 桌面）：在 127.0.0.1 开临时回环回调端口，
+// 拉起系统浏览器访问星航导航授权页，换取独立桌面 token 并写入共享会话。
+bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg = nullptr);
+// 方案 A 跨端免密打开网页（桌面 → 网页）：用当前桌面 token 向后端申请 60 秒
+// 一次性授权码，返回带 #handoff=<code> 的网页 URL。
+bool VaultHttpCreateBrowserHandoffUrl(std::wstring* url_out);
 // 单调递增的会话代际号：每次登录/登出/清理 Session 时递增，后台线程回写缓存前用于防串号。
 uint64_t VaultHttpSessionGeneration();
 // 注册会话清理回调（在 ClearSessionFile 清本地凭据的同一同步点执行，如清理云笔记磁盘缓存）。

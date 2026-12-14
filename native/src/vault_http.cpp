@@ -5,9 +5,12 @@
 
 #include "log.h"
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <Windows.h>
 #include <bcrypt.h>
 #include <dpapi.h>
+#include <shellapi.h>
 #include <winhttp.h>
 
 #include <atomic>
@@ -26,6 +29,8 @@
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "shell32.lib")
 
 namespace {
 
@@ -534,13 +539,14 @@ bool IsAllowedApiUrl(const UrlParts& parts) {
          parts.host == L"127.0.0.1" || parts.host == L"::1";
 }
 
-Session LoadSession() {
-  std::lock_guard<std::mutex> lock(g_session_mutex);
+Session ParseSessionFromFile(const std::wstring& path, bool* exists_out = nullptr) {
   Session s;
-  std::ifstream in(SessionPath());
+  std::ifstream in(path);
   if (!in) {
+    if (exists_out) *exists_out = false;
     return s;
   }
+  if (exists_out) *exists_out = true;
   std::ostringstream ss;
   ss << in.rdbuf();
   const std::string json = ss.str();
@@ -572,6 +578,37 @@ Session LoadSession() {
     s.is_admin = admin;
   }
   return s;
+}
+
+bool SaveSession(const Session& s);
+
+Session LoadSession() {
+  Session migrated;
+  bool should_migrate = false;
+  {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    bool exists = false;
+    Session s = ParseSessionFromFile(SessionPath(), &exists);
+    if (exists) {
+      return s;
+    }
+    // 平滑迁移旧版独立验证器会话（desktidy_totp_session.json -> 桌面共享会话）
+    const std::wstring legacy_path =
+        JoinPath(NativeDataDir(), L"desktidy_totp_session.json");
+    bool legacy_exists = false;
+    Session legacy = ParseSessionFromFile(legacy_path, &legacy_exists);
+    if (legacy_exists && !legacy.token.empty()) {
+      migrated = std::move(legacy);
+      should_migrate = true;
+    } else {
+      return s;
+    }
+  }
+  if (should_migrate) {
+    SaveSession(migrated);
+    return migrated;
+  }
+  return Session{};
 }
 
 bool SaveSession(const Session& s) {
@@ -618,6 +655,13 @@ void ClearSessionFile() {
     const std::wstring path = SessionPath();
     DeleteFileW(path.c_str());
     DeleteFileW((path + L".bak").c_str());
+    // 一并清理历史独立会话文件，防止下次 LoadSession 重新迁回失效 token
+    const std::wstring legacy =
+        JoinPath(NativeDataDir(), L"desktidy_totp_session.json");
+    if (_wcsicmp(legacy.c_str(), path.c_str()) != 0) {
+      DeleteFileW(legacy.c_str());
+      DeleteFileW((legacy + L".bak").c_str());
+    }
     g_session_gen.fetch_add(1, std::memory_order_acq_rel);
   }
   std::function<void()> cb;
@@ -628,6 +672,31 @@ void ClearSessionFile() {
   if (cb) {
     cb();
   }
+}
+
+// 统一 401 自动登出（防 TOCTOU）：仅当磁盘上的当前 token 与刚刚报 401 的
+// expired_token 一致时才清理，避免并发慢请求把用户刚刚重新登录的新会话误删。
+void ClearSessionIfTokenMatches(const std::wstring& expired_token) {
+  if (expired_token.empty()) return;
+  bool matched = false;
+  {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    Session cur = ParseSessionFromFile(SessionPath());
+    if (!cur.token.empty() && cur.token == expired_token) {
+      matched = true;
+    }
+  }
+  if (!matched) return;
+  LogLine(L"[vault] HTTP 401 detected on authed request; clearing expired session");
+  VaultHttpClearMasterKey();
+  ClearSessionFile();
+}
+
+bool IsPasswordCheckEndpoint(const std::wstring& rel_path) {
+  return rel_path.find(L"auth/verify-password") != std::wstring::npos ||
+         rel_path.find(L"auth/change-password") != std::wstring::npos ||
+         rel_path.find(L"auth/login") != std::wstring::npos ||
+         rel_path.find(L"auth/register") != std::wstring::npos;
 }
 
 struct HttpResponse {
@@ -734,8 +803,14 @@ class VaultClient {
       if (out->body.find("aes.js") != std::string::npos ||
           out->body.find("This site requires Javascript") != std::string::npos ||
           !JsonOkTrue(out->body)) {
-        return RawRequest(method, url, body_utf8, auth, out, true);
+        if (!RawRequest(method, url, body_utf8, auth, out, true)) {
+          return false;
+        }
       }
+    }
+    if (auth && out && out->status == 401 && !token_.empty() &&
+        !IsPasswordCheckEndpoint(rel_path)) {
+      ClearSessionIfTokenMatches(token_);
     }
     return true;
   }
@@ -765,8 +840,14 @@ class VaultClient {
       const std::string solved = SolveByethostTestCookie(out->body);
       if (!solved.empty()) {
         CacheByethostCookie(solved);
-        return RawRequest(method, url, body_utf8, auth, out, true);
+        if (!RawRequest(method, url, body_utf8, auth, out, true)) {
+          return false;
+        }
       }
+    }
+    if (auth && out && out->status == 401 && !token_.empty() &&
+        !IsPasswordCheckEndpoint(rel_path)) {
+      ClearSessionIfTokenMatches(token_);
     }
     return true;
   }
@@ -2495,5 +2576,274 @@ bool VaultHttpAdminDeleteUser(int user_id, std::wstring* error) {
     if (error) *error = ExtractError(resp.body, L"删除失败");
     return false;
   }
+  return true;
+}
+
+namespace {
+
+std::wstring WebOriginFromApiBase(const std::wstring& api_base) {
+  std::wstring base = NormalizeBase(api_base);
+  // 去掉末尾的 "api/" 得到前端站点根地址
+  if (base.size() >= 4) {
+    const std::wstring tail = base.substr(base.size() - 4);
+    if (_wcsicmp(tail.c_str(), L"api/") == 0) {
+      base.resize(base.size() - 4);
+    }
+  }
+  if (base.empty()) {
+    return L"https://chromhome.kdns.fr/";
+  }
+  if (base.back() != L'/') base.push_back(L'/');
+  return base;
+}
+
+std::string RandomHex16() {
+  BYTE buf[16]{};
+  if (BCryptGenRandom(nullptr, buf, sizeof(buf),
+                      BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    return {};
+  }
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(32);
+  for (BYTE b : buf) {
+    out.push_back(kHex[(b >> 4) & 0xF]);
+    out.push_back(kHex[b & 0xF]);
+  }
+  return out;
+}
+
+std::string UrlDecodeParam(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] == '%' && i + 2 < in.size()) {
+      auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      };
+      int hi = hex(in[i + 1]);
+      int lo = hex(in[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    } else if (in[i] == '+') {
+      out.push_back(' ');
+      continue;
+    }
+    out.push_back(in[i]);
+  }
+  return out;
+}
+
+std::string QueryParam(const std::string& qs, const std::string& key) {
+  const std::string prefix = key + "=";
+  size_t pos = 0;
+  while (pos < qs.size()) {
+    size_t amp = qs.find('&', pos);
+    if (amp == std::string::npos) amp = qs.size();
+    if (amp - pos >= prefix.size() &&
+        qs.compare(pos, prefix.size(), prefix) == 0) {
+      return UrlDecodeParam(qs.substr(pos + prefix.size(), amp - pos - prefix.size()));
+    }
+    pos = amp + 1;
+  }
+  return {};
+}
+
+}  // namespace
+
+bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
+  auto set_err = [&](const std::wstring& m) {
+    if (error_msg) *error_msg = m;
+  };
+  WSADATA wsa{};
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    set_err(L"无法初始化本地网络组件");
+    return false;
+  }
+  struct WsaGuard {
+    ~WsaGuard() { WSACleanup(); }
+  } wsa_guard;
+
+  SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (listen_sock == INVALID_SOCKET) {
+    set_err(L"无法创建本地回环监听");
+    return false;
+  }
+  struct SockGuard {
+    SOCKET s;
+    ~SockGuard() {
+      if (s != INVALID_SOCKET) closesocket(s);
+    }
+  } listen_guard{listen_sock};
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;  // 系统分配随机空闲端口
+  if (bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+      listen(listen_sock, 4) != 0) {
+    set_err(L"无法绑定本地授权回调端口");
+    return false;
+  }
+  int addr_len = sizeof(addr);
+  if (getsockname(listen_sock, reinterpret_cast<sockaddr*>(&addr), &addr_len) != 0) {
+    set_err(L"无法获取回调端口");
+    return false;
+  }
+  const int port = ntohs(addr.sin_port);
+  const std::string state = RandomHex16();
+  if (state.empty()) {
+    set_err(L"随机数生成失败");
+    return false;
+  }
+
+  Session s = LoadSession();
+  const std::wstring web_origin = WebOriginFromApiBase(s.api_base);
+  const std::wstring auth_url = web_origin + L"?desktop_auth_port=" +
+                                std::to_wstring(port) + L"&state=" +
+                                WidenUtf8(state);
+  HINSTANCE open_res =
+      ShellExecuteW(nullptr, L"open", auth_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(open_res) <= 32) {
+    set_err(L"无法打开系统浏览器");
+    return false;
+  }
+
+  // 等待浏览器回跳（最长 90 秒），跳过浏览器发出的 favicon 等无关请求
+  std::string code;
+  const ULONGLONG deadline = GetTickCount64() + 90000ULL;
+  while (GetTickCount64() < deadline) {
+    const ULONGLONG left_ms = deadline - GetTickCount64();
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(listen_sock, &rfds);
+    timeval tv{};
+    tv.tv_sec = static_cast<long>((std::min)(left_ms / 1000ULL, 1ULL));
+    tv.tv_usec = static_cast<long>((left_ms % 1000ULL) * 1000ULL);
+    int ready = select(0, &rfds, nullptr, nullptr, &tv);
+    if (ready <= 0) continue;
+
+    SOCKET cli = accept(listen_sock, nullptr, nullptr);
+    if (cli == INVALID_SOCKET) continue;
+    SockGuard cli_guard{cli};
+
+    DWORD rcv_timeout = 3000;
+    setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&rcv_timeout), sizeof(rcv_timeout));
+    char buf[4096]{};
+    int n = recv(cli, buf, sizeof(buf) - 1, 0);
+    if (n <= 0) continue;
+
+    std::string req(buf, static_cast<size_t>(n));
+    size_t sp1 = req.find(' ');
+    size_t sp2 = (sp1 != std::string::npos) ? req.find(' ', sp1 + 1) : std::string::npos;
+    std::string target =
+        (sp1 != std::string::npos && sp2 != std::string::npos)
+            ? req.substr(sp1 + 1, sp2 - sp1 - 1)
+            : std::string();
+
+    if (target.rfind("/callback?", 0) != 0) {
+      const char* not_found =
+          "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      send(cli, not_found, static_cast<int>(std::strlen(not_found)), 0);
+      continue;
+    }
+
+    const std::string qs = target.substr(10);
+    const std::string got_state = QueryParam(qs, "state");
+    const std::string got_code = QueryParam(qs, "code");
+    const bool valid = (!got_code.empty() && got_state == state);
+    const char* html_ok =
+        "<!doctype html><meta charset=\"utf-8\"><title>授权成功</title>"
+        "<body style=\"font-family:system-ui,sans-serif;background:#0b1120;color:#e2e8f0;"
+        "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;\">"
+        "<div style=\"text-align:center;padding:28px 36px;border-radius:14px;"
+        "background:#1e293b;border:1px solid rgba(56,189,248,.35);\">"
+        "<h2 style=\"margin:0 0 8px;color:#38bdf8;\">桌面端授权成功</h2>"
+        "<p style=\"margin:0;color:#94a3b8;font-size:14px;\">DeskTidy 与 DeskNote 已自动登录，可以关闭此页面。</p>"
+        "</div></body>";
+    const char* html_bad =
+        "<!doctype html><meta charset=\"utf-8\"><title>授权失败</title>"
+        "<body style=\"font-family:system-ui,sans-serif;background:#0b1120;color:#f87171;"
+        "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;\">"
+        "<p>授权校验失败，请回到软件重新发起。</p></body>";
+    const char* body = valid ? html_ok : html_bad;
+    std::ostringstream resp;
+    resp << "HTTP/1.1 " << (valid ? "200 OK" : "400 Bad Request")
+         << "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "
+         << std::strlen(body) << "\r\nConnection: close\r\n\r\n"
+         << body;
+    const std::string resp_s = resp.str();
+    send(cli, resp_s.c_str(), static_cast<int>(resp_s.size()), 0);
+    if (valid) {
+      code = got_code;
+      break;
+    }
+  }
+
+  if (code.empty()) {
+    set_err(L"浏览器授权超时或已取消");
+    return false;
+  }
+
+  VaultClient client(s.api_base);
+  std::string payload = "{\"code\":\"" + EscapeJson(code) + "\"}";
+  HttpResponse resp;
+  const bool req_ok =
+      client.Request(L"POST", L"auth/handoff/exchange", &payload, false, &resp);
+  SecureZeroMemory(payload.data(), payload.size());
+  if (!req_ok) {
+    set_err(L"无法连接同步服务器");
+    return false;
+  }
+  std::string token;
+  if (!JsonOkTrue(resp.body) || !FindStringField(resp.body, "token", &token) ||
+      token.empty()) {
+    set_err(ExtractError(resp.body, L"授权码兑换失败，请重试"));
+    return false;
+  }
+  std::string login_u8;
+  FindStringField(resp.body, "login", &login_u8);
+  s.login = WidenUtf8(login_u8);
+  s.token = WidenUtf8(token);
+  std::string salt, check, algo;
+  int iters = 0;
+  if (FindStringField(resp.body, "kdf_salt", &salt)) s.kdf_salt = WidenUtf8(salt);
+  if (FindIntField(resp.body, "kdf_iterations", &iters)) s.kdf_iterations = iters;
+  if (FindStringField(resp.body, "kdf_algo", &algo)) s.kdf_algo = WidenUtf8(algo);
+  if (FindStringField(resp.body, "key_check", &check)) s.key_check = WidenUtf8(check);
+  bool is_admin = false;
+  if (FindBoolField(resp.body, "is_admin", &is_admin)) s.is_admin = is_admin;
+  if (!SaveSession(s)) {
+    set_err(L"保存本地加密会话失败");
+    return false;
+  }
+  return true;
+}
+
+bool VaultHttpCreateBrowserHandoffUrl(std::wstring* url_out) {
+  if (!url_out) return false;
+  url_out->clear();
+  Session s = LoadSession();
+  if (s.token.empty()) return false;
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+  const std::string empty = "{}";
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"POST", L"auth/handoff/create", &empty, true, &resp)) {
+    return false;
+  }
+  std::string code;
+  if (!JsonOkTrue(resp.body) || !FindStringField(resp.body, "code", &code) ||
+      code.empty()) {
+    return false;
+  }
+  *url_out = WebOriginFromApiBase(s.api_base) + L"#handoff=" + WidenUtf8(code);
   return true;
 }
