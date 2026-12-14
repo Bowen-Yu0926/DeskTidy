@@ -151,6 +151,8 @@ constexpr UINT kMsgTotpHide = WM_APP + 164;
 constexpr UINT kMsgAdminDone = WM_APP + 163;
 // 会话因 401 过期或外部登出被清空：唤醒主线程刷新设置页与验证器 UI
 constexpr UINT kMsgVaultSessionCleared = WM_APP + 165;
+// 启用身份验证器开关的异步登录/解锁流程（脱离 WebView2 WebMessageReceived 重入上下文）
+constexpr UINT kMsgTotpEnableFlow = WM_APP + 166;
 constexpr WPARAM kAdminKindList = 1;
 constexpr WPARAM kAdminKindCreate = 2;
 constexpr WPARAM kAdminKindReset = 3;
@@ -1141,6 +1143,9 @@ bool App::Init(HINSTANCE instance) {
   // Cut-ghost dimming tracks Explorer Preferred DropEffect changes.
   ChangeWindowMessageFilter(WM_COPYDATA, 1);
   ChangeWindowMessageFilter(kCliActionMsg, 1);
+  if (const UINT shared_msg = VaultHttpSharedSessionMessage()) {
+    ChangeWindowMessageFilter(shared_msg, 1);
+  }
   AddClipboardFormatListener(message_hwnd_);
   WTSRegisterSessionNotification(message_hwnd_, NOTIFY_FOR_THIS_SESSION);
   // P1-12: drive the floating drop hint from the OLE drag loop.
@@ -1379,30 +1384,26 @@ bool App::Init(HINSTANCE instance) {
       prefs_.clock_widget_enabled = false;
       clock_widget_.SetVisible(false);
     } else if (id == L"totp_widget_enabled") {
-      // 启用身份验证器时先完成登录/解锁（或明确选择本机模式），
-      // 完成后入口才出现在灵动岛/宠物气泡上；取消弹窗则回退为关闭态。
+      // 启用身份验证器必须先完成登录/解锁，否则不允许启用（开关弹回关闭态）。
+      // 注意：ext_toggle 在 WebView2 WebMessageReceived 回调内同步触发，
+      // 必须通过 PostMessageW 异步跳出后再弹 Mist WebView2 登录窗，否则会因重入被拦截。
       if (value) {
-        bool allow_enable = true;
-        if (!VaultHttpLoggedIn() || !VaultHttpHasMasterKey()) {
-          bool local_only = false;
-          HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
-          const bool unlock_mode = VaultHttpLoggedIn();
-          const bool ok = TotpAddDialog::ShowAccountDialog(
-              owner, instance_, unlock_mode, &local_only);
-          allow_enable = ok || local_only;
-        }
-        prefs_.totp_widget_enabled = allow_enable;
-        if (allow_enable && totp_widget_.Hwnd() && VaultHttpLoggedIn() &&
-            VaultHttpHasMasterKey()) {
-          std::vector<BYTE> key = VaultHttpGetMasterKey();
-          totp_widget_.Reload(key);
-          if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        if (VaultHttpLoggedIn() && VaultHttpHasMasterKey()) {
+          prefs_.totp_widget_enabled = true;
+          if (totp_widget_.Hwnd()) {
+            std::vector<BYTE> key = VaultHttpGetMasterKey();
+            totp_widget_.Reload(key);
+            if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+          }
+        } else {
+          prefs_.totp_widget_enabled = false;
+          if (message_hwnd_) {
+            PostMessageW(message_hwnd_, kMsgTotpEnableFlow, 0, 0);
+          }
         }
       } else {
         prefs_.totp_widget_enabled = false;
         totp_widget_.Hide();
-        // 连同「打开着」的状态一起清掉：否则重新启用功能后，
-        // 下次启动会因为残留的 panel_open 又自己弹出来。
         prefs_.totp_panel_open = false;
       }
     } else if (id == L"dynamic_island_enabled") {
@@ -3389,6 +3390,20 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     OpenTotpAddDialog();
   } else if (id == L"totp_account") {
     OpenTotpAccountDialog(VaultHttpLoggedIn() && !VaultHttpHasMasterKey());
+  } else if (id == L"totp_enable_flow") {
+    const bool unlock_mode = VaultHttpLoggedIn();
+    const bool ok = TotpAddDialog::ShowAccountDialog(
+        owner, instance_, unlock_mode, nullptr);
+    const bool allow = ok && VaultHttpLoggedIn();
+    prefs_.totp_widget_enabled = allow;
+    if (allow && totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
+      std::vector<BYTE> key = VaultHttpGetMasterKey();
+      totp_widget_.Reload(key);
+      if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+    }
+    SaveAppPrefs(prefs_);
+    PushExtensionSettings();
+    SyncPageChrome();
   } else if (id == L"totp_logout") {
     LogoutTotpAccount();
   } else if (id == L"notepad_browse") {
@@ -5301,15 +5316,6 @@ void App::SeatAllFencesUnderApps() {
       clock_widget_.RefreshLayer();
     }
   }
-  // 验证器浮窗与时钟同属桌面层挂件。仅在浮窗当前处于打开态时重新落座，
-  // 否则 seat() 内的 AttachOverlayToDesktop 会把隐藏中的浮窗强行 Show 出来，
-  // 导致 want_visible_==false 却挂在桌面上、点空白与按 Esc 都关不掉。
-  if (!icons_visible_intent_ && prefs_.totp_widget_enabled &&
-      totp_widget_.IsVisible() && totp_widget_.Hwnd()) {
-    if (seat(totp_widget_.Hwnd()) && IsWindowVisible(totp_widget_.Hwnd())) {
-      totp_widget_.RefreshLayer();
-    }
-  }
   if (IslandShouldShow() && dynamic_island_.Hwnd()) {
     if (seat(dynamic_island_.Hwnd()) &&
         IsWindowVisible(dynamic_island_.Hwnd())) {
@@ -5326,6 +5332,17 @@ void App::SeatAllFencesUnderApps() {
     }
     if (healed && IsWindowVisible(pet_.Hwnd()) && !IsIconic(pet_.Hwnd())) {
       pet_.RefreshLayer();
+    }
+  }
+  // 验证器浮窗在桌面层内必须始终位于所有分区/灵动岛/宠物之上，
+  // 且仅在当前打开态时重新落座，避免把隐藏浮窗强行 Show 出来。
+  if (!icons_visible_intent_ && prefs_.totp_widget_enabled &&
+      totp_widget_.IsVisible() && totp_widget_.Hwnd()) {
+    const bool healed = seat(totp_widget_.Hwnd());
+    RaiseOverlayInDesktopBandWith(totp_widget_.Hwnd(), band,
+                                  /*bring_above_peers=*/true);
+    if (healed && IsWindowVisible(totp_widget_.Hwnd())) {
+      totp_widget_.RefreshLayer();
     }
   }
   // Honor the user's show/hide-icons intent (Ctrl+Shift+H). Do not force
@@ -8762,6 +8779,15 @@ void App::RestoreDesktopChrome() {
       pet_.RefreshLayer();
     }
   }
+  if (!icons_visible_intent_ && prefs_.totp_widget_enabled &&
+      totp_widget_.IsVisible() && totp_widget_.Hwnd()) {
+    const bool need_present = reattach(totp_widget_.Hwnd());
+    RaiseOverlayInDesktopBandWith(totp_widget_.Hwnd(), restore_band,
+                                  /*bring_above_peers=*/true);
+    if (need_present && IsWindowVisible(totp_widget_.Hwnd())) {
+      totp_widget_.RefreshLayer();
+    }
+  }
   show_desktop_seated_ = show_desktop;
 }
 
@@ -9370,6 +9396,32 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
     self->ScheduleDesktopBandRestore();
     return 0;
   }
+  const UINT s_msg_shared_session = VaultHttpSharedSessionMessage();
+  if (s_msg_shared_session != 0 && msg == s_msg_shared_session) {
+    if (static_cast<DWORD>(wparam) != GetCurrentProcessId()) {
+      // 来自 DeskNote 等同源桌面程序的登录/登出广播：清理旧内存密钥并按最新磁盘会话同步。
+      VaultHttpClearMasterKey();
+      if (VaultHttpLoggedIn()) {
+        if (self->totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
+          std::vector<BYTE> key = VaultHttpGetMasterKey();
+          self->totp_widget_.Reload(key);
+          if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        }
+        self->PushExtensionSettings();
+      } else {
+        if (self->totp_widget_.Hwnd()) {
+          self->totp_widget_.Hide();
+          self->totp_widget_.Reload({});
+        }
+        self->prefs_.totp_widget_enabled = false;
+        self->prefs_.totp_panel_open = false;
+        SaveAppPrefs(self->prefs_);
+        self->SyncPageChrome();
+        self->PushExtensionSettings();
+      }
+    }
+    return 0;
+  }
 
   switch (msg) {
     case kMsgBandRestore:
@@ -9536,10 +9588,32 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     }
     case kMsgVaultSessionCleared: {
-      if (self->totp_widget_.Hwnd() && self->totp_widget_.IsVisible()) {
+      if (self->totp_widget_.Hwnd()) {
+        self->totp_widget_.Hide();
         self->totp_widget_.Reload({});
       }
+      self->prefs_.totp_widget_enabled = false;
+      self->prefs_.totp_panel_open = false;
+      SaveAppPrefs(self->prefs_);
+      self->SyncPageChrome();
       self->PushExtensionSettings();
+      return 0;
+    }
+    case kMsgTotpEnableFlow: {
+      HWND owner = self->settings_.IsOpen() ? self->settings_.Hwnd() : nullptr;
+      const bool unlock_mode = VaultHttpLoggedIn();
+      const bool ok = TotpAddDialog::ShowAccountDialog(
+          owner, self->instance_, unlock_mode, nullptr);
+      const bool allow = ok && VaultHttpLoggedIn();
+      self->prefs_.totp_widget_enabled = allow;
+      if (allow && self->totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
+        std::vector<BYTE> key = VaultHttpGetMasterKey();
+        self->totp_widget_.Reload(key);
+        if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+      }
+      SaveAppPrefs(self->prefs_);
+      self->PushExtensionSettings();
+      self->SyncPageChrome();
       return 0;
     }
     case kMsgDesktopPaste:
@@ -10483,11 +10557,16 @@ void App::OpenTotpAccountDialog(bool unlock_mode) {
 void App::LogoutTotpAccount() {
   VaultHttpLogout();
   VaultHttpClearMasterKey();
-  if (totp_widget_.Hwnd() && totp_widget_.IsVisible()) {
+  if (totp_widget_.Hwnd()) {
+    totp_widget_.Hide();
     totp_widget_.Reload({});
   }
+  prefs_.totp_widget_enabled = false;
+  prefs_.totp_panel_open = false;
+  SaveAppPrefs(prefs_);
+  SyncPageChrome();
   PushExtensionSettings();
-  ShowToast(L"已退出验证器云同步账号");
+  ShowToast(L"已退出云同步账号，验证器已关闭");
 }
 
 void App::ToggleTotpWidget() {

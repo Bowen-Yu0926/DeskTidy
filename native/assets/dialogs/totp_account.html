@@ -237,6 +237,7 @@
   const $ = (id) => document.getElementById(id);
   let mode = 'login';  // 注册已关闭，只剩 login / unlock
   let busy = false;
+  let allowLocal = false;
 
   const setError = (msg) => {
     const el = $('error-box');
@@ -268,8 +269,7 @@
     // 注册入口已关闭，确认密码框恒隐藏。
     $('f-pass2').classList.add('hidden');
     $('adv-box').classList.toggle('hidden', isUnlock);
-    // 登录页也保留本机模式入口：导入流程先提示登录，用户可明确改选只存本机。
-    $('btn-local').classList.remove('hidden');
+    $('btn-local').classList.toggle('hidden', !allowLocal);
     $('browser-login-wrap').classList.toggle('hidden', isUnlock);
     $('title').textContent = isUnlock ? '解锁桌面验证器' : '云同步账号';
     $('sub').textContent = isUnlock
@@ -346,13 +346,14 @@
     else if (e.key === 'Enter') submit();
   });
 
-  window.chrome.webview.addEventListener('message', (ev) => {
-    let msg = ev.data;
+  const handleHostMessage = (raw) => {
+    let msg = raw;
     if (typeof msg === 'string') {
       try { msg = JSON.parse(msg); } catch (e) { return; }
     }
     if (!msg) return;
     if (msg.type === 'state') {
+      allowLocal = !!msg.allow_local;
       if (typeof msg.api_base === 'string') $('inp-api').value = msg.api_base;
       applyMode(msg.mode || 'login', msg.login || '');
     } else if (msg.type === 'busy') {
@@ -366,7 +367,10 @@
       $('inp-pass').select();
       $('inp-pass').focus();
     }
-  });
+  };
+  // MistWebDialogPostJson / MistWebDialogPushState 通过 window.applyState(m) 推送
+  window.applyState = handleHostMessage;
+  window.chrome.webview.addEventListener('message', (ev) => handleHostMessage(ev.data));
 
   post({ type: 'action', id: 'ready' });
 })();

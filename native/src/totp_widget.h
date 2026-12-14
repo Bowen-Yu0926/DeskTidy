@@ -137,12 +137,30 @@ class TotpWidget {
   RECT HostWorkArea() const;
   int S(int px) const;
   int HeaderHeight() const;
+  int SearchBarHeight() const;
+  int ListTop() const;
   int RowHeight() const;
+  int GroupHeight() const;
   int FooterHeight() const;
+  int MaxBodyHeight() const;
   int ContentHeight() const;
+  RECT SearchBoxRect(int w) const;
+  RECT SearchClearRect(int w) const;
+  void ClearSearch();
+  void PositionImeWindow() const;
+  size_t HitTestSearchCaret(int client_x, int w) const;
   void UpdateSizeForContent();
   void ClampScrollOffset();
   int HitTest(POINT client) const;
+  struct DisplayRow {
+    bool is_group = false;
+    std::wstring group_name;
+    int group_count = 0;
+    size_t entry_index = 0;
+    int y = 0;
+    int h = 0;
+  };
+  void BuildDisplayRows(std::vector<DisplayRow>* out, int* total_h) const;
   void OnRemoteLoaded(uint64_t gen);
   void StartNextAdd();
   void OnAddDone(uint64_t gen);
@@ -185,6 +203,10 @@ class TotpWidget {
   int dpi_ = 96;
   int hover_row_ = -1;
   int scroll_offset_ = 0;
+  std::wstring search_query_;
+  size_t search_caret_ = 0;
+  bool search_focused_ = false;
+  bool caret_visible_ = true;
   bool loading_remote_ = false;
   // 已登录但主密钥未派生（重启后未解锁）：云端条目只是看不见，
   // 不是丢了。空状态据此提示解锁，而不是误报「还没有绑定」。

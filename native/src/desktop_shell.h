@@ -32,7 +32,7 @@ bool AttachOverlayToDesktop(HWND hwnd, bool show = true);
 bool ForceAttachOverlayToDesktop(HWND hwnd, bool show = true);
 bool DetachOverlayFromDesktop(HWND hwnd);
 void PlaceOverlayInDesktopBand(HWND hwnd, bool force = false);
-void RaiseOverlayInDesktopBand(HWND hwnd);
+void RaiseOverlayInDesktopBand(HWND hwnd, bool bring_above_peers = false);
 // The Z-order facts a restack needs, resolved once per pass. Raising N overlays
 // used to re-walk the window stack N times; callers that seat a whole batch
 // resolve this once and pass it down so every overlay is judged on the same
@@ -42,7 +42,8 @@ struct DesktopBandState {
   bool fullscreen_cover = false;  // a visible app covers the monitor
 };
 DesktopBandState QueryDesktopBandState();
-void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state);
+void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state,
+                                   bool bring_above_peers = false);
 bool IsOverlayAboveDefView(HWND hwnd, const DefViewHost* cached = nullptr);
 bool IsExplorerDesktopForeground();
 bool IsShowDesktopActive();

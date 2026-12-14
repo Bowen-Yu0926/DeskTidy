@@ -4172,7 +4172,25 @@
     ext_balanced_game_mode: 'balanced_game_mode',
     ext_totp_widget_card: 'totp_widget_enabled',
   };
-  Object.keys(extToggles).forEach((elId) => bindToggle(elId, extToggles[elId]));
+  Object.keys(extToggles).forEach((elId) => {
+    if (elId === 'ext_totp_widget_card') {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      el.addEventListener('change', () => {
+        const value = !!el.checked;
+        if (value && (!state.totp_account_login || !state.totp_account_unlocked)) {
+          el.checked = false;
+          state.totp_widget_enabled = false;
+          post({ type: 'action', id: 'totp_enable_flow' });
+          return;
+        }
+        state.totp_widget_enabled = value;
+        post({ type: 'toggle', id: 'totp_widget_enabled', value });
+      });
+      return;
+    }
+    bindToggle(elId, extToggles[elId]);
+  });
 
   // 液态玻璃材质微调滑块已下线：圆角/不透明度/折射高光整合进样式预设，
   // 设置页不再有对应控件与绑定（glass_* 字段仅在原生侧作存量兼容解析）。

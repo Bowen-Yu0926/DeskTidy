@@ -10540,7 +10540,10 @@ bool NotesWindow::ShowAccountLoginDialog() {
         if (!is_register) {
           VaultLoginError lerr = VaultLoginError::None;
           ok = VaultHttpLoginEx(login, pass, &lerr);
-          if (!ok) {
+          if (ok) {
+            // 顺手派生并 DPAPI 缓存加密主密钥，使 DeskTidy 验证器自动免密解锁。
+            VaultHttpUnlock(pass);
+          } else {
             const wchar_t* reason =
                 lerr == VaultLoginError::Network
                     ? L"无法连接服务器，请检查网络后重试。"
@@ -10582,6 +10585,41 @@ bool NotesWindow::ShowAccountLoginDialog() {
       }).detach();
       return false;
     }
+    if (id == L"browser_login") {
+      {
+        std::lock_guard<std::mutex> lk(auth->mu);
+        if (auth->busy) {
+          return false;
+        }
+        auth->busy = true;
+      }
+      HWND hwnd = dlg.hwnd;
+      std::thread([auth, hwnd] {
+        std::wstring err;
+        const bool ok = VaultHttpBrowserHandoffLogin(&err);
+        std::wstring reply;
+        if (ok) {
+          reply = L"{\"type\":\"result\",\"ok\":true}";
+        } else {
+          const std::wstring msg =
+              err.empty() ? L"浏览器一键登录失败或已取消，请重试。" : err;
+          reply = std::wstring(L"{\"type\":\"result\",\"ok\":false,"
+                               L"\"error\":\"") +
+                  MistJsonEscape(msg) + L"\"}";
+        }
+        {
+          std::lock_guard<std::mutex> lk(auth->mu);
+          auth->busy = false;
+          auth->reply = std::move(reply);
+          auth->ok = ok;
+          auth->close = ok;
+        }
+        if (hwnd) {
+          PostMessageW(hwnd, WM_APP + 81, 1 /* auth result */, 0);
+        }
+      }).detach();
+      return false;
+    }
     return false;
   };
 
@@ -10607,7 +10645,7 @@ bool NotesWindow::ShowAccountLoginDialog() {
     }
   };
 
-  MistWebDialogRun(&dlg, L"在线笔记", 400, 340);
+  MistWebDialogRun(&dlg, L"在线笔记", 400, 425);
   return logged_in;
 }
 
@@ -14690,6 +14728,9 @@ LRESULT CALLBACK NotesWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
     self = static_cast<NotesWindow*>(cs->lpCreateParams);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     self->hwnd_ = hwnd;
+    if (const UINT shared_msg = VaultHttpSharedSessionMessage()) {
+      ChangeWindowMessageFilterEx(hwnd, shared_msg, MSGFLT_ALLOW, nullptr);
+    }
   } else {
     self =
         reinterpret_cast<NotesWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -14701,6 +14742,33 @@ LRESULT CALLBACK NotesWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
 }
 
 LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
+  const UINT shared_session_msg = VaultHttpSharedSessionMessage();
+  if (shared_session_msg != 0 && msg == shared_session_msg) {
+    if (static_cast<DWORD>(wparam) != GetCurrentProcessId()) {
+      // 来自 DeskTidy 等同源程序的登录/登出广播：实时同步在线笔记状态。
+      VaultHttpClearMasterKey();
+      if (VaultHttpLoggedIn()) {
+        library_online_stale_ = true;
+        NoteCloudNotifyPushWorker();
+        if (sidebar_account_) {
+          InvalidateRect(sidebar_account_, nullptr, TRUE);
+        }
+        PushLibraryRailState(true);
+      } else {
+        NoteCloudPushClearAll();
+        ClearAllOnlineDiskCache();
+        library_online_cache_.clear();
+        online_body_cache_.clear();
+        library_online_stale_ = true;
+        library_list_loaded_once_ = false;
+        if (sidebar_account_) {
+          InvalidateRect(sidebar_account_, nullptr, TRUE);
+        }
+        PushLibraryRailState(false);
+      }
+    }
+    return 0;
+  }
   switch (msg) {
     case WM_DRAWITEM: {
       const auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lparam);

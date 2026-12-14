@@ -827,7 +827,9 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       json += MistJsonEscape(cur_login);
       json += L"\",\"api_base\":\"";
       json += MistJsonEscape(VaultHttpGetApiBase());
-      json += L"\"}";
+      json += L"\",\"allow_local\":";
+      json += (local_only != nullptr) ? L"true" : L"false";
+      json += L"}";
       return json;
     };
     dlg.on_message = [&](const std::wstring& json) -> bool {

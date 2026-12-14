@@ -92,7 +92,7 @@
 
   /* Submit */
   #submit {
-    width: 100%; height: 34px; margin-top: 4px;
+    width: 100%; height: 36px; margin-top: 4px;
     background: var(--primary); border: none; border-radius: 8px;
     color: #fff; font: inherit; font-size: 13px; font-weight: 600;
     cursor: pointer; transition: all 140ms ease;
@@ -101,6 +101,29 @@
   #submit:hover { background: var(--primary-hover); }
   #submit:active { transform: scale(.98); }
   #submit:disabled { opacity: .55; cursor: default; transform: none; }
+
+  .divider {
+    display: flex; align-items: center; gap: 10px;
+    margin: 12px 0; color: var(--muted); font-size: 11px;
+  }
+  .divider::before, .divider::after {
+    content: ""; flex: 1; height: 1px; background: var(--border);
+  }
+  #browser-login {
+    width: 100%; height: 36px;
+    background: rgba(79, 126, 196, 0.08);
+    border: 1px solid rgba(79, 126, 196, 0.28);
+    border-radius: 8px; color: var(--primary);
+    font: inherit; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: all 140ms ease;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  #browser-login:hover { background: rgba(79, 126, 196, 0.14); border-color: var(--primary); }
+  #browser-login:disabled { opacity: .55; cursor: default; }
+  .share-tip {
+    margin-top: 10px; text-align: center;
+    font-size: 11px; color: var(--muted); line-height: 1.45;
+  }
 
   /* Spinner */
   .spin {
@@ -178,6 +201,9 @@
       <span class="spin"></span>
       <span id="submit-label">登录</span>
     </button>
+    <div class="divider">或</div>
+    <button id="browser-login" type="button">🌐 使用浏览器一键登录</button>
+    <div class="share-tip">与 DeskTidy 共享登录状态，任一端登录后自动同步</div>
   </div>
 </div>
 <script>
@@ -211,11 +237,16 @@
     document.querySelectorAll('input.error').forEach(el => el.classList.remove('error'));
   }
 
-  function setBusy(b) {
+  function setBusy(b, label) {
     busy = b;
     const btn = document.getElementById('submit');
     btn.disabled = b;
     btn.classList.toggle('loading', b);
+    const bbtn = document.getElementById('browser-login');
+    if (bbtn) {
+      bbtn.disabled = b;
+      bbtn.textContent = (b && label) ? label : '🌐 使用浏览器一键登录';
+    }
   }
 
   function submit() {
@@ -270,6 +301,15 @@
   document.getElementById('tab-login').onclick = () => { if (!busy) setMode('login'); };
   document.getElementById('close').onclick = () => post({ type:'action', id:'cancel' });
   document.getElementById('submit').onclick = submit;
+  const browserBtn = document.getElementById('browser-login');
+  if (browserBtn) {
+    browserBtn.onclick = () => {
+      if (busy) return;
+      clearError();
+      setBusy(true, '等待浏览器授权…');
+      post({ type: 'action', id: 'browser_login' });
+    };
+  }
 
   // Enter key in any field triggers submit
   document.querySelectorAll('input').forEach(el => {

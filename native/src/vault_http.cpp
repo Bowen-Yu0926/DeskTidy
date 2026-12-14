@@ -478,6 +478,7 @@ struct Session {
   std::wstring key_check;
   std::wstring kdf_algo;      // "pbkdf2" | "argon2id"
   bool is_admin = false;      // 登录响应里的权限标记，仅用于 UI 显隐
+  std::string master_key_dpapi;  // 本机 DPAPI 加密后的 32 字节主密钥（dpapi:...）
 };
 
 std::mutex g_session_mutex;
@@ -532,6 +533,53 @@ std::wstring UnprotectTokenFromDisk(const std::string& raw) {
   return out;
 }
 
+std::string ProtectMasterKeyForDisk(const std::vector<BYTE>& key) {
+  if (key.size() != kVaultKeyLen) return "";
+  std::vector<BYTE> copy = key;
+  DATA_BLOB in_blob{};
+  in_blob.pbData = copy.data();
+  in_blob.cbData = static_cast<DWORD>(copy.size());
+  DATA_BLOB out_blob{};
+  const BOOL ok = CryptProtectData(&in_blob, L"DeskTidyVaultMasterKey", nullptr,
+                                   nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN,
+                                   &out_blob);
+  SecureZeroMemory(copy.data(), copy.size());
+  if (!ok || !out_blob.pbData || out_blob.cbData == 0) {
+    return "";
+  }
+  std::vector<BYTE> cipher(out_blob.pbData, out_blob.pbData + out_blob.cbData);
+  LocalFree(out_blob.pbData);
+  return std::string(kTokenDpapiPrefix) + VaultBytesToB64(cipher);
+}
+
+bool UnprotectMasterKeyFromDisk(const std::string& raw, std::vector<BYTE>* out) {
+  if (!out) return false;
+  out->clear();
+  if (raw.rfind(kTokenDpapiPrefix, 0) != 0) {
+    return false;  // 主密钥只接受本机 DPAPI 密文，绝不接受明文
+  }
+  const std::vector<BYTE> cipher =
+      VaultB64ToBytes(raw.substr(sizeof(kTokenDpapiPrefix) - 1));
+  if (cipher.empty()) return false;
+  DATA_BLOB in_blob{};
+  in_blob.pbData = const_cast<BYTE*>(cipher.data());
+  in_blob.cbData = static_cast<DWORD>(cipher.size());
+  DATA_BLOB out_blob{};
+  if (!CryptUnprotectData(&in_blob, nullptr, nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
+    return false;
+  }
+  const bool valid = (out_blob.cbData == kVaultKeyLen && out_blob.pbData != nullptr);
+  if (valid) {
+    out->assign(out_blob.pbData, out_blob.pbData + out_blob.cbData);
+  }
+  if (out_blob.pbData) {
+    SecureZeroMemory(out_blob.pbData, out_blob.cbData);
+    LocalFree(out_blob.pbData);
+  }
+  return valid;
+}
+
 bool IsAllowedApiUrl(const UrlParts& parts) {
   if (parts.https) return true;
   // 仅允许本地环回调试使用明文 HTTP，远程地址一律强制 HTTPS。
@@ -577,6 +625,11 @@ Session ParseSessionFromFile(const std::wstring& path, bool* exists_out = nullpt
   if (FindBoolField(json, "is_admin", &admin)) {
     s.is_admin = admin;
   }
+  std::string mk_dpapi;
+  if (FindStringField(json, "master_key", &mk_dpapi) &&
+      mk_dpapi.rfind(kTokenDpapiPrefix, 0) == 0) {
+    s.master_key_dpapi = std::move(mk_dpapi);
+  }
   return s;
 }
 
@@ -611,6 +664,14 @@ Session LoadSession() {
   return Session{};
 }
 
+void NotifySharedSessionChanged() {
+  const UINT msg = ::VaultHttpSharedSessionMessage();
+  if (msg) {
+    PostMessageW(HWND_BROADCAST, msg,
+                 static_cast<WPARAM>(GetCurrentProcessId()), 0);
+  }
+}
+
 bool SaveSession(const Session& s) {
   std::lock_guard<std::mutex> lock(g_session_mutex);
   const std::string disk_token =
@@ -638,6 +699,9 @@ bool SaveSession(const Session& s) {
   if (s.is_admin) {
     out << ",\n  \"is_admin\": true";
   }
+  if (!s.master_key_dpapi.empty()) {
+    out << ",\n  \"master_key\": \"" << EscapeJson(s.master_key_dpapi) << "\"";
+  }
   out << "\n}\n";
   const std::wstring path = SessionPath();
   // 禁用 .bak 并在替换落地前先对临时文件收紧仅当前用户可读 DACL，消除窗口期。
@@ -645,6 +709,7 @@ bool SaveSession(const Session& s) {
   const bool ok = AtomicWriteUtf8File(path, out.str(), false, true);
   if (ok) {
     g_session_gen.fetch_add(1, std::memory_order_acq_rel);
+    NotifySharedSessionChanged();
   }
   return ok;
 }
@@ -664,6 +729,7 @@ void ClearSessionFile() {
     }
     g_session_gen.fetch_add(1, std::memory_order_acq_rel);
   }
+  NotifySharedSessionChanged();
   std::function<void()> cb;
   {
     std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
@@ -1146,6 +1212,12 @@ std::string MakeCredBodyZk(const std::wstring& title, const std::wstring& user,
 
 }  // namespace
 
+UINT VaultHttpSharedSessionMessage() {
+  static const UINT msg =
+      RegisterWindowMessageW(L"DeskTidySharedVaultSessionChanged");
+  return msg;
+}
+
 void VaultHttpSetApiBase(const std::wstring& api_base) {
   Session s = LoadSession();
   s.api_base = NormalizeBase(api_base);
@@ -1267,6 +1339,7 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   const std::wstring next_login = login_echo.empty() ? login : WidenUtf8(login_echo);
   if (_wcsicmp(prev_login.c_str(), next_login.c_str()) != 0) {
     VaultHttpClearMasterKey();
+    s.master_key_dpapi.clear();
   }
   s.login = next_login;
   s.token = WidenUtf8(token);
@@ -1731,8 +1804,20 @@ std::vector<BYTE> MasterKeyCopy() {
 }  // namespace
 
 void VaultHttpSetMasterKey(const std::vector<BYTE>& key) {
-  std::lock_guard<std::mutex> lk(g_master_mutex);
-  g_master_key = key;
+  {
+    std::lock_guard<std::mutex> lk(g_master_mutex);
+    g_master_key = key;
+  }
+  if (key.size() == kVaultKeyLen) {
+    Session s = LoadSession();
+    if (!s.token.empty()) {
+      const std::string protected_mk = ProtectMasterKeyForDisk(key);
+      if (!protected_mk.empty() && s.master_key_dpapi != protected_mk) {
+        s.master_key_dpapi = protected_mk;
+        SaveSession(s);
+      }
+    }
+  }
 }
 
 void VaultHttpClearMasterKey() {
@@ -1748,16 +1833,35 @@ void VaultHttpClearMasterKey() {
 }
 
 bool VaultHttpHasMasterKey() {
-  std::lock_guard<std::mutex> lk(g_master_mutex);
-  return g_master_key.size() == kVaultKeyLen;
+  return VaultHttpGetMasterKey().size() == kVaultKeyLen;
 }
 
 std::vector<BYTE> VaultHttpGetMasterKey() {
-  std::lock_guard<std::mutex> lk(g_master_mutex);
-  if (g_master_key.size() != kVaultKeyLen) {
+  {
+    std::lock_guard<std::mutex> lk(g_master_mutex);
+    if (g_master_key.size() == kVaultKeyLen) {
+      return g_master_key;
+    }
+  }
+  // 内存无主密钥时，尝试从本机 DPAPI 加密会话自动恢复（同机重启免重复输密码）。
+  const Session s = LoadSession();
+  if (s.token.empty() || s.master_key_dpapi.empty()) {
     return {};
   }
-  return g_master_key;
+  std::vector<BYTE> restored;
+  if (!UnprotectMasterKeyFromDisk(s.master_key_dpapi, &restored)) {
+    return {};
+  }
+  // 若服务端下发了 key_check，必须校验通过才回填，防止改密后沿用旧密钥。
+  if (!s.key_check.empty() && !VaultVerifyKeyCheck(s.key_check, restored)) {
+    SecureZeroMemory(restored.data(), restored.size());
+    return {};
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_master_mutex);
+    g_master_key = restored;
+  }
+  return restored;
 }
 
 namespace {
@@ -2810,14 +2914,26 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
   }
   std::string login_u8;
   FindStringField(resp.body, "login", &login_u8);
-  s.login = WidenUtf8(login_u8);
+  const std::wstring next_login = WidenUtf8(login_u8);
+  if (_wcsicmp(s.login.c_str(), next_login.c_str()) != 0) {
+    VaultHttpClearMasterKey();
+    s.master_key_dpapi.clear();
+  }
+  s.login = next_login;
   s.token = WidenUtf8(token);
   std::string salt, check, algo;
   int iters = 0;
   if (FindStringField(resp.body, "kdf_salt", &salt)) s.kdf_salt = WidenUtf8(salt);
   if (FindIntField(resp.body, "kdf_iterations", &iters)) s.kdf_iterations = iters;
   if (FindStringField(resp.body, "kdf_algo", &algo)) s.kdf_algo = WidenUtf8(algo);
-  if (FindStringField(resp.body, "key_check", &check)) s.key_check = WidenUtf8(check);
+  if (FindStringField(resp.body, "key_check", &check)) {
+    const std::wstring next_check = WidenUtf8(check);
+    if (!s.key_check.empty() && s.key_check != next_check) {
+      VaultHttpClearMasterKey();
+      s.master_key_dpapi.clear();
+    }
+    s.key_check = next_check;
+  }
   bool is_admin = false;
   if (FindBoolField(resp.body, "is_admin", &is_admin)) s.is_admin = is_admin;
   if (!SaveSession(s)) {

@@ -474,7 +474,7 @@ bool DetachOverlayFromDesktop(HWND hwnd) {
   return true;
 }
 
-void RaiseOverlayInDesktopBand(HWND hwnd);
+void RaiseOverlayInDesktopBand(HWND hwnd, bool bring_above_peers);
 
 void PlaceOverlayInDesktopBand(HWND hwnd, bool /*force*/) {
   RaiseOverlayInDesktopBand(hwnd);
@@ -678,7 +678,8 @@ HWND WindowAboveDefView(HWND defview, HWND host, HWND self) {
 
 bool IsShellFullscreenClass(HWND hwnd);
 
-bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
+bool AlreadyStackedAfter(HWND hwnd, HWND insert_after,
+                         bool allow_peers_above = true) {
   if (!IsWindowAlive(hwnd)) {
     return false;
   }
@@ -701,10 +702,11 @@ bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
       }
       DWORD cur_pid = 0;
       GetWindowThreadProcessId(cur, &cur_pid);
-      if (cur_pid == own_pid && IsAttachedToDesktop(cur, &dv)) {
+      if (allow_peers_above && cur_pid == own_pid &&
+          IsAttachedToDesktop(cur, &dv)) {
         continue;  // 同进程桌面覆盖层彼此在桌面带内共存，避免互相抢栈重排
       }
-      return false;  // a normal window is still in front
+      return false;  // a normal window (or peer overlay when bring_above_peers) is in front
     }
     return true;
   }
@@ -719,7 +721,8 @@ bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
   }
   // SetWindowPos(hwnd, X) places hwnd AFTER (behind) X, so X is immediately
   // above hwnd (GW_HWNDPREV). Allow other same-process desktop overlays
-  // between hwnd and X so N overlays don't thrash each other.
+  // between hwnd and X so N overlays don't thrash each other — unless the
+  // caller explicitly requires sitting above peer overlays (e.g. TOTP popup).
   const DWORD own_pid = GetCurrentProcessId();
   auto is_peer_overlay = [own_pid](HWND w) -> bool {
     DWORD pid = 0;
@@ -732,7 +735,7 @@ bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
       if (cur == insert_after) {
         return true;
       }
-      if (!is_peer_overlay(cur)) {
+      if (!allow_peers_above || !is_peer_overlay(cur)) {
         break;
       }
       cur = GetWindow(cur, GW_HWNDPREV);
@@ -744,7 +747,7 @@ bool AlreadyStackedAfter(HWND hwnd, HWND insert_after) {
       if (cur == insert_after) {
         return true;
       }
-      if (!is_peer_overlay(cur)) {
+      if (!allow_peers_above || !is_peer_overlay(cur)) {
         break;
       }
       cur = GetWindow(cur, GW_HWNDNEXT);
@@ -914,11 +917,13 @@ bool FilterDesktopChromeWindowPosChanging(WINDOWPOS* wp) {
   return false;
 }
 
-void RaiseOverlayInDesktopBand(HWND hwnd) {
-  RaiseOverlayInDesktopBandWith(hwnd, QueryDesktopBandState());
+void RaiseOverlayInDesktopBand(HWND hwnd, bool bring_above_peers) {
+  RaiseOverlayInDesktopBandWith(hwnd, QueryDesktopBandState(),
+                                bring_above_peers);
 }
 
-void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state) {
+void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state,
+                                   bool bring_above_peers) {
   if (!IsWindowAlive(hwnd)) {
     return;
   }
@@ -1048,7 +1053,8 @@ void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state) {
   }
   // Skip no-op restacks: many open apps + N overlays × settle ticks used to
   // thrash DWM and make window drags feel stuck.
-  if (!AlreadyStackedAfter(hwnd, insert_after)) {
+  if (!AlreadyStackedAfter(hwnd, insert_after,
+                           /*allow_peers_above=*/!bring_above_peers)) {
     SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags);
   }
   if (want_show) {

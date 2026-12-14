@@ -68,6 +68,9 @@ bool VaultHttpCreateBrowserHandoffUrl(std::wstring* url_out);
 uint64_t VaultHttpSessionGeneration();
 // 注册会话清理回调（在 ClearSessionFile 清本地凭据的同一同步点执行，如清理云笔记磁盘缓存）。
 void VaultHttpSetOnSessionCleared(std::function<void()> cb);
+// 跨进程共享会话变更广播消息（DeskTidy 与 DeskNote 任一方登录/登出时自动广播，
+// wParam 为发起方 PID，接收方忽略本进程消息并同步刷新登录状态）。
+UINT VaultHttpSharedSessionMessage();
 std::vector<VaultHttpCredential> VaultHttpListCredentials();
 bool VaultHttpUpsertCredential(const std::wstring& title,
                                const std::wstring& user,

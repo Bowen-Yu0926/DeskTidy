@@ -3,11 +3,13 @@
 #include <objidl.h>
 #include <dpapi.h>
 #include <gdiplus.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <cstring>
 #include <ctime>
@@ -26,6 +28,7 @@
 
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "imm32.lib")
 
 namespace {
 
@@ -34,6 +37,7 @@ namespace {
 // name fell outside it (clicks on the card hid the card).
 constexpr wchar_t kTotpClass[] = L"DeskTidyNativeTotpCard";
 constexpr UINT_PTR kTimerTick = 0x7A01;
+constexpr UINT_PTR kTimerCaret = 0x7A02;
 constexpr UINT kMsgRemoteLoaded = WM_APP + 0x51;
 constexpr UINT kMsgAddDone = WM_APP + 0x52;
 
@@ -46,11 +50,13 @@ std::recursive_mutex& LocalFileMutex() {
   return mu;
 }
 
-constexpr int kBaseW = 340;
-constexpr int kRowH = 56;
+constexpr int kBaseW = 480;
+constexpr int kRowH = 58;
+constexpr int kGroupH = 32;
 constexpr int kHeaderH = 44;
-constexpr int kFooterH = 8;
-constexpr int kMaxRows = 6;
+constexpr int kSearchH = 40;
+constexpr int kFooterH = 10;
+constexpr int kMaxBodyH = 500;
 
 constexpr char kDpapiPrefix[] = "DPAPI:";
 
@@ -200,16 +206,17 @@ bool TotpWidget::Create(HINSTANCE instance) {
   const int w = S(kBaseW);
   const int h = ContentHeight();
   int x = has_saved_pos_ ? saved_x_ : (work.right - w - S(36));
-  // Default: bottom-right above the taskbar, near the tray/pet
-  // entries - not up at the top of the screen.
-  int y = has_saved_pos_ ? saved_y_ : (work.bottom - h - S(24));
+  // 默认位于屏幕右侧偏中上，避开底部任务栏与灵动岛底边。
+  int y = has_saved_pos_ ? saved_y_ : (work.bottom - h - S(96));
   x = (std::max)(static_cast<int>(work.left),
                  (std::min)(x, static_cast<int>(work.right) - w));
   y = (std::max)(static_cast<int>(work.top),
                  (std::min)(y, static_cast<int>(work.bottom) - h));
 
+  // 不加 WS_EX_NOACTIVATE，改为 WM_MOUSEACTIVATE 按点击区域决定：
+  // 点击搜索框时允许激活接收键盘/中文输入法，点条目或标题仍返回 MA_NOACTIVATE。
   hwnd_ = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kTotpClass,
+      WS_EX_TOOLWINDOW | WS_EX_LAYERED, kTotpClass,
       L"DeskTidyTotp", WS_POPUP, x, y, w, h, nullptr, nullptr, instance, this);
   if (!hwnd_) return false;
 
@@ -279,12 +286,12 @@ void TotpWidget::ShowNear(const RECT& anchor) {
   }
   x = (std::max)(static_cast<int>(work.left) + margin,
                  (std::min)(x, static_cast<int>(work.right) - margin - w));
-  // Bottom-aligned with the anchor (pet feet / island foot / cursor),
-  // clamped into the work area so the card never opens half off-screen
-  // or up against the top edge away from the entry that opened it.
-  int y = anchor.bottom - h;
-  y = (std::max)(static_cast<int>(work.top) + margin,
-                 (std::min)(y, static_cast<int>(work.bottom) - margin - h));
+  // 位置相对锚点偏上并远离任务栏底边，视野更居中舒适。
+  const int bottom_pad = S(96);
+  int y = (anchor.top + anchor.bottom) / 2 - h / 2 - S(40);
+  const int max_y = (std::max)(static_cast<int>(work.top) + margin,
+                               static_cast<int>(work.bottom) - bottom_pad - h);
+  y = (std::max)(static_cast<int>(work.top) + margin, (std::min)(y, max_y));
   // Position while still hidden so the card never flashes at its old
   // (top-of-screen) spot before jumping next to the entry.
   SetOverlayScreenPos(hwnd_, x, y, w, h, SWP_NOZORDER);
@@ -302,10 +309,15 @@ void TotpWidget::SetVisible(bool on) {
     dragging_ = false;
     tracking_leave_ = false;
     hover_row_ = -1;
+    search_focused_ = false;
+    search_query_.clear();
+    search_caret_ = 0;
+    scroll_offset_ = 0;
     if (GetCapture() == hwnd_) {
       ReleaseCapture();
     }
     KillTimer(hwnd_, kTimerTick);
+    KillTimer(hwnd_, kTimerCaret);
     ShowWindow(hwnd_, SW_HIDE);
     return;
   }
@@ -324,7 +336,7 @@ void TotpWidget::AttachToDesktopLayer() {
     ForceAttachOverlayToDesktop(hwnd_, want_visible_);
   }
   if (want_visible_) {
-    RaiseOverlayInDesktopBand(hwnd_);
+    RaiseOverlayInDesktopBand(hwnd_, /*bring_above_peers=*/true);
   }
 }
 
@@ -352,7 +364,7 @@ void TotpWidget::SetPosition(int x, int y) {
   const RECT work = has_saved_pos_ ? WorkAreaAtPoint({saved_x_, saved_y_})
                                    : PrimaryWorkArea();
   int nx = has_saved_pos_ ? saved_x_ : (work.right - w - S(36));
-  int ny = has_saved_pos_ ? saved_y_ : (work.bottom - h - S(24));
+  int ny = has_saved_pos_ ? saved_y_ : (work.bottom - h - S(96));
   nx = (std::max)(static_cast<int>(work.left),
                   (std::min)(nx, static_cast<int>(work.right) - w));
   ny = (std::max)(static_cast<int>(work.top),
@@ -1057,19 +1069,235 @@ int TotpWidget::S(int px) const {
 }
 
 int TotpWidget::HeaderHeight() const { return S(kHeaderH); }
+int TotpWidget::SearchBarHeight() const { return S(kSearchH); }
+int TotpWidget::ListTop() const {
+  return HeaderHeight() + (entries_.empty() ? 0 : SearchBarHeight());
+}
 int TotpWidget::RowHeight() const { return S(kRowH); }
+int TotpWidget::GroupHeight() const { return S(kGroupH); }
 int TotpWidget::FooterHeight() const { return S(kFooterH); }
 
+RECT TotpWidget::SearchBoxRect(int w) const {
+  const int top = HeaderHeight() + S(2);
+  const int h = SearchBarHeight() - S(8);
+  return RECT{S(14), top, w - S(14), top + h};
+}
+
+RECT TotpWidget::SearchClearRect(int w) const {
+  const RECT box = SearchBoxRect(w);
+  const int btn = S(24);
+  return RECT{box.right - btn - S(4), box.top, box.right - S(2), box.bottom};
+}
+
+void TotpWidget::ClearSearch() {
+  if (search_query_.empty()) return;
+  search_query_.clear();
+  search_caret_ = 0;
+  scroll_offset_ = 0;
+  hover_row_ = -1;
+  UpdateSizeForContent();
+  Present();
+}
+
+size_t TotpWidget::HitTestSearchCaret(int client_x, int w) const {
+  if (search_query_.empty()) return 0;
+  const RECT sb = SearchBoxRect(w);
+  const float ic_d = static_cast<float>(S(10));
+  const float ic_x = static_cast<float>(sb.left) + static_cast<float>(S(10));
+  const float tx = ic_x + ic_d + static_cast<float>(S(10));
+  const float rel_x = static_cast<float>(client_x) - tx;
+  if (rel_x <= 0.f) return 0;
+
+  HDC dc = layer_dc_;
+  HDC tmp_dc = nullptr;
+  if (!dc) {
+    tmp_dc = GetDC(nullptr);
+    dc = tmp_dc;
+  }
+  if (!dc) return search_query_.size();
+
+  Gdiplus::Graphics g(dc);
+  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+  Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
+  Gdiplus::Font font_search(&ff, static_cast<Gdiplus::REAL>(S(12)),
+                            Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+  Gdiplus::StringFormat sf_meas(Gdiplus::StringFormat::GenericTypographic());
+  sf_meas.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                         Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+
+  size_t best_idx = 0;
+  float best_dist = rel_x;
+  for (size_t i = 1; i <= search_query_.size(); ++i) {
+    Gdiplus::RectF bounds{};
+    g.MeasureString(search_query_.c_str(), static_cast<INT>(i), &font_search,
+                    Gdiplus::PointF(0.f, 0.f), &sf_meas, &bounds);
+    const float d = std::fabs(bounds.Width - rel_x);
+    if (d < best_dist) {
+      best_dist = d;
+      best_idx = i;
+    }
+  }
+  if (tmp_dc) ReleaseDC(nullptr, tmp_dc);
+  return best_idx;
+}
+
+void TotpWidget::PositionImeWindow() const {
+  if (!hwnd_) return;
+  HIMC imc = ImmGetContext(hwnd_);
+  if (!imc) return;
+  RECT wr{};
+  GetWindowRect(hwnd_, &wr);
+  const RECT box = SearchBoxRect(wr.right - wr.left);
+  COMPOSITIONFORM cf{};
+  cf.dwStyle = CFS_POINT;
+  cf.ptCurrentPos.x = box.left + S(28);
+  cf.ptCurrentPos.y = box.bottom + S(2);
+  ImmSetCompositionWindow(imc, &cf);
+  ImmReleaseContext(hwnd_, imc);
+}
+
+int TotpWidget::MaxBodyHeight() const {
+  const RECT work = HostWorkArea();
+  const int work_h = static_cast<int>(work.bottom - work.top);
+  const int avail =
+      work_h - ListTop() - FooterHeight() - S(64);
+  const int capped = (std::max)(RowHeight(), avail);
+  return (std::min)(S(kMaxBodyH), capped);
+}
+
+namespace {
+
+std::wstring TrimGroupText(const std::wstring& s) {
+  size_t a = 0;
+  while (a < s.size() && (s[a] == L' ' || s[a] == L'\t' || s[a] == L'\r' || s[a] == L'\n')) {
+    ++a;
+  }
+  size_t b = s.size();
+  while (b > a && (s[b - 1] == L' ' || s[b - 1] == L'\t' || s[b - 1] == L'\r' || s[b - 1] == L'\n')) {
+    --b;
+  }
+  return s.substr(a, b - a);
+}
+
+std::wstring LowerGroupKey(const std::wstring& s) {
+  std::wstring out = s;
+  for (wchar_t& c : out) {
+    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+  }
+  return out;
+}
+
+std::wstring ResolveGroupName(const VaultHttpTotp& item) {
+  std::wstring g = TrimGroupText(item.issuer);
+  if (!g.empty()) return g;
+  const size_t colon = item.title.find_first_of(L":：");
+  if (colon != std::wstring::npos && colon > 0) {
+    g = TrimGroupText(item.title.substr(0, colon));
+    if (!g.empty()) return g;
+  }
+  return L"其他";
+}
+
+}  // namespace
+
+void TotpWidget::BuildDisplayRows(std::vector<DisplayRow>* out,
+                                  int* total_h) const {
+  if (out) out->clear();
+  if (total_h) *total_h = 0;
+  if (entries_.empty()) return;
+
+  struct GroupBucket {
+    std::wstring key;
+    std::wstring label;
+    bool has_pinned = false;
+    bool is_other = false;
+    std::vector<size_t> indices;
+  };
+  std::vector<GroupBucket> groups;
+
+  const std::wstring q = LowerGroupKey(TrimGroupText(search_query_));
+
+  for (size_t i = 0; i < entries_.size(); ++i) {
+    const std::wstring label = ResolveGroupName(entries_[i]);
+    if (!q.empty()) {
+      const std::wstring title_l = LowerGroupKey(entries_[i].title);
+      const std::wstring issuer_l = LowerGroupKey(entries_[i].issuer);
+      const std::wstring label_l = LowerGroupKey(label);
+      if (title_l.find(q) == std::wstring::npos &&
+          issuer_l.find(q) == std::wstring::npos &&
+          label_l.find(q) == std::wstring::npos) {
+        continue;
+      }
+    }
+    const std::wstring key = LowerGroupKey(label);
+    size_t found = groups.size();
+    for (size_t g = 0; g < groups.size(); ++g) {
+      if (groups[g].key == key) {
+        found = g;
+        break;
+      }
+    }
+    if (found == groups.size()) {
+      GroupBucket b;
+      b.key = key;
+      b.label = label;
+      b.is_other = (label == L"其他");
+      groups.push_back(std::move(b));
+    }
+    if (entries_[i].pinned) groups[found].has_pinned = true;
+    groups[found].indices.push_back(i);
+  }
+
+  // 有置顶项的应用组靠前，“其他”始终排在最后，其余保持原顺序。
+  std::stable_sort(groups.begin(), groups.end(),
+                   [](const GroupBucket& a, const GroupBucket& b) {
+                     if (a.is_other != b.is_other) return !a.is_other;
+                     if (a.has_pinned != b.has_pinned) return a.has_pinned;
+                     return false;
+                   });
+
+  int y = 0;
+  const int gh = GroupHeight();
+  const int rh = RowHeight();
+  for (size_t gi = 0; gi < groups.size(); ++gi) {
+    const auto& grp = groups[gi];
+    if (gi > 0) y += S(6);
+    DisplayRow hdr;
+    hdr.is_group = true;
+    hdr.group_name = grp.label;
+    hdr.group_count = static_cast<int>(grp.indices.size());
+    hdr.y = y;
+    hdr.h = gh;
+    if (out) out->push_back(std::move(hdr));
+    y += gh;
+
+    for (size_t idx : grp.indices) {
+      DisplayRow row;
+      row.is_group = false;
+      row.entry_index = idx;
+      row.y = y;
+      row.h = rh;
+      if (out) out->push_back(std::move(row));
+      y += rh;
+    }
+  }
+  if (total_h) *total_h = y;
+}
+
 int TotpWidget::ContentHeight() const {
-  const int rows = static_cast<int>(
-      (std::min)(entries_.size(), static_cast<size_t>(kMaxRows)));
-  const int visible = rows > 0 ? rows : 1;  // 空状态/加载态占一行
-  return HeaderHeight() + RowHeight() * visible + FooterHeight();
+  if (entries_.empty()) {
+    return HeaderHeight() + RowHeight() + FooterHeight();
+  }
+  int total_h = 0;
+  BuildDisplayRows(nullptr, &total_h);
+  const int body_h = (std::min)(total_h, MaxBodyHeight());
+  return ListTop() + (std::max)(RowHeight(), body_h) + FooterHeight();
 }
 
 void TotpWidget::ClampScrollOffset() {
-  const int max_scroll =
-      (std::max)(0, static_cast<int>(entries_.size()) - kMaxRows);
+  int total_h = 0;
+  BuildDisplayRows(nullptr, &total_h);
+  const int max_scroll = (std::max)(0, total_h - MaxBodyHeight());
   scroll_offset_ = (std::max)(0, (std::min)(scroll_offset_, max_scroll));
 }
 
@@ -1248,6 +1476,20 @@ void TotpWidget::Present() {
                               static_cast<float>(HeaderHeight())),
                &sf_left, &title_brush);
 
+  // 预先构建分组行，供标题栏计数与列表绘制复用。
+  std::vector<DisplayRow> display_rows;
+  int total_content_h = 0;
+  BuildDisplayRows(&display_rows, &total_content_h);
+  int group_count = 0;
+  int matched_count = 0;
+  for (const auto& dr : display_rows) {
+    if (dr.is_group) {
+      ++group_count;
+    } else {
+      ++matched_count;
+    }
+  }
+
   // 后台导入进行中：标题右侧显示忙碌态（导入不再冻 UI，
   // 但要让用户知道还在同步，别以为没导进去）。
   if (importing_) {
@@ -1258,28 +1500,32 @@ void TotpWidget::Present() {
     sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
     sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     g.DrawString(L"导入中…", -1, &font_cnt,
-                 Gdiplus::RectF(static_cast<float>(w - S(96)),
+                 Gdiplus::RectF(static_cast<float>(w - S(116)),
                                 static_cast<float>(S(2)),
-                                static_cast<float>(S(78)),
+                                static_cast<float>(S(98)),
                                 static_cast<float>(HeaderHeight())),
                  &sf_right, &dim_brush);
-  } else if (entries_.size() > static_cast<size_t>(kMaxRows)) {
-    // 超过 6 条时在标题右侧提示页码/滚轮可翻页
+  } else if (!entries_.empty()) {
     Gdiplus::Font font_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
                            Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
     Gdiplus::StringFormat sf_right;
     sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
     sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    const int end_idx =
-        (std::min)(static_cast<int>(entries_.size()), scroll_offset_ + kMaxRows);
-    const std::wstring badge = std::to_wstring(scroll_offset_ + 1) + L"-" +
-                               std::to_wstring(end_idx) + L"/" +
-                               std::to_wstring(entries_.size());
+    std::wstring badge;
+    if (!TrimGroupText(search_query_).empty()) {
+      badge = L"匹配 " + std::to_wstring(matched_count) + L"/" +
+              std::to_wstring(entries_.size());
+    } else if (group_count > 1) {
+      badge = std::to_wstring(group_count) + L" 组 · " +
+              std::to_wstring(entries_.size()) + L" 项";
+    } else {
+      badge = std::to_wstring(entries_.size()) + L" 项";
+    }
     g.DrawString(badge.c_str(), -1, &font_cnt,
-                 Gdiplus::RectF(static_cast<float>(w - S(96)),
+                 Gdiplus::RectF(static_cast<float>(w - S(148)),
                                 static_cast<float>(S(2)),
-                                static_cast<float>(S(78)),
+                                static_cast<float>(S(130)),
                                 static_cast<float>(HeaderHeight())),
                  &sf_right, &dim_brush);
   }
@@ -1318,25 +1564,189 @@ void TotpWidget::Present() {
     return;
   }
 
-  // 行
+  // 搜索栏（有条目时始终显示，支持按账号/应用名过滤）
+  {
+    const RECT sb = SearchBoxRect(w);
+    const float sx = static_cast<float>(sb.left);
+    const float sy = static_cast<float>(sb.top);
+    const float sw = static_cast<float>(sb.right - sb.left);
+    const float sh = static_cast<float>(sb.bottom - sb.top);
+    const float srad = static_cast<float>(S(themed ? pal.plate_radius : 8));
+    Gdiplus::GraphicsPath sbox;
+    AddRoundRectPath(&sbox, sx, sy, sw, sh, (std::min)(srad, sh * 0.5f));
+    Gdiplus::SolidBrush sbg(
+        themed ? argb(pal.PlateArgb(search_focused_ ? 88 : 56))
+               : (light_theme_ ? Gdiplus::Color(255, 243, 246, 249)
+                               : Gdiplus::Color(255, 34, 41, 51)));
+    g.FillPath(&sbg, &sbox);
+    Gdiplus::Pen sborder(search_focused_ ? accent : border,
+                         search_focused_ ? 1.4f : 1.f);
+    g.DrawPath(&sborder, &sbox);
+
+    // 左侧放大镜图标
+    const float ic_d = static_cast<float>(S(10));
+    const float ic_x = sx + static_cast<float>(S(10));
+    const float ic_y = sy + (sh - ic_d) / 2.f - static_cast<float>(S(1));
+    Gdiplus::Pen ic_pen(search_focused_ ? accent : text_dim, 1.4f);
+    g.DrawEllipse(&ic_pen, ic_x, ic_y, ic_d, ic_d);
+    g.DrawLine(&ic_pen, ic_x + ic_d * 0.8f, ic_y + ic_d * 0.8f,
+               ic_x + ic_d + static_cast<float>(S(3)),
+               ic_y + ic_d + static_cast<float>(S(3)));
+
+    // 文本/占位符区域
+    const float tx = ic_x + ic_d + static_cast<float>(S(10));
+    const float right_pad =
+        search_query_.empty() ? static_cast<float>(S(10)) : static_cast<float>(S(28));
+    const float tw = (std::max)(static_cast<float>(S(40)), sx + sw - tx - right_pad);
+    Gdiplus::Font font_search(&ff, static_cast<Gdiplus::REAL>(S(12)),
+                              Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    const Gdiplus::RectF trect(tx, sy, tw, sh);
+    if (search_query_.empty()) {
+      Gdiplus::SolidBrush ph_brush(
+          Gdiplus::Color(170, text_dim.GetR(), text_dim.GetG(), text_dim.GetB()));
+      g.DrawString(L"搜索账号或应用…", -1, &font_search, trect, &sf_left,
+                   &ph_brush);
+    } else {
+      Gdiplus::SolidBrush q_brush(text_main);
+      g.DrawString(search_query_.c_str(), -1, &font_search, trect, &sf_left,
+                   &q_brush);
+    }
+
+    // 聚焦光标
+    if (search_focused_ && caret_visible_) {
+      const size_t caret = (std::min)(search_caret_, search_query_.size());
+      float cx = tx;
+      if (caret > 0) {
+        Gdiplus::StringFormat sf_meas(Gdiplus::StringFormat::GenericTypographic());
+        sf_meas.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                               Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+        Gdiplus::RectF bounds{};
+        g.MeasureString(search_query_.c_str(), static_cast<INT>(caret),
+                        &font_search, Gdiplus::PointF(0.f, 0.f), &sf_meas,
+                        &bounds);
+        cx = (std::min)(tx + tw - 1.f, tx + bounds.Width + 1.f);
+      }
+      Gdiplus::Pen caret_pen(text_main, 1.5f);
+      g.DrawLine(&caret_pen, cx, sy + static_cast<float>(S(6)),
+                 cx, sy + sh - static_cast<float>(S(6)));
+    }
+
+    // 清除按钮 ×
+    if (!search_query_.empty()) {
+      const RECT cr_btn = SearchClearRect(w);
+      const float bx = static_cast<float>(cr_btn.left + cr_btn.right) * 0.5f;
+      const float by = static_cast<float>(cr_btn.top + cr_btn.bottom) * 0.5f;
+      const float hr = static_cast<float>(S(4));
+      Gdiplus::Pen x_pen(text_dim, 1.5f);
+      g.DrawLine(&x_pen, bx - hr, by - hr, bx + hr, by + hr);
+      g.DrawLine(&x_pen, bx + hr, by - hr, bx - hr, by + hr);
+    }
+  }
+
+  // 分组 + 条目绘制（裁剪在主体视口内，支持滚轮平滑滚动）
   const int64_t now = static_cast<int64_t>(time(nullptr));
+  const int list_top = ListTop();
+  const int footer_h = FooterHeight();
+  const int body_h = (std::max)(RowHeight(), h - list_top - footer_h);
   const int row_h = RowHeight();
   ClampScrollOffset();
-  const size_t start = static_cast<size_t>(scroll_offset_);
-  const size_t visible_count =
-      (std::min)(entries_.size() - start, static_cast<size_t>(kMaxRows));
 
-  for (size_t vi = 0; vi < visible_count; ++vi) {
-    const size_t i = start + vi;
+  if (display_rows.empty()) {
+    Gdiplus::Font font_empty(&ff, static_cast<Gdiplus::REAL>(S(12)),
+                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush dim_brush(text_dim);
+    g.DrawString(L"未找到匹配的账号", -1, &font_empty,
+                 Gdiplus::RectF(static_cast<float>(S(16)),
+                                static_cast<float>(list_top),
+                                static_cast<float>(w - S(32)),
+                                static_cast<float>(body_h)),
+                 &sf_center, &dim_brush);
+    PremultiplyLayer(layer_bits_, w, h);
+    HDC screen = GetDC(nullptr);
+    POINT origin{wr.left, wr.top};
+    SIZE sz{w, h};
+    POINT src{0, 0};
+    BLENDFUNCTION blend{};
+    blend.BlendOp = AC_SRC_OVER;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+    UpdateOverlayLayered(hwnd_, screen, &origin, &sz, layer_dc_, &src, 0, &blend,
+                         ULW_ALPHA);
+    ReleaseDC(nullptr, screen);
+    return;
+  }
+
+  const bool has_scroll = total_content_h > body_h;
+  const int scroll_pad_r = has_scroll ? S(8) : 0;
+
+  const Gdiplus::GraphicsState body_state = g.Save();
+  g.SetClip(Gdiplus::RectF(0.f, static_cast<float>(list_top),
+                           static_cast<float>(w), static_cast<float>(body_h)));
+
+  Gdiplus::Font font_grp(&ff, static_cast<Gdiplus::REAL>(S(13)),
+                         Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  Gdiplus::Font font_grp_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
+                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+  Gdiplus::SolidBrush grp_brush(text_main);
+  Gdiplus::SolidBrush grp_cnt_brush(text_dim);
+  Gdiplus::StringFormat sf_right_hdr;
+  sf_right_hdr.SetAlignment(Gdiplus::StringAlignmentFar);
+  sf_right_hdr.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+  for (const auto& dr : display_rows) {
+    const float top = static_cast<float>(list_top + dr.y - scroll_offset_);
+    if (top + static_cast<float>(dr.h) < static_cast<float>(list_top) ||
+        top > static_cast<float>(list_top + body_h)) {
+      continue;
+    }
+
+    if (dr.is_group) {
+      // 分组标题栏：柔和圆角底条 + 醒目主色应用名 + 左侧高亮色条 + 右侧计数
+      Gdiplus::GraphicsPath gbg_path;
+      AddRoundRectPath(&gbg_path, static_cast<float>(S(12)),
+                       top + static_cast<float>(S(2)),
+                       static_cast<float>(w - S(24) - scroll_pad_r),
+                       static_cast<float>(dr.h - S(4)),
+                       static_cast<float>(S(6)));
+      Gdiplus::SolidBrush gbg(
+          themed ? argb(pal.PlateArgb(46))
+                 : (light_theme_ ? Gdiplus::Color(255, 240, 244, 248)
+                                 : Gdiplus::Color(255, 36, 43, 54)));
+      g.FillPath(&gbg, &gbg_path);
+
+      const float bar_x = static_cast<float>(S(18));
+      const float bar_w = static_cast<float>(S(4));
+      const float bar_h = static_cast<float>(S(14));
+      const float bar_y = top + (static_cast<float>(dr.h) - bar_h) / 2.f;
+      Gdiplus::GraphicsPath bar_path;
+      AddRoundRectPath(&bar_path, bar_x, bar_y, bar_w, bar_h,
+                       static_cast<float>(S(2)));
+      Gdiplus::SolidBrush bar_brush(accent);
+      g.FillPath(&bar_brush, &bar_path);
+
+      g.DrawString(dr.group_name.c_str(), -1, &font_grp,
+                   Gdiplus::RectF(bar_x + static_cast<float>(S(10)), top,
+                                  static_cast<float>(w - S(96) - scroll_pad_r),
+                                  static_cast<float>(dr.h)),
+                   &sf_left, &grp_brush);
+
+      const std::wstring cnt_str = std::to_wstring(dr.group_count) + L" 项";
+      g.DrawString(cnt_str.c_str(), -1, &font_grp_cnt,
+                   Gdiplus::RectF(static_cast<float>(w - S(72) - scroll_pad_r),
+                                  top, static_cast<float>(S(52)),
+                                  static_cast<float>(dr.h)),
+                   &sf_right_hdr, &grp_cnt_brush);
+      continue;
+    }
+
+    const size_t i = dr.entry_index;
     const auto& item = entries_[i];
-    const float top = static_cast<float>(HeaderHeight() +
-                                         static_cast<int>(vi) * row_h);
 
     // 悬停高亮
     if (static_cast<int>(i) == hover_row_) {
       Gdiplus::GraphicsPath hover;
       AddRoundRectPath(&hover, static_cast<float>(S(8)), top + S(2),
-                       static_cast<float>(w - S(16)),
+                       static_cast<float>(w - S(16) - scroll_pad_r),
                        static_cast<float>(row_h - S(4)),
                        static_cast<float>(S(themed ? pal.plate_radius : 8)));
       // 悬停槽位 = plate（α 下限 70）。
@@ -1348,7 +1758,7 @@ void TotpWidget::Present() {
     }
 
     // 头像圆
-    const float av_size = static_cast<float>(S(32));
+    const float av_size = static_cast<float>(S(34));
     const float av_x = static_cast<float>(S(16));
     const float av_y = top + (static_cast<float>(row_h) - av_size) / 2.f;
     Gdiplus::SolidBrush av_brush(AvatarColor(item.title));
@@ -1365,8 +1775,8 @@ void TotpWidget::Present() {
 
     // 验证码区与倒计时环布局（为 6/8 位码留足宽度）
     const float ring_size = static_cast<float>(S(18));
-    const float ring_x = static_cast<float>(w - S(34));
-    const float code_w = static_cast<float>(S(116));
+    const float ring_x = static_cast<float>(w - S(34) - scroll_pad_r);
+    const float code_w = static_cast<float>(S(120));
     const float code_x = ring_x - static_cast<float>(S(10)) - code_w;
 
     // 名称
@@ -1374,11 +1784,11 @@ void TotpWidget::Present() {
                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush name_brush(text_main);
     const float text_x = av_x + av_size + static_cast<float>(S(10));
-    const float text_w = (std::max)(static_cast<float>(S(40)),
-                                    code_x - text_x - static_cast<float>(S(6)));
+    const float text_w = (std::max)(static_cast<float>(S(60)),
+                                    code_x - text_x - static_cast<float>(S(8)));
     const float name_y =
-        item.issuer.empty() ? (top + static_cast<float>(S(18)))
-                            : (top + static_cast<float>(S(10)));
+        item.issuer.empty() ? (top + static_cast<float>(S(19)))
+                            : (top + static_cast<float>(S(11)));
     g.DrawString(item.title.c_str(), -1, &font_name,
                  Gdiplus::RectF(text_x, name_y, text_w,
                                 static_cast<float>(S(18))),
@@ -1390,7 +1800,7 @@ void TotpWidget::Present() {
                              Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
       Gdiplus::SolidBrush iss_brush(text_dim);
       g.DrawString(item.issuer.c_str(), -1, &font_iss,
-                   Gdiplus::RectF(text_x, top + static_cast<float>(S(29)),
+                   Gdiplus::RectF(text_x, top + static_cast<float>(S(30)),
                                   text_w, static_cast<float>(S(16))),
                    &sf_left, &iss_brush);
     }
@@ -1400,7 +1810,7 @@ void TotpWidget::Present() {
     const int remain = totp::SecondsRemaining(item.params, now);
     const bool expiring = remain <= 5;
     const float code_px =
-        (code.size() >= 8) ? static_cast<float>(S(17)) : static_cast<float>(S(20));
+        (code.size() >= 8) ? static_cast<float>(S(18)) : static_cast<float>(S(21));
 
     Gdiplus::Font font_code(&ff, code_px, Gdiplus::FontStyleBold,
                             Gdiplus::UnitPixel);
@@ -1434,6 +1844,28 @@ void TotpWidget::Present() {
               360.f * ratio);
   }
 
+  g.Restore(body_state);
+
+  // 右侧极细滚动条
+  if (has_scroll) {
+    const float track_x = static_cast<float>(w - S(8));
+    const float track_y = static_cast<float>(list_top + S(4));
+    const float track_w = static_cast<float>(S(4));
+    const float track_h = static_cast<float>((std::max)(S(20), body_h - S(8)));
+    const float thumb_h = (std::max)(
+        static_cast<float>(S(24)),
+        track_h * (static_cast<float>(body_h) / static_cast<float>(total_content_h)));
+    const int max_scroll = (std::max)(1, total_content_h - body_h);
+    const float scroll_ratio =
+        static_cast<float>(scroll_offset_) / static_cast<float>(max_scroll);
+    const float thumb_y = track_y + (track_h - thumb_h) * scroll_ratio;
+    Gdiplus::GraphicsPath thumb;
+    AddRoundRectPath(&thumb, track_x, thumb_y, track_w, thumb_h, track_w * 0.5f);
+    Gdiplus::SolidBrush tb(Gdiplus::Color(110, text_dim.GetR(),
+                                          text_dim.GetG(), text_dim.GetB()));
+    g.FillPath(&tb, &thumb);
+  }
+
   // 提交
   PremultiplyLayer(layer_bits_, w, h);
   HDC screen = GetDC(nullptr);
@@ -1456,12 +1888,21 @@ void TotpWidget::Tick() {
 }
 
 int TotpWidget::HitTest(POINT client) const {
-  if (client.y < HeaderHeight()) return -1;
-  const int vis_row = (client.y - HeaderHeight()) / RowHeight();
-  if (vis_row < 0 || vis_row >= kMaxRows) return -1;
-  const int idx = scroll_offset_ + vis_row;
-  if (idx < 0 || idx >= static_cast<int>(entries_.size())) return -1;
-  return idx;
+  if (entries_.empty()) return -1;
+  const int list_top = ListTop();
+  const int body_h = (std::max)(RowHeight(), ContentHeight() - list_top - FooterHeight());
+  if (client.y < list_top || client.y >= list_top + body_h) return -1;
+
+  std::vector<DisplayRow> rows;
+  int total_h = 0;
+  BuildDisplayRows(&rows, &total_h);
+  const int content_y = client.y - list_top + scroll_offset_;
+  for (const auto& dr : rows) {
+    if (content_y >= dr.y && content_y < dr.y + dr.h) {
+      return dr.is_group ? -1 : static_cast<int>(dr.entry_index);
+    }
+  }
+  return -1;
 }
 
 void TotpWidget::CopyCodeAt(size_t index) {
@@ -1601,15 +2042,202 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   }
 
   switch (msg) {
-    case WM_MOUSEACTIVATE:
+    case WM_MOUSEACTIVATE: {
+      if (!entries_.empty()) {
+        POINT cur{};
+        GetCursorPos(&cur);
+        ScreenToClient(hwnd_, &cur);
+        RECT wr{};
+        GetWindowRect(hwnd_, &wr);
+        const RECT sbox = SearchBoxRect(wr.right - wr.left);
+        if (PtInRect(&sbox, cur)) {
+          return MA_ACTIVATE;
+        }
+      }
       return MA_NOACTIVATE;
+    }
+
+    case WM_SETCURSOR: {
+      if (!entries_.empty() && LOWORD(lparam) == HTCLIENT) {
+        POINT cur{};
+        GetCursorPos(&cur);
+        ScreenToClient(hwnd_, &cur);
+        RECT wr{};
+        GetWindowRect(hwnd_, &wr);
+        const int w = wr.right - wr.left;
+        const RECT sbox = SearchBoxRect(w);
+        const RECT cbtn = SearchClearRect(w);
+        if (PtInRect(&sbox, cur) &&
+            (search_query_.empty() || !PtInRect(&cbtn, cur))) {
+          SetCursor(LoadCursor(nullptr, IDC_IBEAM));
+          return TRUE;
+        }
+      }
+      break;
+    }
 
     case WM_TIMER:
-      if (wparam == kTimerTick) Tick();
+      if (wparam == kTimerTick) {
+        Tick();
+      } else if (wparam == kTimerCaret) {
+        if (search_focused_ && IsWindowVisible(hwnd_)) {
+          caret_visible_ = !caret_visible_;
+          Present();
+        }
+      }
       return 0;
+
+    case WM_KILLFOCUS:
+      if (search_focused_) {
+        search_focused_ = false;
+        KillTimer(hwnd_, kTimerCaret);
+        Present();
+      }
+      return 0;
+
+    case WM_IME_STARTCOMPOSITION:
+      PositionImeWindow();
+      break;
+
+    case WM_KEYDOWN: {
+      if (wparam == VK_ESCAPE) {
+        if (!search_query_.empty()) {
+          ClearSearch();
+        } else {
+          Hide();
+          if (on_hide_) on_hide_();
+        }
+        return 0;
+      }
+      if (!search_focused_) return 0;
+      search_caret_ = (std::min)(search_caret_, search_query_.size());
+      if (wparam == VK_LEFT) {
+        if (search_caret_ > 0) {
+          --search_caret_;
+          caret_visible_ = true;
+          Present();
+        }
+        return 0;
+      }
+      if (wparam == VK_RIGHT) {
+        if (search_caret_ < search_query_.size()) {
+          ++search_caret_;
+          caret_visible_ = true;
+          Present();
+        }
+        return 0;
+      }
+      if (wparam == VK_HOME) {
+        if (search_caret_ != 0) {
+          search_caret_ = 0;
+          caret_visible_ = true;
+          Present();
+        }
+        return 0;
+      }
+      if (wparam == VK_END) {
+        if (search_caret_ != search_query_.size()) {
+          search_caret_ = search_query_.size();
+          caret_visible_ = true;
+          Present();
+        }
+        return 0;
+      }
+      if (wparam == VK_DELETE) {
+        if (search_caret_ < search_query_.size()) {
+          search_query_.erase(search_caret_, 1);
+          caret_visible_ = true;
+          scroll_offset_ = 0;
+          hover_row_ = -1;
+          UpdateSizeForContent();
+          Present();
+        }
+        return 0;
+      }
+      return 0;
+    }
+
+    case WM_CHAR: {
+      if (!search_focused_ || entries_.empty()) return 0;
+      search_caret_ = (std::min)(search_caret_, search_query_.size());
+      const wchar_t ch = static_cast<wchar_t>(wparam);
+      bool changed = false;
+      if (ch == L'\b') {
+        if (search_caret_ > 0) {
+          search_query_.erase(search_caret_ - 1, 1);
+          --search_caret_;
+          changed = true;
+        }
+      } else if (ch == 0x16) {
+        // Ctrl+V 粘贴到当前光标处
+        if (OpenClipboard(hwnd_)) {
+          HANDLE h = GetClipboardData(CF_UNICODETEXT);
+          if (h) {
+            const wchar_t* txt = static_cast<const wchar_t*>(GlobalLock(h));
+            if (txt) {
+              for (const wchar_t* p = txt; *p && search_query_.size() < 64; ++p) {
+                if (*p >= 0x20 && *p != L'\r' && *p != L'\n') {
+                  search_query_.insert(search_caret_, 1, *p);
+                  ++search_caret_;
+                  changed = true;
+                }
+              }
+              GlobalUnlock(h);
+            }
+          }
+          CloseClipboard();
+        }
+      } else if (ch == 0x01 || ch == 0x15) {
+        // Ctrl+A / Ctrl+U 清空
+        if (!search_query_.empty()) {
+          search_query_.clear();
+          search_caret_ = 0;
+          changed = true;
+        }
+      } else if (ch >= 0x20 && search_query_.size() < 64) {
+        search_query_.insert(search_caret_, 1, ch);
+        ++search_caret_;
+        changed = true;
+      }
+      if (changed) {
+        caret_visible_ = true;
+        scroll_offset_ = 0;
+        hover_row_ = -1;
+        UpdateSizeForContent();
+        Present();
+      }
+      return 0;
+    }
 
     case WM_LBUTTONDOWN: {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      if (!entries_.empty()) {
+        RECT wr{};
+        GetWindowRect(hwnd_, &wr);
+        const int w = wr.right - wr.left;
+        const RECT cbtn = SearchClearRect(w);
+        const RECT sbox = SearchBoxRect(w);
+        if (!search_query_.empty() && PtInRect(&cbtn, pt)) {
+          ClearSearch();
+          return 0;
+        }
+        if (PtInRect(&sbox, pt)) {
+          search_focused_ = true;
+          search_caret_ = HitTestSearchCaret(pt.x, w);
+          caret_visible_ = true;
+          SetForegroundWindow(hwnd_);
+          SetFocus(hwnd_);
+          PositionImeWindow();
+          SetTimer(hwnd_, kTimerCaret, 530, nullptr);
+          Present();
+          return 0;
+        }
+      }
+      if (search_focused_) {
+        search_focused_ = false;
+        KillTimer(hwnd_, kTimerCaret);
+        Present();
+      }
       const int row = HitTest(pt);
       if (row >= 0) {
         CopyCodeAt(static_cast<size_t>(row));
@@ -1694,9 +2322,11 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
 
     case WM_MOUSEWHEEL: {
-      if (entries_.size() > static_cast<size_t>(kMaxRows)) {
+      int total_h = 0;
+      BuildDisplayRows(nullptr, &total_h);
+      if (total_h > MaxBodyHeight()) {
         const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
-        const int step = (delta > 0) ? -1 : 1;
+        const int step = (delta > 0) ? -S(48) : S(48);
         const int prev = scroll_offset_;
         scroll_offset_ += step;
         ClampScrollOffset();
@@ -1737,6 +2367,7 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
 
     case WM_DESTROY:
       KillTimer(hwnd_, kTimerTick);
+      KillTimer(hwnd_, kTimerCaret);
       ReleaseLayerBuffer();
       return 0;
 
