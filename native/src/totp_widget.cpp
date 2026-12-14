@@ -384,6 +384,8 @@ void TotpWidget::SetFenceStyle(const FenceStylePreset* preset) {
 // ── 数据 ──────────────────────────────────────────────────────────────────
 
 void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
+  LogLine(L"[totp] Reload: key_len=%zu logged_in=%d hwnd=%d",
+          master_key.size(), VaultHttpLoggedIn() ? 1 : 0, hwnd_ ? 1 : 0);
   // 已登录且有主密钥：在后台线程拉取云端，避免网络阻塞主 UI 线程。
   if (!master_key.empty() && VaultHttpLoggedIn() && hwnd_) {
     uint64_t req_gen = 0;

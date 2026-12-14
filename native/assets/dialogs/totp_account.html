@@ -36,7 +36,7 @@
   #card {
     width: 100%; max-width: 380px; position: relative;
     background: var(--card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 22px 24px 20px;
+    border-radius: var(--radius); padding: 18px 22px 18px;
     box-shadow: var(--shadow);
     animation: mistIn 160ms cubic-bezier(0.16,1,0.3,1);
   }
@@ -56,7 +56,7 @@
     margin: 0 28px 4px 0; font-size: 16px; font-weight: 600; color: var(--text);
   }
   .head-sub {
-    margin: 0 0 16px; font-size: 12px; color: var(--muted); line-height: 1.5;
+    margin: 0 0 12px; font-size: 12px; color: var(--muted); line-height: 1.5;
   }
   .tabs {
     display: flex; gap: 0; margin-bottom: 16px;
@@ -87,7 +87,7 @@
     font-family: inherit; white-space: nowrap;
   }
   .link-btn:hover { text-decoration: underline; }
-  .field { margin-bottom: 12px; }
+  .field { margin-bottom: 10px; }
   .field label {
     display: block; margin-bottom: 5px;
     font-size: 12px; color: var(--muted); font-weight: 500;
@@ -123,6 +123,17 @@
   }
   .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
   .btn:disabled { opacity: .6; cursor: not-allowed; }
+  .browser-login-wrap { margin-top: 12px; }
+  .btn-browser {
+    width: 100%; height: 34px; border-radius: 9px;
+    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    border: 1px solid var(--border-hover);
+    background: var(--accent-soft); color: var(--primary);
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    transition: all 140ms ease;
+  }
+  .btn-browser:hover { border-color: var(--primary); filter: brightness(0.98); }
+  .btn-browser:disabled { opacity: .6; cursor: not-allowed; }
   .adv {
     margin-top: 6px; margin-bottom: 4px;
     font-size: 12px; color: var(--muted);
@@ -171,9 +182,9 @@
     <h2 class="head-title" id="title">云同步账号</h2>
     <p class="head-sub" id="sub">DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。</p>
 
-    <div class="tabs" id="tabs">
+    <div class="tabs hidden" id="tabs">
       <button class="tab active" data-tab="login">登录</button>
-      <!-- 注册入口已关闭：账号需联系站长手动创建 -->
+      <!-- 注册入口已关闭：单页签无需占用额外高度 -->
     </div>
 
     <div class="account-pill hidden" id="unlock-pill">
@@ -206,9 +217,12 @@
       </div>
     </details>
 
+    <div class="browser-login-wrap" id="browser-login-wrap">
+      <button class="btn-browser" id="btn-browser-login" type="button">🌐 使用浏览器一键登录</button>
+    </div>
+
     <div class="actions">
       <button class="link-btn hidden" id="btn-local" type="button">仅使用本机模式</button>
-      <button class="link-btn" id="btn-browser-login" type="button">🌐 浏览器一键登录</button>
       <span class="spacer"></span>
       <button class="btn" id="btn-cancel" type="button">取消</button>
       <button class="btn primary" id="btn-submit" type="button">登录</button>
@@ -248,7 +262,7 @@
     setError('');
     setBusy(false);
     const isUnlock = mode === 'unlock';
-    $('tabs').classList.toggle('hidden', isUnlock);
+    $('tabs').classList.add('hidden');
     $('unlock-pill').classList.toggle('hidden', !isUnlock);
     $('f-login').classList.toggle('hidden', isUnlock);
     // 注册入口已关闭，确认密码框恒隐藏。
@@ -256,7 +270,7 @@
     $('adv-box').classList.toggle('hidden', isUnlock);
     // 登录页也保留本机模式入口：导入流程先提示登录，用户可明确改选只存本机。
     $('btn-local').classList.remove('hidden');
-    $('btn-browser-login').classList.toggle('hidden', isUnlock);
+    $('browser-login-wrap').classList.toggle('hidden', isUnlock);
     $('title').textContent = isUnlock ? '解锁桌面验证器' : '云同步账号';
     $('sub').textContent = isUnlock
       ? '重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。'

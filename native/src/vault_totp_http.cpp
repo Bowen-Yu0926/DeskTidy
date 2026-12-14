@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string>
 
+#include "log.h"
 #include "vault_crypto.h"
 
 // 桥接函数定义在 vault_http.cpp。那边持有 Session / VaultClient / RequestRetry
@@ -292,10 +293,15 @@ bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
   if (!out) return false;
 
   std::string body;
-  if (!VaultHttpTotpBridgeList(&body)) return false;
+  if (!VaultHttpTotpBridgeList(&body)) {
+    LogLine(L"[totp] VaultHttpTotpList: bridge request failed");
+    return false;
+  }
 
   out->clear();
-  for (const auto& obj : ExtractItems(body)) {
+  const auto raw_items = ExtractItems(body);
+  int decrypt_failed = 0;
+  for (const auto& obj : raw_items) {
     VaultHttpTotp t;
     FindInt(obj, "id", &t.id);
     std::string title, issuer, secret_enc, algorithm;
@@ -324,6 +330,7 @@ bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
         t.enc_ver = 1;
       } else {
         // 解密失败（主密钥不匹配）——跳过该条，避免生成错误验证码
+        ++decrypt_failed;
         continue;
       }
     } else if (FindString(obj, "secret", &secret_enc)) {
@@ -336,6 +343,8 @@ bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
     if (t.secret.empty()) continue;
     out->push_back(std::move(t));
   }
+  LogLine(L"[totp] VaultHttpTotpList: raw=%zu decoded=%zu decrypt_failed=%d key_len=%zu",
+          raw_items.size(), out->size(), decrypt_failed, master_key.size());
   return true;
 }
 

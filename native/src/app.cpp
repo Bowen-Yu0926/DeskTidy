@@ -1379,11 +1379,27 @@ bool App::Init(HINSTANCE instance) {
       prefs_.clock_widget_enabled = false;
       clock_widget_.SetVisible(false);
     } else if (id == L"totp_widget_enabled") {
-      // 启用后入口出现在当前分页器上（宠物 Dock 或右侧页签），
-      // 不自动弹出面板——由用户点入口打开。关闭时立即收起已有面板。
-      // 尾部统一有 SyncPageChrome()，所以入口会立刻出现/消失。
-      prefs_.totp_widget_enabled = value;
-      if (!value) {
+      // 启用身份验证器时先完成登录/解锁（或明确选择本机模式），
+      // 完成后入口才出现在灵动岛/宠物气泡上；取消弹窗则回退为关闭态。
+      if (value) {
+        bool allow_enable = true;
+        if (!VaultHttpLoggedIn() || !VaultHttpHasMasterKey()) {
+          bool local_only = false;
+          HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
+          const bool unlock_mode = VaultHttpLoggedIn();
+          const bool ok = TotpAddDialog::ShowAccountDialog(
+              owner, instance_, unlock_mode, &local_only);
+          allow_enable = ok || local_only;
+        }
+        prefs_.totp_widget_enabled = allow_enable;
+        if (allow_enable && totp_widget_.Hwnd() && VaultHttpLoggedIn() &&
+            VaultHttpHasMasterKey()) {
+          std::vector<BYTE> key = VaultHttpGetMasterKey();
+          totp_widget_.Reload(key);
+          if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        }
+      } else {
+        prefs_.totp_widget_enabled = false;
         totp_widget_.Hide();
         // 连同「打开着」的状态一起清掉：否则重新启用功能后，
         // 下次启动会因为残留的 panel_open 又自己弹出来。
@@ -5285,11 +5301,11 @@ void App::SeatAllFencesUnderApps() {
       clock_widget_.RefreshLayer();
     }
   }
-  // 验证器浮窗与时钟同属桌面层挂件。不在这里重新落座的话，
-  // 分区在后续的 ScheduleDesktopBandRestore 中会被抬到它上面，
-  // 表现为浮窗被压到分区下面。
+  // 验证器浮窗与时钟同属桌面层挂件。仅在浮窗当前处于打开态时重新落座，
+  // 否则 seat() 内的 AttachOverlayToDesktop 会把隐藏中的浮窗强行 Show 出来，
+  // 导致 want_visible_==false 却挂在桌面上、点空白与按 Esc 都关不掉。
   if (!icons_visible_intent_ && prefs_.totp_widget_enabled &&
-      totp_widget_.Hwnd()) {
+      totp_widget_.IsVisible() && totp_widget_.Hwnd()) {
     if (seat(totp_widget_.Hwnd()) && IsWindowVisible(totp_widget_.Hwnd())) {
       totp_widget_.RefreshLayer();
     }
@@ -5723,7 +5739,7 @@ void App::SyncPageChrome() {
       island_tools.push_back({L"record", L"录屏"});
     }
     if (prefs_.totp_widget_enabled) {
-      island_tools.push_back({L"totp", L"验证器"});
+      island_tools.push_back({L"totp", L"验证"});
     }
     dynamic_island_.SetTools(std::move(island_tools));
   }
@@ -8138,7 +8154,7 @@ void App::SetPage(int page) {
       island_tools.push_back({L"record", L"录屏"});
     }
     if (prefs_.totp_widget_enabled) {
-      island_tools.push_back({L"totp", L"验证器"});
+      island_tools.push_back({L"totp", L"验证"});
     }
     dynamic_island_.SetTools(std::move(island_tools));
   }
@@ -10453,7 +10469,7 @@ void App::OpenTotpAccountDialog(bool unlock_mode) {
   HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
   if (TotpAddDialog::ShowAccountDialog(owner, instance_, unlock_mode)) {
     std::vector<BYTE> key = VaultHttpGetMasterKey();
-    if (totp_widget_.Hwnd() && totp_widget_.IsVisible()) {
+    if (totp_widget_.Hwnd()) {
       totp_widget_.Reload(key);
     }
     if (!key.empty()) {

@@ -47,7 +47,9 @@ class TotpWidget {
   // handler ignore the tail of the very click that opened the card.
   bool RecentlyShown(ULONGLONG within_ms) const;
   void SetVisible(bool on);
-  bool IsVisible() const { return want_visible_; }
+  bool IsVisible() const {
+    return want_visible_ || (hwnd_ && IsWindowVisible(hwnd_) != FALSE);
+  }
   HWND Hwnd() const { return hwnd_; }
 
   void SetPosition(int x, int y);

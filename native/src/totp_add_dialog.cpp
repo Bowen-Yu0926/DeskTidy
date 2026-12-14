@@ -1066,8 +1066,8 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
     };
 
     MistWebDialogRun(&dlg,
-                     start_unlock ? L"解锁桌面验证器" : L"验证器云同步账号",
-                     412, start_unlock ? 320 : 456);
+                     start_unlock ? L"解锁桌面验证器" : L"云同步账号",
+                     412, start_unlock ? 330 : 510);
     if (mist_ui_ok) {
       return succeeded;
     }
