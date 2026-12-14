@@ -5,10 +5,13 @@
 
 #include <ShlObj.h>
 #include <shobjidl.h>
+#define SECURITY_WIN32
+#include <Security.h>
 #include <taskschd.h>
 
 #include <string>
 
+#pragma comment(lib, "secur32.lib")
 #pragma comment(lib, "taskschd.lib")
 #pragma comment(lib, "oleaut32.lib")
 
@@ -204,8 +207,34 @@ bool AutostartTaskEnabled() {
   return enabled;
 }
 
+std::wstring CurrentUserSamName() {
+  wchar_t buf[512] = {};
+  ULONG len = static_cast<ULONG>(sizeof(buf) / sizeof(buf[0]));
+  if (GetUserNameExW(NameSamCompatible, buf, &len) && buf[0]) {
+    return std::wstring(buf);
+  }
+  wchar_t user[256] = {};
+  DWORD ulen = static_cast<DWORD>(sizeof(user) / sizeof(user[0]));
+  if (!GetUserNameW(user, &ulen) || !user[0]) {
+    return {};
+  }
+  wchar_t dom[256] = {};
+  const DWORD dlen =
+      GetEnvironmentVariableW(L"USERDOMAIN", dom,
+                              static_cast<DWORD>(sizeof(dom) / sizeof(dom[0])));
+  if (dlen > 0 && dlen < 256) {
+    return std::wstring(dom) + L"\\" + user;
+  }
+  return std::wstring(user);
+}
+
 bool CreateOrUpdateAutostartTask(const std::wstring& exe) {
   if (exe.empty()) return false;
+  const std::wstring user_id = CurrentUserSamName();
+  if (user_id.empty()) {
+    LogLine(L"[autostart] cannot resolve current user SAM name");
+    return false;
+  }
   ComScope com;
   ITaskService* svc = nullptr;
   ITaskFolder* root = nullptr;
@@ -226,6 +255,8 @@ bool CreateOrUpdateAutostartTask(const std::wstring& exe) {
 
     IPrincipal* principal = nullptr;
     if (SUCCEEDED(def->get_Principal(&principal)) && principal) {
+      BstrGuard uid(user_id.c_str());
+      principal->put_UserId(uid);
       principal->put_LogonType(TASK_LOGON_INTERACTIVE_TOKEN);
       principal->put_RunLevel(TASK_RUNLEVEL_LUA);
       principal->Release();
@@ -252,6 +283,10 @@ bool CreateOrUpdateAutostartTask(const std::wstring& exe) {
             logon) {
           BstrGuard id(L"DeskTidyLogon");
           logon->put_Id(id);
+          // 必须绑定当前用户 UserId，否则 Windows 视为「所有用户登录触发」需要管理员权限
+          // 并在标准用户下报 0x80070005 (E_ACCESSDENIED)。
+          BstrGuard uid(user_id.c_str());
+          logon->put_UserId(uid);
           // 显式清空延迟，进桌面即启动。
           BstrGuard no_delay(L"");
           logon->put_Delay(no_delay);
