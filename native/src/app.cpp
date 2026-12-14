@@ -5334,16 +5334,11 @@ void App::SeatAllFencesUnderApps() {
       pet_.RefreshLayer();
     }
   }
-  // 验证器浮窗在桌面层内必须始终位于所有分区/灵动岛/宠物之上，
-  // 且仅在当前打开态时重新落座，避免把隐藏浮窗强行 Show 出来。
+  // 验证器浮窗作为按需交互浮窗位于普通应用层顶层（非 TOPMOST），
+  // 不调用 seat() 压回桌面宿主底层；打开态时仅保持置前与刷新。
   if (!icons_visible_intent_ && prefs_.totp_widget_enabled &&
       totp_widget_.IsVisible() && totp_widget_.Hwnd()) {
-    const bool healed = seat(totp_widget_.Hwnd());
-    RaiseOverlayInDesktopBandWith(totp_widget_.Hwnd(), band,
-                                  /*bring_above_peers=*/true);
-    if (healed && IsWindowVisible(totp_widget_.Hwnd())) {
-      totp_widget_.RefreshLayer();
-    }
+    totp_widget_.AttachToDesktopLayer();
   }
   // Honor the user's show/hide-icons intent (Ctrl+Shift+H). Do not force
   // Explorer icons off on every seat — that undid the hotkey (Fences: seat
@@ -8781,12 +8776,8 @@ void App::RestoreDesktopChrome() {
   }
   if (!icons_visible_intent_ && prefs_.totp_widget_enabled &&
       totp_widget_.IsVisible() && totp_widget_.Hwnd()) {
-    const bool need_present = reattach(totp_widget_.Hwnd());
-    RaiseOverlayInDesktopBandWith(totp_widget_.Hwnd(), restore_band,
-                                  /*bring_above_peers=*/true);
-    if (need_present && IsWindowVisible(totp_widget_.Hwnd())) {
-      totp_widget_.RefreshLayer();
-    }
+    totp_widget_.AttachToDesktopLayer();
+    totp_widget_.RefreshLayer();
   }
   show_desktop_seated_ = show_desktop;
 }

@@ -332,11 +332,20 @@ void TotpWidget::SetVisible(bool on) {
 
 void TotpWidget::AttachToDesktopLayer() {
   if (!hwnd_) return;
-  if (!AttachOverlayToDesktop(hwnd_, want_visible_)) {
-    ForceAttachOverlayToDesktop(hwnd_, want_visible_);
+  // 验证器是按需弹出的临时交互浮窗，不归属桌面底层（WorkerW/Progman），
+  // 否则会被普通应用窗口遮挡。严守架构规范绝不赋予 WS_EX_TOPMOST（绝不遮挡任务栏），
+  // 仅在普通应用层提到最前（HWND_TOP），确保点击打开或交互时位于分区和普通应用之上。
+  if (IsAttachedToDesktop(hwnd_)) {
+    DetachOverlayFromDesktop(hwnd_);
+  }
+  const LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+  if ((ex & WS_EX_TOPMOST) != 0) {
+    SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
   if (want_visible_) {
-    RaiseOverlayInDesktopBand(hwnd_, /*bring_above_peers=*/true);
+    SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
 }
 
@@ -451,6 +460,16 @@ void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
   Present();
 }
 
+namespace {
+
+bool IsExactDuplicateTotp(const VaultHttpTotp& a, const VaultHttpTotp& b) {
+  return a.secret == b.secret &&
+         _wcsicmp(a.title.c_str(), b.title.c_str()) == 0 &&
+         _wcsicmp(a.issuer.c_str(), b.issuer.c_str()) == 0;
+}
+
+}  // namespace
+
 void TotpWidget::OnRemoteLoaded(uint64_t gen) {
   bool ok = false;
   std::vector<VaultHttpTotp> remote;
@@ -467,6 +486,32 @@ void TotpWidget::OnRemoteLoaded(uint64_t gen) {
     // 云端路径从未读过本地文件：先把磁盘上的本地条目并入 entries_，
     // 下面的合并与 SaveLocal 才不会丢掉离线保存的验证器。
     EnsureLocalLoaded();
+    // 对云端返回的完全重复条目（密钥、标题、服务方完全一致）自动去重，
+    // 并在后台异步清理云端多余的重复记录，避免因历史重复导入长期显示双份。
+    std::vector<VaultHttpTotp> dedup_remote;
+    std::vector<int> dup_cloud_ids;
+    dedup_remote.reserve(remote.size());
+    for (auto& r : remote) {
+      auto it = std::find_if(dedup_remote.begin(), dedup_remote.end(),
+                             [&](const VaultHttpTotp& kept) {
+                               return IsExactDuplicateTotp(kept, r);
+                             });
+      if (it != dedup_remote.end()) {
+        if (r.pinned && !it->pinned) it->pinned = true;
+        if (r.id > 0) dup_cloud_ids.push_back(r.id);
+      } else {
+        dedup_remote.push_back(std::move(r));
+      }
+    }
+    if (!dup_cloud_ids.empty()) {
+      LogLine(L"[totp] 检测到 %zu 条完全重复的云端条目，后台自动清理",
+              dup_cloud_ids.size());
+      std::thread([ids = std::move(dup_cloud_ids)]() {
+        for (int id : ids) {
+          VaultHttpTotpDelete(id);
+        }
+      }).detach();
+    }
     // 云端结果不能直接整体替换 entries_。
     //
     // 批量导入时若某条上传失败会降级写本地（id == 0），这些条目不在云端
@@ -476,13 +521,14 @@ void TotpWidget::OnRemoteLoaded(uint64_t gen) {
     for (auto& it : entries_) {
       if (it.id <= 0) local_only.push_back(std::move(it));
     }
-    entries_ = std::move(remote);
+    entries_ = std::move(dedup_remote);
     for (auto& it : local_only) {
-      // 云端已有同标题同服务方的条目时不重复追加（避免重复导入同一账号）
+      // 云端已有同标题同服务方或同密钥的条目时不重复追加（避免重复导入同一账号）
       const bool dup = std::any_of(
           entries_.begin(), entries_.end(), [&](const VaultHttpTotp& e) {
-            return _wcsicmp(e.title.c_str(), it.title.c_str()) == 0 &&
-                   _wcsicmp(e.issuer.c_str(), it.issuer.c_str()) == 0;
+            return IsExactDuplicateTotp(e, it) ||
+                   (_wcsicmp(e.title.c_str(), it.title.c_str()) == 0 &&
+                    _wcsicmp(e.issuer.c_str(), it.issuer.c_str()) == 0);
           });
       if (!dup) entries_.push_back(std::move(it));
     }
@@ -530,6 +576,14 @@ int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
     item.secret = entry.secret;
     item.params = entry.params;
     item.sort_order = base_order + static_cast<int>(i);
+
+    // 源头防重：已有完全相同条目时跳过，不重复上传云端或落盘。
+    const bool already_exists = std::any_of(
+        entries_.begin(), entries_.end(),
+        [&](const VaultHttpTotp& e) { return IsExactDuplicateTotp(e, item); });
+    if (already_exists) {
+      continue;
+    }
 
     if (cloud) {
       int new_id = 0;
@@ -620,6 +674,13 @@ void TotpWidget::StartNextAdd() {
     item.secret = entry.secret;
     item.params = entry.params;
     item.sort_order = base_order + static_cast<int>(i);
+    const bool dup_existing = std::any_of(
+        entries_.begin(), entries_.end(),
+        [&](const VaultHttpTotp& e) { return IsExactDuplicateTotp(e, item); });
+    const bool dup_batch = std::any_of(
+        items.begin(), items.end(),
+        [&](const VaultHttpTotp& e) { return IsExactDuplicateTotp(e, item); });
+    if (dup_existing || dup_batch) continue;
     items.push_back(std::move(item));
   }
 
@@ -2210,6 +2271,7 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
 
     case WM_LBUTTONDOWN: {
+      AttachToDesktopLayer();
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       if (!entries_.empty()) {
         RECT wr{};
@@ -2342,6 +2404,7 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
 
     case WM_RBUTTONUP: {
+      AttachToDesktopLayer();
       POINT client{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       const int hit_row = HitTest(client);
       POINT screen{};
