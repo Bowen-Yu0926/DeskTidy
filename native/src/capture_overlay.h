@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // Frozen-frame capture overlay with WeChat-style annotation toolbar.
@@ -59,8 +60,8 @@ class CaptureOverlay {
   static LRESULT CALLBACK TextEditProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   LRESULT HandleToolbar(UINT msg, WPARAM wparam, LPARAM lparam);
-  void Paint(HDC hdc);
-  void PaintContent(HDC hdc);
+  void Paint(HDC hdc, const RECT& dirty);
+  void PaintContent(HDC hdc, const RECT& clip);
   void PaintToolbar(HDC hdc);
   void DrawAnnotations(HDC hdc);
   void DrawOneAnnotation(HDC hdc, const Annotation& a, bool draft);
@@ -94,6 +95,7 @@ class CaptureOverlay {
   HBITMAP CropSelectionBitmap(const RECT& sel_client) const;
 
   // Top-level under point, then deepest visible child (WeChat-style tight box).
+  void SnapshotWindowTargets();
   HWND HitCaptureTarget(POINT screen) const;
   bool ClientRectOfWindow(HWND target, RECT* out_client) const;
 
@@ -115,6 +117,7 @@ class CaptureOverlay {
   HWND toolbar_ = nullptr;
   HWND tip_hwnd_ = nullptr;
   int tb_hover_id_ = 0;
+  bool tb_tracking_leave_ = false;
   HWND text_edit_ = nullptr;
   WNDPROC text_edit_prev_ = nullptr;
   HINSTANCE instance_ = nullptr;
@@ -132,8 +135,18 @@ class CaptureOverlay {
   int bkg_w_ = 0;
   int bkg_h_ = 0;
   HBITMAP back_bmp_ = nullptr;  // reused compose buffer
+  HDC back_dc_ = nullptr;
+  HGDIOBJ back_old_ = nullptr;
+  HDC src_dc_ = nullptr;
   int back_w_ = 0;
   int back_h_ = 0;
+
+  struct CachedTopWin {
+    HWND hwnd = nullptr;
+    RECT screen_rect{};
+  };
+  std::vector<CachedTopWin> cached_wins_;
+  mutable std::unordered_map<HWND, RECT> cached_client_rects_;
 
   Mode mode_ = Mode::Selecting;
   Tool tool_ = Tool::None;

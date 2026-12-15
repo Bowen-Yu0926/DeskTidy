@@ -243,9 +243,15 @@ void InflatePaintRect(RECT* r) {
   if (!r) {
     return;
   }
-  // Border + size badge above the hole.
-  InflateRect(r, 6, 6);
-  r->top -= 28;
+  // 覆盖选框、8 方向拖拽手柄及上方/内部尺寸标签（即使选区很窄也不留残影）。
+  InflateRect(r, 12, 12);
+  r->top -= 36;
+  if (r->right < r->left + 160) {
+    r->right = r->left + 160;
+  }
+  if (r->bottom < r->top + 80) {
+    r->bottom = r->top + 80;
+  }
 }
 
 HWND DeepestVisibleChild(HWND root, POINT screen) {
@@ -768,6 +774,18 @@ bool CaptureOverlay::FreezeVirtualDesktop() {
 }
 
 void CaptureOverlay::ReleaseFrozenFrame() {
+  if (back_dc_) {
+    if (back_old_) {
+      SelectObject(back_dc_, back_old_);
+      back_old_ = nullptr;
+    }
+    DeleteDC(back_dc_);
+    back_dc_ = nullptr;
+  }
+  if (src_dc_) {
+    DeleteDC(src_dc_);
+    src_dc_ = nullptr;
+  }
   if (bkg_bmp_) {
     DeleteObject(bkg_bmp_);
     bkg_bmp_ = nullptr;
@@ -782,6 +800,8 @@ void CaptureOverlay::ReleaseFrozenFrame() {
   }
   bkg_w_ = bkg_h_ = 0;
   back_w_ = back_h_ = 0;
+  cached_wins_.clear();
+  cached_client_rects_.clear();
 }
 
 HBITMAP CaptureOverlay::CropSelectionBitmap(const RECT& sel) const {
@@ -876,15 +896,19 @@ void CaptureOverlay::RequestRepaintRects(const RECT* a, const RECT* b) {
   InvalidateRect(hwnd_, &u, FALSE);
 }
 
-HWND CaptureOverlay::HitCaptureTarget(POINT screen) const {
-  // Do NOT skip whole self PID — DeskTidy settings/fences must stay hittable.
-  // Only ignore the fullscreen overlay + its toolbar.
+void CaptureOverlay::SnapshotWindowTargets() {
+  cached_wins_.clear();
+  cached_client_rects_.clear();
+  // 冻结桌面时一次性采集可见顶层窗口及 DWM 可见外框，避免鼠标每移动 1px
+  // 都在 WM_MOUSEMOVE 中全量 EnumWindows + 上百次跨进程 DwmGetWindowAttribute IPC。
   struct Pack {
     HWND skip1;
     HWND skip2;
-    POINT pt;
-    HWND best;
-  } pack{hwnd_, toolbar_, screen, nullptr};
+    int vw;
+    int vh;
+    std::vector<CachedTopWin>* out;
+  } pack{hwnd_, toolbar_, GetSystemMetrics(SM_CXVIRTUALSCREEN),
+         GetSystemMetrics(SM_CYVIRTUALSCREEN), &cached_wins_};
 
   EnumWindows(
       [](HWND hwnd, LPARAM lp) -> BOOL {
@@ -903,46 +927,61 @@ HWND CaptureOverlay::HitCaptureTarget(POINT screen) const {
         if (ex & WS_EX_TRANSPARENT) {
           return TRUE;
         }
-        // Full-screen invisible click-through shells (no caption, no frame).
-        LONG style = GetWindowLongW(hwnd, GWL_STYLE);
-        if (!(style & WS_CAPTION) && (ex & WS_EX_NOACTIVATE) &&
-            (ex & WS_EX_LAYERED)) {
-          RECT fr{};
-          if (GetVisibleFrame(hwnd, &fr)) {
-            const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if ((fr.right - fr.left) >= vw - 2 &&
-                (fr.bottom - fr.top) >= vh - 2) {
-              return TRUE;
-            }
-          }
-        }
         RECT r{};
         if (!GetVisibleFrame(hwnd, &r)) {
           return TRUE;
         }
-        if (p->pt.x < r.left || p->pt.x >= r.right || p->pt.y < r.top ||
-            p->pt.y >= r.bottom) {
-          return TRUE;
+        // Full-screen invisible click-through shells (no caption, no frame).
+        LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+        if (!(style & WS_CAPTION) && (ex & WS_EX_NOACTIVATE) &&
+            (ex & WS_EX_LAYERED)) {
+          if ((r.right - r.left) >= p->vw - 2 &&
+              (r.bottom - r.top) >= p->vh - 2) {
+            return TRUE;
+          }
         }
-        p->best = hwnd;
-        return FALSE;
+        p->out->push_back(CachedTopWin{hwnd, r});
+        return TRUE;
       },
       reinterpret_cast<LPARAM>(&pack));
+}
 
-  if (!pack.best) {
+HWND CaptureOverlay::HitCaptureTarget(POINT screen) const {
+  HWND best = nullptr;
+  for (const auto& w : cached_wins_) {
+    if (screen.x >= w.screen_rect.left && screen.x < w.screen_rect.right &&
+        screen.y >= w.screen_rect.top && screen.y < w.screen_rect.bottom) {
+      best = w.hwnd;
+      break;
+    }
+  }
+  if (!best) {
     return nullptr;
   }
-  HWND leaf = DeepestVisibleChild(pack.best, screen);
-  return PickHighlightWindow(leaf ? leaf : pack.best);
+  HWND leaf = DeepestVisibleChild(best, screen);
+  return PickHighlightWindow(leaf ? leaf : best);
 }
 
 bool CaptureOverlay::ClientRectOfWindow(HWND target, RECT* out_client) const {
   if (!target || !out_client || !hwnd_) {
     return false;
   }
+  auto it = cached_client_rects_.find(target);
+  if (it != cached_client_rects_.end()) {
+    *out_client = it->second;
+    return out_client->right > out_client->left &&
+           out_client->bottom > out_client->top;
+  }
   RECT wr{};
-  if (!GetVisibleFrame(target, &wr)) {
+  bool have_wr = false;
+  for (const auto& w : cached_wins_) {
+    if (w.hwnd == target) {
+      wr = w.screen_rect;
+      have_wr = true;
+      break;
+    }
+  }
+  if (!have_wr && !GetVisibleFrame(target, &wr)) {
     return false;
   }
   POINT tl{wr.left, wr.top};
@@ -950,8 +989,12 @@ bool CaptureOverlay::ClientRectOfWindow(HWND target, RECT* out_client) const {
   ScreenToClient(hwnd_, &tl);
   ScreenToClient(hwnd_, &br);
   *out_client = {tl.x, tl.y, br.x, br.y};
-  return out_client->right > out_client->left &&
-         out_client->bottom > out_client->top;
+  if (out_client->right > out_client->left &&
+      out_client->bottom > out_client->top) {
+    cached_client_rects_[target] = *out_client;
+    return true;
+  }
+  return false;
 }
 
 bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
@@ -983,6 +1026,7 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
     DwmFlush();
   }
   FreezeVirtualDesktop();
+  SnapshotWindowTargets();
   if (!g_reg) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -1055,7 +1099,7 @@ void CaptureOverlay::CreateToolbar() {
     wc.lpfnWndProc = CaptureOverlay::ToolbarProc;
     wc.hInstance = instance_;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.hbrBackground = nullptr;
     wc.lpszClassName = kTbClass;
     RegisterClassExW(&wc);
     g_tb_reg = true;
@@ -1072,6 +1116,7 @@ void CaptureOverlay::CreateToolbar() {
 void CaptureOverlay::DestroyToolbar() {
   HideToolbarTip();
   tb_hover_id_ = 0;
+  tb_tracking_leave_ = false;
   if (toolbar_) {
     DestroyWindow(toolbar_);
     toolbar_ = nullptr;
@@ -1145,7 +1190,8 @@ void CaptureOverlay::ShowToolbarTip(int id) {
   }
   if (!tip_hwnd_) {
     tip_hwnd_ = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED |
+            WS_EX_TRANSPARENT,
         kTipClass, text, WS_POPUP, x, y, tw, th, toolbar_, nullptr, instance_,
         nullptr);
     if (tip_hwnd_) {
@@ -2050,7 +2096,16 @@ bool CaptureOverlay::UpdateHover(POINT client) {
 void CaptureOverlay::PaintToolbar(HDC hdc) {
   RECT rc{};
   GetClientRect(toolbar_, &rc);
-  Gdiplus::Graphics g(hdc);
+  const int iw = (std::max)(1, static_cast<int>(rc.right - rc.left));
+  const int ih = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
+
+  // 离屏双缓冲绘制，彻底消除鼠标划过按钮时逐层绘制的闪烁与半透明叠加变暗。
+  HDC mem = CreateCompatibleDC(hdc);
+  HBITMAP bmp = mem ? CreateCompatibleBitmap(hdc, iw, ih) : nullptr;
+  HGDIOBJ old_bmp = (mem && bmp) ? SelectObject(mem, bmp) : nullptr;
+  HDC target_dc = (mem && bmp) ? mem : hdc;
+
+  Gdiplus::Graphics g(target_dc);
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 
@@ -2058,32 +2113,27 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
   const Gdiplus::REAL radius =
       static_cast<Gdiplus::REAL>((std::max)(6, TbSx(8)));
   Gdiplus::GraphicsPath path;
-  const Gdiplus::REAL w = static_cast<Gdiplus::REAL>(rc.right);
-  const Gdiplus::REAL h = static_cast<Gdiplus::REAL>(rc.bottom);
+  const Gdiplus::REAL w = static_cast<Gdiplus::REAL>(iw);
+  const Gdiplus::REAL h = static_cast<Gdiplus::REAL>(ih);
   path.AddArc(0.f, 0.f, radius * 2, radius * 2, 180.f, 90.f);
   path.AddArc(w - radius * 2, 0.f, radius * 2, radius * 2, 270.f, 90.f);
   path.AddArc(w - radius * 2, h - radius * 2, radius * 2, radius * 2, 0.f,
               90.f);
   path.AddArc(0.f, h - radius * 2, radius * 2, radius * 2, 90.f, 90.f);
   path.CloseFigure();
-  // 浮条底 = 预设渐变（bubble_alpha 面口径；窗体不透明，取中点
-  // 合成色渐变），边 edge_color，选中 accent 洗。
+  // 浮条底 = 预设渐变（窗体不透明，使用 255 不透明合成色，避免离屏底色或叠加变暗）。
   theme_surface::Palette pal;
   const bool themed = theme_surface::CurrentPalette(&pal);
   if (themed) {
-    auto cr = [](COLORREF c, int a) {
-      return Gdiplus::Color(
-          static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
-          GetRValue(c), GetGValue(c), GetBValue(c));
+    auto cr = [](COLORREF c) {
+      return Gdiplus::Color(255, GetRValue(c), GetGValue(c), GetBValue(c));
     };
-    Gdiplus::LinearGradientBrush fill(
-        Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, h),
-        cr(pal.bg_top, pal.AlphaTop(pal.bubble_alpha)),
-        cr(pal.bg_bottom, pal.AlphaBottom(pal.bubble_alpha)));
-    Gdiplus::Color stops[3] = {
-        cr(pal.bg_top, pal.AlphaTop(pal.bubble_alpha)),
-        cr(pal.bg_mid, pal.AlphaMid(pal.bubble_alpha)),
-        cr(pal.bg_bottom, pal.AlphaBottom(pal.bubble_alpha))};
+    g.Clear(cr(pal.bg_mid));
+    Gdiplus::LinearGradientBrush fill(Gdiplus::PointF(0.f, 0.f),
+                                      Gdiplus::PointF(0.f, h), cr(pal.bg_top),
+                                      cr(pal.bg_bottom));
+    Gdiplus::Color stops[3] = {cr(pal.bg_top), cr(pal.bg_mid),
+                               cr(pal.bg_bottom)};
     Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
     fill.SetInterpolationColors(stops, pos, 3);
     g.FillPath(&fill, &path);
@@ -2095,9 +2145,10 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
                       1.f);
     g.DrawPath(&edge, &path);
   } else {
-    Gdiplus::SolidBrush bg(Gdiplus::Color(250, 250, 250, 250));
+    g.Clear(Gdiplus::Color(255, 250, 250, 250));
+    Gdiplus::SolidBrush bg(Gdiplus::Color(255, 250, 250, 250));
     g.FillPath(&bg, &path);
-    Gdiplus::Pen edge(Gdiplus::Color(200, 200, 200), 1.f);
+    Gdiplus::Pen edge(Gdiplus::Color(255, 200, 200, 200), 1.f);
     g.DrawPath(&edge, &path);
   }
 
@@ -2146,6 +2197,15 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
   paint_btn(TbCopy, false);
   paint_btn(TbSave, false);
   paint_btn(TbCancel, false);
+
+  if (mem && bmp) {
+    BitBlt(hdc, 0, 0, iw, ih, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old_bmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+  } else if (mem) {
+    DeleteDC(mem);
+  }
 }
 
 LRESULT CALLBACK CaptureOverlay::ToolbarProc(HWND hwnd, UINT msg, WPARAM wparam,
@@ -2168,6 +2228,8 @@ LRESULT CALLBACK CaptureOverlay::ToolbarProc(HWND hwnd, UINT msg, WPARAM wparam,
 
 LRESULT CaptureOverlay::HandleToolbar(UINT msg, WPARAM wparam, LPARAM lparam) {
   switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(toolbar_, &ps);
@@ -2176,16 +2238,21 @@ LRESULT CaptureOverlay::HandleToolbar(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_MOUSEMOVE: {
-      TRACKMOUSEEVENT tme{};
-      tme.cbSize = sizeof(tme);
-      tme.dwFlags = TME_LEAVE;
-      tme.hwndTrack = toolbar_;
-      TrackMouseEvent(&tme);
+      if (!tb_tracking_leave_) {
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = toolbar_;
+        if (TrackMouseEvent(&tme)) {
+          tb_tracking_leave_ = true;
+        }
+      }
       UpdateToolbarHover(
           HitToolbar(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)));
       return 0;
     }
     case WM_MOUSELEAVE:
+      tb_tracking_leave_ = false;
       UpdateToolbarHover(0);
       return 0;
     case WM_LBUTTONUP: {
@@ -2251,7 +2318,7 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd_, &ps);
-      Paint(hdc);
+      Paint(hdc, ps.rcPaint);
       EndPaint(hwnd_, &ps);
       return 0;
     }
@@ -2307,22 +2374,29 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_MOUSEMOVE: {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       if (resizing_) {
+        const RECT old_sel = sel_;
         if (ApplyResize(pt)) {
           PlaceToolbar();
-          RequestRepaint();
+          RequestRepaintRects(&old_sel, &sel_);
         }
         return 0;
       }
       if (drawing_ && has_draft_) {
         if (UpdateDraft(pt)) {
-          RequestRepaint();
+          RequestRepaintRects(&sel_, nullptr);
         }
         return 0;
       }
       if (dragging_) {
         if (end_.x != pt.x || end_.y != pt.y) {
+          const RECT old_drag{
+              (std::min)(start_.x, end_.x), (std::min)(start_.y, end_.y),
+              (std::max)(start_.x, end_.x), (std::max)(start_.y, end_.y)};
           end_ = pt;
-          RequestRepaint();
+          const RECT new_drag{
+              (std::min)(start_.x, end_.x), (std::min)(start_.y, end_.y),
+              (std::max)(start_.x, end_.x), (std::max)(start_.y, end_.y)};
+          RequestRepaintRects(&old_drag, &new_drag);
         }
         return 0;
       }
@@ -2440,15 +2514,25 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   return DefWindowProcW(hwnd_, msg, wparam, lparam);
 }
 
-void CaptureOverlay::Paint(HDC hdc) {
+void CaptureOverlay::Paint(HDC hdc, const RECT& dirty) {
   RECT rc{};
   GetClientRect(hwnd_, &rc);
   const int cw = (std::max)(1, static_cast<int>(rc.right - rc.left));
   const int ch = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
 
-  // Reuse backbuffer — recreating a virtual-screen DIB every mouse-move paints
-  // was a primary flicker source.
+  RECT clip{};
+  if (!IntersectRect(&clip, &dirty, &rc) || clip.right <= clip.left ||
+      clip.bottom <= clip.top) {
+    clip = rc;
+  }
+
+  // Reuse backbuffer & compatible DCs — recreating a virtual-screen DIB or DC
+  // every mouse-move paints was a primary flicker/latency source.
   if (!back_bmp_ || back_w_ != cw || back_h_ != ch) {
+    if (back_dc_ && back_old_) {
+      SelectObject(back_dc_, back_old_);
+      back_old_ = nullptr;
+    }
     if (back_bmp_) {
       DeleteObject(back_bmp_);
       back_bmp_ = nullptr;
@@ -2460,20 +2544,33 @@ void CaptureOverlay::Paint(HDC hdc) {
     }
     back_w_ = cw;
     back_h_ = ch;
+    if (back_dc_ && back_bmp_) {
+      back_old_ = SelectObject(back_dc_, back_bmp_);
+    }
   }
   if (!back_bmp_) {
-    PaintContent(hdc);
+    PaintContent(hdc, clip);
     return;
   }
-  HDC mem = CreateCompatibleDC(hdc);
-  HGDIOBJ old = SelectObject(mem, back_bmp_);
-  PaintContent(mem);
-  BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-  SelectObject(mem, old);
-  DeleteDC(mem);
+  if (!back_dc_) {
+    back_dc_ = CreateCompatibleDC(hdc);
+    if (back_dc_) {
+      back_old_ = SelectObject(back_dc_, back_bmp_);
+    }
+  }
+  if (!back_dc_) {
+    PaintContent(hdc, clip);
+    return;
+  }
+  const int saved = SaveDC(back_dc_);
+  IntersectClipRect(back_dc_, clip.left, clip.top, clip.right, clip.bottom);
+  PaintContent(back_dc_, clip);
+  RestoreDC(back_dc_, saved);
+  BitBlt(hdc, clip.left, clip.top, clip.right - clip.left,
+         clip.bottom - clip.top, back_dc_, clip.left, clip.top, SRCCOPY);
 }
 
-void CaptureOverlay::PaintContent(HDC hdc) {
+void CaptureOverlay::PaintContent(HDC hdc, const RECT& clip) {
   RECT rc{};
   GetClientRect(hwnd_, &rc);
   const int cw = rc.right - rc.left;
@@ -2493,13 +2590,17 @@ void CaptureOverlay::PaintContent(HDC hdc) {
     have_hole = true;
   }
 
-  HDC mem = CreateCompatibleDC(hdc);
-  // Prefer pre-dimmed freeze: one BitBlt, no per-frame AlphaBlend.
+  if (!src_dc_) {
+    src_dc_ = CreateCompatibleDC(hdc);
+  }
+  HDC mem = src_dc_;
+  // Prefer pre-dimmed freeze: 仅拷贝脏矩形 clip 区域，大幅减少全屏带宽占用。
   HBITMAP base = dim_bmp_ ? dim_bmp_ : bkg_bmp_;
-  if (base && bkg_w_ > 0 && bkg_h_ > 0) {
+  if (mem && base && bkg_w_ > 0 && bkg_h_ > 0) {
     HGDIOBJ old = SelectObject(mem, base);
     if (cw == bkg_w_ && ch == bkg_h_) {
-      BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+      BitBlt(hdc, clip.left, clip.top, clip.right - clip.left,
+             clip.bottom - clip.top, mem, clip.left, clip.top, SRCCOPY);
     } else {
       SetStretchBltMode(hdc, COLORONCOLOR);
       StretchBlt(hdc, 0, 0, cw, ch, mem, 0, 0, bkg_w_, bkg_h_, SRCCOPY);
@@ -2507,26 +2608,29 @@ void CaptureOverlay::PaintContent(HDC hdc) {
     SelectObject(mem, old);
     if (dim_bmp_) {
       if (have_hole && bkg_bmp_) {
-        // Punch bright hole from pristine freeze (1:1 when sizes match).
-        SelectObject(mem, bkg_bmp_);
-        const int hl = (std::max)(0, static_cast<int>(hole.left));
-        const int ht = (std::max)(0, static_cast<int>(hole.top));
-        const int hole_r = (std::min)(cw, static_cast<int>(hole.right));
-        const int hb = (std::min)(ch, static_cast<int>(hole.bottom));
-        const int hw = hole_r - hl;
-        const int hh = hb - ht;
-        if (hw > 0 && hh > 0) {
-          if (cw == bkg_w_ && ch == bkg_h_) {
-            BitBlt(hdc, hl, ht, hw, hh, mem, hl, ht, SRCCOPY);
-          } else {
-            const int sx = hl * bkg_w_ / cw;
-            const int sy = ht * bkg_h_ / ch;
-            const int sw = hw * bkg_w_ / cw;
-            const int sh = hh * bkg_h_ / ch;
-            StretchBlt(hdc, hl, ht, hw, hh, mem, sx, sy, sw, sh, SRCCOPY);
+        // Punch bright hole from pristine freeze (仅拷贝 hole 与 clip 交集).
+        RECT bright{};
+        if (IntersectRect(&bright, &hole, &clip)) {
+          SelectObject(mem, bkg_bmp_);
+          const int hl = (std::max)(0, static_cast<int>(bright.left));
+          const int ht = (std::max)(0, static_cast<int>(bright.top));
+          const int hole_r = (std::min)(cw, static_cast<int>(bright.right));
+          const int hb = (std::min)(ch, static_cast<int>(bright.bottom));
+          const int hw = hole_r - hl;
+          const int hh = hb - ht;
+          if (hw > 0 && hh > 0) {
+            if (cw == bkg_w_ && ch == bkg_h_) {
+              BitBlt(hdc, hl, ht, hw, hh, mem, hl, ht, SRCCOPY);
+            } else {
+              const int sx = hl * bkg_w_ / cw;
+              const int sy = ht * bkg_h_ / ch;
+              const int sw = hw * bkg_w_ / cw;
+              const int sh = hh * bkg_h_ / ch;
+              StretchBlt(hdc, hl, ht, hw, hh, mem, sx, sy, sw, sh, SRCCOPY);
+            }
           }
+          SelectObject(mem, old);
         }
-        SelectObject(mem, old);
       }
     } else if (bkg_bmp_) {
       // Fallback: live dim if prebuild failed.
@@ -2542,10 +2646,9 @@ void CaptureOverlay::PaintContent(HDC hdc) {
     }
   } else {
     HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
-    FillRect(hdc, &rc, black);
+    FillRect(hdc, &clip, black);
     DeleteObject(black);
   }
-  DeleteDC(mem);
 
   if (have_hole) {
     theme_surface::Palette pal;
