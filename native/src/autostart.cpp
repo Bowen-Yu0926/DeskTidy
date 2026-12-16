@@ -185,26 +185,76 @@ bool ConnectTaskRoot(ITaskService** svc_out, ITaskFolder** root_out) {
   return true;
 }
 
-bool AutostartTaskEnabled() {
+enum class AutostartTaskState {
+  kMissing,
+  kDisabled,
+  kEnabledCurrent,
+  kEnabledStalePath,
+};
+
+AutostartTaskState QueryAutostartTaskState(const std::wstring& expected_exe) {
   ComScope com;
   ITaskService* svc = nullptr;
   ITaskFolder* root = nullptr;
-  if (!ConnectTaskRoot(&svc, &root)) return false;
+  if (!ConnectTaskRoot(&svc, &root)) return AutostartTaskState::kMissing;
 
   IRegisteredTask* task = nullptr;
   BstrGuard name(kTaskName);
   const HRESULT hr = root->GetTask(name, &task);
-  bool enabled = false;
+  AutostartTaskState state = AutostartTaskState::kMissing;
   if (SUCCEEDED(hr) && task) {
     VARIANT_BOOL en = VARIANT_FALSE;
     if (SUCCEEDED(task->get_Enabled(&en)) && en == VARIANT_TRUE) {
-      enabled = true;
+      state = AutostartTaskState::kEnabledCurrent;
+      if (!expected_exe.empty()) {
+        ITaskDefinition* def = nullptr;
+        if (SUCCEEDED(task->get_Definition(&def)) && def) {
+          IActionCollection* acts = nullptr;
+          if (SUCCEEDED(def->get_Actions(&acts)) && acts) {
+            IAction* act = nullptr;
+            if (SUCCEEDED(acts->get_Item(1, &act)) && act) {
+              IExecAction* exec = nullptr;
+              if (SUCCEEDED(act->QueryInterface(
+                      IID_IExecAction, reinterpret_cast<void**>(&exec))) &&
+                  exec) {
+                BSTR task_path = nullptr;
+                if (SUCCEEDED(exec->get_Path(&task_path)) && task_path) {
+                  std::wstring p(task_path);
+                  SysFreeString(task_path);
+                  // 去掉可能包裹的双引号再与当前 exe 路径比对
+                  while (!p.empty() && (p.front() == L'"' || p.front() == L' ')) {
+                    p.erase(p.begin());
+                  }
+                  while (!p.empty() && (p.back() == L'"' || p.back() == L' ')) {
+                    p.pop_back();
+                  }
+                  if (_wcsicmp(p.c_str(), expected_exe.c_str()) != 0) {
+                    state = AutostartTaskState::kEnabledStalePath;
+                  }
+                }
+                exec->Release();
+              }
+              act->Release();
+            }
+            acts->Release();
+          }
+          def->Release();
+        }
+      }
+    } else {
+      state = AutostartTaskState::kDisabled;
     }
     task->Release();
   }
   root->Release();
   svc->Release();
-  return enabled;
+  return state;
+}
+
+bool AutostartTaskEnabled() {
+  const AutostartTaskState st = QueryAutostartTaskState(NativeExePath());
+  return st == AutostartTaskState::kEnabledCurrent ||
+         st == AutostartTaskState::kEnabledStalePath;
 }
 
 std::wstring CurrentUserSamName() {
@@ -287,8 +337,8 @@ bool CreateOrUpdateAutostartTask(const std::wstring& exe) {
           // 并在标准用户下报 0x80070005 (E_ACCESSDENIED)。
           BstrGuard uid(user_id.c_str());
           logon->put_UserId(uid);
-          // 显式清空延迟，进桌面即启动。
-          BstrGuard no_delay(L"");
+          // 显式置零延迟（标准 ISO-8601 PT0S），进桌面即启动。
+          BstrGuard no_delay(L"PT0S");
           logon->put_Delay(no_delay);
           logon->Release();
         }
@@ -508,12 +558,20 @@ void MigratePythonAutostartOnce() {
   bool has_run_key = false;
   const bool has_valid_run = RunValuePresent(&has_run_key);
 
-  // 已有旧 HKCU\Run 项（含损坏的空值）或旧启动快捷方式时，平滑升级为无延迟登录计划任务。
-  if (!python_lnk && !native_lnk && !has_run_key) {
-    return;
-  }
   const std::wstring exe = NativeExePath();
   if (exe.empty()) {
+    return;
+  }
+  const AutostartTaskState task_state = QueryAutostartTaskState(exe);
+  // 若登录计划任务已启用但指向了旧安装目录，自动刷新到当前 exe 路径。
+  if (task_state == AutostartTaskState::kEnabledStalePath) {
+    if (CreateOrUpdateAutostartTask(exe)) {
+      LogLine(L"[autostart] refreshed stale logon task -> %s", exe.c_str());
+    }
+    return;
+  }
+  // 已有旧 HKCU\Run 项（含损坏的空值）或旧启动快捷方式时，平滑升级为无延迟登录计划任务。
+  if (!python_lnk && !native_lnk && !has_run_key) {
     return;
   }
   if (CreateOrUpdateAutostartTask(exe)) {

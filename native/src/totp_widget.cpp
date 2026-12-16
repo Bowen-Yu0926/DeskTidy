@@ -19,6 +19,7 @@
 #include "desktop_shell.h"
 #include "display_geom.h"
 #include "log.h"
+#include "mist_msg.h"
 #include "paths_util.h"
 #include "toast.h"
 #include "fence_style.h"
@@ -309,6 +310,8 @@ void TotpWidget::SetVisible(bool on) {
     dragging_ = false;
     tracking_leave_ = false;
     hover_row_ = -1;
+    hover_delete_row_ = -1;
+    hover_add_ = false;
     search_focused_ = false;
     search_query_.clear();
     search_caret_ = 0;
@@ -794,23 +797,63 @@ void TotpWidget::OnAddDone(uint64_t gen) {
 bool TotpWidget::RemoveAt(size_t index) {
   if (index >= entries_.size()) return false;
 
+  const std::wstring title = entries_[index].title;
   const int id = entries_[index].id;
   if (id > 0 && VaultHttpLoggedIn()) {
     if (!VaultHttpTotpDelete(id)) {
       LogLine(L"%s", L"TOTP: 云端删除失败");
+      ShowToast(L"删除失败，请检查网络连接");
       return false;
     }
     entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
     // 云端条目删除绝不覆写本地文件，避免误清离线保存的本地条目。
   } else {
-    entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
+    const std::wstring target_title = entries_[index].title;
+    const std::wstring target_issuer = entries_[index].issuer;
+    const std::string target_secret = entries_[index].secret;
+    // 确保本地磁盘条目已对齐内存（防止云端登录态下删除本地降级条目时 local_loaded_==false 导致落盘被拦）。
+    EnsureLocalLoaded();
+    bool removed = false;
+    if (index < entries_.size() && entries_[index].id <= 0 &&
+        entries_[index].secret == target_secret &&
+        entries_[index].title == target_title &&
+        entries_[index].issuer == target_issuer) {
+      entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
+      removed = true;
+    } else {
+      for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (it->id <= 0 && it->secret == target_secret &&
+            it->title == target_title && it->issuer == target_issuer) {
+          entries_.erase(it);
+          removed = true;
+          break;
+        }
+      }
+    }
+    if (!removed) {
+      return false;
+    }
     SaveLocal(true);  // 显式删除，允许删到空
   }
   hover_row_ = -1;
+  hover_delete_row_ = -1;
   ClampScrollOffset();
   UpdateSizeForContent();
   Present();
+  ShowToast(L"已删除：" + (title.empty() ? std::wstring(L"验证器") : title));
   return true;
+}
+
+void TotpWidget::ConfirmAndRemoveAt(size_t index) {
+  if (index >= entries_.size()) return;
+  const std::wstring name =
+      entries_[index].title.empty() ? L"该验证器" : entries_[index].title;
+  const std::wstring msg =
+      L"确定要删除“" + name + L"”吗？\n删除后将无法恢复，请确保已备份密钥。";
+  if (!MistConfirm(hwnd_, L"删除验证器", msg.c_str(), MistMsgTone::Danger)) {
+    return;
+  }
+  RemoveAt(index);
 }
 
 // ── 本地存储 ──────────────────────────────────────────────────────────────
@@ -1551,8 +1594,35 @@ void TotpWidget::Present() {
     }
   }
 
+  // 标题栏右上角「+ 新增」按钮
+  const RECT add_rc = AddButtonRect(w);
+  {
+    const float ax = static_cast<float>(add_rc.left);
+    const float ay = static_cast<float>(add_rc.top);
+    const float aw = static_cast<float>(add_rc.right - add_rc.left);
+    const float ah = static_cast<float>(add_rc.bottom - add_rc.top);
+    Gdiplus::GraphicsPath add_bg;
+    AddRoundRectPath(&add_bg, ax, ay, aw, ah, static_cast<float>(S(6)));
+    Gdiplus::SolidBrush ab(
+        hover_add_
+            ? accent
+            : (themed ? argb(pal.PlateArgb(64))
+                      : (light_theme_ ? Gdiplus::Color(255, 234, 240, 248)
+                                      : Gdiplus::Color(255, 42, 50, 62))));
+    g.FillPath(&ab, &add_bg);
+    const float cx = ax + aw * 0.5f;
+    const float cy = ay + ah * 0.5f;
+    const float arm = static_cast<float>(S(5));
+    Gdiplus::Pen plus_pen(
+        hover_add_ ? Gdiplus::Color(255, 255, 255, 255) : text_main,
+        static_cast<Gdiplus::REAL>(S(2)) > 1.5f ? 1.8f : 1.5f);
+    g.DrawLine(&plus_pen, cx - arm, cy, cx + arm, cy);
+    g.DrawLine(&plus_pen, cx, cy - arm, cx, cy + arm);
+  }
+
   // 后台导入进行中：标题右侧显示忙碌态（导入不再冻 UI，
   // 但要让用户知道还在同步，别以为没导进去）。
+  const int badge_right = add_rc.left - S(8);
   if (importing_) {
     Gdiplus::Font font_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
                            Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
@@ -1561,7 +1631,7 @@ void TotpWidget::Present() {
     sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
     sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     g.DrawString(L"导入中…", -1, &font_cnt,
-                 Gdiplus::RectF(static_cast<float>(w - S(116)),
+                 Gdiplus::RectF(static_cast<float>(badge_right - S(98)),
                                 static_cast<float>(S(2)),
                                 static_cast<float>(S(98)),
                                 static_cast<float>(HeaderHeight())),
@@ -1584,7 +1654,7 @@ void TotpWidget::Present() {
       badge = std::to_wstring(entries_.size()) + L" 项";
     }
     g.DrawString(badge.c_str(), -1, &font_cnt,
-                 Gdiplus::RectF(static_cast<float>(w - S(148)),
+                 Gdiplus::RectF(static_cast<float>(badge_right - S(130)),
                                 static_cast<float>(S(2)),
                                 static_cast<float>(S(130)),
                                 static_cast<float>(HeaderHeight())),
@@ -1602,7 +1672,7 @@ void TotpWidget::Present() {
                           ? L"正在同步云端验证器…"
                           : (cloud_locked_
                                  ? L"云端验证器已锁定，点击此处解锁"
-                                 : L"还没有绑定验证器"));
+                                 : L"还没有绑定验证器，点击此处或右上角 + 添加"));
     g.DrawString(msg, -1, &font_empty,
                  Gdiplus::RectF(static_cast<float>(S(16)),
                                 static_cast<float>(HeaderHeight()),
@@ -1834,9 +1904,11 @@ void TotpWidget::Present() {
                  Gdiplus::RectF(av_x, av_y, av_size, av_size), &sf_center,
                  &white_brush);
 
-    // 验证码区与倒计时环布局（为 6/8 位码留足宽度）
+    // 验证码区与倒计时环布局（为 6/8 位码留足宽度；悬停行最右侧让出删除按钮位）
+    const bool row_hovered = (static_cast<int>(i) == hover_row_);
+    const float del_shift = row_hovered ? static_cast<float>(S(24)) : 0.f;
     const float ring_size = static_cast<float>(S(18));
-    const float ring_x = static_cast<float>(w - S(34) - scroll_pad_r);
+    const float ring_x = static_cast<float>(w - S(34) - scroll_pad_r) - del_shift;
     const float code_w = static_cast<float>(S(120));
     const float code_x = ring_x - static_cast<float>(S(10)) - code_w;
 
@@ -1903,6 +1975,32 @@ void TotpWidget::Present() {
                          static_cast<Gdiplus::REAL>(S(2)));
     g.DrawArc(&ring_fg, ring_x, ring_y, ring_size, ring_size, -90.f,
               360.f * ratio);
+
+    // 悬停行右侧绘制轻量删除按钮「×」
+    if (row_hovered) {
+      const RECT drc =
+          RowDeleteRect(static_cast<int>(top), w, scroll_pad_r);
+      const bool del_hot = (hover_delete_row_ == static_cast<int>(i));
+      const float dx = static_cast<float>(drc.left);
+      const float dy = static_cast<float>(drc.top);
+      const float dw = static_cast<float>(drc.right - drc.left);
+      const float dh = static_cast<float>(drc.bottom - drc.top);
+      Gdiplus::GraphicsPath dbg;
+      AddRoundRectPath(&dbg, dx, dy, dw, dh, static_cast<float>(S(5)));
+      Gdiplus::SolidBrush dbr(
+          del_hot ? Gdiplus::Color(255, 217, 48, 37)
+                  : (themed ? argb(pal.PlateArgb(72))
+                            : (light_theme_ ? Gdiplus::Color(255, 226, 232, 240)
+                                            : Gdiplus::Color(255, 52, 60, 74))));
+      g.FillPath(&dbr, &dbg);
+      const float cx = dx + dw * 0.5f;
+      const float cy = dy + dh * 0.5f;
+      const float hr = static_cast<float>(S(3));
+      Gdiplus::Pen x_pen(
+          del_hot ? Gdiplus::Color(255, 255, 255, 255) : text_dim, 1.5f);
+      g.DrawLine(&x_pen, cx - hr, cy - hr, cx + hr, cy + hr);
+      g.DrawLine(&x_pen, cx + hr, cy - hr, cx - hr, cy + hr);
+    }
   }
 
   g.Restore(body_state);
@@ -1946,6 +2044,48 @@ void TotpWidget::Tick() {
   if (!IsBalancedGameModeSuspended() && IsWindowVisible(hwnd_)) {
     Present();
   }
+}
+
+RECT TotpWidget::AddButtonRect(int w) const {
+  const int sz = S(24);
+  const int right = w - S(14);
+  const int top = S(2) + (HeaderHeight() - sz) / 2;
+  return {right - sz, top, right, top + sz};
+}
+
+RECT TotpWidget::RowDeleteRect(int row_top, int w, int scroll_pad_r) const {
+  const int sz = S(20);
+  const int right = w - S(14) - scroll_pad_r;
+  const int top = row_top + (RowHeight() - sz) / 2;
+  return {right - sz, top, right, top + sz};
+}
+
+int TotpWidget::HitTestDeleteButton(POINT client) const {
+  if (entries_.empty() || !hwnd_) return -1;
+  const int list_top = ListTop();
+  const int body_h =
+      (std::max)(RowHeight(), ContentHeight() - list_top - FooterHeight());
+  if (client.y < list_top || client.y >= list_top + body_h) return -1;
+
+  RECT wr{};
+  GetWindowRect(hwnd_, &wr);
+  const int w = wr.right - wr.left;
+  std::vector<DisplayRow> rows;
+  int total_h = 0;
+  BuildDisplayRows(&rows, &total_h);
+  const int scroll_pad_r = (total_h > body_h) ? S(8) : 0;
+  for (const auto& dr : rows) {
+    if (dr.is_group) continue;
+    const int row_top = list_top + dr.y - scroll_offset_;
+    if (client.y < row_top || client.y >= row_top + dr.h) continue;
+    if (static_cast<int>(dr.entry_index) != hover_row_) return -1;
+    const RECT drc = RowDeleteRect(row_top, w, scroll_pad_r);
+    if (PtInRect(&drc, client)) {
+      return static_cast<int>(dr.entry_index);
+    }
+    return -1;
+  }
+  return -1;
 }
 
 int TotpWidget::HitTest(POINT client) const {
@@ -2004,13 +2144,14 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
 
-  enum { kCmdCopy = 1, kCmdReload = 2, kCmdHide = 3, kCmdDelete = 4 };
+  enum { kCmdCopy = 1, kCmdAdd = 2, kCmdReload = 3, kCmdHide = 4, kCmdDelete = 5 };
   const bool has_row =
       hit_row >= 0 && static_cast<size_t>(hit_row) < entries_.size();
   if (has_row) {
     AppendMenuW(menu, MF_STRING, kCmdCopy, L"复制验证码");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   }
+  AppendMenuW(menu, MF_STRING, kCmdAdd, L"新增验证器…");
   AppendMenuW(menu, MF_STRING, kCmdReload, L"重新加载");
   AppendMenuW(menu, MF_STRING, kCmdHide, L"隐藏");
   if (has_row) {
@@ -2032,6 +2173,9 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
     case kCmdCopy:
       if (has_row) CopyCodeAt(static_cast<size_t>(hit_row));
       break;
+    case kCmdAdd:
+      if (on_add_) on_add_();
+      break;
     case kCmdReload:
       if (on_reload_) {
         on_reload_();
@@ -2046,7 +2190,7 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
       if (on_hide_) on_hide_();
       break;
     case kCmdDelete:
-      if (has_row) RemoveAt(static_cast<size_t>(hit_row));
+      if (has_row) ConfirmAndRemoveAt(static_cast<size_t>(hit_row));
       break;
     default:
       break;
@@ -2273,10 +2417,15 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_LBUTTONDOWN: {
       AttachToDesktopLayer();
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      RECT wr{};
+      GetWindowRect(hwnd_, &wr);
+      const int w = wr.right - wr.left;
+      const RECT add_rc = AddButtonRect(w);
+      if (PtInRect(&add_rc, pt)) {
+        if (on_add_) on_add_();
+        return 0;
+      }
       if (!entries_.empty()) {
-        RECT wr{};
-        GetWindowRect(hwnd_, &wr);
-        const int w = wr.right - wr.left;
         const RECT cbtn = SearchClearRect(w);
         const RECT sbox = SearchBoxRect(w);
         if (!search_query_.empty() && PtInRect(&cbtn, pt)) {
@@ -2300,13 +2449,21 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         KillTimer(hwnd_, kTimerCaret);
         Present();
       }
+      const int del_row = HitTestDeleteButton(pt);
+      if (del_row >= 0) {
+        ConfirmAndRemoveAt(static_cast<size_t>(del_row));
+        return 0;
+      }
       const int row = HitTest(pt);
       if (row >= 0) {
         CopyCodeAt(static_cast<size_t>(row));
-      } else if (cloud_locked_ && entries_.empty() &&
-                 pt.y > HeaderHeight() && on_reload_) {
-        // 锁定态点空状态区直接走解锁（标题区仍可拖动）。
-        on_reload_();
+      } else if (entries_.empty() && pt.y > HeaderHeight()) {
+        if (cloud_locked_ && on_reload_) {
+          // 锁定态点空状态区直接走解锁（标题区仍可拖动）。
+          on_reload_();
+        } else if (!loading_remote_ && !importing_ && on_add_) {
+          on_add_();
+        }
       } else {
         POINT cur{};
         GetCursorPos(&cur);
@@ -2346,9 +2503,19 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           }
         }
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        RECT wr{};
+        GetWindowRect(hwnd_, &wr);
+        const int w = wr.right - wr.left;
+        const RECT add_rc = AddButtonRect(w);
+        const bool next_add = PtInRect(&add_rc, pt) != FALSE;
         const int row = HitTest(pt);
-        if (row != hover_row_) {
-          hover_row_ = row;
+        const int prev_row = hover_row_;
+        hover_row_ = row;
+        const int next_del = HitTestDeleteButton(pt);
+        if (row != prev_row || next_add != hover_add_ ||
+            next_del != hover_delete_row_) {
+          hover_add_ = next_add;
+          hover_delete_row_ = next_del;
           Present();
         }
       }
@@ -2415,8 +2582,10 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
 
     case WM_MOUSELEAVE:
       tracking_leave_ = false;
-      if (hover_row_ != -1) {
+      if (hover_row_ != -1 || hover_add_ || hover_delete_row_ != -1) {
         hover_row_ = -1;
+        hover_delete_row_ = -1;
+        hover_add_ = false;
         Present();
       }
       return 0;

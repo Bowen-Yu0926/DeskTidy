@@ -1584,6 +1584,7 @@ bool App::Init(HINSTANCE instance) {
     totp_widget_.Reload(key);
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   });
+  totp_widget_.SetOnAddRequested([this]() { OpenTotpAddDialog(); });
   clock_widget_.SetOnCountdownChanged(
       [this](const std::wstring& title, const std::wstring& date) {
         prefs_.countdown_title = title;

@@ -30,6 +30,7 @@ class TotpWidget {
   using MovedFn = std::function<void(int x, int y)>;
   using HideFn = std::function<void()>;
   using ReloadFn = std::function<void()>;
+  using AddFn = std::function<void()>;
 
   ~TotpWidget() { Destroy(); }
 
@@ -95,6 +96,7 @@ class TotpWidget {
   void SetOnMoved(MovedFn fn) { on_moved_ = std::move(fn); }
   void SetOnHideRequested(HideFn fn) { on_hide_ = std::move(fn); }
   void SetOnReloadRequested(ReloadFn fn) { on_reload_ = std::move(fn); }
+  void SetOnAddRequested(AddFn fn) { on_add_ = std::move(fn); }
 
  private:
   struct AsyncLoadState {
@@ -133,6 +135,7 @@ class TotpWidget {
   void ReleaseLayerBuffer();
   void Tick();
   void CopyCodeAt(size_t index);
+  void ConfirmAndRemoveAt(size_t index);
   void ShowContextMenu(POINT screen, int hit_row);
   RECT HostWorkArea() const;
   int S(int px) const;
@@ -144,6 +147,8 @@ class TotpWidget {
   int FooterHeight() const;
   int MaxBodyHeight() const;
   int ContentHeight() const;
+  RECT AddButtonRect(int w) const;
+  RECT RowDeleteRect(int row_top, int w, int scroll_pad_r) const;
   RECT SearchBoxRect(int w) const;
   RECT SearchClearRect(int w) const;
   void ClearSearch();
@@ -152,6 +157,7 @@ class TotpWidget {
   void UpdateSizeForContent();
   void ClampScrollOffset();
   int HitTest(POINT client) const;
+  int HitTestDeleteButton(POINT client) const;
   struct DisplayRow {
     bool is_group = false;
     std::wstring group_name;
@@ -202,6 +208,8 @@ class TotpWidget {
   bool has_saved_pos_ = false;
   int dpi_ = 96;
   int hover_row_ = -1;
+  int hover_delete_row_ = -1;
+  bool hover_add_ = false;
   int scroll_offset_ = 0;
   std::wstring search_query_;
   size_t search_caret_ = 0;
@@ -227,6 +235,7 @@ class TotpWidget {
   MovedFn on_moved_;
   HideFn on_hide_;
   ReloadFn on_reload_;
+  AddFn on_add_;
 
   HDC layer_dc_ = nullptr;
   HBITMAP layer_dib_ = nullptr;
