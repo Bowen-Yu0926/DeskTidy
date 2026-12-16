@@ -1008,6 +1008,58 @@
       font-variant-numeric: tabular-nums;
       color: #D5DCE5;
     }
+    #dsk-img-ctxmenu {
+      position: fixed;
+      z-index: 10020;
+      display: none;
+      min-width: 148px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--card, #ffffff);
+      border: 1px solid var(--border, #dce3e9);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
+      color: var(--text, #22303e);
+      font-size: 13px;
+    }
+    #dsk-img-ctxmenu.on { display: block; }
+    #dsk-img-ctxmenu button {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 12px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    #dsk-img-ctxmenu button:hover {
+      background: var(--hover, #edf1f4);
+    }
+    #dsk-copy-toast {
+      position: fixed;
+      left: 50%;
+      top: 22px;
+      transform: translate(-50%, -8px);
+      z-index: 10030;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(24, 32, 44, 0.88);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 500;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 160ms ease, transform 160ms ease;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+    }
+    #dsk-copy-toast.on {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
     /* 图片插入浮层（工具栏/斜杠命令触发） */
     #dsk-image-picker {
       position: fixed;
@@ -2245,6 +2297,198 @@
     lbApplyTransform();
   }
 
+  function extractImagePayload(imgEl, rotateDeg) {
+    if (!imgEl) return null;
+    var rawSrc = imgEl.currentSrc || imgEl.getAttribute("src") || imgEl.src || "";
+    var dataUrl = "";
+    try {
+      var nw = imgEl.naturalWidth || imgEl.width || 0;
+      var nh = imgEl.naturalHeight || imgEl.height || 0;
+      if (nw > 0 && nh > 0) {
+        var deg = ((Number(rotateDeg) || 0) % 360 + 360) % 360;
+        var swap = (deg === 90 || deg === 270);
+        var canvas = document.createElement("canvas");
+        canvas.width = swap ? nh : nw;
+        canvas.height = swap ? nw : nh;
+        var ctx = canvas.getContext("2d");
+        if (ctx) {
+          if (deg !== 0) {
+            ctx.translate(canvas.width / 2, canvas.height / 2);
+            ctx.rotate(deg * Math.PI / 180);
+            ctx.drawImage(imgEl, -nw / 2, -nh / 2, nw, nh);
+          } else {
+            ctx.drawImage(imgEl, 0, 0, nw, nh);
+          }
+          dataUrl = canvas.toDataURL("image/png");
+        }
+      }
+    } catch (e) {
+      // 跨域外链图片 canvas 受限时降级由宿主或原始 dataUrl 处理
+      if (rawSrc.indexOf("data:image/") === 0) {
+        dataUrl = rawSrc;
+      }
+    }
+    if (!dataUrl && !rawSrc) return null;
+    return { dataUrl: dataUrl, src: rawSrc };
+  }
+
+  var copyToastEl = null;
+  var copyToastTimer = null;
+  function showCopyToast(text) {
+    if (!copyToastEl) {
+      copyToastEl = document.createElement("div");
+      copyToastEl.id = "dsk-copy-toast";
+      document.body.appendChild(copyToastEl);
+    }
+    copyToastEl.textContent = text || "✓ 已复制图片";
+    copyToastEl.classList.add("on");
+    clearTimeout(copyToastTimer);
+    copyToastTimer = setTimeout(function () {
+      if (copyToastEl) copyToastEl.classList.remove("on");
+    }, 1200);
+  }
+
+  function copyImageToClipboard(imgEl, rotateDeg, feedbackBtn) {
+    var payload = extractImagePayload(imgEl, rotateDeg);
+    if (!payload) return;
+    post({ type: "copyImage", dataUrl: payload.dataUrl, src: payload.src });
+    showCopyToast("✓ 已复制图片");
+    if (feedbackBtn) {
+      var span = feedbackBtn.querySelector("span") || feedbackBtn;
+      var prev = span.textContent;
+      span.textContent = "✓ 已复制";
+      clearTimeout(feedbackBtn._copyTimer);
+      feedbackBtn._copyTimer = setTimeout(function () {
+        span.textContent = prev;
+      }, 1200);
+    }
+  }
+
+  // 解析当前应由 Ctrl+C 复制的目标图片：
+  // 1) 大图预览灯箱打开时 → 复制灯箱大图（含旋转角度）
+  // 2) 正文中 ProseMirror 选中了图片节点，或无文字选区时鼠标正悬停在图片上 → 复制该图片
+  function resolveShortcutCopyImage() {
+    if (lbEl && lbEl.classList.contains("on")) {
+      var lbImg = lbEl.querySelector("img");
+      if (lbImg) return { img: lbImg, rotate: lbRotate, btn: lbEl.querySelector('#dsk-lightbox-bar button[data-act="copy"]') };
+    }
+    var selNode = document.querySelector("#editor .ProseMirror-selectednode");
+    if (selNode) {
+      var nodeImg = selNode.matches && selNode.matches("img")
+        ? selNode
+        : (selNode.querySelector ? selNode.querySelector("img") : null);
+      if (nodeImg) return { img: nodeImg, rotate: 0, btn: null };
+    }
+    var sel = window.getSelection ? window.getSelection() : null;
+    var hasTextSel = false;
+    if (sel && !sel.isCollapsed) {
+      try { hasTextSel = sel.toString().trim().length > 0; } catch (err) {}
+    }
+    if (!hasTextSel && imgTarget && document.contains(imgTarget)) {
+      return { img: imgTarget, rotate: 0, btn: null };
+    }
+    return null;
+  }
+
+  // 统一捕获 Ctrl+C 快捷键（兼容中英文输入法：同时判断 key 与 code）
+  window.addEventListener("keydown", function (e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    if (e.key !== "c" && e.key !== "C" && e.code !== "KeyC") return;
+    var hit = resolveShortcutCopyImage();
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") {
+      e.stopImmediatePropagation();
+    }
+    copyImageToClipboard(hit.img, hit.rotate, hit.btn);
+  }, true);
+
+  window.addEventListener("copy", function (e) {
+    var hit = resolveShortcutCopyImage();
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") {
+      e.stopImmediatePropagation();
+    }
+    copyImageToClipboard(hit.img, hit.rotate, hit.btn);
+  }, true);
+
+  function saveImageAs(imgEl, rotateDeg) {
+    var payload = extractImagePayload(imgEl, rotateDeg);
+    if (!payload) return;
+    post({ type: "saveImage", dataUrl: payload.dataUrl, src: payload.src });
+  }
+
+  var imgCtxMenu = null;
+  var imgCtxTarget = null;
+  var imgCtxRotate = 0;
+
+  function hideImgCtxMenu() {
+    if (imgCtxMenu) imgCtxMenu.classList.remove("on");
+    imgCtxTarget = null;
+  }
+
+  function ensureImgCtxMenu() {
+    if (imgCtxMenu) return imgCtxMenu;
+    var menu = document.createElement("div");
+    menu.id = "dsk-img-ctxmenu";
+    menu.innerHTML =
+      '<button type="button" data-act="copy">📋 复制图片</button>' +
+      '<button type="button" data-act="save">💾 图片另存为…</button>';
+    menu.addEventListener("mousedown", function (e) {
+      e.stopPropagation();
+    });
+    menu.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var btn = e.target.closest("button");
+      if (!btn || !imgCtxTarget) return;
+      var target = imgCtxTarget;
+      var rot = imgCtxRotate;
+      var act = btn.dataset.act;
+      hideImgCtxMenu();
+      if (act === "copy") {
+        copyImageToClipboard(target, rot, null);
+      } else if (act === "save") {
+        saveImageAs(target, rot);
+      }
+    });
+    document.addEventListener("mousedown", function (e) {
+      if (imgCtxMenu && imgCtxMenu.classList.contains("on") && !imgCtxMenu.contains(e.target)) {
+        hideImgCtxMenu();
+      }
+    }, true);
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && imgCtxMenu && imgCtxMenu.classList.contains("on")) {
+        hideImgCtxMenu();
+      }
+    }, true);
+    window.addEventListener("scroll", hideImgCtxMenu, true);
+    document.body.appendChild(menu);
+    imgCtxMenu = menu;
+    return menu;
+  }
+
+  function showImgCtxMenu(e, imgEl, rotateDeg) {
+    if (!imgEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") {
+      e.stopImmediatePropagation();
+    }
+    var menu = ensureImgCtxMenu();
+    imgCtxTarget = imgEl;
+    imgCtxRotate = Number(rotateDeg) || 0;
+    menu.classList.add("on");
+    var mw = menu.offsetWidth || 152;
+    var mh = menu.offsetHeight || 76;
+    var x = Math.min(e.clientX, window.innerWidth - mw - 8);
+    var y = Math.min(e.clientY, window.innerHeight - mh - 8);
+    menu.style.left = Math.max(8, x) + "px";
+    menu.style.top = Math.max(8, y) + "px";
+  }
+
   function lbEnsure() {
     if (lbEl) return lbEl;
     var el = document.createElement("div");
@@ -2258,6 +2502,8 @@
         '<button type="button" data-act="zoom-in" title="放大">＋</button>' +
         '<button type="button" data-act="reset" title="原始比例">1:1</button>' +
         '<button type="button" data-act="rotate" title="顺时针旋转 90°">↻ 旋转</button>' +
+        '<button type="button" data-act="copy" title="复制图片 (Ctrl+C)">📋 复制</button>' +
+        '<button type="button" data-act="save" title="图片另存为">💾 另存为</button>' +
       '</div>';
     var img = el.querySelector("img");
     el.addEventListener("click", function (e) {
@@ -2270,6 +2516,9 @@
       lbScale = Math.max(0.25, Math.min(5, lbScale * delta));
       lbApplyTransform();
     }, { passive: false });
+    img.addEventListener("contextmenu", function (e) {
+      showImgCtxMenu(e, img, lbRotate);
+    });
     img.addEventListener("mousedown", function (e) {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -2306,10 +2555,15 @@
       } else if (act === "rotate") {
         lbRotate = (lbRotate + 90) % 360;
         lbApplyTransform();
+      } else if (act === "copy") {
+        copyImageToClipboard(img, lbRotate, btn);
+      } else if (act === "save") {
+        saveImageAs(img, lbRotate);
       }
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && el.classList.contains("on")) {
+      if (!el.classList.contains("on")) return;
+      if (e.key === "Escape") {
         e.preventDefault();
         hideLightbox();
       }
@@ -3216,6 +3470,27 @@
   // Forward right-click context menu to native host (with export, undo/redo, clipboard actions).
   // Inside a table cell (when no text range is selected), pop up the table action bar at cursor.
   window.addEventListener("contextmenu", function (e) {
+    var t = e.target;
+    if (lbEl && lbEl.classList.contains("on")) {
+      var lbImg = t && t.closest ? t.closest("#dsk-lightbox img") : null;
+      if (lbImg) {
+        showImgCtxMenu(e, lbImg, lbRotate);
+        return;
+      }
+      e.preventDefault();
+      return;
+    }
+    if (t && t.closest) {
+      if (t.closest("#dsk-img-chrome") && imgTarget) {
+        showImgCtxMenu(e, imgTarget, 0);
+        return;
+      }
+      var hitImg = t.closest(IMG_SELECTOR);
+      if (hitImg) {
+        showImgCtxMenu(e, hitImg, 0);
+        return;
+      }
+    }
     e.preventDefault();
     var sel = window.getSelection ? window.getSelection() : null;
     var hasSel = false;

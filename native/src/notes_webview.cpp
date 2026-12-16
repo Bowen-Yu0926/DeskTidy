@@ -4,12 +4,22 @@
 #include "ui_theme.h"
 
 #include <objbase.h>
+#include <objidl.h>
 #include <Shellapi.h>
+#include <commdlg.h>
+#include <gdiplus.h>
+#include <shlwapi.h>
+#include <wincrypt.h>
 #ifndef interface
 #define interface struct
 #endif
 #include <WebView2.h>
 #include <wrl.h>
+
+#pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "shlwapi.lib")
 
 #include <algorithm>
 #include <cstring>
@@ -33,6 +43,275 @@ int HexNibble(wchar_t c) {
     return c - L'A' + 10;
   }
   return -1;
+}
+
+bool EnsureNotesGdiplus() {
+  static ULONG_PTR token = 0;
+  if (!token) {
+    Gdiplus::GdiplusStartupInput input;
+    if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool DecodeDataUrlImage(const std::wstring& data_url,
+                        std::vector<BYTE>* out_bytes, bool* is_png) {
+  if (!out_bytes) return false;
+  out_bytes->clear();
+  if (is_png) *is_png = false;
+  if (_wcsnicmp(data_url.c_str(), L"data:", 5) != 0) return false;
+  const size_t comma = data_url.find(L',');
+  if (comma == std::wstring::npos || comma <= 5) return false;
+  const std::wstring meta = data_url.substr(5, comma - 5);
+  if (meta.find(L";base64") == std::wstring::npos &&
+      meta.find(L";BASE64") == std::wstring::npos) {
+    return false;
+  }
+  if (is_png) {
+    *is_png = (meta.find(L"image/png") != std::wstring::npos ||
+               meta.find(L"IMAGE/PNG") != std::wstring::npos);
+  }
+  const std::wstring b64w = data_url.substr(comma + 1);
+  if (b64w.empty()) return false;
+  std::string b64;
+  b64.reserve(b64w.size());
+  for (wchar_t c : b64w) {
+    if (c > 0x20 && c < 0x80) b64.push_back(static_cast<char>(c));
+  }
+  if (b64.empty()) return false;
+  DWORD out_len = 0;
+  if (!CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.size()),
+                            CRYPT_STRING_BASE64, nullptr, &out_len, nullptr,
+                            nullptr) ||
+      out_len == 0) {
+    return false;
+  }
+  out_bytes->resize(out_len);
+  if (!CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.size()),
+                            CRYPT_STRING_BASE64, out_bytes->data(), &out_len,
+                            nullptr, nullptr)) {
+    out_bytes->clear();
+    return false;
+  }
+  out_bytes->resize(out_len);
+  return !out_bytes->empty();
+}
+
+bool CopyImageBytesToClipboard(HWND host, const std::vector<BYTE>& raw,
+                               bool is_png) {
+  if (raw.empty() || !EnsureNotesGdiplus()) return false;
+  IStream* stm = SHCreateMemStream(raw.data(), static_cast<UINT>(raw.size()));
+  if (!stm) return false;
+  std::unique_ptr<Gdiplus::Bitmap> bmp(Gdiplus::Bitmap::FromStream(stm));
+  stm->Release();
+  if (!bmp || bmp->GetLastStatus() != Gdiplus::Ok) return false;
+  const UINT w = bmp->GetWidth();
+  const UINT h = bmp->GetHeight();
+  if (w == 0 || h == 0 || w > 16384 || h > 16384) return false;
+
+  // 生成标准自底向上 32bpp CF_DIB（所有 Windows 软件如微信/钉钉/Word/画图 100% 兼容）。
+  Gdiplus::BitmapData bd{};
+  Gdiplus::Rect lock_rc(0, 0, static_cast<INT>(w), static_cast<INT>(h));
+  if (bmp->LockBits(&lock_rc, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB,
+                    &bd) != Gdiplus::Ok) {
+    return false;
+  }
+  const size_t row_bytes = static_cast<size_t>(w) * 4u;
+  const size_t pixel_bytes = row_bytes * static_cast<size_t>(h);
+  const size_t dib_bytes = sizeof(BITMAPINFOHEADER) + pixel_bytes;
+  HGLOBAL hdib = GlobalAlloc(GMEM_MOVEABLE, dib_bytes);
+  if (!hdib) {
+    bmp->UnlockBits(&bd);
+    return false;
+  }
+  void* dst_ptr = GlobalLock(hdib);
+  if (!dst_ptr) {
+    GlobalFree(hdib);
+    bmp->UnlockBits(&bd);
+    return false;
+  }
+  auto* bih = static_cast<BITMAPINFOHEADER*>(dst_ptr);
+  std::memset(bih, 0, sizeof(BITMAPINFOHEADER));
+  bih->biSize = sizeof(BITMAPINFOHEADER);
+  bih->biWidth = static_cast<LONG>(w);
+  bih->biHeight = static_cast<LONG>(h);  // 正值表示自底向上 DIB，兼容性最好
+  bih->biPlanes = 1;
+  bih->biBitCount = 32;
+  bih->biCompression = BI_RGB;
+  bih->biSizeImage = static_cast<DWORD>(pixel_bytes);
+
+  BYTE* dst_pixels = reinterpret_cast<BYTE*>(bih + 1);
+  const BYTE* src_base = static_cast<const BYTE*>(bd.Scan0);
+  for (UINT y = 0; y < h; ++y) {
+    const BYTE* src_row = src_base + static_cast<intptr_t>(h - 1 - y) * bd.Stride;
+    BYTE* dst_row = dst_pixels + static_cast<size_t>(y) * row_bytes;
+    for (UINT x = 0; x < w; ++x) {
+      // 将透明像素与白底合成，避免部分不支持 32bpp alpha 的软件粘贴出黑底。
+      const BYTE b = src_row[x * 4 + 0];
+      const BYTE g = src_row[x * 4 + 1];
+      const BYTE r = src_row[x * 4 + 2];
+      const BYTE a = src_row[x * 4 + 3];
+      if (a == 255) {
+        dst_row[x * 4 + 0] = b;
+        dst_row[x * 4 + 1] = g;
+        dst_row[x * 4 + 2] = r;
+        dst_row[x * 4 + 3] = 255;
+      } else {
+        const unsigned inv = 255u - a;
+        dst_row[x * 4 + 0] = static_cast<BYTE>((b * a + 255u * inv) / 255u);
+        dst_row[x * 4 + 1] = static_cast<BYTE>((g * a + 255u * inv) / 255u);
+        dst_row[x * 4 + 2] = static_cast<BYTE>((r * a + 255u * inv) / 255u);
+        dst_row[x * 4 + 3] = 255;
+      }
+    }
+  }
+  GlobalUnlock(hdib);
+  bmp->UnlockBits(&bd);
+
+  if (!OpenClipboard(host)) {
+    GlobalFree(hdib);
+    return false;
+  }
+  EmptyClipboard();
+  bool ok = false;
+  if (SetClipboardData(CF_DIB, hdib)) {
+    ok = true;
+  } else {
+    GlobalFree(hdib);
+  }
+  // 若源数据为 PNG，同时写入 "PNG" 注册格式以保留透明通道供现代应用优先读取。
+  if (is_png) {
+    const UINT cf_png = RegisterClipboardFormatW(L"PNG");
+    if (cf_png) {
+      HGLOBAL hpng = GlobalAlloc(GMEM_MOVEABLE, raw.size());
+      if (hpng) {
+        void* p = GlobalLock(hpng);
+        if (p) {
+          std::memcpy(p, raw.data(), raw.size());
+          GlobalUnlock(hpng);
+          if (!SetClipboardData(cf_png, hpng)) {
+            GlobalFree(hpng);
+          } else {
+            ok = true;
+          }
+        } else {
+          GlobalFree(hpng);
+        }
+      }
+    }
+  }
+  CloseClipboard();
+  return ok;
+}
+
+std::wstring UrlDecodePath(const std::wstring& path);
+
+bool LoadImageBytesFromMessage(const std::wstring& data_url,
+                               const std::wstring& src,
+                               const std::wstring& asset_base_dir,
+                               std::vector<BYTE>* out_bytes, bool* is_png,
+                               std::wstring* suggested_name) {
+  if (!out_bytes) return false;
+  out_bytes->clear();
+  if (is_png) *is_png = false;
+  if (suggested_name) suggested_name->clear();
+
+  // 从 src 提取默认文件名（仅用于另存为对话框的初始文件名）
+  if (suggested_name && !src.empty() && _wcsnicmp(src.c_str(), L"data:", 5) != 0) {
+    std::wstring clean = src;
+    const size_t q = clean.find_first_of(L"?#");
+    if (q != std::wstring::npos) clean.resize(q);
+    clean = UrlDecodePath(clean);
+    const size_t slash = clean.find_last_of(L"/\\");
+    std::wstring leaf = (slash != std::wstring::npos) ? clean.substr(slash + 1) : clean;
+    std::wstring safe;
+    for (wchar_t c : leaf) {
+      if (c >= 0x20 && c != L'<' && c != L'>' && c != L':' && c != L'"' &&
+          c != L'/' && c != L'\\' && c != L'|' && c != L'?' && c != L'*') {
+        safe.push_back(c);
+      }
+    }
+    if (!safe.empty()) *suggested_name = safe;
+  }
+
+  if (DecodeDataUrlImage(data_url, out_bytes, is_png)) {
+    return true;
+  }
+  if (!src.empty() && !asset_base_dir.empty()) {
+    constexpr wchar_t kPrefix[] = L"https://note.assets/";
+    if (_wcsnicmp(src.c_str(), kPrefix, wcslen(kPrefix)) == 0) {
+      std::wstring rel = src.substr(wcslen(kPrefix));
+      const size_t q = rel.find_first_of(L"?#");
+      if (q != std::wstring::npos) rel.resize(q);
+      rel = UrlDecodePath(rel);
+      for (wchar_t& c : rel) {
+        if (c == L'/') c = L'\\';
+      }
+      if (!rel.empty() && rel.find(L"..") == std::wstring::npos) {
+        const std::wstring full = JoinPath(asset_base_dir, rel);
+        std::ifstream ifs(full, std::ios::binary | std::ios::ate);
+        if (ifs.is_open()) {
+          const std::streamoff sz = ifs.tellg();
+          if (sz > 0 && sz <= 24 * 1024 * 1024) {
+            out_bytes->resize(static_cast<size_t>(sz));
+            ifs.seekg(0, std::ios::beg);
+            ifs.read(reinterpret_cast<char*>(out_bytes->data()), sz);
+            if (static_cast<size_t>(ifs.gcount()) == out_bytes->size()) {
+              if (is_png) {
+                *is_png = (out_bytes->size() >= 8 && (*out_bytes)[0] == 0x89 &&
+                           (*out_bytes)[1] == 0x50 && (*out_bytes)[2] == 0x4E &&
+                           (*out_bytes)[3] == 0x47);
+              }
+              return true;
+            }
+          }
+        }
+      }
+    }
+  }
+  out_bytes->clear();
+  return false;
+}
+
+bool SaveImageBytesWithDialog(HWND host, const std::vector<BYTE>& raw,
+                              bool is_png, const std::wstring& suggested) {
+  if (raw.empty()) return false;
+  wchar_t file_buf[MAX_PATH] = {};
+  std::wstring name = suggested.empty() ? L"image.png" : suggested;
+  if (is_png) {
+    const size_t dot = name.find_last_of(L'.');
+    if (dot == std::wstring::npos) {
+      name += L".png";
+    } else {
+      const std::wstring ext = name.substr(dot);
+      if (_wcsicmp(ext.c_str(), L".png") != 0) {
+        name = name.substr(0, dot) + L".png";
+      }
+    }
+  }
+  wcsncpy_s(file_buf, name.c_str(), _TRUNCATE);
+
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = host;
+  ofn.lpstrFilter =
+      L"PNG 图片 (*.png)\0*.png\0JPEG 图片 (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0所有文件 (*.*)\0*.*\0";
+  ofn.nFilterIndex = 1;
+  ofn.lpstrFile = file_buf;
+  ofn.nMaxFile = MAX_PATH;
+  ofn.lpstrTitle = L"图片另存为";
+  ofn.lpstrDefExt = L"png";
+  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetSaveFileNameW(&ofn)) {
+    return false;
+  }
+  std::ofstream ofs(file_buf, std::ios::binary | std::ios::trunc);
+  if (!ofs.is_open()) return false;
+  ofs.write(reinterpret_cast<const char*>(raw.data()),
+            static_cast<std::streamsize>(raw.size()));
+  return ofs.good();
 }
 
 const wchar_t* MimeForAssetPath(const std::wstring& path) {
@@ -1249,6 +1528,25 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
   } else if (type == L"pickImage") {
     if (on_pick_image) {
       on_pick_image();
+    }
+  } else if (type == L"copyImage") {
+    const std::wstring data_url = JsonStringField(json, L"dataUrl");
+    const std::wstring src = JsonStringField(json, L"src");
+    std::vector<BYTE> bytes;
+    bool is_png = false;
+    if (LoadImageBytesFromMessage(data_url, src, asset_base_dir_, &bytes,
+                                  &is_png, nullptr)) {
+      CopyImageBytesToClipboard(host_, bytes, is_png);
+    }
+  } else if (type == L"saveImage") {
+    const std::wstring data_url = JsonStringField(json, L"dataUrl");
+    const std::wstring src = JsonStringField(json, L"src");
+    std::vector<BYTE> bytes;
+    bool is_png = false;
+    std::wstring suggested;
+    if (LoadImageBytesFromMessage(data_url, src, asset_base_dir_, &bytes,
+                                  &is_png, &suggested)) {
+      SaveImageBytesWithDialog(host_, bytes, is_png, suggested);
     }
   } else if (type == L"copyText") {
     const std::wstring text = JsonStringField(json, L"text");
