@@ -371,8 +371,12 @@ class PetWindow {
   struct PoseCelCacheEntry {
     std::vector<std::vector<BYTE>> pargb;
     std::vector<std::vector<BYTE>> flip;
+    std::vector<std::vector<BYTE>> scaled;
     int sprite_w = 0;
     int sprite_h = 0;
+    int scaled_w = 0;
+    int scaled_h = 0;
+    int scaled_facing = 0;
     size_t bytes = 0;
     std::list<std::wstring>::iterator lru_it;
   };
@@ -415,6 +419,15 @@ class PetWindow {
   int dock_left_extent_ = 0;
   mutable int dock_anchor_x_ = 0;
   mutable int dock_anchor_y_ = 0;
+  // LayoutDock 结果缓存：消除 WM_NCHITTEST / WM_MOUSEMOVE 高频调用时的
+  // GetDC + CreateFontW + GetTextExtentPoint32W 开销。
+  mutable std::vector<RECT> dock_cache_segs_;
+  mutable int dock_cache_w_ = 0;
+  mutable int dock_cache_h_ = 0;
+  mutable int dock_cache_anchor_x_ = 0;
+  mutable int dock_cache_anchor_y_ = 0;
+  mutable uint64_t dock_cache_fp_ = 0;
+  mutable bool dock_cache_valid_ = false;
   float dock_fade_ = 1.f;
   DWORD dock_fade_tick_ = 0;
 

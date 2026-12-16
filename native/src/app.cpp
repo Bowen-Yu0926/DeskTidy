@@ -5271,6 +5271,9 @@ void App::SeatAllFencesUnderApps() {
   // Resolve the band facts ONCE for this pass: every overlay below is seated
   // against the same snapshot instead of re-walking the window stack per HWND.
   const DesktopBandState band = QueryDesktopBandState();
+  if (!band.show_desktop) {
+    show_desktop_seated_ = false;
+  }
   auto seat = [&host, raised, &band](HWND hwnd) -> bool {
     if (!hwnd || !IsWindow(hwnd)) {
       return false;
@@ -8490,11 +8493,27 @@ void App::OnDesktopContentRefresh() {
   }
 }
 
-void CALLBACK App::ForegroundWinEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG,
-                                      DWORD, DWORD) {
+std::atomic<bool> g_fg_saw_desktop_or_own{false};
+
+void CALLBACK App::ForegroundWinEvent(HWINEVENTHOOK, DWORD, HWND hwnd, LONG,
+                                      LONG, DWORD, DWORD) {
   if (!g_app_for_hook || !g_app_for_hook->message_hwnd_ ||
       g_app_for_hook->session_locked_) {
     return;
+  }
+  if (hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) {
+      g_fg_saw_desktop_or_own.store(true, std::memory_order_release);
+    } else {
+      wchar_t cls[32] = {};
+      if (GetClassNameW(hwnd, cls, 32) > 0 &&
+          (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
+           wcscmp(cls, L"SHELLDLL_DefView") == 0)) {
+        g_fg_saw_desktop_or_own.store(true, std::memory_order_release);
+      }
+    }
   }
   // OUTOFCONTEXT WinEvent must stay non-blocking. Calling
   // IsExplorerDesktopForeground / IsShowDesktopActive here walks HWND Z-order
@@ -8640,13 +8659,10 @@ void App::RestoreDesktopChrome() {
     band_restore_force_ = false;
     return;
   }
-  // Never early-out while the show-desktop band is active. `healthy` is derived
-  // from an instantaneous Z-order snapshot, and the shell keeps reshuffling
-  // during the Win+D transition — trusting it here is what made the fences
-  // appear only on some ticks. Re-seating below is idempotent.
-  const bool settling = band_restore_force_ || band_changed || show_desktop;
-  if (!settling && !band_restore_force_ && band_restore_left_ <= 0 && healthy &&
-      !band_changed) {
+  // 仅在强制恢复（Win+D/Explorer 重建）、状态切换（band_changed）或检测到确实被埋（!healthy）
+  // 时才执行重排与重绘；纯桌面静止且已健康就位时直接跳过，避免每 4 秒全覆盖层强制 ULW 重绘风暴。
+  const bool settling = band_restore_force_ || band_changed;
+  if (!settling && band_restore_left_ <= 0 && healthy) {
     return;
   }
   if (band_restore_left_ <= 1) {
@@ -8663,7 +8679,10 @@ void App::RestoreDesktopChrome() {
   // Seat into desktop band (normal: above DefView; show-desktop: TOPMOST with
   // DefView). Chrome refuses minimize — no PresentLayered "Win+D fix".
   // Returns true when SoftSeat/show likely wiped ULW and needs RefreshLayer.
-  auto reattach = [band_changed, &restore_band](HWND hwnd) -> bool {
+  // 复审修复：使用清零 band_restore_force_ 之前捕获的 settling 与 IsWinDRestoring()，
+  // 避免 Win+D 动画最后一跳（band_restore_left_ == 1）误判 force_reupload=false 导致漏传 ULW。
+  const bool force_reupload = settling || IsWinDRestoring();
+  auto reattach = [force_reupload, &restore_band](HWND hwnd) -> bool {
     if (!hwnd || !IsWindow(hwnd)) {
       return false;
     }
@@ -8679,19 +8698,12 @@ void App::RestoreDesktopChrome() {
       RaiseOverlayInDesktopBandWith(hwnd, restore_band);
       return true;
     }
-    // While the show-desktop band is active, always re-seat: the shell keeps
-    // reshuffling Z-order during the Win+D transition, so a one-shot
-    // IsOverlayAboveDefView() snapshot is a race — it reported "fine" on some
-    // ticks and "buried" on others, which is why the fences appeared only
-    // sometimes. Re-seating is idempotent (RaiseOverlay skips a no-op stack).
-    if (restore_band.show_desktop || !IsOverlayAboveDefView(hwnd) ||
-        band_changed) {
+    const bool buried = !IsOverlayAboveDefView(hwnd);
+    if (force_reupload || buried) {
       RaiseOverlayInDesktopBandWith(hwnd, restore_band);
-      // The Win+D transition re-composites the desktop and can drop the
-      // overlay's ULW surface even though the window stays mapped and its
-      // Z-order is correct. Report "needs present" so the caller re-uploads
-      // pixels; otherwise the fence is correctly stacked yet renders blank.
-      if (restore_band.show_desktop) {
+      // 仅在 Win+D 过渡期或窗口刚从被埋状态救回时才要求重传 ULW 像素，
+      // 避免静止桌面每 4 秒无意义重绘全部覆盖层。
+      if (restore_band.show_desktop && (force_reupload || buried)) {
         return true;
       }
     }
@@ -9459,10 +9471,17 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         // Switching back from Win+D to a normal application window:
         // Clear Win+D restore deadline immediately so a pending burst
         // cannot keep lifting fences above the application!
+        const bool was_desktop_seated =
+            self->show_desktop_seated_ || self->IsWinDRestoring();
+        const bool saw_desktop_or_own =
+            g_fg_saw_desktop_or_own.exchange(false, std::memory_order_acq_rel);
         self->win_d_restore_deadline_ms_ = 0;
         self->band_restore_force_ = false;
         self->HideOffPageFences();
-        if (self->DesktopChromeMayRestack()) {
+        // 仅当刚从纯桌面/Win+D 切回或本次 drain 窗口内经过桌面/本进程窗口时下沉覆盖层；
+        // 纯普通应用之间来回切焦点（Alt+Tab/切窗）跳过 O(N×W) 全量重排。
+        if ((was_desktop_seated || saw_desktop_or_own) &&
+            self->DesktopChromeMayRestack()) {
           self->SeatAllFencesUnderApps();
         }
       }
@@ -9672,9 +9691,8 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                   L"fences/dock/pet do not)",
                   present ? L"present" : L"missing");
         }
-        // Deferred warm of the two most-used WebView2 panels; todo/search stay
-        // lazy (created on first Show) to keep the boot path browser-free.
-        self->settings_.WarmWebView();
+        // 改为按需懒加载：启动阶段不再预热隐藏的设置页 WebView2，
+        // 避免未打开设置页时常驻 6 个 msedgewebview2 进程占用 ~390 MB 内存与 GPU 合成资源。
         return 0;
       }
       if (wparam == kTimerOverlayRefresh) {

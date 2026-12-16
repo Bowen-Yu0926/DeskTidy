@@ -33,16 +33,29 @@ bool IsFenceOrPublicHwnd(HWND hwnd) {
 // Fences keep keyboard while desktop shell OR a fence/public chrome is
 // foreground (public host SetFocus; fences stay MA_NOACTIVATE on Progman).
 bool ForegroundAllowsFenceKeys() {
-  if (ForegroundIsDesktopShell()) {
-    return true;
-  }
   HWND fg = GetForegroundWindow();
-  // The quick-filter box takes the foreground while it is open; its keys must
-  // still reach the fence that owns it.
-  if (IsFenceFilterEdit(fg)) {
-    return true;
+  // 同窗口 150ms 缓存：避免在普通应用（浏览器/IDE）中高速打字时每个键都跨进程查类名与属性。
+  static HWND s_cached_fg = nullptr;
+  static ULONGLONG s_cached_tick = 0;
+  static bool s_cached_allow = false;
+  const ULONGLONG now = GetTickCount64();
+  if (fg == s_cached_fg && now - s_cached_tick < 150) {
+    return s_cached_allow;
   }
-  return IsFenceOrPublicHwnd(fg);
+  bool allow = false;
+  if (ForegroundIsDesktopShell()) {
+    allow = true;
+  } else if (IsFenceFilterEdit(fg)) {
+    // The quick-filter box takes the foreground while it is open; its keys must
+    // still reach the fence that owns it.
+    allow = true;
+  } else {
+    allow = IsFenceOrPublicHwnd(fg);
+  }
+  s_cached_fg = fg;
+  s_cached_tick = now;
+  s_cached_allow = allow;
+  return allow;
 }
 
 HWND ResolveFenceKeyTarget(POINT pt) {

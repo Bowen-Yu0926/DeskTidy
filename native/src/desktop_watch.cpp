@@ -49,16 +49,7 @@ DesktopWatch::FolderStamp DesktopWatch::StampFolder(
     return stamp;
   }
 
-  // FILE_READ_ATTRIBUTES (not FILE_READ_EA) — EA open often fails on Desktop.
-  HANDLE h = CreateFileW(folder.c_str(), FILE_READ_ATTRIBUTES,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
-                         nullptr);
-  if (h != INVALID_HANDLE_VALUE) {
-    GetFileTime(h, nullptr, nullptr, &stamp.write_time);
-    CloseHandle(h);
-  }
-
+  // StampEq 忽略目录 write_time，无需冗余 CreateFileW + GetFileTime + CloseHandle。
   // Membership only (name + attrs). Size/mtime churn mid-Explorer-copy must
   // not re-fire polls — Fences-class tools refresh on create/delete/rename,
   // not every byte written while a drop is still in progress.

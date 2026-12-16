@@ -892,9 +892,18 @@ void PetWindow::StorePoseCache() {
   PoseCelCacheEntry entry;
   entry.pargb = std::move(frames_pargb_);
   entry.flip = std::move(frames_pargb_flip_);
+  entry.scaled = std::move(scaled_cels_);
   entry.sprite_w = sprite_w_;
   entry.sprite_h = sprite_h_;
-  entry.bytes = PosePackBytes(entry.pargb) + PosePackBytes(entry.flip);
+  entry.scaled_w = scaled_buf_w_;
+  entry.scaled_h = scaled_buf_h_;
+  entry.scaled_facing = scaled_facing_;
+  scaled_buf_w_ = 0;
+  scaled_buf_h_ = 0;
+  scaled_facing_ = 0;
+  scaled_gen_ = -1;
+  entry.bytes = PosePackBytes(entry.pargb) + PosePackBytes(entry.flip) +
+                PosePackBytes(entry.scaled);
   const std::wstring key = PoseCacheKey(character_, pose_);
   auto it = pose_cache_.find(key);
   if (it != pose_cache_.end()) {
@@ -920,6 +929,11 @@ bool PetWindow::RestorePoseCache(const std::wstring& pose) {
   pose_cache_.erase(it);
   frames_pargb_ = std::move(entry.pargb);
   frames_pargb_flip_ = std::move(entry.flip);
+  scaled_cels_ = std::move(entry.scaled);
+  scaled_buf_w_ = entry.scaled_w;
+  scaled_buf_h_ = entry.scaled_h;
+  scaled_facing_ = entry.scaled_facing;
+  scaled_gen_ = scaled_cels_.empty() ? -1 : mask_gen_counter_;
   frames_.assign(frames_pargb_.size(), nullptr);
   active_pose_files_.clear();
   decoded_cel_count_ = frames_pargb_.size();
@@ -2948,6 +2962,34 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
   auto S = [s](float v) { return static_cast<int>(std::lround(v * s)); };
   const int pet_h = (std::max)(120, ScaledH());
   const int pet_w = (std::max)(60, ScaledW());
+  // 计算布局指纹：chrome 标签/类型、DPI、缩放、宠物尺寸与左右方向不变时直接复用缓存，
+  // 消除 WM_NCHITTEST / WM_MOUSEMOVE 高频调用时的 CreateFontW + 测字开销。
+  uint64_t fp = 14695981039346656037ULL;
+  auto mix = [&](uint64_t v) {
+    fp ^= v;
+    fp *= 1099511628211ULL;
+  };
+  mix(static_cast<uint64_t>(current_dpi_));
+  mix(static_cast<uint64_t>(std::lround(size_scale_ * 1000.f)));
+  mix(static_cast<uint64_t>(pet_w));
+  mix(static_cast<uint64_t>(pet_h));
+  mix(dock_on_left_ ? 1ULL : 0ULL);
+  mix(static_cast<uint64_t>(chrome_.size()));
+  for (const auto& item : chrome_) {
+    mix(static_cast<uint64_t>(item.kind));
+    for (wchar_t c : item.label) {
+      mix(static_cast<uint64_t>(c));
+    }
+    mix(0xFFULL);
+  }
+  if (dock_cache_valid_ && dock_cache_fp_ == fp) {
+    dock_anchor_x_ = dock_cache_anchor_x_;
+    dock_anchor_y_ = dock_cache_anchor_y_;
+    if (out_segs) *out_segs = dock_cache_segs_;
+    if (out_w) *out_w = dock_cache_w_;
+    if (out_h) *out_h = dock_cache_h_;
+    return;
+  }
 
   HDC hdc = pages_ ? GetDC(pages_) : GetDC(nullptr);
   HFONT font = CreateFontW(-S(13.f), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
@@ -3079,6 +3121,13 @@ void PetWindow::LayoutDock(std::vector<RECT>* out_segs,
   // PlacePages' space check) mirrors the whole cluster left.
   dock_anchor_x_ = off_x;
   dock_anchor_y_ = off_y;
+  dock_cache_segs_ = segs;
+  dock_cache_w_ = win_w;
+  dock_cache_h_ = win_h;
+  dock_cache_anchor_x_ = off_x;
+  dock_cache_anchor_y_ = off_y;
+  dock_cache_fp_ = fp;
+  dock_cache_valid_ = true;
   if (out_segs) {
     *out_segs = std::move(segs);
   }
@@ -3488,15 +3537,8 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
   const int hover = chrome_hover_;
   const float dpi_s = (current_dpi_ > 0 ? current_dpi_ : 96) / 96.f;
   const float s = dpi_s * (std::max)(0.85f, (std::min)(1.2f, size_scale_));
-  // Float micro-motion: ±1.6px sine per bubble, phase-staggered down
-  // the cascade. Frozen under reduced-motion / game suspension.
-  BOOL client_anim = TRUE;
-  SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0);
-  const bool float_on = client_anim && !IsBalancedGameModeSuspended();
-  const float phase = float_on ? anim_time_s_ * 1.6f : 0.f;
-  auto float_dy = [&](int order) {
-    return float_on ? std::sin(phase + order * 0.7f) * 1.6f * s : 0.f;
-  };
+  // 已停用常驻 30fps 气泡微浮动，固定纵向偏移为 0，避免重绘时气泡上下跳变并省去 SPI 查询。
+  auto float_dy = [&](int) { return 0.f; };
 
   PresentTransparent(pages_, target_rect,
                      [&](Gdiplus::Graphics& g, int, int) {
@@ -3824,19 +3866,14 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
     if (IsWindowVisible(hwnd)) {
       self->PaintPages(nullptr);
     }
-    BOOL client_anim = TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &client_anim, 0);
-    const bool float_on = client_anim && !IsBalancedGameModeSuspended();
-    if (!float_on && !self->DockAnimInProgress()) {
+    // 仅在过渡动画（出现/切页/避让淡出）进行期间运行 30fps 定时器，结束后立即停表，
+    // 消除常驻 33ms 空转引发的持续 CPU 与 GDI 句柄抖动。
+    if (!self->DockAnimInProgress()) {
       self->pages_show_tick_ = 0;
       self->dock_slide_tick_ = 0;
       self->dock_slide_from_index_ = -1;
       self->dock_fade_tick_ = 0;
       self->StopDockAnimTimer();
-    } else if (!self->DockAnimInProgress()) {
-      self->pages_show_tick_ = 0;
-      self->dock_slide_tick_ = 0;
-      self->dock_slide_from_index_ = -1;
     }
     return 0;
   }

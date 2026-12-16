@@ -7731,6 +7731,11 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         SetTimer(hwnd_, kTimerIdleFade, kIdleFadeIntervalMs, nullptr);
       }
       if (resizing_ && (wparam & MK_LBUTTON)) {
+        const ULONGLONG now_rs = GetTickCount64();
+        if (last_resize_ms_ != 0 && now_rs - last_resize_ms_ < 16) {
+          return 0;
+        }
+        last_resize_ms_ = now_rs;
         UpdateHoverTip(-1);
         POINT pt{};
         GetCursorPos(&pt);
@@ -7896,10 +7901,17 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
             (std::max)(S(hwnd_, 24), track_h * view / (std::max)(1, content_h_));
         const int max_scroll = (std::max)(1, content_h_ - view);
         const int travel = (std::max)(1, track_h - thumb_h);
+        const int prev_scroll = scroll_y_;
         scroll_y_ = thumb_start_scroll_ + dy * max_scroll / travel;
         ClampScroll();
-        LayoutCells();
-        PresentLayered();
+        if (scroll_y_ != prev_scroll) {
+          const ULONGLONG now_th = GetTickCount64();
+          if (last_thumb_ms_ == 0 || now_th - last_thumb_ms_ >= 16) {
+            last_thumb_ms_ = now_th;
+            LayoutCells();
+            PresentLayered();
+          }
+        }
         return 0;
       }
       if (!dragging_ || !(wparam & MK_LBUTTON)) {
@@ -8063,7 +8075,11 @@ if (wparam == kTimerDragScroll) {
       }
       if (thumb_dragging_) {
         thumb_dragging_ = false;
+        last_thumb_ms_ = 0;
         scrollbar_hover_ = HitTestScrollbar(x, y) > 0;
+        // 补调 LayoutCells() 确保若最后一次 WM_MOUSEMOVE 被 16ms 节流跳过时，
+        // 图标格子坐标与最新 scroll_y_ 严格对齐。
+        LayoutCells();
         PresentLayered();
         ReleaseCaptureSelf();
         return 0;
@@ -8092,17 +8108,36 @@ if (wparam == kTimerDragScroll) {
       }
       if (resizing_) {
         resizing_ = false;
-        // Commit owned height before Present/persist (ResolveLayerSize uses
-        // expanded_h_ once resizing_ is clear).
+        last_resize_ms_ = 0;
+        // 按松手瞬间光标位置补算最终边界，避免最后 0~16ms 被节流吞掉导致少拖几十像素。
         {
-          RECT rc{};
-          GetWindowRect(hwnd_, &rc);
+          POINT pt{};
+          GetCursorPos(&pt);
+          const int dx = pt.x - resize_start_pt_.x;
+          const int dy = pt.y - resize_start_pt_.y;
+          int l = resize_start_rc_.left;
+          int t = resize_start_rc_.top;
+          int r = resize_start_rc_.right;
+          int b = resize_start_rc_.bottom;
+          const int ev = static_cast<int>(resize_edge_);
+          if (ev & static_cast<int>(Edge::Left)) l += dx;
+          if (ev & static_cast<int>(Edge::Right)) r += dx;
+          if (ev & static_cast<int>(Edge::Top)) t += dy;
+          if (ev & static_cast<int>(Edge::Bottom)) b += dy;
+          if (r - l < kFenceMinW) {
+            if (ev & static_cast<int>(Edge::Left)) l = r - kFenceMinW;
+            else r = l + kFenceMinW;
+          }
+          if (b - t < kFenceMinH) {
+            if (ev & static_cast<int>(Edge::Top)) t = b - kFenceMinH;
+            else b = t + kFenceMinH;
+          }
+          RECT rc{l, t, r, b};
           SnapRectToWorkArea(&rc, 0);
 
           // Honor exact user-dragged bounds without artificial discrete step jump
           int nw = (std::max)(kFenceMinW, static_cast<int>(rc.right - rc.left));
           int nh = (std::max)(kFenceMinH, static_cast<int>(rc.bottom - rc.top));
-          const int ev = static_cast<int>(resize_edge_);
           if (ev & static_cast<int>(Edge::Bottom)) {
             // Snap to full icon row height to avoid cutting icons horizontally
             const int header = S(kHeaderH0);

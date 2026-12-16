@@ -697,7 +697,8 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       if (wparam == kTimerIslandClock) {
-        if (!IsBalancedGameModeSuspended() && IsWindowVisible(hwnd_)) {
+        if (expand_t_ >= 0.45f && !IsBalancedGameModeSuspended() &&
+            IsWindowVisible(hwnd_)) {
           Present();
         }
         return 0;

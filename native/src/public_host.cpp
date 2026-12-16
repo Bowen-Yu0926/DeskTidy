@@ -1990,8 +1990,11 @@ bool PublicHost::EnsureMarqueeBuffer(int w, int h) {
       marquee_dib_h_ >= h) {
     return true;
   }
-  const int alloc_w = (std::max)({w, marquee_dib_w_, 256});
-  const int alloc_h = (std::max)({h, marquee_dib_h_, 256});
+  // 按 256px 块向上对齐扩容，避免拉大框选时逐像素销毁重建 DIBSection。
+  const int want_w = (w + 255) & ~255;
+  const int want_h = (h + 255) & ~255;
+  const int alloc_w = (std::max)({want_w, marquee_dib_w_, 256});
+  const int alloc_h = (std::max)({want_h, marquee_dib_h_, 256});
   ReleaseMarqueeBuffer();
   HDC screen = GetDC(nullptr);
   if (!screen) {
@@ -2085,9 +2088,11 @@ void PublicHost::PresentMarqueeBand() {
   if (!EnsureMarqueeBuffer(bw, bh)) {
     return;
   }
-  SetWindowPos(marquee_hwnd_, HWND_NOTOPMOST, tl.x, tl.y, bw, bh,
-               SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW);
-  RaiseOverlayInDesktopBand(marquee_hwnd_);
+  if (!IsWindowVisible(marquee_hwnd_)) {
+    SetWindowPos(marquee_hwnd_, HWND_NOTOPMOST, tl.x, tl.y, bw, bh,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW);
+    RaiseOverlayInDesktopBand(marquee_hwnd_);
+  }
   auto* row = static_cast<unsigned char*>(marquee_bits_);
   const size_t stride = static_cast<size_t>(marquee_dib_w_) * 4;
   const size_t row_bytes = static_cast<size_t>(bw) * 4;
@@ -4075,14 +4080,16 @@ void PublicHost::PresentRubberFast() {
   if (!hwnd_ || !rubber_) {
     return;
   }
-  // Fences: rubber band is its own overlay — icon host never moves.
-  PresentMarqueeBand();
-
+  // 统一 16ms (60fps) 节流：将 PresentMarqueeBand 纳入节流，
+  // 防止 500~1000Hz 鼠标移动风暴每像素全量上传框选位图拖垮主线程。
   const ULONGLONG now = GetTickCount64();
   if (rubber_present_ms_ && now - rubber_present_ms_ < 16) {
     return;
   }
   rubber_present_ms_ = now;
+
+  // Fences: rubber band is its own overlay — icon host never moves.
+  PresentMarqueeBand();
 
   std::vector<char> finger;
   SelectionFingerprint(&finger);

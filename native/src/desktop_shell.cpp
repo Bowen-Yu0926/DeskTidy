@@ -627,7 +627,7 @@ constexpr ULONGLONG kAboveCacheTtlMs = 80;
 HWND g_cover_cache = nullptr;
 ULONGLONG g_cover_tick = 0;
 bool g_cover_valid = false;
-constexpr ULONGLONG kCoverCacheTtlMs = 400;
+constexpr ULONGLONG kCoverCacheTtlMs = 1500;
 // Window we just asked to minimize (Win+D over a cover). Ignored as a cover
 // until the animation lands, bounded by kCoverDismissGraceMs.
 HWND g_cover_dismissing = nullptr;
@@ -789,7 +789,7 @@ struct CoverEnumCtx {
 
 BOOL CALLBACK EnumFullscreenCoverProc(HWND hwnd, LPARAM lp) {
   auto* ctx = reinterpret_cast<CoverEnumCtx*>(lp);
-  if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsWindowDwmCloaked(hwnd)) {
+  if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
     return TRUE;
   }
   DWORD pid = 0;
@@ -797,18 +797,19 @@ BOOL CALLBACK EnumFullscreenCoverProc(HWND hwnd, LPARAM lp) {
   if (pid == ctx->own_pid) {
     return TRUE;
   }
-  if (IsShellFullscreenClass(hwnd)) {
-    return TRUE;
-  }
   const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
   if (ex & WS_EX_TOOLWINDOW) {
     return TRUE;
   }
-  if (CoversMonitorRect(hwnd, ctx->mon)) {
-    ctx->found = hwnd;
-    return FALSE;
+  // 先做极快的本地矩形覆盖判断，仅对真正铺满屏幕的极少数窗口再查类名和跨进程 DWM Cloaked。
+  if (!CoversMonitorRect(hwnd, ctx->mon)) {
+    return TRUE;
   }
-  return TRUE;
+  if (IsShellFullscreenClass(hwnd) || IsWindowDwmCloaked(hwnd)) {
+    return TRUE;
+  }
+  ctx->found = hwnd;
+  return FALSE;
 }
 
 }  // namespace
@@ -831,13 +832,13 @@ HWND FindFullscreenCoverWindow() {
     return nullptr;
   }
   const DWORD own_pid = GetCurrentProcessId();
-  if (fg && IsWindowVisible(fg) && !IsIconic(fg) && !IsWindowDwmCloaked(fg) &&
-      !IsShellFullscreenClass(fg)) {
+  if (fg && IsWindowVisible(fg) && !IsIconic(fg)) {
     DWORD fg_pid = 0;
     GetWindowThreadProcessId(fg, &fg_pid);
     const LONG_PTR fg_ex = GetWindowLongPtrW(fg, GWL_EXSTYLE);
     if (fg_pid != own_pid && (fg_ex & WS_EX_TOOLWINDOW) == 0 &&
-        CoversMonitorRect(fg, mi.rcMonitor)) {
+        CoversMonitorRect(fg, mi.rcMonitor) && !IsShellFullscreenClass(fg) &&
+        !IsWindowDwmCloaked(fg)) {
       g_cover_cache = fg;
       g_cover_valid = true;
       g_cover_tick = now;
@@ -1010,14 +1011,22 @@ void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state,
     // windows (inserting a non-topmost window after a topmost one lifts it to
     // HWND_TOP!) and same-process desktop overlays.
     for (int hops = 0; cur && hops < 512; ++hops) {
+      if (cur == hwnd || !IsWindowVisible(cur) || IsIconic(cur)) {
+        cur = GetWindow(cur, GW_HWNDPREV);
+        continue;
+      }
       const LONG_PTR cur_ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
+      if ((cur_ex & WS_EX_TOPMOST) != 0) {
+        cur = GetWindow(cur, GW_HWNDPREV);
+        continue;
+      }
       DWORD cur_pid = 0;
       GetWindowThreadProcessId(cur, &cur_pid);
-      const bool own_overlay =
-          (cur_pid == own_pid && IsAttachedToDesktop(cur, &host));
-      if (cur == hwnd || own_overlay || (cur_ex & WS_EX_TOPMOST) != 0 ||
-          IsShellFullscreenClass(cur) || !IsWindowVisible(cur) ||
-          IsIconic(cur) || IsWindowDwmCloaked(cur)) {
+      if (cur_pid == own_pid && IsAttachedToDesktop(cur, &host)) {
+        cur = GetWindow(cur, GW_HWNDPREV);
+        continue;
+      }
+      if (IsShellFullscreenClass(cur) || IsWindowDwmCloaked(cur)) {
         cur = GetWindow(cur, GW_HWNDPREV);
         continue;
       }
@@ -1122,7 +1131,7 @@ bool IsOverlayAboveDefView(HWND hwnd, const DefViewHost* cached) {
     if (cur == host.defview || cur == host.host) {
       return false;  // desktop host sits above us
     }
-    if (!IsWindowVisible(cur) || IsIconic(cur) || IsWindowDwmCloaked(cur)) {
+    if (!IsWindowVisible(cur) || IsIconic(cur)) {
       continue;
     }
     DWORD pid = 0;
@@ -1132,10 +1141,6 @@ bool IsOverlayAboveDefView(HWND hwnd, const DefViewHost* cached) {
     }
     wchar_t cls[64] = {};
     GetClassNameW(cur, cls, 64);
-    if (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
-        wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
-      continue;  // taskbar lives above the band by design
-    }
     // Only consider WorkerW/Progman desktop shells as burial occluders; normal
     // user application windows are supposed to sit above desktop overlays.
     if (wcscmp(cls, L"WorkerW") != 0 && wcscmp(cls, L"Progman") != 0) {
@@ -1147,6 +1152,9 @@ bool IsOverlayAboveDefView(HWND hwnd, const DefViewHost* cached) {
     }
     if (rc.right <= self_rc.left || rc.left >= self_rc.right ||
         rc.bottom <= self_rc.top || rc.top >= self_rc.bottom) {
+      continue;
+    }
+    if (IsWindowDwmCloaked(cur)) {
       continue;
     }
     return false;  // a desktop WorkerW/Progman covers the overlay

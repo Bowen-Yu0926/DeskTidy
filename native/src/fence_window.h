@@ -536,6 +536,7 @@ class FenceWindow {
   bool dragging_ = false;
   bool drag_moved_ = false;
   bool resizing_ = false;
+  ULONGLONG last_resize_ms_ = 0;
   Edge resize_edge_ = Edge::None;
   bool icon_press_ = false;
   int icon_press_index_ = -1;
@@ -742,6 +743,7 @@ class FenceWindow {
   DWORD fade_tick_ = 0;
   // F7 scrollbar drag state.
   bool thumb_dragging_ = false;
+  ULONGLONG last_thumb_ms_ = 0;
   int thumb_start_y_ = 0;
   int thumb_start_scroll_ = 0;
   // F8 style preview.
