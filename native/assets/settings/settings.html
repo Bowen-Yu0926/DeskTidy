@@ -4178,7 +4178,9 @@
       if (!el) return;
       el.addEventListener('change', () => {
         const value = !!el.checked;
-        if (value && (!state.totp_account_login || !state.totp_account_unlocked)) {
+        // 仅当完全未登录时才引导登录/本机模式弹窗；已登录（含重启后未解锁）直接开启，
+        // 点击验证器入口时再按需解锁。
+        if (value && !state.totp_account_login) {
           el.checked = false;
           state.totp_widget_enabled = false;
           post({ type: 'action', id: 'totp_enable_flow' });

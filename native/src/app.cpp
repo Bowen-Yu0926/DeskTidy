@@ -1384,13 +1384,16 @@ bool App::Init(HINSTANCE instance) {
       prefs_.clock_widget_enabled = false;
       clock_widget_.SetVisible(false);
     } else if (id == L"totp_widget_enabled") {
-      // 启用身份验证器必须先完成登录/解锁，否则不允许启用（开关弹回关闭态）。
+      // 功能开关与「是否已输入密码解锁」解耦：
+      //   - 已登录（含重启后尚未解锁态）直接允许启用，点验证器入口时再按需解锁；
+      //   - 未登录时异步弹出登录窗（支持选择「仅使用本机模式」启用）。
       // 注意：ext_toggle 在 WebView2 WebMessageReceived 回调内同步触发，
       // 必须通过 PostMessageW 异步跳出后再弹 Mist WebView2 登录窗，否则会因重入被拦截。
       if (value) {
-        if (VaultHttpLoggedIn() && VaultHttpHasMasterKey()) {
+        if (VaultHttpLoggedIn()) {
           prefs_.totp_widget_enabled = true;
-          if (totp_widget_.Hwnd()) {
+          LogLineA("[totp] enabled=1 reason=settings_toggle");
+          if (totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
             std::vector<BYTE> key = VaultHttpGetMasterKey();
             totp_widget_.Reload(key);
             if (!key.empty()) SecureZeroMemory(key.data(), key.size());
@@ -1403,6 +1406,7 @@ bool App::Init(HINSTANCE instance) {
         }
       } else {
         prefs_.totp_widget_enabled = false;
+        LogLineA("[totp] enabled=0 reason=settings_toggle");
         totp_widget_.Hide();
         prefs_.totp_panel_open = false;
       }
@@ -3404,10 +3408,15 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     OpenTotpAccountDialog(VaultHttpLoggedIn() && !VaultHttpHasMasterKey());
   } else if (id == L"totp_enable_flow") {
     const bool unlock_mode = VaultHttpLoggedIn();
+    bool local_only = false;
     const bool ok = TotpAddDialog::ShowAccountDialog(
-        owner, instance_, unlock_mode, nullptr);
-    const bool allow = ok && VaultHttpLoggedIn();
-    prefs_.totp_widget_enabled = allow;
+        owner, instance_, unlock_mode, &local_only);
+    const bool allow = (ok && VaultHttpLoggedIn()) || local_only;
+    if (allow) {
+      prefs_.totp_widget_enabled = true;
+      LogLine(L"[totp] enabled=1 reason=enable_flow local_only=%d",
+              local_only ? 1 : 0);
+    }
     if (allow && totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
       std::vector<BYTE> key = VaultHttpGetMasterKey();
       totp_widget_.Reload(key);
@@ -9424,14 +9433,14 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         }
         self->PushExtensionSettings();
       } else {
+        // 跨进程登出/切号广播只隐藏浮窗并清空云端展示，不篡改用户持久功能开关
+        // prefs_.totp_widget_enabled，避免 DeskNote 切号或短暂未登录导致验证器入口神秘消失。
         if (self->totp_widget_.Hwnd()) {
           self->totp_widget_.Hide();
           self->totp_widget_.Reload({});
         }
-        self->prefs_.totp_widget_enabled = false;
         self->prefs_.totp_panel_open = false;
         SaveAppPrefs(self->prefs_);
-        self->SyncPageChrome();
         self->PushExtensionSettings();
       }
     }
@@ -9610,24 +9619,30 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     }
     case kMsgVaultSessionCleared: {
+      // 会话 401 过期或被清理时仅隐藏面板并刷新本地视图，不关闭持久功能开关
+      // prefs_.totp_widget_enabled，防止重启/切网后验证器开关被永久重置为关闭。
+      LogLineA("[totp] vault session cleared; keeping totp_widget_enabled preference");
       if (self->totp_widget_.Hwnd()) {
         self->totp_widget_.Hide();
         self->totp_widget_.Reload({});
       }
-      self->prefs_.totp_widget_enabled = false;
       self->prefs_.totp_panel_open = false;
       SaveAppPrefs(self->prefs_);
-      self->SyncPageChrome();
       self->PushExtensionSettings();
       return 0;
     }
     case kMsgTotpEnableFlow: {
       HWND owner = self->settings_.IsOpen() ? self->settings_.Hwnd() : nullptr;
       const bool unlock_mode = VaultHttpLoggedIn();
+      bool local_only = false;
       const bool ok = TotpAddDialog::ShowAccountDialog(
-          owner, self->instance_, unlock_mode, nullptr);
-      const bool allow = ok && VaultHttpLoggedIn();
-      self->prefs_.totp_widget_enabled = allow;
+          owner, self->instance_, unlock_mode, &local_only);
+      const bool allow = (ok && VaultHttpLoggedIn()) || local_only;
+      if (allow) {
+        self->prefs_.totp_widget_enabled = true;
+        LogLine(L"[totp] enabled=1 reason=async_enable_flow local_only=%d",
+                local_only ? 1 : 0);
+      }
       if (allow && self->totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
         std::vector<BYTE> key = VaultHttpGetMasterKey();
         self->totp_widget_.Reload(key);
@@ -10582,12 +10597,11 @@ void App::LogoutTotpAccount() {
     totp_widget_.Hide();
     totp_widget_.Reload({});
   }
-  prefs_.totp_widget_enabled = false;
+  // 退出云同步账号仅清理云端会话与隐藏浮窗，保留功能开关与入口（本机验证器或重新登录仍可用）。
   prefs_.totp_panel_open = false;
   SaveAppPrefs(prefs_);
-  SyncPageChrome();
   PushExtensionSettings();
-  ShowToast(L"已退出云同步账号，验证器已关闭");
+  ShowToast(L"已退出云同步账号");
 }
 
 void App::ToggleTotpWidget() {
