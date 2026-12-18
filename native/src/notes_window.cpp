@@ -1553,6 +1553,13 @@ bool NotesWindow::Create(HINSTANCE instance) {
     if (!wysiwyg_ || toast_) {
       return;
     }
+    // 仅在冷启动或从隐藏/RichEdit 态切回可见时才重排整窗并推送字体；
+    // 常规 WYSIWYG 切页中宿主已就位可见且 RichEdit 已隐藏，避免重复触发整窗 MoveWindow 与双 WebView2 IPC。
+    const bool edit_hidden = !edit_ || !IsWindowVisible(edit_);
+    if (web_.Host() && IsWindowVisible(web_.Host()) && edit_hidden &&
+        layout_wysiwyg_ && layout_w_ > 0) {
+      return;
+    }
     layout_w_ = -1;  // bust LayoutClient early-out (wysiwyg_ already true)
     ApplyWysiwygVisibility();
     LayoutClient();
@@ -3225,6 +3232,41 @@ std::wstring JoinMarkdownTitleBody(const std::wstring& title,
   return L"# " + t + L"\n\n" + b;
 }
 
+bool IsGenericUntitledTitle(const std::wstring& s) {
+  const std::wstring t = TrimWsLocal(s);
+  return t.empty() || t == L"未命名" || t == L"在线笔记";
+}
+
+// 统一云端 title 与 Markdown 正文 H1：当云端标题有效（非空且非「未命名」）时，
+// 若正文为空、无 H1，或现有 H1 为空/「未命名」，用云端标题对齐，避免出现
+// 左侧列表显示真实名（如 vpn）而顶部标签与标题栏显示「未命名」的双源分裂。
+std::wstring ReconcileOnlineMarkdownTitle(const std::wstring& body,
+                                          const std::wstring& server_title) {
+  const std::wstring st = TrimWsLocal(server_title);
+  if (body.empty()) {
+    return L"# " + st + L"\n\n";
+  }
+  if (IsGenericUntitledTitle(st)) {
+    return body;
+  }
+  const MdTitleBody parts = SplitMarkdownTitleBody(body);
+  if (!parts.emit_title_line || IsGenericUntitledTitle(parts.title)) {
+    return JoinMarkdownTitleBody(st, parts.body, true);
+  }
+  return body;
+}
+
+// 重命名在线笔记时强制同步正文 H1（保留原正文与 YAML frontmatter）。
+std::wstring ReplaceOnlineMarkdownTitle(const std::wstring& body,
+                                        const std::wstring& new_title) {
+  const std::wstring nt = TrimWsLocal(new_title);
+  if (nt.empty()) {
+    return body;
+  }
+  const MdTitleBody parts = SplitMarkdownTitleBody(body);
+  return JoinMarkdownTitleBody(nt, parts.body, true);
+}
+
 // First ATX heading (# … ######); empty heading text → empty (use filename).
 std::wstring ExtractMarkdownTitle(const std::wstring& md) {
   size_t pos = 0;
@@ -3362,7 +3404,9 @@ std::wstring NotesWindow::NoteDisplayName(const std::wstring& path,
   std::wstring name;
   std::wstring ext;
   if (IsOnlineNotePath(path)) {
-    // Prefer live title_hint; else short cloud label.
+    // 优先使用非占位的 title_hint；若 title_hint 为空或仅为「未命名/在线笔记」，
+    // 先查云端列表缓存中的真实标题，避免旧的占位 hint 反向覆盖标签与侧栏显示。
+    std::wstring fallback_hint;
     const std::wstring key = NormalizePathKey(path);
     for (size_t i = 0; i < tab_paths_.size(); ++i) {
       if (_wcsicmp(NormalizePathKey(tab_paths_[i]).c_str(), key.c_str()) != 0) {
@@ -3371,7 +3415,10 @@ std::wstring NotesWindow::NoteDisplayName(const std::wstring& path,
       if (i < tab_states_.size() && !tab_states_[i].title_hint.empty()) {
         std::wstring h = tab_states_[i].title_hint;
         if (h.rfind(L"☁ ", 0) == 0) h = h.substr(2);
-        return h;
+        if (!IsGenericUntitledTitle(h)) {
+          return h;
+        }
+        fallback_hint = std::move(h);
       }
       break;
     }
@@ -3380,10 +3427,16 @@ std::wstring NotesWindow::NoteDisplayName(const std::wstring& path,
       if (it.id == id && !it.title.empty()) {
         std::wstring t = it.title;
         if (t.rfind(L"☁ ", 0) == 0) t = t.substr(2);
-        return t;
+        if (!IsGenericUntitledTitle(t)) {
+          return t;
+        }
+        if (fallback_hint.empty()) {
+          fallback_hint = std::move(t);
+        }
+        break;
       }
     }
-    return L"在线笔记";
+    return fallback_hint.empty() ? std::wstring(L"在线笔记") : fallback_hint;
   }
   {
     const size_t slash = path.find_last_of(L"\\/");
@@ -3895,8 +3948,14 @@ void NotesWindow::PaintTabBar(HDC hdc) {
       DrawTabDocumentGlyph(g, static_cast<float>(type_cx), cy_mid, on);
     }
 
-    DrawTabSaveGlyph(
-        g, static_cast<float>(save_cx), cy_mid, tab_dirty);
+    const int tab_oid =
+        IsOnlineNotePath(path_s) ? OnlineNoteIdFromPath(path_s) : 0;
+    const bool tab_online_pending_or_failed =
+        tab_oid > 0 && (pending_online_load_ids_.count(tab_oid) != 0 ||
+                        online_load_failed_ids_.count(tab_oid) != 0);
+    if (!tab_online_pending_or_failed) {
+      DrawTabSaveGlyph(g, static_cast<float>(save_cx), cy_mid, tab_dirty);
+    }
 
     if (locked) {
       // Padlock: vault cannot unlock; user-locked → click unlocks.
@@ -5995,23 +6054,31 @@ void NotesWindow::Load() {
     const int id = OnlineNoteIdFromPath(path_);
     std::wstring wide = L"# \n\n";
     std::wstring title;
+    if (id > 0) {
+      for (const auto& ln : library_online_cache_) {
+        if (ln.id == id && !ln.title.empty()) {
+          title = ln.title;
+          break;
+        }
+      }
+    }
     bool has_local_body = false;
     bool fetching_cloud = false;
     auto it = online_body_cache_.find(id);
     if (id > 0 && it != online_body_cache_.end()) {
       // Tab switch: use memory cache — do not re-fetch over the network.
-      title = it->second.title;
-      wide = it->second.body.empty()
-                 ? (L"# " + (title.empty() ? std::wstring(L"") : title) + L"\n\n")
-                 : it->second.body;
+      if (!IsGenericUntitledTitle(it->second.title)) {
+        title = it->second.title;
+      }
+      wide = ReconcileOnlineMarkdownTitle(it->second.body, title);
       has_local_body = true;
     } else if (id > 0) {
       // 优先命中本地磁盘快照缓存，1ms 内瞬间渲染，同时后台静默刷新最新版。
       std::wstring disk_body;
       if (ReadOnlineDiskCache(id, &disk_body)) {
-        wide = std::move(disk_body);
+        wide = ReconcileOnlineMarkdownTitle(disk_body, title);
         has_local_body = true;
-        online_body_cache_[id] = OnlineBodyCache{L"", wide};
+        online_body_cache_[id] = OnlineBodyCache{title, wide};
       }
       if (VaultHttpLoggedIn()) {
         // 确保无论从何处登出（含独立在线笔记窗与后台 401）都会同步清空 .cache。
@@ -6047,9 +6114,7 @@ void NotesWindow::Load() {
         }).detach();
       }
     }
-    if (!title.empty() && wide.rfind(L"# ", 0) != 0) {
-      wide = L"# " + title + L"\n\n" + wide;
-    }
+    wide = ReconcileOnlineMarkdownTitle(wide, title);
     // 仅在已有正文时解析图片资产，避免空占位符白跑一次目录扫描。
     if (has_local_body) {
       const int online_id = OnlineNoteIdFromPath(path_);
@@ -6614,6 +6679,11 @@ void NotesWindow::ApplyWordWrap() {
   if (!edit_) {
     return;
   }
+  const int want = word_wrap_ ? 1 : 0;
+  if (applied_word_wrap_ == want) {
+    return;
+  }
+  applied_word_wrap_ = want;
   // RichEdit: target width 0 wraps to window; large width disables wrap.
   if (word_wrap_) {
     SendMessageW(edit_, EM_SETTARGETDEVICE, 0, 0);
@@ -8209,14 +8279,14 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
     return;
   }
   const bool entering = !wysiwyg_;
+  const bool web_was_visible = web_.Host() && IsWindowVisible(web_.Host());
   wysiwyg_ = true;
   EnsureTitleEdit();
   // Layout host first, then push markdown (empty notes still boot Toast).
   if (entering) {
     ApplyWysiwygVisibility();
-  } else {
+  } else if (web_.ContentReady()) {
     web_.Show();
-    web_.Resize();
   }
   LayoutClient();
   // RichEdit is authoritative after Load/NewTab. CurrentPlainText() would
@@ -8271,7 +8341,9 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
   }
   UpdateModeStrip();
   RefreshTitle();
-  RaiseTitleEdit();
+  if (entering || !web_was_visible) {
+    RaiseTitleEdit();
+  }
   if (title_edit_) {
     InvalidateRect(title_edit_, nullptr, TRUE);
   }
@@ -8332,9 +8404,7 @@ void NotesWindow::ApplyWysiwygVisibility() {
       }
       RaiseTitleEdit();
     } else {
-      if (web_.Host()) {
-        ShowWindow(web_.Host(), SW_HIDE);
-      }
+      web_.Hide();
       ShowWindow(edit_, SW_SHOW);
       RaiseTitleEdit();
     }
@@ -9391,7 +9461,7 @@ void NotesWindow::LayoutClient() {
                         GetWindowLongPtrW(web_.Host(), GWL_STYLE) |
                             WS_CLIPSIBLINGS);
       MoveWindow(web_.Host(), stage_l, body_t, stage_w, body_h, TRUE);
-      ShowWindow(web_.Host(), SW_SHOW);
+      web_.Show();
       web_.Resize();
     }
     RaiseTitleEdit();
@@ -9402,7 +9472,7 @@ void NotesWindow::LayoutClient() {
     }
     if (web_.Host()) {
       MoveWindow(web_.Host(), stage_l, body_t, stage_w, body_h, TRUE);
-      ShowWindow(web_.Host(), SW_HIDE);
+      web_.Hide();
     }
     if (edit_) {
       // No gutter for body-only staging (cleaner Typora-like interim).
@@ -11117,11 +11187,8 @@ void NotesWindow::EnsureLibraryListFetch() {
           if (VaultHttpSessionGeneration() != list_session_gen) {
             break;
           }
-          std::wstring wide =
-              n.body.empty() ? (L"# " + n.title + L"\n\n") : n.body;
-          if (!n.title.empty() && wide.rfind(L"# ", 0) != 0) {
-            wide = L"# " + n.title + L"\n\n" + wide;
-          }
+          const std::wstring wide =
+              ReconcileOnlineMarkdownTitle(n.body, n.title);
           WriteOnlineDiskCache(n.id, wide, true);
         }
       }
@@ -12040,11 +12107,11 @@ void NotesWindow::RenameOnlineNote(int note_id,
     body = it_b->second.body;
   }
 
-  if (!path_.empty() && _wcsicmp(NormalizePathKey(path_).c_str(),
-                                 NormalizePathKey(online_path).c_str()) == 0) {
-    SetNativeTitleText(new_title);
-    RefreshTitle();
-    // 若重命名目标就是当前打开的云笔记，拉取当前编辑器最新正文，避免用旧缓存覆写未保存编辑。
+  const bool is_active =
+      !path_.empty() && _wcsicmp(NormalizePathKey(path_).c_str(),
+                                 NormalizePathKey(online_path).c_str()) == 0;
+  if (is_active) {
+    // 若重命名目标就是当前打开的云笔记，先拉取当前编辑器最新正文，避免用旧缓存覆写未保存编辑。
     if (dirty_) {
       if (wysiwyg_) {
         SyncFromWysiwyg();
@@ -12052,11 +12119,42 @@ void NotesWindow::RenameOnlineNote(int note_id,
       const std::wstring live_plain = CurrentPlainText();
       if (!live_plain.empty()) {
         body = live_plain;
-        if (it_b != online_body_cache_.end()) {
-          it_b->second.body = body;
-        }
       }
     }
+  }
+  // 同步替换正文开头 H1 标题行，并落盘本地缓存，杜绝 title 与正文 H1 双源分裂。
+  if (!body.empty()) {
+    body = ReplaceOnlineMarkdownTitle(body, new_title);
+    RememberOnlineBody(note_id, new_title, body);
+  } else if (it_b != online_body_cache_.end()) {
+    it_b->second.title = new_title;
+  }
+  // 同步更新对应已打开标签的 title_hint，避免顶部标签栏仍显示旧标题。
+  const std::wstring norm_online = NormalizePathKey(online_path);
+  for (size_t i = 0; i < tab_paths_.size() && i < tab_states_.size(); ++i) {
+    if (_wcsicmp(NormalizePathKey(tab_paths_[i]).c_str(), norm_online.c_str()) ==
+        0) {
+      tab_states_[i].title_hint = new_title;
+    }
+  }
+  if (is_active) {
+    SetNativeTitleText(new_title);
+    if (!body.empty() && edit_) {
+      const MdTitleBody parts = SplitMarkdownTitleBody(body);
+      const std::wstring& edit_text =
+          (wysiwyg_ && title_edit_) ? parts.body : body;
+      loading_ = true;
+      SetWindowTextW(edit_, edit_text.c_str());
+      loading_ = false;
+      if (wysiwyg_) {
+        has_pending_tab_markdown_ = false;
+        pending_tab_markdown_.clear();
+        web_.SetMarkdown(body, NoteBaseDir());
+      }
+    }
+    SyncCurrentTabTitleHint();
+    RefreshTitle();
+    SchedulePersistTabs();
   }
   RebuildTabControl();
   PushLibraryRailState(false);
@@ -12077,7 +12175,7 @@ void NotesWindow::RenameOnlineNote(int note_id,
     if (!NoteCloudPushHasPending(note_id)) {
       VaultHttpNote cur;
       if (VaultHttpGetNote(note_id, &cur)) {
-        send_body = cur.body;
+        send_body = ReplaceOnlineMarkdownTitle(cur.body, new_title);
         have_body = true;
       }
     }
@@ -12339,11 +12437,8 @@ void NotesWindow::SyncRefreshFromCloud() {
           b.path = OnlineNotePathFromId(oid);
           b.note_id = oid;
           b.title = n.title;
-          b.body = n.body.empty()
-                       ? (L"# " + (n.title.empty() ? std::wstring(L"未命名")
-                                                   : n.title) +
-                          L"\n\n")
-                       : n.body;
+          b.body = ReconcileOnlineMarkdownTitle(
+              n.body, n.title.empty() ? std::wstring(L"未命名") : n.title);
           res->bodies.push_back(std::move(b));
         }
       }
@@ -15658,7 +15753,70 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         EnsureLibraryListFetch();
       }
       if (refreshed) {
+        // 用云端列表返回的有效标题补齐仍为占位（空/「未命名」）的已开标签与缓存，
+        // 避免启动时先恢复了旧的 notes_tabs.json 或空缓存而把标题/侧栏锁死在「未命名」。
+        bool tabs_dirty = false;
+        const int active_oid =
+            IsOnlineNotePath(path_) ? OnlineNoteIdFromPath(path_) : 0;
+        EnsureTabStates();
+        for (const auto& item : library_online_cache_) {
+          if (item.id <= 0 || IsGenericUntitledTitle(item.title)) {
+            continue;
+          }
+          auto it_b = online_body_cache_.find(item.id);
+          if (it_b != online_body_cache_.end() &&
+              IsGenericUntitledTitle(it_b->second.title)) {
+            it_b->second.title = item.title;
+            const std::wstring fixed =
+                ReconcileOnlineMarkdownTitle(it_b->second.body, item.title);
+            if (fixed != it_b->second.body) {
+              it_b->second.body = fixed;
+              WriteOnlineDiskCache(item.id, fixed);
+            }
+          }
+          const std::wstring norm_p =
+              NormalizePathKey(OnlineNotePathFromId(item.id));
+          for (size_t i = 0; i < tab_paths_.size() && i < tab_states_.size();
+               ++i) {
+            if (_wcsicmp(NormalizePathKey(tab_paths_[i]).c_str(),
+                         norm_p.c_str()) == 0 &&
+                IsGenericUntitledTitle(tab_states_[i].title_hint)) {
+              tab_states_[i].title_hint = item.title;
+              tabs_dirty = true;
+            }
+          }
+          if (item.id == active_oid && !dirty_ &&
+              IsGenericUntitledTitle(NativeTitleText())) {
+            const std::wstring cur =
+                (it_b != online_body_cache_.end()) ? it_b->second.body
+                                                   : CurrentPlainText();
+            const std::wstring fixed =
+                ReconcileOnlineMarkdownTitle(cur, item.title);
+            RememberOnlineBody(item.id, item.title, fixed);
+            const MdTitleBody parts = SplitMarkdownTitleBody(fixed);
+            loading_ = true;
+            ApplyNativeTitleFromMarkdown(fixed);
+            if (edit_) {
+              const std::wstring& edit_text =
+                  (wysiwyg_ && title_edit_) ? parts.body : fixed;
+              SetWindowTextW(edit_, edit_text.c_str());
+            }
+            loading_ = false;
+            if (wysiwyg_) {
+              has_pending_tab_markdown_ = false;
+              pending_tab_markdown_.clear();
+              web_.SetMarkdown(fixed, NoteBaseDir());
+            }
+            SyncCurrentTabTitleHint();
+            RefreshTitle();
+            tabs_dirty = true;
+          }
+        }
+        if (tabs_dirty) {
+          SchedulePersistTabs();
+        }
         PushLibraryRailState(false);
+        RebuildTabControl();
       }
       return 0;
     }
@@ -15797,17 +15955,25 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           }
           RememberOnlineBody(b.note_id, b.title, b.body);
           if (_wcsicmp(path_.c_str(), b.path.c_str()) == 0) {
+            const MdTitleBody parts = SplitMarkdownTitleBody(b.body);
             loading_ = true;
-            SetWindowTextW(edit_, b.body.c_str());
             ApplyNativeTitleFromMarkdown(b.body);
+            if (edit_) {
+              const std::wstring& edit_text =
+                  (wysiwyg_ && title_edit_) ? parts.body : b.body;
+              SetWindowTextW(edit_, edit_text.c_str());
+            }
             loading_ = false;
             dirty_ = false;
             SyncCurrentTabTitleHint();
             UpdateStatusBar();
             RefreshGutter();
             if (wysiwyg_) {
+              has_pending_tab_markdown_ = false;
+              pending_tab_markdown_.clear();
               web_.SetMarkdown(b.body, NoteBaseDir());
             }
+            RebuildTabControl();
           }
           ++updated;
           continue;
@@ -15958,10 +16124,42 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       online_load_failed_ids_.erase(n->id);
+      std::wstring effective_title = n->title;
+      if (IsGenericUntitledTitle(effective_title)) {
+        for (const auto& ln : library_online_cache_) {
+          if (ln.id == n->id && !IsGenericUntitledTitle(ln.title)) {
+            effective_title = ln.title;
+            break;
+          }
+        }
+      } else {
+        for (auto& ln : library_online_cache_) {
+          if (ln.id == n->id) {
+            ln.title = effective_title;
+            break;
+          }
+        }
+      }
       std::wstring wide =
-          n->body.empty() ? (L"# " + n->title + L"\n\n") : n->body;
-      if (!n->title.empty() && wide.rfind(L"# ", 0) != 0) {
-        wide = L"# " + n->title + L"\n\n" + wide;
+          ReconcileOnlineMarkdownTitle(n->body, effective_title);
+      if (!IsGenericUntitledTitle(effective_title)) {
+        const std::wstring norm_p =
+            NormalizePathKey(OnlineNotePathFromId(n->id));
+        EnsureTabStates();
+        bool hint_updated = false;
+        for (size_t i = 0; i < tab_paths_.size() && i < tab_states_.size();
+             ++i) {
+          if (_wcsicmp(NormalizePathKey(tab_paths_[i]).c_str(),
+                       norm_p.c_str()) == 0 &&
+              IsGenericUntitledTitle(tab_states_[i].title_hint)) {
+            tab_states_[i].title_hint = effective_title;
+            hint_updated = true;
+          }
+        }
+        if (hint_updated) {
+          SchedulePersistTabs();
+          RebuildTabControl();
+        }
       }
       const bool is_active_note =
           IsOnlineNotePath(path_) && OnlineNoteIdFromPath(path_) == n->id;
@@ -15980,7 +16178,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         // 用户已在本地缓存基础上做了编辑，不覆盖内存/磁盘缓存与编辑器。
         return 0;
       }
-      RememberOnlineBody(n->id, n->title, wide);
+      RememberOnlineBody(n->id, effective_title, wide);
       // Cloud bodies reference assets/... but the binaries never left the
       // local library. Gather them before the WebView renders this body.
       MaterializeOnlineNoteAssets(
@@ -15994,18 +16192,26 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         UpdateStatusBar();
         return 0;
       }
+      const MdTitleBody parts = SplitMarkdownTitleBody(wide);
       text_enc_ = TextFileEncoding::Utf8;
       loading_ = true;
-      SetWindowTextW(edit_, wide.c_str());
       ApplyNativeTitleFromMarkdown(wide);
+      if (edit_) {
+        const std::wstring& edit_text =
+            (wysiwyg_ && title_edit_) ? parts.body : wide;
+        SetWindowTextW(edit_, edit_text.c_str());
+      }
       loading_ = false;
       dirty_ = false;
       SyncCurrentTabTitleHint();
       UpdateStatusBar();
       RefreshGutter();
       if (wysiwyg_) {
+        has_pending_tab_markdown_ = false;
+        pending_tab_markdown_.clear();
         web_.SetMarkdown(wide, NoteBaseDir());
       }
+      RebuildTabControl();
       return 0;
     }
     case WM_APP + 60:

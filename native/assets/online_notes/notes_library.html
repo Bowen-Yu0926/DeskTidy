@@ -91,14 +91,13 @@
     position: relative;
     background: transparent;
     border: 1px solid transparent; border-radius: 9px;
-    /* 右侧留够 4 个操作按钮的宽度：关闭 23 + 删除 23 + 云标 21 +
-       更多 23 + 3 个 1px 间隙 ≈ 93px，再加 8px 呼吸位。
-       此前只留 54px（只够 2 个按钮），后加的两个按钮把标题压在了
-       下面——悬停时尤其明显。 */
-    padding: 6px 101px 6px 8px; margin: 1px 0; cursor: pointer;
+    /* 静息态仅保留右侧云标宽度（本地笔记仅留 10px），让窄侧栏标题完整可读；
+       悬停/聚焦时操作按钮组再从右侧平滑覆盖展开（VS Code 资源管理器风格）。 */
+    padding: 6px 32px 6px 8px; margin: 1px 0; cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease;
     content-visibility: auto; contain-intrinsic-size: auto 46px;
   }
+  .row.local { padding-right: 10px; }
   .row:hover { background: var(--row-hover); }
   .row.on {
     border-color: var(--accent-border, #A9C3E8);
@@ -145,29 +144,33 @@
      at rest in the narrow rail; a left fade + slight blur keeps the
      covered text from clashing with the icons. */
   .row-actions {
-    position: absolute; top: 4px; right: 3px; z-index: 2;
+    position: absolute; top: 5px; right: 4px; z-index: 2;
     display: flex; align-items: center; gap: 1px;
-    padding-left: 18px; margin-left: -18px; border-radius: 8px;
+    padding-left: 4px; border-radius: 7px;
+    pointer-events: none;
     transition: background 120ms ease;
   }
-  .row:hover .row-actions, .row:focus-within .row-actions,
-  .row.on .row-actions {
-    background: linear-gradient(90deg, transparent,
-      color-mix(in srgb, var(--bg, #F3F6F8) 90%, var(--accent) 10%) 26%);
-    backdrop-filter: blur(2px);
+  .row-actions button { pointer-events: auto; }
+  .row:hover .row-actions, .row:focus-within .row-actions {
+    padding-left: 20px;
+    pointer-events: auto;
+    background: linear-gradient(90deg, transparent 0%,
+      color-mix(in srgb, var(--bg, #F3F6F8) 88%, var(--accent) 12%) 28%);
   }
-  .row.on .row-actions {
-    background: linear-gradient(90deg, transparent,
-      color-mix(in srgb, var(--bg, #F3F6F8) 80%, var(--accent) 20%) 26%);
+  .row.on:hover .row-actions, .row.on:focus-within .row-actions {
+    background: linear-gradient(90deg, transparent 0%,
+      var(--accent-soft, #E7EEF7) 28%);
   }
   .act-btn {
-    flex: none; display: inline-flex; align-items: center; justify-content: center;
-    width: 23px; height: 23px; padding: 0; border: 0; border-radius: 7px;
+    flex: none; display: none; align-items: center; justify-content: center;
+    width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
     background: transparent; color: var(--muted); cursor: pointer; opacity: 0;
     transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
   }
-  .act-btn svg { width: 14px; height: 14px; display: block; }
-  .row:hover .act-btn, .row:focus-within .act-btn, .row.on .act-btn { opacity: 1; }
+  .act-btn svg { width: 13px; height: 13px; display: block; }
+  .row:hover .act-btn, .row:focus-within .act-btn {
+    display: inline-flex; opacity: 1;
+  }
   .act-close:hover { background: var(--hover, rgba(31, 46, 61, 0.08)); color: var(--text); }
   .act-delete:hover {
     background: rgba(216, 57, 49, 0.10); color: var(--danger, #D83931);
@@ -182,15 +185,13 @@
     width: 13px; height: 13px; display: block;
   }
   .row.local .cloud-icon {
+    display: none;
     background: transparent; color: var(--faint, #607386);
     opacity: 0;
     border: 1px solid transparent;
   }
-  .row.local:hover .cloud-icon, .row.local:focus-within .cloud-icon,
-  .row.local.on .cloud-icon { opacity: .65; }
-  .row.local:hover .cloud-icon,
-  .row.local.on .cloud-icon {
-    opacity: 0.85;
+  .row.local:hover .cloud-icon, .row.local:focus-within .cloud-icon {
+    display: inline-flex; opacity: 0.85;
   }
   .cloud-icon:hover {
     transform: scale(1.08);
@@ -219,13 +220,15 @@
   }
   .row.dragging .row-actions { pointer-events: none; }
   .more {
-    flex: none;
-    width: 23px; height: 23px; border: 0; border-radius: 7px;
-    background: transparent; color: var(--muted); font-size: 15px; line-height: 1;
+    flex: none; display: none; align-items: center; justify-content: center;
+    width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+    background: transparent; color: var(--muted); font-size: 14px; line-height: 1;
     cursor: pointer; letter-spacing: 1px; opacity: 0;
     transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
   }
-  .row:hover .more, .row:focus-within .more, .row.on .more { opacity: 1; }
+  .row:hover .more, .row:focus-within .more {
+    display: inline-flex; opacity: 1;
+  }
   .more:hover { background: var(--hover, rgba(31, 46, 61, 0.06)); color: var(--text); }
   #menu-backdrop {
     display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0;

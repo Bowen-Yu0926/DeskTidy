@@ -802,6 +802,9 @@ bool NotesWebView::Create(HWND parent) {
                       }
                       controller_ = controller;
                       controller->AddRef();
+                      visible_state_ = -1;
+                      has_last_bounds_ = false;
+                      last_ww_height_ = -1;
                       // Allow Explorer drops onto the WebView surface; we cancel
                       // the resulting file:// navigation in NavigationStarting
                       // and open/insert via on_external_drop (OLE on parent
@@ -1473,10 +1476,16 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       on_font_prefs(face, pt);
     }
   } else if (type == L"chromeReady") {
+    const unsigned tok =
+        static_cast<unsigned>(JsonDoubleField(json, L"token", 0.0));
+    if (tok != 0 && tok != render_token_) {
+      return;
+    }
     // Reveal body host; keep applying_set_ until contentReady so an empty
     // Toast `changed` cannot clobber pending_md_ and soft-save wipe the file.
+    const bool was_ready = content_ready_;
     content_ready_ = true;
-    if (on_content_ready) {
+    if (!was_ready && on_content_ready) {
       on_content_ready();
     }
   } else if (type == L"contentReady") {
@@ -1486,10 +1495,11 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       // Stale contentReady from an earlier tab switch — keep applying_set_.
       return;
     }
+    const bool was_ready = content_ready_;
     content_ready_ = true;
     applying_set_ = false;
     applying_set_deadline_ = 0;
-    if (on_content_ready) {
+    if (!was_ready && on_content_ready) {
       on_content_ready();
     }
   } else if (type == L"scroll") {
@@ -1640,24 +1650,37 @@ void NotesWebView::Destroy() {
   available_ = false;
   ready_ = false;
   content_ready_ = false;
+  visible_state_ = -1;
+  has_last_bounds_ = false;
+  last_ww_height_ = -1;
 }
 
 void NotesWebView::Show() {
-  if (host_) {
+  if (!host_) {
+    return;
+  }
+  bool changed = false;
+  if (!IsWindowVisible(host_)) {
     ShowWindow(host_, SW_SHOW);
-    if (controller_) {
-      static_cast<ICoreWebView2Controller*>(controller_)->put_IsVisible(TRUE);
-    }
+    changed = true;
+  }
+  if (controller_ && visible_state_ != 1) {
+    static_cast<ICoreWebView2Controller*>(controller_)->put_IsVisible(TRUE);
+    visible_state_ = 1;
+    changed = true;
+  }
+  if (changed || !has_last_bounds_) {
     Resize();
   }
 }
 
 void NotesWebView::Hide() {
-  if (host_) {
+  if (host_ && IsWindowVisible(host_)) {
     ShowWindow(host_, SW_HIDE);
   }
-  if (controller_) {
+  if (controller_ && visible_state_ != 0) {
     static_cast<ICoreWebView2Controller*>(controller_)->put_IsVisible(FALSE);
+    visible_state_ = 0;
   }
 }
 
@@ -1689,8 +1712,11 @@ void NotesWebView::Resize() {
   }
   RECT bounds{};
   GetClientRect(host_, &bounds);
-  if (controller_) {
+  if (controller_ &&
+      (!has_last_bounds_ || !EqualRect(&bounds, &last_bounds_))) {
     static_cast<ICoreWebView2Controller*>(controller_)->put_Bounds(bounds);
+    last_bounds_ = bounds;
+    has_last_bounds_ = true;
   }
   // Toast WW pane keeps its boot-time pixel height unless we nudge it.
   auto* web = static_cast<ICoreWebView2*>(webview_);

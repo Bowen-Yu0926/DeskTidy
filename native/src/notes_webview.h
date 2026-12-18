@@ -198,4 +198,7 @@ class NotesWebView {
   unsigned pull_seq_ = 0;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   int last_ww_height_ = -1;     // Skip redundant Toast setHeight scripts.
+  int visible_state_ = -1;      // -1 未知，0 隐藏，1 可见（跳过冗余 put_IsVisible）。
+  bool has_last_bounds_ = false;
+  RECT last_bounds_{};          // 跳过冗余 put_Bounds COM IPC。
 };

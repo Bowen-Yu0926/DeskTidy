@@ -489,6 +489,7 @@ class NotesWindow {
   bool sync_scroll_ = true;
   bool syncing_scroll_ = false;
   bool word_wrap_ = true;
+  int applied_word_wrap_ = -1;  // -1 未应用，0/1 对应当前已同步到 RichEdit 的换行态
   NotesWebView web_;
   NotesWebView preview_web_;
   NotesWebView library_web_;  // Unified online+local list (notes_library.html)
