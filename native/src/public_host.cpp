@@ -1250,6 +1250,9 @@ void PublicHost::Layout() {
     slots_[i].bounds = {cx, cy, cx + cell_w, cy + cell_h};
     slots_[i].icon_rc = {cx + icon_pad, cy + 4, cx + icon_pad + icon,
                          cy + 4 + icon};
+    // Monitor DPI of the slot, cached so Paint/HitTest don't run
+    // MonitorFromPoint + GetDpiForMonitor per caption per frame.
+    slots_[i].dpi = DpiAtPoint({sc.left, sc.top});
   }
   ClearRubberBaseCache();
   SetOverlayScreenPos(hwnd_, origin_x, origin_y, w, h,
@@ -1618,11 +1621,19 @@ int PublicHost::HitTest(int x, int y) const {
   // Fences / Explorer: only glyph + caption are "the icon". Cell padding and
   // empty host chrome stay blank so rubber-band multi-select can start
   // (full-cell hit made nearly every pixel an icon — no batch select).
-  POINT sp{x, y};
-  if (hwnd_) {
-    ClientToScreen(hwnd_, &sp);
+  // Inline-rename / label metrics only need the local DPI; take it from the
+  // slots' cached monitor DPI (set in Layout) instead of a MonitorFromPoint +
+  // GetDpiForMonitor round-trip on every mouse move. SystemDpi() itself is
+  // only consulted when Layout has not run yet.
+  int dpi = 0;
+  for (const auto& s : slots_) {
+    if (s.dpi > dpi) {
+      dpi = s.dpi;
+    }
   }
-  const int dpi = hwnd_ ? DpiAtPoint(sp) : SystemDpi();
+  if (dpi <= 0) {
+    dpi = SystemDpi();
+  }
   const int font_px = ScalePxForDpi(12, dpi);
   const int line_h = font_px + ScalePxForDpi(5, dpi);
   const int label_h = line_h * 2 + ScalePxForDpi(4, dpi);
@@ -4060,9 +4071,7 @@ void PublicHost::Paint(HDC hdc, bool draw_selection, bool draw_rubber) {
   g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
   g.SetTextContrast(4);
   for (const auto& s : slots_) {
-    const int slot_dpi =
-        hwnd_ ? DpiAtPoint({wr.left + s.bounds.left, wr.top + s.bounds.top})
-              : SystemDpi();
+    const int slot_dpi = s.dpi > 0 ? s.dpi : SystemDpi();
     EnsureCaptionFonts(slot_dpi);
     const std::wstring& name = s.item.name.empty() ? s.item.path : s.item.name;
     Gdiplus::RectF box(

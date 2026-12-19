@@ -586,20 +586,21 @@ constexpr size_t kNotesTextCacheMaxBytes = 64u * 1024 * 1024;
 // Returns false when the file is unreadable, binary, empty or over the cap.
 // `text` holds the original, `hay` what to match against (== text when
 // case_sensitive).
-bool GetOrDecodeNoteText(const std::wstring& path, size_t max_file_bytes,
-                         bool case_sensitive, std::wstring* text,
-                         std::wstring* hay) {
+// An entry stays valid while g_notes_text_mutex is held; SearchNotesLibrary
+// reads text/text_low in place instead of copying the whole document per file.
+const NoteTextCacheEntry* GetOrDecodeNoteTextLocked(const std::wstring& path,
+                                                    size_t max_file_bytes,
+                                                    bool case_sensitive) {
   WIN32_FILE_ATTRIBUTE_DATA fad{};
   if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
-    return false;
+    return nullptr;
   }
   const unsigned long long size =
       (static_cast<unsigned long long>(fad.nFileSizeHigh) << 32) |
       fad.nFileSizeLow;
   if (size == 0 || size > max_file_bytes) {
-    return false;
+    return nullptr;
   }
-  std::lock_guard<std::mutex> lock(g_notes_text_mutex);
   if (g_notes_text_cache.size() > kNotesTextCacheMaxEntries ||
       g_notes_text_bytes > kNotesTextCacheMaxBytes) {
     g_notes_text_cache.clear();
@@ -617,7 +618,7 @@ bool GetOrDecodeNoteText(const std::wstring& path, size_t max_file_bytes,
     if (!ReadFileBytes(path, &data, &got) || !DecodeBytes(data, &e.text) ||
         HasNul(e.text)) {
       g_notes_text_cache.erase(path);
-      return false;  // binary / undecodable / vanished
+      return nullptr;  // binary / undecodable / vanished
     }
     e.mtime = fad.ftLastWriteTime;
     e.size = size;
@@ -629,9 +630,7 @@ bool GetOrDecodeNoteText(const std::wstring& path, size_t max_file_bytes,
     e.has_low = true;
     g_notes_text_bytes += e.text_low.size() * sizeof(wchar_t);
   }
-  *text = e.text;
-  *hay = case_sensitive ? e.text : e.text_low;
-  return true;
+  return &e;
 }
 
 }  // namespace
@@ -790,36 +789,41 @@ std::vector<NoteSearchHit> SearchNotesLibrary(const std::wstring& dir,
         break;
       }
     }
-    // Steady state: one stat + in-memory scan per file. GetOrDecodeNoteText
-    // caches the decoded body (mtime+size validated); `text` keeps the
-    // original for the preview, `hay` is what we match against (== text when
-    // case_sensitive).
-    std::wstring text, hay;
-    if (!GetOrDecodeNoteText(path, static_cast<size_t>(max_file_bytes),
-                             case_sensitive, &text, &hay)) {
-      continue;  // binary / undecodable / empty / over cap
-    }
-    size_t i = 0;  // offset into `text`
-    size_t j = 0;  // offset into `hay` (== i when case_sensitive)
-    int line_no = 0;
-    while (i <= text.size()) {
-      size_t end = text.find(L'\n', i);
-      if (end == std::wstring::npos) {
-        end = text.size();
+    // Steady state: one stat + in-memory scan per file. The decoded body is
+    // cached (mtime+size validated) and scanned in place under the cache lock
+    // — no per-file copy of the whole document.
+    const NoteTextCacheEntry* entry = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(g_notes_text_mutex);
+      entry = GetOrDecodeNoteTextLocked(path,
+                                        static_cast<size_t>(max_file_bytes),
+                                        case_sensitive);
+      if (!entry) {
+        continue;  // binary / undecodable / empty / over cap
       }
-      size_t jend = hay.find(L'\n', j);
-      if (jend == std::wstring::npos) {
-        jend = hay.size();
-      }
-      // Exclude a trailing '\r' from both the searched text and the preview.
-      size_t text_end = end;
-      if (text_end > i && text[text_end - 1] == L'\r') {
-        --text_end;
-      }
-      size_t hay_end = jend;
-      if (hay_end > j && hay[hay_end - 1] == L'\r') {
-        --hay_end;
-      }
+      const std::wstring& text = entry->text;
+      const std::wstring& hay = case_sensitive ? entry->text : entry->text_low;
+      size_t i = 0;  // offset into `text`
+      size_t j = 0;  // offset into `hay` (== i when case_sensitive)
+      int line_no = 0;
+      while (i <= text.size()) {
+        size_t end = text.find(L'\n', i);
+        if (end == std::wstring::npos) {
+          end = text.size();
+        }
+        size_t jend = hay.find(L'\n', j);
+        if (jend == std::wstring::npos) {
+          jend = hay.size();
+        }
+        // Exclude a trailing '\r' from both the searched text and the preview.
+        size_t text_end = end;
+        if (text_end > i && text[text_end - 1] == L'\r') {
+          --text_end;
+        }
+        size_t hay_end = jend;
+        if (hay_end > j && hay[hay_end - 1] == L'\r') {
+          --hay_end;
+        }
       bool hit = false;
       if (hay_end > j) {
         // Search only within this line. An unbounded find() scans the rest of
@@ -863,6 +867,7 @@ std::vector<NoteSearchHit> SearchNotesLibrary(const std::wstring& dir,
       }
       i = end + 1;
       j = jend + 1;
+      }
     }
   }
   return hits;

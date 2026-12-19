@@ -146,6 +146,7 @@ class PublicHost {
     HICON icon = nullptr;
     RECT bounds{};
     RECT icon_rc{};
+    int dpi = 0;  // monitor DPI of the slot (computed once in Layout)
   };
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
