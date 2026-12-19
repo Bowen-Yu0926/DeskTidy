@@ -6065,6 +6065,13 @@ void NotesWindow::Load() {
   loading_ = true;
   dirty_ = false;
   lossy_decode_ = false;
+  // 上一页签的独立标题框文本属于旧文档。若新文档是「无 # 标题」的纯正文
+  // 文件，ApplyNativeTitleFromMarkdown 会看到非空标题框而提前返回，导致
+  // 旧标题被当成本文档标题，进而进入 title_hint / 重命名文件名 / 保存时
+  // 拼成 "# 旧标题"。切换文档时先清空，再按新文档重新解析。
+  if (title_edit_) {
+    SetNativeTitleText(L"");
+  }
   // 全文统计缓存按文档失效：否则切到长度/哈希相同的另一篇（尤其是两个
   // 空草稿）后会一直显示上一篇的字数。
   status_full_text_dirty_ = true;
@@ -6219,6 +6226,7 @@ void NotesWindow::Load() {
       wide = WidenUtf8(data);
       text_enc_ = TextFileEncoding::Utf8;
       SetWindowTextW(edit_, wide.c_str());
+      ApplyNativeTitleFromMarkdown(wide);
       loading_ = false;
       SyncCurrentTabTitleHint();
       UpdateStatusBar();
@@ -8714,10 +8722,11 @@ void NotesWindow::ApplyNativeTitleFromMarkdown(const std::wstring& md) {
     }
     return;
   }
-  // Body-only file: never wipe session title_hint / filename with "".
-  if (!NativeTitleText().empty()) {
-    return;
-  }
+  // Body-only file: never wipe session title_hint / filename with "". The
+  // fallback below prefers this tab's title_hint, then the filename; it must
+  // not short-circuit on a non-empty title field, which may still hold the
+  // previously opened tab's title (Load() resets it, but online refreshes and
+  // in-place setMarkdown paths call this without going through Load()).
   std::wstring fallback;
   if (tab_index_ >= 0 &&
       tab_index_ < static_cast<int>(tab_states_.size())) {
@@ -10323,6 +10332,7 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
       GetWindowTextW(edit_, updated.data(), len + 1);
     }
     updated.resize(static_cast<size_t>(len));
+    ApplyNativeTitleFromMarkdown(updated);
     web_.SetCachedMarkdown(updated);
     web_.SetMarkdown(updated, NoteBaseDir());
     MarkDirty();
@@ -10371,6 +10381,9 @@ int NotesWindow::RunReplaceAll(bool match_case, bool whole) {
       SendMessageW(edit_, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&st),
                    reinterpret_cast<LPARAM>(out.c_str()));
       if (wysiwyg_) {
+        // 正则替换可能改到首行 H1：先回填原生标题框，否则随后保存会用
+        // 旧标题重新拼回 "# 旧标题" 覆盖替换结果。
+        ApplyNativeTitleFromMarkdown(out);
         web_.SetCachedMarkdown(out);
         web_.SetMarkdown(out, NoteBaseDir());
       }
@@ -10410,6 +10423,7 @@ int NotesWindow::RunReplaceAll(bool match_case, bool whole) {
         GetWindowTextW(edit_, updated.data(), len + 1);
       }
       updated.resize(static_cast<size_t>(len));
+      ApplyNativeTitleFromMarkdown(updated);
       web_.SetCachedMarkdown(updated);
       web_.SetMarkdown(updated, NoteBaseDir());
     }
