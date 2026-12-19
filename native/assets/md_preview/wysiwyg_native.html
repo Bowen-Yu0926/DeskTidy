@@ -1819,6 +1819,12 @@
   function refreshLatestMd() {
     latestMd = composedMarkdown();
     mdDirty = false;
+    // Before the bundle finishes loading the page edits live in the source
+    // textarea; keep pendingBoot in sync so boot() does not reset them with
+    // the document as it was when the set message arrived.
+    if (!editorApi && pendingBoot && typeof pendingBoot.md === "string") {
+      pendingBoot.md = latestMd;
+    }
   }
 
   function scheduleChangePost() {
@@ -2214,6 +2220,9 @@
     ta.addEventListener("input", function () {
       if (suppress) return;
       mdDirty = true;
+      if (!editorApi && pendingBoot && typeof pendingBoot.md === "string") {
+        pendingBoot.md = composedMarkdown();
+      }
       post({ type: "dirty", token: latestSetToken, real: true });
       scheduleChangePost();
     });
