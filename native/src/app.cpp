@@ -2136,6 +2136,16 @@ bool App::Init(HINSTANCE instance) {
     PushExtensionSettings();
     PushHotkeyState();
   });
+  settings_.SetOnShown([this]() {
+    // Flush anything that changed while the window was hidden (WebView still
+    // alive but pushes were deferred by the IsWebReady guard).
+    if (settings_ext_dirty_) {
+      PushExtensionSettings();
+    }
+    if (settings_hotkey_dirty_) {
+      PushHotkeyState();
+    }
+  });
   // Settings WebView warm is deferred (kTimerWebViewWarm) so boot paints fences
   // first; the first ready push still carries live pages / fence_cards.
   PushHotkeyState();
@@ -4162,6 +4172,14 @@ void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
 }
 
 void App::PushHotkeyState() {
+  // Hidden/never-opened settings: the full BuildStateJson + ExecuteScript push
+  // would be built and thrown away (PushState only sets push_pending_ when no
+  // WebView). Mark dirty and flush on Show()/OnReady instead.
+  if (!settings_.IsWebReady()) {
+    settings_hotkey_dirty_ = true;
+    return;
+  }
+  settings_hotkey_dirty_ = false;
   std::vector<SettingsWindow::HotkeyRow> rows;
   rows.reserve(hotkeys_.size());
   for (const auto& k : hotkeys_) {
@@ -4186,6 +4204,17 @@ void App::ApplyUiLanguage() {
 }
 
 void App::PushExtensionSettings() {
+  // Hot path guard: callers push on every style/tab/toggle change even while
+  // the settings window has never been opened. Building ExtState enumerates
+  // audio capture devices (COM), rebuilds snapshot cards (GDI+ PNG encode +
+  // base64), reads whitelist/page_folders and serializes the whole state JSON
+  // — all to be dropped by PushState when no WebView is ready. Mark dirty;
+  // Show()/OnReady flushes the real state.
+  if (!settings_.IsWebReady()) {
+    settings_ext_dirty_ = true;
+    return;
+  }
+  settings_ext_dirty_ = false;
   SettingsWindow::ExtState ext;
   // Keep the pair aligned — settings UI exposes a single「启用会议纪要」toggle.
   ext.minutes_enabled = prefs_.minutes_enabled;

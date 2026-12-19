@@ -27,6 +27,10 @@ class SettingsWindow {
   void WarmWebView();
   HWND Hwnd() const { return hwnd_; }
   bool IsOpen() const;
+  // True once the settings WebView has loaded and can receive state pushes.
+  // While false (window never opened, or hidden before first ready) App's
+  // expensive PushExtensionSettings/PushHotkeyState should only mark dirty.
+  bool IsWebReady() const { return webview_ != nullptr && web_ready_; }
 
   void SetFenceNames(const std::vector<std::wstring>& names);
   void SetPageNames(const std::vector<std::wstring>& names, bool push = true);
@@ -242,6 +246,9 @@ class SettingsWindow {
   // Fired after settings.html is ready (each Navigate). App should re-push
   // extension state so snapshot/fence cards are not lost across reloads.
   void SetOnReady(VoidFn fn) { on_ready_ = std::move(fn); }
+  // Fired at the end of Show() (tray re-open). App uses it to flush state that
+  // changed while the window was hidden and no WebView push was possible.
+  void SetOnShown(VoidFn fn) { on_shown_ = std::move(fn); }
   void ApplyUiThemeVars(const std::unordered_map<std::string, std::string>& vars);
   void SetOnFenceStyle(std::function<void(int, const std::wstring&)> fn) {
     on_fence_style_ = std::move(fn);
@@ -380,6 +387,7 @@ class SettingsWindow {
   VoidFn on_hotkey_help_;
   VoidFn on_hide_to_tray_;
   VoidFn on_ready_;
+  VoidFn on_shown_;
   std::function<void(const std::wstring&)> on_command_;
   std::function<void(const std::wstring&, bool)> on_ext_toggle_;
   std::function<void(const std::wstring&, const std::wstring&)> on_ext_field_;

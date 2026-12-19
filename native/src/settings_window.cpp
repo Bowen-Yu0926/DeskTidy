@@ -1565,6 +1565,9 @@ void SettingsWindow::Show() {
   if (webview_ && !web_ready_) {
     NavigateHome();
   }
+  if (on_shown_) {
+    on_shown_();
+  }
 }
 
 void SettingsWindow::Hide() {

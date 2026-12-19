@@ -184,6 +184,10 @@ class App {
   void OnRelayHotkeyAction(const std::string& action);
   void PushExtensionSettings();
   void PushHotkeyState();
+  // Marked when a push was requested while the settings WebView could not
+  // receive it; flushed on the next SettingsWindow::Show()/OnReady.
+  bool settings_ext_dirty_ = false;
+  bool settings_hotkey_dirty_ = false;
   void ApplyUiLanguage();
   // 导出完整系统日志到用户选择的文件（含环境画像 + 整个 desktidy.log）。
   void ExportSystemLog(HWND owner);
