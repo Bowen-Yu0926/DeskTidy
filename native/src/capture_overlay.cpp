@@ -522,6 +522,37 @@ const wchar_t* TbTipText(int id) {
   }
 }
 
+namespace {
+// Text glyphs ("A" / stroke width) are drawn on every toolbar repaint (each
+// hover move). Cache the two fonts per cell size instead of rebuilding a
+// FontFamily + Font per button per frame.
+struct TbGlyphFontCache {
+  float cell = -1.f;
+  Gdiplus::FontFamily* fam = nullptr;
+  Gdiplus::Font* a = nullptr;
+  Gdiplus::Font* width = nullptr;
+};
+TbGlyphFontCache& TbGlyphFonts(float cell) {
+  static TbGlyphFontCache cache;
+  if (cache.fam && cache.cell == cell) {
+    return cache;
+  }
+  delete cache.a;
+  delete cache.width;
+  delete cache.fam;
+  cache.fam = new Gdiplus::FontFamily(L"Segoe UI");
+  const Gdiplus::FontFamily* face = cache.fam->IsAvailable()
+                                        ? cache.fam
+                                        : Gdiplus::FontFamily::GenericSansSerif();
+  cache.a = new Gdiplus::Font(face, cell * 0.42f, Gdiplus::FontStyleBold,
+                              Gdiplus::UnitPixel);
+  cache.width = new Gdiplus::Font(face, cell * 0.38f, Gdiplus::FontStyleBold,
+                                  Gdiplus::UnitPixel);
+  cache.cell = cell;
+  return cache;
+}
+}  // namespace
+
 void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
                  COLORREF swatch, int width_value) {
   const Gdiplus::REAL cx =
@@ -595,9 +626,7 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
       break;
     }
     case TbText: {
-      Gdiplus::FontFamily fam(L"Segoe UI");
-      Gdiplus::Font font(&fam, cell * 0.42f, Gdiplus::FontStyleBold,
-                         Gdiplus::UnitPixel);
+      const Gdiplus::Font* font = TbGlyphFonts(cell).a;
       Gdiplus::StringFormat fmt;
       fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
       fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -605,7 +634,7 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
                          static_cast<Gdiplus::REAL>(r.top),
                          static_cast<Gdiplus::REAL>(r.right - r.left),
                          static_cast<Gdiplus::REAL>(r.bottom - r.top));
-      g.DrawString(L"A", -1, &font, box, &fmt, &br);
+      g.DrawString(L"A", -1, font, box, &fmt, &br);
       break;
     }
     case TbUndo: {
@@ -631,9 +660,7 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
     case TbWidth: {
       wchar_t buf[8];
       swprintf_s(buf, L"%d", width_value);
-      Gdiplus::FontFamily fam(L"Segoe UI");
-      Gdiplus::Font font(&fam, cell * 0.38f, Gdiplus::FontStyleBold,
-                         Gdiplus::UnitPixel);
+      const Gdiplus::Font* font = TbGlyphFonts(cell).width;
       Gdiplus::StringFormat fmt;
       fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
       fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -641,7 +668,7 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
                          static_cast<Gdiplus::REAL>(r.top),
                          static_cast<Gdiplus::REAL>(r.right - r.left),
                          static_cast<Gdiplus::REAL>(r.bottom - r.top));
-      g.DrawString(buf, -1, &font, box, &fmt, &br);
+      g.DrawString(buf, -1, font, box, &fmt, &br);
       break;
     }
     case TbCopy: {
@@ -1087,6 +1114,12 @@ void CaptureOverlay::Cancel() {
     hwnd_ = nullptr;
   }
   ReleaseFrozenFrame();
+  delete anno_family_;
+  anno_family_ = nullptr;
+  for (auto& kv : anno_text_fonts_) {
+    delete kv.second;
+  }
+  anno_text_fonts_.clear();
 }
 
 void CaptureOverlay::CreateToolbar() {
@@ -1824,16 +1857,33 @@ void CaptureOverlay::DrawOneAnnotation(HDC hdc, const Annotation& a,
       ReleaseDC(nullptr, screen);
     }
   } else if (a.kind == Annotation::kText) {
-    const int px = 12 + a.width;
-    Gdiplus::FontFamily fam(L"Microsoft YaHei UI");
-    Gdiplus::Font font(&fam, static_cast<Gdiplus::REAL>(px),
-                       Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    const Gdiplus::Font* font = AnnotationTextFont(12 + a.width);
     Gdiplus::SolidBrush br(GpColor(a.color));
-    g.DrawString(a.text.c_str(), -1, &font,
+    g.DrawString(a.text.c_str(), -1, font,
                  Gdiplus::PointF(static_cast<Gdiplus::REAL>(a.start.x),
                                  static_cast<Gdiplus::REAL>(a.start.y)),
                  &br);
   }
+}
+
+const Gdiplus::Font* CaptureOverlay::AnnotationTextFont(int px) const {
+  const auto it = anno_text_fonts_.find(px);
+  if (it != anno_text_fonts_.end()) {
+    return it->second;
+  }
+  if (!anno_family_) {
+    anno_family_ = new Gdiplus::FontFamily(L"Microsoft YaHei UI");
+    if (!anno_family_->IsAvailable()) {
+      delete anno_family_;
+      anno_family_ = nullptr;
+    }
+  }
+  const Gdiplus::FontFamily* face =
+      anno_family_ ? anno_family_ : Gdiplus::FontFamily::GenericSansSerif();
+  auto* f = new Gdiplus::Font(face, static_cast<Gdiplus::REAL>(px),
+                              Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  anno_text_fonts_.emplace(px, f);
+  return f;
 }
 
 void CaptureOverlay::DrawAnnotations(HDC hdc) {
@@ -1936,12 +1986,9 @@ HBITMAP CaptureOverlay::CompositeAnnotatedCrop(const RECT& sel) const {
           DeleteDC(sample);
         }
       } else if (a.kind == Annotation::kText) {
-        const int px = 12 + a.width;
-        Gdiplus::FontFamily fam(L"Microsoft YaHei UI");
-        Gdiplus::Font font(&fam, static_cast<Gdiplus::REAL>(px),
-                           Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        const Gdiplus::Font* font = AnnotationTextFont(12 + a.width);
         Gdiplus::SolidBrush br(GpColor(a.color));
-        g.DrawString(a.text.c_str(), -1, &font,
+        g.DrawString(a.text.c_str(), -1, font,
                      Gdiplus::PointF(static_cast<Gdiplus::REAL>(a.start.x),
                                      static_cast<Gdiplus::REAL>(a.start.y)),
                      &br);

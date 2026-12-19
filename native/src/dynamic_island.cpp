@@ -353,6 +353,61 @@ void DynamicIsland::Destroy() {
     hwnd_ = nullptr;
   }
   ReleaseLayerBuffer();
+  ReleaseFonts();
+}
+
+void DynamicIsland::ReleaseFonts() {
+  delete font_time_;
+  delete font_date_;
+  delete font_page_;
+  delete font_seal_;
+  font_time_ = nullptr;
+  font_date_ = nullptr;
+  font_page_ = nullptr;
+  font_seal_ = nullptr;
+  delete font_family_;
+  font_family_ = nullptr;
+  delete fmt_center_;
+  delete fmt_left_;
+  fmt_center_ = nullptr;
+  fmt_left_ = nullptr;
+  font_dpi_ = 0;
+}
+
+void DynamicIsland::EnsureFonts() {
+  const int dpi = dpi_ > 0 ? dpi_ : 96;
+  if (font_time_ && font_dpi_ == dpi) {
+    return;
+  }
+  ReleaseFonts();
+  EnsureGdiplusIsland();
+  font_family_ = new Gdiplus::FontFamily(L"Microsoft YaHei UI");
+  if (!font_family_->IsAvailable()) {
+    delete font_family_;
+    font_family_ = nullptr;
+  }
+  const Gdiplus::FontFamily* face =
+      font_family_ ? font_family_ : Gdiplus::FontFamily::GenericSansSerif();
+  auto mk = [face, dpi](int base, Gdiplus::FontStyle style) {
+    return new Gdiplus::Font(face,
+                             static_cast<Gdiplus::REAL>(MulDiv(base, dpi, 96)),
+                             style, Gdiplus::UnitPixel);
+  };
+  font_time_ = mk(16, Gdiplus::FontStyleBold);
+  font_date_ = mk(10, Gdiplus::FontStyleRegular);
+  font_page_ = mk(11, Gdiplus::FontStyleBold);
+  font_seal_ = mk(10, Gdiplus::FontStyleBold);
+  fmt_center_ = new Gdiplus::StringFormat();
+  fmt_center_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  fmt_center_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  fmt_center_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  fmt_center_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  fmt_left_ = new Gdiplus::StringFormat();
+  fmt_left_->SetAlignment(Gdiplus::StringAlignmentNear);
+  fmt_left_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  fmt_left_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  fmt_left_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  font_dpi_ = dpi;
 }
 
 void DynamicIsland::SetPages(const std::vector<std::wstring>& page_names,
@@ -917,6 +972,7 @@ void DynamicIsland::Present() {
   const int vh = (std::max)(1, h - S(kShadowT + kShadowB));
   RebuildSlots(vw, vh);
   EnsureGdiplusIsland();
+  EnsureFonts();
   if (!EnsureLayerBuffer(w, h)) {
     return;
   }
@@ -1088,28 +1144,12 @@ void DynamicIsland::Present() {
       swprintf_s(date_buf, L"%u/%u %s", lt.wMonth, lt.wDay,
                  kWeekdays[lt.wDayOfWeek % 7]);
 
-      Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
-      const Gdiplus::FontFamily* face =
-          ff.IsAvailable() ? &ff : Gdiplus::FontFamily::GenericSansSerif();
-      Gdiplus::Font f_time(face, static_cast<float>(S(16)), Gdiplus::FontStyleBold,
-                           Gdiplus::UnitPixel);
-      Gdiplus::Font f_date(face, static_cast<float>(S(10)), Gdiplus::FontStyleRegular,
-                           Gdiplus::UnitPixel);
-      Gdiplus::Font f_page(face, static_cast<float>(S(11)), Gdiplus::FontStyleBold,
-                           Gdiplus::UnitPixel);
-      Gdiplus::Font f_tool(face, static_cast<float>(S(10)), Gdiplus::FontStyleBold,
-                           Gdiplus::UnitPixel);
-
-      Gdiplus::StringFormat fmt_c;
-      fmt_c.SetAlignment(Gdiplus::StringAlignmentCenter);
-      fmt_c.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-      fmt_c.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-      fmt_c.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-      Gdiplus::StringFormat fmt_l;
-      fmt_l.SetAlignment(Gdiplus::StringAlignmentNear);
-      fmt_l.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-      fmt_l.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-      fmt_l.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+      const Gdiplus::Font& f_time = *font_time_;
+      const Gdiplus::Font& f_date = *font_date_;
+      const Gdiplus::Font& f_page = *font_page_;
+      const Gdiplus::Font& f_tool = *font_seal_;
+      const Gdiplus::StringFormat& fmt_c = *fmt_center_;
+      const Gdiplus::StringFormat& fmt_l = *fmt_left_;
 
       const float pad_x = static_cast<float>(S(kPadX));
       const float pad_y = static_cast<float>(S(kPadY));
@@ -1140,9 +1180,7 @@ void DynamicIsland::Present() {
             Gdiplus::GraphicsPath sp;
             AddRoundRectPath(&sp, mx, my, ms, ms, 3.f * u);
             g.FillPath(&seal, &sp);
-            Gdiplus::Font f_seal(face, static_cast<float>(S(10)),
-                                 Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            g.DrawString(L"瓷", -1, &f_seal, Gdiplus::RectF(mx, my, ms, ms),
+            g.DrawString(L"瓷", -1, font_seal_, Gdiplus::RectF(mx, my, ms, ms),
                          &fmt_c, &on_accent_ink);
           } else if (st.title_dot == FenceTitleDot::kRing) {
             Gdiplus::Pen ring(CrColor(st.accent, 220), 1.6f * u);

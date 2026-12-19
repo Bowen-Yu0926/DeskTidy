@@ -7,6 +7,11 @@
 #include <unordered_map>
 #include <vector>
 
+namespace Gdiplus {
+class Font;
+class FontFamily;
+}
+
 // Frozen-frame capture overlay with WeChat-style annotation toolbar.
 // Select region → annotate (rect/ellipse/arrow/brush/mosaic/text) →
 // copy / save / pin. Esc cancels with no file.
@@ -65,6 +70,10 @@ class CaptureOverlay {
   void PaintToolbar(HDC hdc);
   void DrawAnnotations(HDC hdc);
   void DrawOneAnnotation(HDC hdc, const Annotation& a, bool draft);
+  // Text-annotation fonts cached per pixel size (a drag repaints every move).
+  const Gdiplus::Font* AnnotationTextFont(int px) const;
+  mutable Gdiplus::FontFamily* anno_family_ = nullptr;
+  mutable std::unordered_map<int, Gdiplus::Font*> anno_text_fonts_;
   bool FinishSelection(FinishAction action);
   RECT CurrentSelectionRect() const;
   // Returns true when hover highlight changed (caller invalidates).

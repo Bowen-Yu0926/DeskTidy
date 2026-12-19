@@ -737,6 +737,44 @@ void FenceWindow::EnsureFooterFormat() {
   }
 }
 
+void FenceWindow::EnsurePaintFormats() {
+  if (paint_fmt_tab_) {
+    return;
+  }
+  paint_fmt_tab_ = new Gdiplus::StringFormat();
+  paint_fmt_tab_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_tab_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_tab_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  paint_fmt_tab_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  paint_fmt_title_ = new Gdiplus::StringFormat();
+  paint_fmt_title_->SetAlignment(Gdiplus::StringAlignmentNear);
+  paint_fmt_title_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_title_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  paint_fmt_title_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  paint_fmt_list_ = new Gdiplus::StringFormat();
+  paint_fmt_list_->SetAlignment(Gdiplus::StringAlignmentNear);
+  paint_fmt_list_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_list_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  paint_fmt_list_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  paint_fmt_grid_ = new Gdiplus::StringFormat();
+  paint_fmt_grid_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_grid_->SetLineAlignment(Gdiplus::StringAlignmentNear);
+  paint_fmt_grid_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  paint_fmt_grid_->SetFormatFlags(Gdiplus::StringFormatFlagsLineLimit);
+  paint_fmt_sel_ = new Gdiplus::StringFormat();
+  paint_fmt_sel_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_sel_->SetLineAlignment(Gdiplus::StringAlignmentNear);
+  paint_fmt_sel_->SetTrimming(Gdiplus::StringTrimmingNone);
+  paint_fmt_ellipsis_ = new Gdiplus::StringFormat();
+  paint_fmt_ellipsis_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_ellipsis_->SetLineAlignment(Gdiplus::StringAlignmentNear);
+  paint_fmt_ellipsis_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  paint_fmt_ellipsis_->SetFormatFlags(Gdiplus::StringFormatFlagsLineLimit);
+  paint_fmt_cc_ = new Gdiplus::StringFormat();
+  paint_fmt_cc_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  paint_fmt_cc_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+}
+
 void FenceWindow::ReleaseFonts() {
   delete caption_font_;
   delete title_font_;
@@ -753,6 +791,20 @@ void FenceWindow::ReleaseFonts() {
   footer_brush_ = nullptr;
   footer_brush_color_ = 0;
   footer_fmt_ = nullptr;
+  delete paint_fmt_tab_;
+  delete paint_fmt_title_;
+  delete paint_fmt_list_;
+  delete paint_fmt_grid_;
+  delete paint_fmt_sel_;
+  delete paint_fmt_ellipsis_;
+  delete paint_fmt_cc_;
+  paint_fmt_tab_ = nullptr;
+  paint_fmt_title_ = nullptr;
+  paint_fmt_list_ = nullptr;
+  paint_fmt_grid_ = nullptr;
+  paint_fmt_sel_ = nullptr;
+  paint_fmt_ellipsis_ = nullptr;
+  paint_fmt_cc_ = nullptr;
   caption_font_ = nullptr;
   title_font_ = nullptr;
   footer_font_ = nullptr;
@@ -8513,6 +8565,7 @@ void FenceWindow::Paint(HDC hdc) {
 
   EnsureFonts(title_px, font_px, S(11));
   EnsureFooterFormat();
+  EnsurePaintFormats();
   // 琉璃 2026-12 起是浅色契约（深色标题），不再有白字特例：
   // 所有预设统一用 preset 的 title 色。
   Gdiplus::SolidBrush title_brush(
@@ -8578,13 +8631,10 @@ void FenceWindow::Paint(HDC hdc) {
             seal.CloseFigure();
             Gdiplus::SolidBrush fill(oc);
             g.FillPath(&fill, &seal);
-            Gdiplus::StringFormat sf;
-            sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-            sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
             Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
             g.DrawString(L"瓷", -1, footer_font_,
                          Gdiplus::RectF(cx - d * 0.5f, cy - d * 0.5f, d, d),
-                         &sf, &white);
+                         paint_fmt_cc_, &white);
           } else if (title_dot_ == FenceTitleDot::kSquare) {
             const float d = static_cast<float>(S(9));
             Gdiplus::SolidBrush fill(oc);
@@ -8604,11 +8654,7 @@ void FenceWindow::Paint(HDC hdc) {
       // Tabbed fence: modern segmented pill tabs with active accent bar & hover.
       std::vector<RECT> tabs;
       TabStripRects(&tabs);
-      Gdiplus::StringFormat tf;
-      tf.SetAlignment(Gdiplus::StringAlignmentCenter);
-      tf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-      tf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-      tf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+      const Gdiplus::StringFormat& tf = *paint_fmt_tab_;
       for (size_t i = 0; i < tabs.size() && i < tab_entries_.size(); ++i) {
         const RECT& r = tabs[i];
         const bool on = tab_entries_[i].active;
@@ -8723,11 +8769,7 @@ void FenceWindow::Paint(HDC hdc) {
           static_cast<float>(chrome_right) -
           (badge_w > 0.f ? badge_w + static_cast<float>(S(hwnd_, 8))
                          : 0.f);
-      Gdiplus::StringFormat title_fmt_left;
-      title_fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
-      title_fmt_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-      title_fmt_left.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-      title_fmt_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+      const Gdiplus::StringFormat& title_fmt_left = *paint_fmt_title_;
       Gdiplus::RectF title_box(
           static_cast<float>(title_left),
           static_cast<Gdiplus::REAL>(title_top),
@@ -8760,9 +8802,7 @@ void FenceWindow::Paint(HDC hdc) {
             light_panel_ ? Gdiplus::Color(36, ar, ag, ab)
                          : Gdiplus::Color(64, ar, ag, ab));
         g.FillPath(&bfill, &bp);
-        Gdiplus::StringFormat bfmt;
-        bfmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-        bfmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        const Gdiplus::StringFormat& bfmt = *paint_fmt_cc_;
         Gdiplus::RectF brf(bx, by, bw, bh);
         g.DrawString(cnt_str.c_str(), -1, footer_font_, brf, &bfmt,
                      &title_brush);
@@ -8958,24 +8998,11 @@ void FenceWindow::Paint(HDC hdc) {
   g.SetClip(Gdiplus::Rect(rc.left, header, rc.right - rc.left,
                           clip_bottom - header));
 
-  Gdiplus::StringFormat list_fmt;
-  list_fmt.SetAlignment(Gdiplus::StringAlignmentNear);
-  list_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-  list_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-  list_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-
+  Gdiplus::StringFormat& list_fmt = *paint_fmt_list_;
   // Idle grid: wrap up to 2 lines with ellipsis (Explorer / Fences style).
-  Gdiplus::StringFormat grid_fmt;
-  grid_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-  grid_fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
-  grid_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-  grid_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsLineLimit);
-
+  Gdiplus::StringFormat& grid_fmt = *paint_fmt_grid_;
   // Selected: full name, no ellipsis — grow vertically like Explorer.
-  Gdiplus::StringFormat sel_fmt;
-  sel_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-  sel_fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
-  sel_fmt.SetTrimming(Gdiplus::StringTrimmingNone);
+  Gdiplus::StringFormat& sel_fmt = *paint_fmt_sel_;
 
   const int line_h = font_px + S(5);
   const int max_sel_lines = 8;
@@ -9228,14 +9255,9 @@ void FenceWindow::Paint(HDC hdc) {
     Gdiplus::StringFormat* fmt = is_sel ? &sel_fmt : &grid_fmt;
     // The ellipsis format is only needed for the rare overflowing selection;
     // constructing it per cell was a GDI+ heap allocation in the hottest loop.
-    Gdiplus::StringFormat ellipsis_fmt;
     if (is_sel && label_h >= line_h * max_sel_lines) {
       // If still overflowing max lines, fall back to ellipsis on last line.
-      ellipsis_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-      ellipsis_fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
-      ellipsis_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-      ellipsis_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsLineLimit);
-      fmt = &ellipsis_fmt;
+      fmt = paint_fmt_ellipsis_;
     }
     // Caption halo / soft shadow + text (see draw_caption).
     if (show_labels_) {
@@ -9374,14 +9396,11 @@ void FenceWindow::Paint(HDC hdc) {
       // Badge font is cached (was a new FontFamily + Font every drag frame).
       EnsureBadgeFont((std::max)(10, badge * 2 / 3));
       Gdiplus::SolidBrush ink(Gdiplus::Color(255, 255, 255, 255));
-      Gdiplus::StringFormat fmt;
-      fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-      fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
       Gdiplus::RectF box(static_cast<Gdiplus::REAL>(bx),
                          static_cast<Gdiplus::REAL>(by),
                          static_cast<Gdiplus::REAL>(badge),
                          static_cast<Gdiplus::REAL>(badge));
-      g.DrawString(label.c_str(), -1, badge_font_, box, &fmt, &ink);
+      g.DrawString(label.c_str(), -1, badge_font_, box, paint_fmt_cc_, &ink);
     }
   }
 

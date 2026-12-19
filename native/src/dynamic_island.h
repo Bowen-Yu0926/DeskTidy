@@ -9,6 +9,12 @@
 
 struct FenceStylePreset;
 
+namespace Gdiplus {
+class Font;
+class FontFamily;
+class StringFormat;
+}
+
 // 屏幕右侧边缘液态玻璃灵动岛（合并原顶部灵动岛 + 右侧分页条，严格桌面层永不置顶）。
 // 收起态：贴齐右缘的纤薄胶囊指示条；悬停展开：时间 + 全部分页切换 + 快捷工具。
 class DynamicIsland {
@@ -68,6 +74,18 @@ class DynamicIsland {
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   void Present();
+  // GDI+ fonts/formats cached per DPI (Present runs every 16ms while the
+  // island expands/collapses; rebuilding them per frame was pure churn).
+  void EnsureFonts();
+  void ReleaseFonts();
+  Gdiplus::FontFamily* font_family_ = nullptr;
+  Gdiplus::Font* font_time_ = nullptr;  // 16 bold
+  Gdiplus::Font* font_date_ = nullptr;  // 10 regular
+  Gdiplus::Font* font_page_ = nullptr;  // 11 bold (also tool labels)
+  Gdiplus::Font* font_seal_ = nullptr;  // 10 bold
+  Gdiplus::StringFormat* fmt_center_ = nullptr;
+  Gdiplus::StringFormat* fmt_left_ = nullptr;
+  int font_dpi_ = 0;
   void UpdateGeometry();
   void RebuildSlots(int w, int h);
   void KickAnim(float target);

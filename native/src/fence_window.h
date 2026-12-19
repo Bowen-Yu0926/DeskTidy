@@ -808,6 +808,16 @@ class FenceWindow {
   Gdiplus::SolidBrush* footer_brush_ = nullptr;    // owned
   COLORREF footer_brush_color_ = 0;
   Gdiplus::StringFormat* footer_fmt_ = nullptr;    // owned
+  // Paint-path StringFormats (constant settings): rebuilt once instead of
+  // per Present / hover repaint.
+  void EnsurePaintFormats();
+  Gdiplus::StringFormat* paint_fmt_tab_ = nullptr;     // center/center ellipsis nowrap
+  Gdiplus::StringFormat* paint_fmt_title_ = nullptr;   // near/center ellipsis nowrap
+  Gdiplus::StringFormat* paint_fmt_list_ = nullptr;    // near/center ellipsis nowrap
+  Gdiplus::StringFormat* paint_fmt_grid_ = nullptr;    // center/near ellipsis line-limit
+  Gdiplus::StringFormat* paint_fmt_sel_ = nullptr;     // center/near no-trim
+  Gdiplus::StringFormat* paint_fmt_ellipsis_ = nullptr;  // center/near ellipsis line-limit
+  Gdiplus::StringFormat* paint_fmt_cc_ = nullptr;      // center/center plain
   void ReleaseFonts();
   // Reused ULW back-buffer — CreateDIBSection every Present was a hot-path tax.
   void ReleaseLayerBuffer();
