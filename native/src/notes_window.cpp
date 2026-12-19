@@ -2369,8 +2369,23 @@ void NotesWindow::WrapSelectionMarkdown(const wchar_t* left,
 void NotesWindow::EnsureSourceEditForFormat() {
   // Format / insert acts on the source editor — leave preview or WYSIWYG first
   // so the change is visible (and menu actions are not no-ops on a hidden pane).
-  if (preview_ || wysiwyg_) {
+  // ShowEditMode() deliberately keeps Markdown in the WYSIWYG editor (single
+  // edit surface), so the WYSIWYG → source switch has to happen here;
+  // otherwise the command edits the hidden RichEdit staging buffer and the
+  // next Save / tab switch silently discards it.
+  if (preview_) {
     ShowEditMode();
+  }
+  if (wysiwyg_) {
+    SyncFromWysiwyg();
+    has_pending_tab_markdown_ = false;
+    pending_tab_markdown_.clear();
+    wysiwyg_ = false;
+    ApplyWysiwygVisibility();
+    LayoutClient();
+    if (edit_) {
+      SetFocus(edit_);
+    }
   }
 }
 
@@ -2472,7 +2487,9 @@ void NotesWindow::RefreshCurrentTabLabel() {
 }
 
 bool NotesWindow::InsertImageFile(const std::wstring& src_path) {
-  EnsureSourceEditForFormat();
+  if (preview_) {
+    ShowEditMode();
+  }
   if (!edit_ || src_path.empty() || !PathLooksMarkdown()) {
     return false;
   }
@@ -2585,7 +2602,9 @@ bool NotesWindow::InsertImageFile(const std::wstring& src_path) {
 }
 
 void NotesWindow::InsertImageFromFile() {
-  EnsureSourceEditForFormat();
+  if (preview_) {
+    ShowEditMode();
+  }
   if (!edit_) {
     return;
   }
@@ -6017,6 +6036,12 @@ void NotesWindow::ReloadFromDisk() {
     }
   }
   Load();
+  if (wysiwyg_ && PathLooksMarkdown() && !toast_) {
+    // The visible editor is Toast; re-push the reloaded document so F5 shows
+    // the disk copy and a later Save cannot pull the pre-reload body back out
+    // of the WebView cache.
+    EnsureMarkdownEditor(true);
+  }
   RefreshTitle();
   if (preview_) {
     UpdatePreview();
@@ -6031,6 +6056,7 @@ void NotesWindow::PromptGotoLine() {
   if (!edit_) {
     return;
   }
+  EnsureSourceEditForFormat();
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int cur =
@@ -9811,6 +9837,7 @@ void NotesWindow::ToggleBookmarkAtCaret() {
   if (!edit_) {
     return;
   }
+  EnsureSourceEditForFormat();
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int line =
@@ -9827,6 +9854,7 @@ void NotesWindow::GotoBookmark(bool next) {
   if (!edit_ || bookmarks_.empty()) {
     return;
   }
+  EnsureSourceEditForFormat();
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int cur =
@@ -9853,6 +9881,7 @@ void NotesWindow::DuplicateCurrentLine() {
   if (!edit_) {
     return;
   }
+  EnsureSourceEditForFormat();
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int line =
@@ -9898,6 +9927,7 @@ void NotesWindow::MoveCurrentLine(int delta) {
   if (!edit_ || delta == 0) {
     return;
   }
+  EnsureSourceEditForFormat();
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int line =
@@ -15513,7 +15543,9 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           }
           return 0;
         case kMenuPaste:
-          if (edit_) {
+          if (wysiwyg_ && web_.Ready()) {
+            web_.ExecCommand(L"paste");
+          } else if (edit_) {
             if (!SmartPaste()) {
               SendMessageW(edit_, WM_PASTE, 0, 0);
             }
