@@ -4834,7 +4834,7 @@
   }
 
   function ready() {
-    ["keydown", "beforeinput", "paste", "drop", "cut"].forEach(function (evt) {
+    ["keydown", "beforeinput", "paste", "drop", "cut", "mousedown"].forEach(function (evt) {
       document.addEventListener(evt, function (e) {
         var t = e.target;
         if (t && t.closest && (t.closest("#editor") || t.closest("#dsk-source"))) {
