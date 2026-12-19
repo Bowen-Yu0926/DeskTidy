@@ -1555,6 +1555,15 @@ bool NotesWindow::Create(HINSTANCE instance) {
     if (!wysiwyg_ || toast_) {
       return;
     }
+    // A pending search-hit jump was deferred until the document is on screen:
+    // the page just finished applying the new doc, so target its line now.
+    if (pending_goto_line_ >= 0 && MarkdownSourceActive()) {
+      const int line = pending_goto_line_;
+      pending_goto_line_ = -1;
+      web_.SourceCommand(L"gotoLineSelect",
+                         std::wstring(L"{\"line\":") +
+                             std::to_wstring(line) + L"}");
+    }
     // 仅在冷启动或从隐藏/RichEdit 态切回可见时才重排整窗并推送字体；
     // 常规 WYSIWYG 切页中宿主已就位可见且 RichEdit 已隐藏，避免重复触发整窗 MoveWindow 与双 WebView2 IPC。
     const bool edit_hidden = !edit_ || !IsWindowVisible(edit_);
@@ -16793,6 +16802,12 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_APP + 60:
       if (pending_goto_line_ >= 0) {
+        if (MarkdownSourceActive() && !web_.ContentReady()) {
+          // The page is still applying the new document (set is deferred via
+          // WM_APP+83): keep the target line and jump from on_content_ready so
+          // it lands on the new doc instead of the outgoing one.
+          return 0;
+        }
         const int line = pending_goto_line_;
         pending_goto_line_ = -1;
         if (MarkdownSourceActive()) {
