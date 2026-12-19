@@ -78,6 +78,10 @@ push("goto_line_select", ta.selectionStart === 4 && ta.selectionEnd === 7, JSON.
 r = __desknoteSourceFind({what: "a.a", regex: true, match_case: false, wrap: true, direction: "next"});
 push("find_regex", r.ok && ta.selectionStart === 0, JSON.stringify([r, ta.selectionStart]));
 
+ta.value = "foo=1; foo=2"; ta.selectionStart = 0; ta.selectionEnd = 0;
+r = __desknoteSourceFind({what: "foo=(\\d+)", regex: true, replacement: "bar:$1", replace_all: true});
+push("regex_replace_all_backref", r.ok && r.count === 2 && ta.value === "bar:1; bar:2", JSON.stringify([r, ta.value]));
+
 ta.value = "x\ny\nz"; ta.selectionStart = 4; ta.selectionEnd = 4;
 r = __desknoteSourceFind({get_line: true});
 push("get_line", r.ok && r.line === 2, JSON.stringify(r));

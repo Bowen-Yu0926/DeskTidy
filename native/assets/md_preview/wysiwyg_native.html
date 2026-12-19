@@ -2552,19 +2552,19 @@
     if (opts.replace_all) {
       var repl = String(opts.replacement || "");
       var out = "";
-      var last = 0;
-      for (var i = 0; i < matches.length; i++) {
-        out += v.slice(last, matches[i].start);
-        var piece = v.slice(matches[i].start, matches[i].end);
-        if (opts.regex) {
-          try { piece = piece.replace(new RegExp(pat, flags.replace("g", "")), repl); } catch (e2) {}
-        } else {
-          piece = repl;
+      if (opts.regex) {
+        // Single global pass: supports $1/$& backreferences and anchors that
+        // a per-match piece.replace() would mis-handle.
+        var reAll = new RegExp(pat, flags);
+        try { out = v.replace(reAll, repl); } catch (e2) { out = v; }
+      } else {
+        var last = 0;
+        for (var i = 0; i < matches.length; i++) {
+          out += v.slice(last, matches[i].start) + repl;
+          last = matches[i].end;
         }
-        out += piece;
-        last = matches[i].end;
+        out += v.slice(last);
       }
-      out += v.slice(last);
       ta.value = out;
       ta.dispatchEvent(new Event("input", { bubbles: true }));
       return { ok: true, count: matches.length };
