@@ -2614,7 +2614,7 @@
   };
 
   window.__desknoteWysiwygGet = function () {
-    if (mdDirty || editorApi) refreshLatestMd();
+    if (mdDirty || editorApi || sourceMode) refreshLatestMd();
     // Pull during Save — drop pending dirty timers so a late post cannot
     // re-arm the tab disc before the host's ackClean arrives.
     if (changePostTimer) {

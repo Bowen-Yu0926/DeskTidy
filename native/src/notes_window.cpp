@@ -9045,8 +9045,21 @@ void NotesWindow::PushNativeTitleToWeb() {
     return;
   }
   // Keep host cache coherent immediately (Save / tab label before Toast ack).
-  web_.SetCachedMarkdown(
-      ComposeMarkdownWithNativeTitle(web_.CachedMarkdown()));
+  // In source view the textarea is the live body; refresh the cache from the
+  // page first so typing a title cannot rebuild the cached markdown from a
+  // stale (debounced) body.
+  if (web_.IsSourceMode() && web_.Ready() && !web_.IsApplyingSet()) {
+    const std::wstring cached = web_.CachedMarkdown();
+    const std::wstring expected =
+        cached.empty() ? std::wstring() : ComposeMarkdownWithNativeTitle(cached);
+    const std::wstring pulled = web_.PullMarkdown(250, expected);
+    if (!pulled.empty()) {
+      web_.SetCachedMarkdown(ComposeMarkdownWithNativeTitle(pulled));
+    }
+  } else {
+    web_.SetCachedMarkdown(
+        ComposeMarkdownWithNativeTitle(web_.CachedMarkdown()));
+  }
   if (!web_.Ready()) {
     return;
   }
