@@ -6200,10 +6200,15 @@ void NotesWindow::PromptGotoLine() {
   }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
-  const int cur =
-      MarkdownSourceActive()
-          ? 1
-          : static_cast<int>(SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin)) + 1;
+  int cur = 1;
+  if (MarkdownSourceActive()) {
+    const int l = SourceViewCurrentLine();
+    cur = (l < 0 ? 0 : l) + 1;
+  } else {
+    cur = static_cast<int>(
+              SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin)) +
+          1;
+  }
   const int total =
       MarkdownSourceActive()
           ? [&] {
