@@ -228,12 +228,15 @@ bool DesktopCaptionUseDarkInk() {
   static ULONGLONG s_tick = 0;
   static wchar_t s_path[MAX_PATH] = {};
   static bool s_dark_ink = false;
-  wchar_t path[MAX_PATH] = {};
-  SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0);
   const ULONGLONG now = GetTickCount64();
-  if (s_tick != 0 && now - s_tick < 3000 && wcscmp(path, s_path) == 0) {
+  // Check the TTL BEFORE the SPI call: this runs per caption on every Paint
+  // (rubber-band storms repaint at 60fps), and SystemParametersInfoW is a
+  // win32k round-trip — N captions × N frames was N syscalls per frame.
+  if (s_tick != 0 && now - s_tick < 3000) {
     return s_dark_ink;
   }
+  wchar_t path[MAX_PATH] = {};
+  SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0);
   wcscpy_s(s_path, path);
   s_tick = now;
   // Explorer threshold sits near mid-grey; bias slightly toward dark ink so
