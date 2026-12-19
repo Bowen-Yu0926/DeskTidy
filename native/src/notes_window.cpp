@@ -6964,11 +6964,14 @@ void NotesWindow::CloseOtherTabs(int keep_index) {
       break;
     }
   }
-  path_ = tab_paths_[static_cast<size_t>(tab_index_)];
-  RebuildTabControl();
+  // path_ 暂不改成 keep：SwitchToTab 用 path_ 与 incoming 比较判定 same_path，
+  // 先改会让它误以为没换文件而调用 SyncFromWysiwyg（把旧正文推进 keep 的编辑
+  // 区，若旧页签是脏的还会连带污染 keep）。SwitchToTab 内部会在保存旧页签后
+  // 再更新 path_。
   if (!keep_is_active) {
     SwitchToTab(tab_index_, false);
   } else {
+    path_ = tab_paths_[static_cast<size_t>(tab_index_)];
     // Editor already shows the kept tab; a full Load + WYSIWYG re-ensure
     // here was pure freeze time during batch close.
     UpdateLibraryRailActiveOnly();
@@ -7014,7 +7017,8 @@ void NotesWindow::CloseTabsToTheRight(int index) {
   if (tab_index_ < 0) {
     tab_index_ = 0;
   }
-  if (!tab_paths_.empty()) {
+  // 同上：path_ 由 SwitchToTab 处理（active_survives 时才在这里回填）。
+  if (active_survives && !tab_paths_.empty()) {
     path_ = tab_paths_[static_cast<size_t>(tab_index_)];
   }
   RebuildTabControl();
@@ -12072,6 +12076,26 @@ void NotesWindow::ConvertPathToLocal(const std::wstring& path, int note_id) {
   if (IsOnlineNotePath(path) || (path.empty() && id > 0)) {
     if (IsOnlineNotePath(path)) {
       id = OnlineNoteIdFromPath(path);
+    }
+    // If this is the note currently open with unsaved edits, flush the live
+    // editor into the cache first — otherwise the copy below uses the stale
+    // cached body and the edit is lost when the online tab is replaced.
+    {
+      const std::wstring online_key = OnlineNotePathFromId(id);
+      const bool active = id > 0 && !path_.empty() && dirty_ &&
+                          _wcsicmp(NormalizePathKey(path_).c_str(),
+                                   NormalizePathKey(online_key).c_str()) == 0;
+      if (active) {
+        if (wysiwyg_) {
+          SyncFromWysiwyg();
+        }
+        const std::wstring live = CurrentPlainText();
+        if (!live.empty()) {
+          std::wstring live_title = NativeTitleText();
+          if (live_title.empty()) live_title = L"未命名";
+          RememberOnlineBody(id, live_title, live);
+        }
+      }
     }
     // Materialize online:// into a library file, then mark unsynced.
     VaultHttpNote n;
