@@ -11,6 +11,12 @@
 
 struct FenceStylePreset;
 
+namespace Gdiplus {
+class Font;
+class FontFamily;
+class StringFormat;
+}
+
 #include "totp.h"
 #include "vault_totp_http.h"
 
@@ -131,6 +137,24 @@ class TotpWidget {
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   void Present();
+  // GDI+ fonts/formats cached per DPI (Present runs every second and per
+  // keystroke in the search box; rebuilding them per paint was pure churn).
+  void EnsureFonts();
+  void ReleaseFonts();
+  Gdiplus::FontFamily* font_family_ = nullptr;
+  Gdiplus::Font* font_search_ = nullptr;    // 12 regular (also empty-state)
+  Gdiplus::Font* font_title_ = nullptr;     // 14 bold (also avatar initial)
+  Gdiplus::Font* font_cnt_ = nullptr;       // 11 regular (badge/group count/issuer)
+  Gdiplus::Font* font_grp_ = nullptr;       // 13 bold
+  Gdiplus::Font* font_name_ = nullptr;      // 13 regular
+  Gdiplus::Font* font_code_sm_ = nullptr;   // 18 bold (8-digit code)
+  Gdiplus::Font* font_code_lg_ = nullptr;   // 21 bold (6-digit code)
+  Gdiplus::StringFormat* fmt_left_ = nullptr;
+  Gdiplus::StringFormat* fmt_center_ = nullptr;
+  Gdiplus::StringFormat* fmt_right_ = nullptr;
+  Gdiplus::StringFormat* fmt_right_nowrap_ = nullptr;
+  Gdiplus::StringFormat* fmt_meas_ = nullptr;
+  int font_dpi_ = 0;
   bool EnsureLayerBuffer(int w, int h);
   void ReleaseLayerBuffer();
   void Tick();
@@ -153,7 +177,7 @@ class TotpWidget {
   RECT SearchClearRect(int w) const;
   void ClearSearch();
   void PositionImeWindow() const;
-  size_t HitTestSearchCaret(int client_x, int w) const;
+  size_t HitTestSearchCaret(int client_x, int w);
   void UpdateSizeForContent();
   void ClampScrollOffset();
   int HitTest(POINT client) const;

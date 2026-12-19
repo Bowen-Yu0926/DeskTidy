@@ -135,6 +135,54 @@ void ClockWidget::Destroy() {
     hwnd_ = nullptr;
   }
   ReleaseLayerBuffer();
+  ReleaseFonts();
+}
+
+void ClockWidget::ReleaseFonts() {
+  delete font_time_;
+  delete font_sec_;
+  delete font_date_;
+  delete font_countdown_;
+  font_time_ = nullptr;
+  font_sec_ = nullptr;
+  font_date_ = nullptr;
+  font_countdown_ = nullptr;
+  delete font_family_;
+  font_family_ = nullptr;
+  delete fmt_left_;
+  fmt_left_ = nullptr;
+  font_dpi_ = 0;
+}
+
+void ClockWidget::EnsureFonts() {
+  const int dpi = dpi_ > 0 ? dpi_ : 96;
+  if (font_time_ && font_dpi_ == dpi) {
+    return;
+  }
+  ReleaseFonts();
+  EnsureGdiplusClock();
+  font_family_ = new Gdiplus::FontFamily(L"Microsoft YaHei UI");
+  if (!font_family_->IsAvailable()) {
+    delete font_family_;
+    font_family_ = nullptr;
+  }
+  const Gdiplus::FontFamily* face =
+      font_family_ ? font_family_ : Gdiplus::FontFamily::GenericSansSerif();
+  auto px = [dpi](int base) {
+    return static_cast<float>(MulDiv(base, dpi, 96));
+  };
+  font_time_ = new Gdiplus::Font(face, px(40), Gdiplus::FontStyleBold,
+                                 Gdiplus::UnitPixel);
+  font_sec_ = new Gdiplus::Font(face, px(16), Gdiplus::FontStyleRegular,
+                                Gdiplus::UnitPixel);
+  font_date_ = new Gdiplus::Font(face, px(13), Gdiplus::FontStyleRegular,
+                                 Gdiplus::UnitPixel);
+  font_countdown_ = new Gdiplus::Font(face, px(12), Gdiplus::FontStyleBold,
+                                      Gdiplus::UnitPixel);
+  fmt_left_ = new Gdiplus::StringFormat();
+  fmt_left_->SetAlignment(Gdiplus::StringAlignmentNear);
+  fmt_left_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  font_dpi_ = dpi;
 }
 
 void ClockWidget::SetPosition(int x, int y) {
@@ -431,6 +479,7 @@ void ClockWidget::Present() {
   const int w = (std::max)(1, static_cast<int>(wr.right - wr.left));
   const int h = (std::max)(1, static_cast<int>(wr.bottom - wr.top));
   EnsureGdiplusClock();
+  EnsureFonts();
   if (!EnsureLayerBuffer(w, h)) {
     return;
   }
@@ -544,15 +593,9 @@ void ClockWidget::Present() {
     swprintf_s(date_buf, L"%u月%u日 · %s", lt.wMonth, lt.wDay,
                kWeekdays[lt.wDayOfWeek % 7]);
 
-    Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
-    const Gdiplus::FontFamily* face =
-        ff.IsAvailable() ? &ff : Gdiplus::FontFamily::GenericSansSerif();
-    Gdiplus::Font f_time(face, static_cast<float>(S(40)), Gdiplus::FontStyleBold,
-                         Gdiplus::UnitPixel);
-    Gdiplus::Font f_sec(face, static_cast<float>(S(16)), Gdiplus::FontStyleRegular,
-                        Gdiplus::UnitPixel);
-    Gdiplus::Font f_date(face, static_cast<float>(S(13)), Gdiplus::FontStyleRegular,
-                         Gdiplus::UnitPixel);
+    const Gdiplus::Font& f_time = *font_time_;
+    const Gdiplus::Font& f_sec = *font_sec_;
+    const Gdiplus::Font& f_date = *font_date_;
     // 数字 = title，次级 = muted，秒/倒计时强调 = accent。
     Gdiplus::SolidBrush ink_main(
         themed ? cr(pal.ink, 255)
@@ -567,9 +610,7 @@ void ClockWidget::Present() {
                : (light_theme_ ? Gdiplus::Color(255, 79, 126, 196)
                                : Gdiplus::Color(245, 122, 162, 247)));
 
-    Gdiplus::StringFormat fmt_left;
-    fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
-    fmt_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    Gdiplus::StringFormat& fmt_left = *fmt_left_;
 
     g.DrawString(time_buf, -1, &f_time,
                  Gdiplus::RectF(static_cast<float>(S(18)), static_cast<float>(S(12)),
@@ -604,8 +645,7 @@ void ClockWidget::Present() {
       } else {
         cd_text = name + L" 已过去 " + std::to_wstring(-days) + L" 天";
       }
-      Gdiplus::Font f_cd(face, static_cast<float>(S(12)), Gdiplus::FontStyleBold,
-                         Gdiplus::UnitPixel);
+      const Gdiplus::Font& f_cd = *font_countdown_;
       g.DrawString(cd_text.c_str(), -1, &f_cd,
                    Gdiplus::RectF(static_cast<float>(S(20)), sep_y + S(6),
                                   fw - S(36), static_cast<float>(S(26))),

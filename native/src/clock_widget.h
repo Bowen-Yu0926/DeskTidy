@@ -8,6 +8,12 @@
 
 struct FenceStylePreset;
 
+namespace Gdiplus {
+class Font;
+class FontFamily;
+class StringFormat;
+}
+
 // 桌面层液态玻璃时钟与倒数日挂件（纯 Win32 + GDI+ ULW，严格桌面层永不置顶）。
 class ClockWidget {
  public:
@@ -44,6 +50,17 @@ class ClockWidget {
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   void Present();
+  // GDI+ fonts/formats cached per DPI (Present runs every second; rebuilding
+  // the family probe + 4 fonts per tick was needless churn).
+  void EnsureFonts();
+  void ReleaseFonts();
+  Gdiplus::FontFamily* font_family_ = nullptr;
+  Gdiplus::Font* font_time_ = nullptr;
+  Gdiplus::Font* font_sec_ = nullptr;
+  Gdiplus::Font* font_date_ = nullptr;
+  Gdiplus::Font* font_countdown_ = nullptr;
+  Gdiplus::StringFormat* fmt_left_ = nullptr;
+  int font_dpi_ = 0;
   void ReleaseLayerBuffer();
   bool EnsureLayerBuffer(int w, int h);
   RECT HostWorkArea() const;

@@ -252,6 +252,90 @@ void TotpWidget::Destroy() {
     hwnd_ = nullptr;
   }
   ReleaseLayerBuffer();
+  ReleaseFonts();
+}
+
+void TotpWidget::ReleaseFonts() {
+  delete font_search_;
+  delete font_title_;
+  delete font_cnt_;
+  delete font_grp_;
+  delete font_name_;
+  delete font_code_sm_;
+  delete font_code_lg_;
+  font_search_ = nullptr;
+  font_title_ = nullptr;
+  font_cnt_ = nullptr;
+  font_grp_ = nullptr;
+  font_name_ = nullptr;
+  font_code_sm_ = nullptr;
+  font_code_lg_ = nullptr;
+  delete font_family_;
+  font_family_ = nullptr;
+  delete fmt_left_;
+  delete fmt_center_;
+  delete fmt_right_;
+  delete fmt_right_nowrap_;
+  delete fmt_meas_;
+  fmt_left_ = nullptr;
+  fmt_center_ = nullptr;
+  fmt_right_ = nullptr;
+  fmt_right_nowrap_ = nullptr;
+  fmt_meas_ = nullptr;
+  font_dpi_ = 0;
+}
+
+void TotpWidget::EnsureFonts() {
+  const int dpi = dpi_ > 0 ? dpi_ : 96;
+  if (font_search_ && font_dpi_ == dpi) {
+    return;
+  }
+  ReleaseFonts();
+  EnsureGdiplus();
+  font_family_ = new Gdiplus::FontFamily(L"Microsoft YaHei UI");
+  if (!font_family_->IsAvailable()) {
+    delete font_family_;
+    font_family_ = nullptr;
+  }
+  const Gdiplus::FontFamily* face =
+      font_family_ ? font_family_ : Gdiplus::FontFamily::GenericSansSerif();
+  auto mk = [face, dpi](int base, Gdiplus::FontStyle style) {
+    return new Gdiplus::Font(face,
+                             static_cast<Gdiplus::REAL>(MulDiv(base, dpi, 96)),
+                             style, Gdiplus::UnitPixel);
+  };
+  font_search_ = mk(12, Gdiplus::FontStyleRegular);
+  font_title_ = mk(14, Gdiplus::FontStyleBold);
+  font_cnt_ = mk(11, Gdiplus::FontStyleRegular);
+  font_grp_ = mk(13, Gdiplus::FontStyleBold);
+  font_name_ = mk(13, Gdiplus::FontStyleRegular);
+  font_code_sm_ = mk(18, Gdiplus::FontStyleBold);
+  font_code_lg_ = mk(21, Gdiplus::FontStyleBold);
+
+  fmt_left_ = new Gdiplus::StringFormat();
+  fmt_left_->SetAlignment(Gdiplus::StringAlignmentNear);
+  fmt_left_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  fmt_left_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  fmt_left_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+  fmt_center_ = new Gdiplus::StringFormat();
+  fmt_center_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  fmt_center_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+  fmt_right_ = new Gdiplus::StringFormat();
+  fmt_right_->SetAlignment(Gdiplus::StringAlignmentFar);
+  fmt_right_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+  fmt_right_nowrap_ = new Gdiplus::StringFormat();
+  fmt_right_nowrap_->SetAlignment(Gdiplus::StringAlignmentFar);
+  fmt_right_nowrap_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  fmt_right_nowrap_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+  fmt_meas_ = new Gdiplus::StringFormat(
+      Gdiplus::StringFormat::GenericTypographic());
+  fmt_meas_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                            Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+  font_dpi_ = dpi;
 }
 
 void TotpWidget::Show() { SetVisible(true); }
@@ -1203,7 +1287,7 @@ void TotpWidget::ClearSearch() {
   Present();
 }
 
-size_t TotpWidget::HitTestSearchCaret(int client_x, int w) const {
+size_t TotpWidget::HitTestSearchCaret(int client_x, int w) {
   if (search_query_.empty()) return 0;
   const RECT sb = SearchBoxRect(w);
   const float ic_d = static_cast<float>(S(10));
@@ -1222,19 +1306,14 @@ size_t TotpWidget::HitTestSearchCaret(int client_x, int w) const {
 
   Gdiplus::Graphics g(dc);
   g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-  Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
-  Gdiplus::Font font_search(&ff, static_cast<Gdiplus::REAL>(S(12)),
-                            Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-  Gdiplus::StringFormat sf_meas(Gdiplus::StringFormat::GenericTypographic());
-  sf_meas.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
-                         Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+  EnsureFonts();
 
   size_t best_idx = 0;
   float best_dist = rel_x;
   for (size_t i = 1; i <= search_query_.size(); ++i) {
     Gdiplus::RectF bounds{};
-    g.MeasureString(search_query_.c_str(), static_cast<INT>(i), &font_search,
-                    Gdiplus::PointF(0.f, 0.f), &sf_meas, &bounds);
+    g.MeasureString(search_query_.c_str(), static_cast<INT>(i), font_search_,
+                    Gdiplus::PointF(0.f, 0.f), fmt_meas_, &bounds);
     const float d = std::fabs(bounds.Width - rel_x);
     if (d < best_dist) {
       best_dist = d;
@@ -1488,6 +1567,7 @@ void TotpWidget::Present() {
   const int w = (std::max)(1, static_cast<int>(wr.right - wr.left));
   const int h = (std::max)(1, static_cast<int>(wr.bottom - wr.top));
 
+  EnsureFonts();
   if (!EnsureLayerBuffer(w, h)) return;
 
   std::memset(layer_bits_, 0, static_cast<size_t>(w) * h * 4u);
@@ -1559,19 +1639,15 @@ void TotpWidget::Present() {
   const Gdiplus::Color accent =
       themed ? cr(pal.accent, 255) : Gdiplus::Color(255, 79, 126, 196);
 
-  Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
-  Gdiplus::Font font_title(&ff, static_cast<Gdiplus::REAL>(S(14)),
-                           Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  const Gdiplus::Font& font_title = *font_title_;
+  const Gdiplus::Font& font_cnt = *font_cnt_;
+  const Gdiplus::Font& font_empty = *font_search_;
+  const Gdiplus::Font& font_search = *font_search_;
+  const Gdiplus::StringFormat& sf_left = *fmt_left_;
+  const Gdiplus::StringFormat& sf_center = *fmt_center_;
+  const Gdiplus::StringFormat& sf_right = *fmt_right_;
+  const Gdiplus::StringFormat& sf_meas = *fmt_meas_;
   Gdiplus::SolidBrush title_brush(text_main);
-  Gdiplus::StringFormat sf_left;
-  sf_left.SetAlignment(Gdiplus::StringAlignmentNear);
-  sf_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-  sf_left.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-  sf_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-
-  Gdiplus::StringFormat sf_center;
-  sf_center.SetAlignment(Gdiplus::StringAlignmentCenter);
-  sf_center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
 
   g.DrawString(L"验证器", -1, &font_title,
                Gdiplus::RectF(static_cast<float>(S(18)),
@@ -1624,12 +1700,7 @@ void TotpWidget::Present() {
   // 但要让用户知道还在同步，别以为没导进去）。
   const int badge_right = add_rc.left - S(8);
   if (importing_) {
-    Gdiplus::Font font_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
-                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
-    Gdiplus::StringFormat sf_right;
-    sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
-    sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     g.DrawString(L"导入中…", -1, &font_cnt,
                  Gdiplus::RectF(static_cast<float>(badge_right - S(98)),
                                 static_cast<float>(S(2)),
@@ -1637,12 +1708,7 @@ void TotpWidget::Present() {
                                 static_cast<float>(HeaderHeight())),
                  &sf_right, &dim_brush);
   } else if (!entries_.empty()) {
-    Gdiplus::Font font_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
-                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
-    Gdiplus::StringFormat sf_right;
-    sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
-    sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
     std::wstring badge;
     if (!TrimGroupText(search_query_).empty()) {
       badge = L"匹配 " + std::to_wstring(matched_count) + L"/" +
@@ -1663,8 +1729,6 @@ void TotpWidget::Present() {
 
   // 空状态 / 加载中
   if (entries_.empty()) {
-    Gdiplus::Font font_empty(&ff, static_cast<Gdiplus::REAL>(S(12)),
-                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
     const wchar_t* msg =
         importing_ ? L"正在导入验证器…"
@@ -1729,8 +1793,6 @@ void TotpWidget::Present() {
     const float right_pad =
         search_query_.empty() ? static_cast<float>(S(10)) : static_cast<float>(S(28));
     const float tw = (std::max)(static_cast<float>(S(40)), sx + sw - tx - right_pad);
-    Gdiplus::Font font_search(&ff, static_cast<Gdiplus::REAL>(S(12)),
-                              Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     const Gdiplus::RectF trect(tx, sy, tw, sh);
     if (search_query_.empty()) {
       Gdiplus::SolidBrush ph_brush(
@@ -1748,9 +1810,6 @@ void TotpWidget::Present() {
       const size_t caret = (std::min)(search_caret_, search_query_.size());
       float cx = tx;
       if (caret > 0) {
-        Gdiplus::StringFormat sf_meas(Gdiplus::StringFormat::GenericTypographic());
-        sf_meas.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
-                               Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
         Gdiplus::RectF bounds{};
         g.MeasureString(search_query_.c_str(), static_cast<INT>(caret),
                         &font_search, Gdiplus::PointF(0.f, 0.f), &sf_meas,
@@ -1783,8 +1842,6 @@ void TotpWidget::Present() {
   ClampScrollOffset();
 
   if (display_rows.empty()) {
-    Gdiplus::Font font_empty(&ff, static_cast<Gdiplus::REAL>(S(12)),
-                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::SolidBrush dim_brush(text_dim);
     g.DrawString(L"未找到匹配的账号", -1, &font_empty,
                  Gdiplus::RectF(static_cast<float>(S(16)),
@@ -1814,15 +1871,11 @@ void TotpWidget::Present() {
   g.SetClip(Gdiplus::RectF(0.f, static_cast<float>(list_top),
                            static_cast<float>(w), static_cast<float>(body_h)));
 
-  Gdiplus::Font font_grp(&ff, static_cast<Gdiplus::REAL>(S(13)),
-                         Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-  Gdiplus::Font font_grp_cnt(&ff, static_cast<Gdiplus::REAL>(S(11)),
-                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+  const Gdiplus::Font& font_grp = *font_grp_;
+  const Gdiplus::Font& font_grp_cnt = *font_cnt_;
   Gdiplus::SolidBrush grp_brush(text_main);
   Gdiplus::SolidBrush grp_cnt_brush(text_dim);
-  Gdiplus::StringFormat sf_right_hdr;
-  sf_right_hdr.SetAlignment(Gdiplus::StringAlignmentFar);
-  sf_right_hdr.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  const Gdiplus::StringFormat& sf_right_hdr = *fmt_right_;
 
   for (const auto& dr : display_rows) {
     const float top = static_cast<float>(list_top + dr.y - scroll_offset_);
@@ -1896,8 +1949,7 @@ void TotpWidget::Present() {
     g.FillEllipse(&av_brush, av_x, av_y, av_size, av_size);
 
     // 头像首字母
-    Gdiplus::Font font_av(&ff, static_cast<Gdiplus::REAL>(S(14)),
-                          Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    const Gdiplus::Font& font_av = *font_title_;
     Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 255, 255, 255));
     std::wstring initial = item.title.empty() ? L"?" : item.title.substr(0, 1);
     g.DrawString(initial.c_str(), -1, &font_av,
@@ -1913,8 +1965,7 @@ void TotpWidget::Present() {
     const float code_x = ring_x - static_cast<float>(S(10)) - code_w;
 
     // 名称
-    Gdiplus::Font font_name(&ff, static_cast<Gdiplus::REAL>(S(13)),
-                            Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    const Gdiplus::Font& font_name = *font_name_;
     Gdiplus::SolidBrush name_brush(text_main);
     const float text_x = av_x + av_size + static_cast<float>(S(10));
     const float text_w = (std::max)(static_cast<float>(S(60)),
@@ -1929,10 +1980,8 @@ void TotpWidget::Present() {
 
     // 服务方
     if (!item.issuer.empty()) {
-      Gdiplus::Font font_iss(&ff, static_cast<Gdiplus::REAL>(S(11)),
-                             Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
       Gdiplus::SolidBrush iss_brush(text_dim);
-      g.DrawString(item.issuer.c_str(), -1, &font_iss,
+      g.DrawString(item.issuer.c_str(), -1, &font_cnt,
                    Gdiplus::RectF(text_x, top + static_cast<float>(S(30)),
                                   text_w, static_cast<float>(S(16))),
                    &sf_left, &iss_brush);
@@ -1942,25 +1991,19 @@ void TotpWidget::Present() {
     const std::string code = totp::Generate(item.secret, item.params, now);
     const int remain = totp::SecondsRemaining(item.params, now);
     const bool expiring = remain <= 5;
-    const float code_px =
-        (code.size() >= 8) ? static_cast<float>(S(18)) : static_cast<float>(S(21));
-
-    Gdiplus::Font font_code(&ff, code_px, Gdiplus::FontStyleBold,
-                            Gdiplus::UnitPixel);
+    const Gdiplus::Font& font_code =
+        (code.size() >= 8) ? *font_code_sm_ : *font_code_lg_;
     // 验证码数字 = title（DESIGN）；过期警示保留语义红。
     Gdiplus::SolidBrush code_brush(expiring ? Gdiplus::Color(255, 217, 48, 37)
                                             : text_main);
-    Gdiplus::StringFormat sf_right;
-    sf_right.SetAlignment(Gdiplus::StringAlignmentFar);
-    sf_right.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    sf_right.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    const Gdiplus::StringFormat& sf_code = *fmt_right_nowrap_;
 
     const std::wstring code_text =
         code.empty() ? L"密钥错误" : totp::FormatCode(code);
     g.DrawString(code_text.c_str(), -1, &font_code,
                  Gdiplus::RectF(code_x, top, code_w,
                                 static_cast<float>(row_h)),
-                 &sf_right, &code_brush);
+                 &sf_code, &code_brush);
 
     // 倒计时环
     const float ring_y = top + (static_cast<float>(row_h) - ring_size) / 2.f;
