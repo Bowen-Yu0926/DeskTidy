@@ -6342,6 +6342,12 @@ void NotesWindow::Load() {
             delete n;
           }
         }).detach();
+      } else if (!has_local_body) {
+        // Logged out / session expired and no disk snapshot: the editor only
+        // holds the "# \n\n" placeholder. Block saving so the placeholder can
+        // never overwrite the real cloud body (the guard lifts once a reload
+        // with a valid session succeeds).
+        online_load_failed_ids_.insert(id);
       }
     }
     wide = ReconcileOnlineMarkdownTitle(wide, title);
