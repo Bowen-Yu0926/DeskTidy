@@ -1847,7 +1847,13 @@
   }
 
   function focusBody() {
-    try { if (editorApi) editorApi.focus(); } catch (e) {}
+    try {
+      if (sourceMode) {
+        var ta = sourceEl();
+        if (ta) { ta.focus(); return; }
+      }
+      if (editorApi) editorApi.focus();
+    } catch (e) {}
   }
 
   // Notepad++-style focus restoration when switching from another app/window/tab:

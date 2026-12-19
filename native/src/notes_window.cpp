@@ -8544,9 +8544,11 @@ void NotesWindow::SyncFromWysiwyg() {
   if (md.empty()) {
     return;
   }
-  // Mirror full document into RichEdit (source of truth when leaving WW).
+  // Mirror full document into RichEdit staging (used as fallback / for
+  // non-Markdown views). Do not re-derive the native title here: in WYSIWYG
+  // the title field is authoritative, and a body-only note whose title the
+  // user deliberately cleared would otherwise get the filename stem back.
   const std::wstring full = ComposeMarkdownWithNativeTitle(md);
-  ApplyNativeTitleFromMarkdown(full);
   if (!edit_) {
     return;
   }
