@@ -2221,8 +2221,12 @@
       if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         var a = ta.selectionStart, b = ta.selectionEnd;
-        ta.value = ta.value.slice(0, a) + "  " + ta.value.slice(b);
-        try { ta.setSelectionRange(a + 2, a + 2); } catch (_) {}
+        if (typeof ta.setRangeText === "function") {
+          ta.setRangeText("  ", a, b, "end");
+        } else {
+          ta.value = ta.value.slice(0, a) + "  " + ta.value.slice(b);
+          try { ta.setSelectionRange(a + 2, a + 2); } catch (_) {}
+        }
         ta.dispatchEvent(new Event("input", { bubbles: true }));
         return;
       }
@@ -2407,7 +2411,20 @@
   }
 
   function sourceReplaceRange(ta, from, to, text, selStart, selEnd) {
-    ta.value = ta.value.slice(0, from) + text + ta.value.slice(to);
+    // setRangeText goes through Chromium's editing commands, so Ctrl+Z can
+    // undo formatting/line operations; assigning ta.value would wipe the
+    // textarea's native undo stack.
+    try {
+      ta.focus();
+      ta.setSelectionRange(from, to);
+      if (typeof ta.setRangeText === "function") {
+        ta.setRangeText(text, from, to, "end");
+      } else {
+        ta.value = ta.value.slice(0, from) + text + ta.value.slice(to);
+      }
+    } catch (_) {
+      ta.value = ta.value.slice(0, from) + text + ta.value.slice(to);
+    }
     var s = (selStart == null) ? from + text.length : selStart;
     var e = (selEnd == null) ? s : selEnd;
     try { ta.setSelectionRange(s, e); } catch (_) {}
@@ -2565,7 +2582,15 @@
         }
         out += v.slice(last);
       }
-      ta.value = out;
+      try {
+        ta.focus();
+        ta.setSelectionRange(0, v.length);
+        if (typeof ta.setRangeText === "function") {
+          ta.setRangeText(out, 0, v.length, "end");
+        } else {
+          ta.value = out;
+        }
+      } catch (_) { ta.value = out; }
       ta.dispatchEvent(new Event("input", { bubbles: true }));
       return { ok: true, count: matches.length };
     }
