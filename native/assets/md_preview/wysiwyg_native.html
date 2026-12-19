@@ -2322,6 +2322,18 @@
       return true;
     } catch (e) { return false; }
   };
+  window.__desknoteWrapSelection = function (left, right) {
+    if (!editorApi || sourceMode) return false;
+    try {
+      var sel = window.getSelection ? String(window.getSelection()) : "";
+      if (!sel) return false;
+      editorApi.insertText(String(left || "") + sel + String(right || ""));
+      mdDirty = true;
+      signalDirty();
+      scheduleChangePost();
+      return true;
+    } catch (e) { return false; }
+  };
   window.__desknoteSetBlockHeading = function (level) {
     if (!editorApi || sourceMode) return false;
     try {

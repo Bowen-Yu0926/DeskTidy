@@ -2448,6 +2448,16 @@ void NotesWindow::ApplyUnderline() {
   if (PathLooksMarkdown()) {
     if (MarkdownSourceActive()) {
       web_.SourceCommand(L"wrap", L"{\"left\":\"<u>\",\"right\":\"</u>\"}");
+    } else if (wysiwyg_) {
+      // Visual view: no underline button on the Crepe toolbar; wrap the
+      // selected text in place through the editor API (not the hidden
+      // RichEdit staging buffer).
+      web_.EvalScript(
+          L"try{if(!window.__desknoteWrapSelection||"
+          L"!window.__desknoteWrapSelection(\"<u>\",\"</u>\")){"
+          L"if(window.__desknoteSourceMode)window.__desknoteSourceMode(true);"
+          L"if(window.__desknoteSourceCommand)window.__desknoteSourceCommand("
+          L"\"wrap\",{left:\"<u>\",right:\"</u>\"});}}catch(e){}");
     } else {
       WrapSelectionMarkdown(L"<u>", L"</u>");
     }
