@@ -6332,9 +6332,19 @@ void NotesWindow::Load() {
             n->id = id;
           }
           // 跨账号登出/重新登录或期间本地已保存新版：直接丢弃过期的在途响应。
-          if (VaultHttpSessionGeneration() != session_gen ||
-              GetOnlineNoteLocalVer(id) != req_local_ver) {
+          if (VaultHttpSessionGeneration() != session_gen) {
             delete n;
+            return;
+          }
+          if (GetOnlineNoteLocalVer(id) != req_local_ver) {
+            // Newer local body arrived while fetching (e.g. sync refresh):
+            // drop this response but still tell the UI to release the pending
+            // guard, otherwise the note stays "loading" and can never be saved.
+            delete n;
+            if (hwnd && IsWindow(hwnd)) {
+              PostMessageW(hwnd, WM_APP + 89, 2,
+                           static_cast<LPARAM>(id));
+            }
             return;
           }
           if (!PostMessageW(hwnd, WM_APP + 89, ok ? 1 : 0,
@@ -16745,6 +16755,16 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_APP + 89: {
       // Online note body fetched on a worker (see Load()).
       std::unique_ptr<VaultHttpNote> n(reinterpret_cast<VaultHttpNote*>(lparam));
+      if (wparam == 2) {
+        // Stale-for-local-version: the worker dropped the body because a
+        // newer local version exists; the cache already has it, just release
+        // the pending guard for that note.
+        const int note_id = static_cast<int>(lparam);
+        if (note_id > 0) {
+          pending_online_load_ids_.erase(note_id);
+        }
+        return 0;
+      }
       if (!n || n->id <= 0) {
         return 0;
       }
