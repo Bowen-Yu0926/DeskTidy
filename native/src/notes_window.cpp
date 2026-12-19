@@ -10559,6 +10559,11 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
   if (!edit_) {
     return false;
   }
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    // Replacement works on source text; switch the Markdown page to its
+    // source view first (same document) instead of editing a hidden buffer.
+    SetMarkdownSourceView(true);
+  }
   if (wysiwyg_ && web_.IsSourceMode()) {
     const std::wstring opts =
         std::wstring(L"{\"what\":\"") + JsonEscLib(find_what_) +
@@ -10644,6 +10649,9 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
 int NotesWindow::RunReplaceAll(bool match_case, bool whole) {
   if (!edit_ || find_what_[0] == 0) {
     return 0;
+  }
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    SetMarkdownSourceView(true);
   }
   if (wysiwyg_ && web_.IsSourceMode()) {
     const std::wstring opts =
