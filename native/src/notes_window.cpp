@@ -8562,11 +8562,18 @@ void NotesWindow::SyncFromWysiwyg() {
     return;
   }
   std::wstring md = web_.CachedMarkdown();
-  // Prefer cache (updated by debounced changed / PullMarkdown). Only pull
-  // when the cache is empty so tab switches stay snappy (PullMarkdown handles
-  // WM_QUIT / WM_CLOSE safely without swallowing quit messages).
-  if (md.empty() && web_.Ready()) {
-    md = web_.PullMarkdown(250);
+  // Prefer cache (updated by debounced changed / PullMarkdown). Pull from the
+  // page when the cache is empty, when there are unsaved edits (changed posts
+  // are debounced by 150ms — an export right after typing would otherwise
+  // miss the last keystrokes), or while the source view is active (the
+  // textarea value is the live document). PullMarkdown handles WM_QUIT /
+  // WM_CLOSE safely without swallowing quit messages. The expected first line
+  // accounts for a title edited in the native title box (typing it rebuilds
+  // the composed heading before the debounced push reaches the cache).
+  if ((md.empty() || dirty_ || web_.IsSourceMode()) && web_.Ready()) {
+    const std::wstring expected =
+        md.empty() ? std::wstring() : ComposeMarkdownWithNativeTitle(md);
+    md = web_.PullMarkdown(250, expected);
   }
   if (md.empty()) {
     return;
