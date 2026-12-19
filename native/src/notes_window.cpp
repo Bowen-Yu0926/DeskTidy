@@ -6253,6 +6253,10 @@ void NotesWindow::Load() {
   // A pending SaveAsync callback belongs to the previous document.
   ++save_async_gen_;
   bookmarks_.clear();
+  // A deferred search-hit jump belongs to the outgoing document; callers that
+  // want a jump in the incoming tab record it after loading (OpenPaths →
+  // SwitchToTab → Load returns first).
+  pending_goto_line_ = -1;
   loading_ = true;
   dirty_ = false;
   lossy_decode_ = false;
