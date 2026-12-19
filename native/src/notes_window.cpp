@@ -10049,6 +10049,11 @@ void NotesWindow::ToggleBookmarkAtCaret() {
     return;
   }
   EnsureSourceEditForFormat();
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    // Source line numbers live in the page's source view; switch first so the
+    // bookmark applies to the visible document.
+    SetMarkdownSourceView(true);
+  }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int line =
@@ -10066,6 +10071,9 @@ void NotesWindow::GotoBookmark(bool next) {
     return;
   }
   EnsureSourceEditForFormat();
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    SetMarkdownSourceView(true);
+  }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int cur =
@@ -16923,6 +16931,18 @@ void NotesWindow::InsertTemplate() {
   }
   const wchar_t* tpl =
       L"\r\n---\r\n# 笔记\r\n\r\n- 要点：\r\n- 待办：\r\n- 链接：\r\n";
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"insert",
+                       std::wstring(L"{\"text\":\"\\n---\\n# 笔记\\n\\n- 要点：\\n- 待办：\\n- 链接：\\n\"}"));
+    return;
+  }
+  if (wysiwyg_ && PathLooksMarkdown()) {
+    web_.EvalScript(
+        L"try{var api=window.__desknoteGetEditorApi&&window.__desknoteGetEditorApi();"
+        L"if(api)api.insertText(\"\\n---\\n# 笔记\\n\\n- 要点：\\n- 待办：\\n- 链接：\\n\");}"
+        L"catch(e){}");
+    return;
+  }
   SendMessageW(edit_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(tpl));
   MarkDirty();
 }
