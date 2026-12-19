@@ -2255,6 +2255,14 @@
       refreshLatestMd();
       loadSourceText(latestMd);
       sourceMode = true;
+      hideImgChrome();
+      hideTableActionBar();
+      hideGutterHeading();
+      hideBlockDel();
+      hideTablePicker();
+      hideLightbox();
+      hideImgPicker();
+      hideImgCtxMenu();
       document.body.classList.add("dsk-source-mode");
       var ta = sourceEl();
       if (ta) { try { ta.focus(); } catch (e) {} }
