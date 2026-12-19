@@ -2118,7 +2118,10 @@ bool NotesWebView::VisualFind(const std::wstring& what, bool match_case,
   struct FindWait {
     bool done = false;
     bool ok = false;
-  } wait;
+  };
+  // Shared, not stack-captured: if the wait times out and we return, a late
+  // ExecuteScript callback must not write into a destroyed stack frame.
+  auto wait = std::make_shared<FindWait>();
   const auto alive = alive_;
   const std::wstring script =
       std::wstring(L"(function(){try{return !!window.__desknoteVisualFind(\"") +
@@ -2128,25 +2131,25 @@ bool NotesWebView::VisualFind(const std::wstring& what, bool match_case,
   web->ExecuteScript(
       script.c_str(),
       Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-          [&wait, alive](HRESULT hr, LPCWSTR result_json) -> HRESULT {
+          [wait, alive](HRESULT hr, LPCWSTR result_json) -> HRESULT {
             if (!alive || !*alive) {
-              wait.done = true;
+              wait->done = true;
               return S_OK;
             }
             if (SUCCEEDED(hr) && result_json && wcscmp(result_json, L"true") == 0) {
-              wait.ok = true;
+              wait->ok = true;
             }
-            wait.done = true;
+            wait->done = true;
             return S_OK;
           })
           .Get());
   const DWORD start = GetTickCount();
-  while (alive && *alive && !wait.done &&
+  while (alive && *alive && !wait->done &&
          GetTickCount() - start < (timeout_ms ? timeout_ms : 250)) {
     PumpWebViewWaitMessages(parent_);
     Sleep(5);
   }
-  return wait.done && wait.ok;
+  return wait->done && wait->ok;
 }
 
 void NotesWebView::ExecCommand(const std::wstring& cmd) {
@@ -2192,7 +2195,10 @@ std::wstring NotesWebView::SourceFind(const std::wstring& opts_json,
   struct FindWait {
     bool done = false;
     std::wstring result;
-  } wait;
+  };
+  // Shared, not stack-captured: if the wait times out and we return, a late
+  // ExecuteScript callback must not write into a destroyed stack frame.
+  auto wait = std::make_shared<FindWait>();
   const auto alive = alive_;
   const std::wstring script =
       L"(function(){try{var r=window.__desknoteSourceFind(" +
@@ -2201,28 +2207,28 @@ std::wstring NotesWebView::SourceFind(const std::wstring& opts_json,
   web->ExecuteScript(
       script.c_str(),
       Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-          [&wait, alive](HRESULT hr, LPCWSTR result_json) -> HRESULT {
+          [wait, alive](HRESULT hr, LPCWSTR result_json) -> HRESULT {
             if (!alive || !*alive) {
-              wait.done = true;
+              wait->done = true;
               return S_OK;
             }
             if (SUCCEEDED(hr) && result_json) {
-              wait.result = result_json;
+              wait->result = result_json;
             }
-            wait.done = true;
+            wait->done = true;
             return S_OK;
           })
           .Get());
   const DWORD start = GetTickCount();
-  while (alive && *alive && !wait.done &&
+  while (alive && *alive && !wait->done &&
          GetTickCount() - start < (timeout_ms ? timeout_ms : 250)) {
     PumpWebViewWaitMessages(parent_);
     Sleep(5);
   }
-  if (!wait.done) {
+  if (!wait->done) {
     return L"";
   }
-  std::wstring raw = std::move(wait.result);
+  std::wstring raw = std::move(wait->result);
   // ExecuteScript returns a JSON-quoted JS string: unwrap the outer quotes.
   if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
     std::wstring out;
