@@ -2384,6 +2384,7 @@ void NotesWebView::PullMarkdownAsync(
             pulling_md_ = false;
             std::wstring pulled;
             bool have_pulled = false;
+            bool token_validated = false;
             if (render_token_ == expected_token && SUCCEEDED(hr) && result_json) {
               const std::wstring raw(result_json);
               if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
@@ -2394,6 +2395,8 @@ void NotesWebView::PullMarkdownAsync(
                   if (expected_token == 0 || tok == expected_token) {
                     pulled = JsonStringField(unq, L"md");
                     have_pulled = true;
+                    token_validated =
+                        (expected_token != 0 && tok == expected_token);
                   }
                 } else if (expected_token == 0) {
                   pulled = unq;
@@ -2405,11 +2408,14 @@ void NotesWebView::PullMarkdownAsync(
             if (have_pulled) {
               // Same stale-document guard as the synchronous PullMarkdown:
               // a previous tab's DOM must never be saved under this note.
+              // A token-validated reply is this document, so skip the guard
+              // (it would reject a legitimate edit to line 1 / the H1).
               bool accept = true;
               const std::wstring& cache_before = async_pull_cache_before_;
               const std::wstring& expected_first_line =
                   async_pull_expected_head_;
-              if (!expected_first_line.empty() && !cache_before.empty()) {
+              if (!token_validated && !expected_first_line.empty() &&
+                  !cache_before.empty()) {
                 auto first_line = [](const std::wstring& s) {
                   const size_t e = s.find_first_of(L"\r\n");
                   return e == std::wstring::npos ? s : s.substr(0, e);
@@ -2479,6 +2485,7 @@ std::wstring NotesWebView::PullMarkdownSync(
   const std::wstring cache_before = pending_md_;
   const unsigned expected_token = render_token_;
   got_md_ = false;
+  auto token_validated = std::make_shared<bool>(false);
   pulling_md_ = true;
   const unsigned seq = ++pull_seq_;
   const auto alive = alive_;
@@ -2490,8 +2497,8 @@ std::wstring NotesWebView::PullMarkdownSync(
       L"return (window.__desknoteWysiwygGet?window.__desknoteWysiwygGet():'');"
       L"}catch(e){return '';}})()",
       Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-          [this, alive, seq, expected_token](HRESULT hr,
-                                             LPCWSTR result_json) -> HRESULT {
+          [this, alive, seq, expected_token, token_validated](
+              HRESULT hr, LPCWSTR result_json) -> HRESULT {
             if (!alive || !*alive || seq != pull_seq_) {
               return S_OK;
             }
@@ -2511,6 +2518,8 @@ std::wstring NotesWebView::PullMarkdownSync(
                   if (expected_token == 0 || tok == expected_token) {
                     pending_md_ = JsonStringField(unq, L"md");
                     ++markdown_rev_;
+                    *token_validated =
+                        (expected_token != 0 && tok == expected_token);
                   }
                 } else if (expected_token == 0) {
                   pending_md_ = unq;
@@ -2541,7 +2550,11 @@ std::wstring NotesWebView::PullMarkdownSync(
   // another (title stays correct, body is wrong). If the caller told us which
   // first line to expect and the pulled body has a different non-empty first
   // line, reject it and keep the host cache instead.
-  if (!expected_head_snapshot.empty() && !cache_before.empty()) {
+  // A token-validated reply is proven to come from this document, so the
+  // heading guard (meant for a stale previous-tab DOM) must not reject a
+  // legitimate edit to line 1 (e.g. editing the H1 in the source view).
+  if (!*token_validated && !expected_head_snapshot.empty() &&
+      !cache_before.empty()) {
     auto first_line = [](const std::wstring& s) {
       const size_t e = s.find_first_of(L"\r\n");
       return e == std::wstring::npos ? s : s.substr(0, e);
