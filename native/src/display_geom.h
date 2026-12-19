@@ -14,6 +14,10 @@ struct MonitorInfo {
 };
 
 std::vector<MonitorInfo> EnumMonitors();
+// Short-TTL cached copy of EnumMonitors() for layout/hit-test paths that run
+// many times per second. Invalidated by InvalidateDisplayGeomCache() and when
+// the monitor count changes.
+std::vector<MonitorInfo> CachedMonitorList();
 RECT VirtualScreenRect();
 RECT PrimaryWorkArea();
 // Monitor containing pt (or nearest).

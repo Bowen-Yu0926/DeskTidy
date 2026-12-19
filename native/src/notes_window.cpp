@@ -11575,12 +11575,15 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
     // visibly「转本地」— stayed missing from the tree. ListNoteFiles is
     // mtime-cached, so the per-push cost is one FindFirstFile per directory.
     std::set<std::wstring> emitted_local_keys;
-    auto emit_local_row = [&](const std::wstring& full) {
+    // known_exists: entries from ListNoteFiles() were enumerated from disk
+    // (cache validated by directory mtime) — skip the redundant per-file
+    // GetFileAttributesW that path_exists would issue for every note.
+    auto emit_local_row = [&](const std::wstring& full, bool known_exists) {
       if (full.empty() || IsOnlineNotePath(full) ||
           IsVaultAccountsNotePath(full)) {
         return;
       }
-      if (!path_exists(full)) {
+      if (!known_exists && !path_exists(full)) {
         return;
       }
       std::wstring key = full;
@@ -11633,10 +11636,10 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
     };
     // 先按打开顺序纳入顶部页签中的本地文件，再补齐笔记库中尚未打开的文件。
     for (const auto& tp : tab_paths_) {
-      emit_local_row(tp);
+      emit_local_row(tp, /*known_exists=*/false);
     }
     for (const auto& full : ListNoteFiles(root)) {
-      emit_local_row(full);
+      emit_local_row(full, /*known_exists=*/true);
     }
   }
   // Ship the persisted rail order (notes_sidebar_order.json, keyed under

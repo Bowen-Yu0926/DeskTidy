@@ -135,6 +135,15 @@ ULONGLONG g_mon_tick = 0;
 bool g_mon_valid = false;
 constexpr ULONGLONG kMonCacheTtlMs = 500;
 
+// Per-HMONITOR effective DPI cache. DpiAtPoint() runs per slot in
+// PublicHost::Layout, per portal/monitor guess in island geometry at 16ms
+// animation frames, and per mouse move in HitTest paths; MonitorFromPoint +
+// GetDpiForMonitor is a cross-module round trip each time, so remember the
+// answer for the short TTL above (WM_DPICHANGED / WM_SETTINGCHANGE /
+// WM_DISPLAYCHANGE already invalidate the monitor cache).
+std::mutex g_dpi_mu;
+std::unordered_map<HMONITOR, std::pair<UINT, ULONGLONG>> g_dpi_cache;
+
 std::vector<MonitorInfo> CachedMonitors() {
   std::lock_guard<std::mutex> lock(g_mon_mu);
   const ULONGLONG now = GetTickCount64();
@@ -160,6 +169,10 @@ void InvalidateDisplayGeomCache() {
     std::lock_guard<std::mutex> lock(g_mm_mu);
     g_mm_cache.clear();
   }
+  {
+    std::lock_guard<std::mutex> lock(g_dpi_mu);
+    g_dpi_cache.clear();
+  }
 }
 
 std::vector<MonitorInfo> EnumMonitors() {
@@ -168,6 +181,8 @@ std::vector<MonitorInfo> EnumMonitors() {
                       reinterpret_cast<LPARAM>(&out));
   return out;
 }
+
+std::vector<MonitorInfo> CachedMonitorList() { return CachedMonitors(); }
 
 RECT VirtualScreenRect() {
   RECT rc{};
@@ -518,8 +533,22 @@ int SystemDpi() {
 int DpiAtPoint(POINT pt) {
   HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
   if (mon) {
+    const ULONGLONG now = GetTickCount64();
+    {
+      std::lock_guard<std::mutex> lock(g_dpi_mu);
+      const auto it = g_dpi_cache.find(mon);
+      if (it != g_dpi_cache.end() &&
+          now - it->second.second < kMonCacheTtlMs) {
+        return static_cast<int>(it->second.first);
+      }
+    }
     const UINT dpi = MonitorDpi(mon);
     if (dpi > 0) {
+      std::lock_guard<std::mutex> lock(g_dpi_mu);
+      if (g_dpi_cache.size() > 64) {
+        g_dpi_cache.clear();
+      }
+      g_dpi_cache[mon] = {dpi, now};
       return static_cast<int>(dpi);
     }
   }

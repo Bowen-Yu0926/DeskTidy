@@ -1017,7 +1017,7 @@ void PublicHost::Layout() {
   constexpr size_t kMaxCandidates = 768;
   std::vector<RECT> candidates;
   candidates.reserve((std::min)(kMaxCandidates, slots_.size() * 8 + 32));
-  auto monitors = EnumMonitors();
+  auto monitors = CachedMonitorList();
   std::stable_partition(monitors.begin(), monitors.end(),
                         [](const MonitorInfo& m) { return m.primary; });
   int step_x = cell_w;
@@ -1258,10 +1258,11 @@ void PublicHost::Layout() {
   SetOverlayScreenPos(hwnd_, origin_x, origin_y, w, h,
                       SWP_NOZORDER | SWP_NOREDRAW);
   // AIGC END
-  // Geometry only while hidden — Present after Show (ApplyVisibility).
-  if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
-    Present();
-  } else {
+  // Never Present here: every caller follows Layout() with ApplyVisibility()
+  // or an explicit Present() for the visible case — Presenting in both did
+  // two full ULW blits per desktop refresh (Layout + ApplyVisibility).
+  // Geometry only while hidden — callers Present after Show.
+  if (!IsWindowVisible(hwnd_) || IsIconic(hwnd_)) {
     layer_dirty_ = true;
   }
 }
@@ -1745,6 +1746,9 @@ void PublicHost::ReorderTo(int from, int to) {
   }
   Layout();
   PersistSlotPlacements();
+  if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+    Present();
+  }
 }
 
 bool PublicHost::HasSelection() const {

@@ -10229,6 +10229,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (new_dpi > 0) {
         self->app_dpi_ = new_dpi;
       }
+      // Per-monitor DPI / work-area cache holds the previous DPI; a monitor
+      // move across a DPI boundary arrives here without WM_DISPLAYCHANGE.
+      InvalidateDisplayGeomCache();
       LogLine(L"[dpi] WM_DPICHANGED %d -> %d (chrome refresh, no fence frame scale)",
               old_dpi, new_dpi);
       // Fences-class / PerMonitorV2: fence frames are screen-space; chrome
