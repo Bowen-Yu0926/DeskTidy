@@ -2209,6 +2209,18 @@
         ta.value = ta.value.slice(0, a) + "  " + ta.value.slice(b);
         try { ta.setSelectionRange(a + 2, a + 2); } catch (_) {}
         ta.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        var k = (e.key || "").toLowerCase();
+        var mark = k === "b" ? ["**", "**"] :
+                   k === "i" ? ["*", "*"] :
+                   k === "u" ? ["<u>", "</u>"] : null;
+        if (mark) {
+          e.preventDefault();
+          window.__desknoteSourceCommand("wrap", { left: mark[0], right: mark[1] });
+          return;
+        }
       }
     });
   }
@@ -3920,6 +3932,11 @@
       }
     }
     e.preventDefault();
+    var srcTa = sourceEl();
+    if (sourceMode && srcTa && t === srcTa) {
+      post({ type: "contextMenu", hasSelection: srcTa.selectionEnd > srcTa.selectionStart });
+      return;
+    }
     var sel = window.getSelection ? window.getSelection() : null;
     var hasSel = false;
     if (sel && !sel.isCollapsed) {

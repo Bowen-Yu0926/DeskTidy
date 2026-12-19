@@ -1508,8 +1508,9 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     // tab switch that happened while the page was still rendering restores it.
     if (source_mode_ && kind_ == Kind::kWysiwyg) {
       if (auto* w = static_cast<ICoreWebView2*>(webview_)) {
-        w->PostWebMessageAsJson(
-            L"{\"type\":\"setSourceMode\",\"on\":true}");
+        w->ExecuteScript(
+            L"try{if(window.__desknoteSourceMode)window.__desknoteSourceMode(true)}catch(e){}",
+            nullptr);
       }
     }
     if (!was_ready && on_content_ready) {
@@ -2151,9 +2152,12 @@ void NotesWebView::SetSourceMode(bool on) {
   if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
     return;
   }
-  web->PostWebMessageAsJson(
-      on ? L"{\"type\":\"setSourceMode\",\"on\":true}"
-         : L"{\"type\":\"setSourceMode\",\"on\":false}");
+  // ExecuteScript (not PostWebMessage) so this runs in the same ordered queue
+  // as the SourceCommand / SourceFind ExecuteScript calls that follow it.
+  web->ExecuteScript(
+      on ? L"try{if(window.__desknoteSourceMode)window.__desknoteSourceMode(true)}catch(e){}"
+         : L"try{if(window.__desknoteSourceMode)window.__desknoteSourceMode(false)}catch(e){}",
+      nullptr);
 }
 
 void NotesWebView::SourceCommand(const std::wstring& cmd,
@@ -2163,9 +2167,10 @@ void NotesWebView::SourceCommand(const std::wstring& cmd,
     return;
   }
   const std::wstring arg = arg_json.empty() ? L"{}" : arg_json;
-  const std::wstring json = L"{\"type\":\"sourceCommand\",\"cmd\":\"" +
-                            JsonEscape(cmd) + L"\",\"arg\":" + arg + L"}";
-  web->PostWebMessageAsJson(json.c_str());
+  const std::wstring script =
+      L"try{if(window.__desknoteSourceCommand)window.__desknoteSourceCommand(\"" +
+      JsonEscape(cmd) + L"\"," + arg + L")}catch(e){}";
+  web->ExecuteScript(script.c_str(), nullptr);
 }
 
 std::wstring NotesWebView::SourceFind(const std::wstring& opts_json,
