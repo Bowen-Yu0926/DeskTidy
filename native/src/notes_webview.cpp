@@ -2445,7 +2445,23 @@ void NotesWebView::PullMarkdownAsync(
 std::wstring NotesWebView::PullMarkdown(
     DWORD timeout_ms, const std::wstring& expected_first_line) {
   // A synchronous pull owns pending_md_/pulling_md_ now; retire any async one.
+  // Its owner (e.g. SaveAsync) still needs its continuation to run — dropping
+  // it would silently lose the save — so deliver the synchronous pull's result
+  // to the superseded callback instead of discarding it.
+  std::function<void(const std::wstring&)> superseded;
+  if (async_pull_pending_) {
+    superseded = std::move(async_pull_done_);
+  }
   CancelAsyncPull();
+  const std::wstring result = PullMarkdownSync(timeout_ms, expected_first_line);
+  if (superseded) {
+    superseded(result);
+  }
+  return result;
+}
+
+std::wstring NotesWebView::PullMarkdownSync(
+    DWORD timeout_ms, const std::wstring& expected_first_line) {
   // Snapshot by value: callers pass CachedMarkdown(), a reference to
   // pending_md_. ExecuteScript below overwrites pending_md_ before the
   // stale-document guard runs, so reading the parameter there would compare

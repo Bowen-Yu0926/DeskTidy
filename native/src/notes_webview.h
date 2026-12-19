@@ -66,6 +66,9 @@ class NotesWebView {
   void CancelAsyncPull();
   // Last known markdown (updated by SetMarkdown / Toast `changed`) — no IPC.
   const std::wstring& CachedMarkdown() const { return pending_md_; }
+  // Internal: synchronous pull without the async-callback hand-off.
+  std::wstring PullMarkdownSync(DWORD timeout_ms,
+                                const std::wstring& expected_first_line);
   // Monotonic counter bumped on every pending_md_ change. Lets periodic
   // consumers (e.g. the 800ms note status bar) skip re-hashing the whole
   // document when nothing changed since the last read.
@@ -83,6 +86,8 @@ class NotesWebView {
   // Round-trip get (slow). Prefer CachedMarkdown when the cache is authoritative.
   // expected_first_line: when non-empty, a pulled body whose first line differs
   // is from a stale document still rendered in the WebView; it is discarded.
+  // If an async pull (e.g. SaveAsync) was in flight, its callback is still
+  // delivered — with this pull's result — instead of being dropped.
   std::wstring PullMarkdown(DWORD timeout_ms = 1500,
                             const std::wstring& expected_first_line = std::wstring());
   // After a successful Save: clear Toast mdDirty + cancel debounced `changed`
