@@ -1245,7 +1245,7 @@ bool NotesWindow::Create(HINSTANCE instance) {
   AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(editm),
               Tr("edit").c_str());
   HMENU view = CreatePopupMenu();
-  AppendMenuW(view, MF_STRING, kMenuEditMode, L"编辑\tCtrl+E");
+  AppendMenuW(view, MF_STRING, kMenuEditMode, L"编辑 / 源码视图\tCtrl+E");
   AppendMenuW(view, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(view, MF_STRING, kMenuBigger, L"放大字体\tCtrl++");
   AppendMenuW(view, MF_STRING, kMenuSmaller, L"缩小字体\tCtrl+-");
@@ -1497,9 +1497,11 @@ bool NotesWindow::Create(HINSTANCE instance) {
       PostMessageW(hwnd_, WM_APP + 96, 0, 0);
     }
   };
-  web_.on_dirty = [this]() {
+  web_.on_dirty = [this](bool real_input) {
     // Immediate (no markdown body) — covers the 150ms changed debounce window.
-    MarkDirty(/*toast_echo=*/true);
+    // Real source-view input is not a Toast echo and must survive the
+    // post-Save quiet window (otherwise typing right after Ctrl+S is lost).
+    MarkDirty(/*toast_echo=*/!real_input);
   };
   web_.on_changed = [this]() {
     // Cache already updated in OnWebMessage. Mirror to RichEdit only on
@@ -2336,6 +2338,13 @@ void NotesWindow::WrapSelectionMarkdown(const wchar_t* left,
   if (!edit_ || !left || !right) {
     return;
   }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(std::wstring(L"wrap"), std::wstring(L"{\"left\":\"") +
+                                                 JsonEscLib(left) +
+                                                 L"\",\"right\":\"" +
+                                                 JsonEscLib(right) + L"\"}");
+    return;
+  }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   std::wstring selected;
@@ -2367,32 +2376,51 @@ void NotesWindow::WrapSelectionMarkdown(const wchar_t* left,
 }
 
 void NotesWindow::EnsureSourceEditForFormat() {
-  // Format / insert acts on the source editor — leave preview or WYSIWYG first
-  // so the change is visible (and menu actions are not no-ops on a hidden pane).
-  // ShowEditMode() deliberately keeps Markdown in the WYSIWYG editor (single
-  // edit surface), so the WYSIWYG → source switch has to happen here;
-  // otherwise the command edits the hidden RichEdit staging buffer and the
-  // next Save / tab switch silently discards it.
+  // Format / insert commands act on the Markdown source text. In the unified
+  // Markdown surface that text lives in the page's source view (same document
+  // as the visual view), so stay in WYSIWYG when it is active; only leave
+  // preview mode first. For non-Markdown files this is a no-op.
   if (preview_) {
     ShowEditMode();
   }
-  if (wysiwyg_) {
-    SyncFromWysiwyg();
-    has_pending_tab_markdown_ = false;
-    pending_tab_markdown_.clear();
-    wysiwyg_ = false;
-    ApplyWysiwygVisibility();
-    LayoutClient();
-    if (edit_) {
-      SetFocus(edit_);
-    }
+}
+
+bool NotesWindow::MarkdownSourceActive() const {
+  return PathLooksMarkdown() && wysiwyg_ && web_.IsSourceMode();
+}
+
+void NotesWindow::SetMarkdownSourceView(bool on) {
+  if (!PathLooksMarkdown() || !wysiwyg_) {
+    return;
   }
+  EnsureTabStates();
+  if (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_states_.size())) {
+    tab_states_[static_cast<size_t>(tab_index_)].source_view = on;
+  }
+  web_.SetSourceMode(on);
+  if (on) {
+    if (title_edit_) {
+      ShowWindow(title_edit_, SW_SHOW);
+      RaiseTitleEdit();
+    }
+  } else {
+    PushEditorFontToWeb();
+  }
+  LayoutClient();
 }
 
 void NotesWindow::ApplyBold() {
   EnsureSourceEditForFormat();
   if (PathLooksMarkdown()) {
-    WrapSelectionMarkdown(L"**", L"**");
+    if (MarkdownSourceActive()) {
+      web_.SourceCommand(L"wrap", L"{\"left\":\"**\",\"right\":\"**\"}");
+    } else if (wysiwyg_) {
+      web_.EvalScript(
+          L"try{if(window.__desknoteInsertMark)__desknoteInsertMark(\"strong\")}"
+          L"catch(e){}");
+    } else {
+      WrapSelectionMarkdown(L"**", L"**");
+    }
   } else {
     ApplyCharEffect(edit_, CFM_BOLD, CFE_BOLD, true);
   }
@@ -2401,7 +2429,15 @@ void NotesWindow::ApplyBold() {
 void NotesWindow::ApplyItalic() {
   EnsureSourceEditForFormat();
   if (PathLooksMarkdown()) {
-    WrapSelectionMarkdown(L"*", L"*");
+    if (MarkdownSourceActive()) {
+      web_.SourceCommand(L"wrap", L"{\"left\":\"*\",\"right\":\"*\"}");
+    } else if (wysiwyg_) {
+      web_.EvalScript(
+          L"try{if(window.__desknoteInsertMark)__desknoteInsertMark(\"emphasis\")}"
+          L"catch(e){}");
+    } else {
+      WrapSelectionMarkdown(L"*", L"*");
+    }
   } else {
     ApplyCharEffect(edit_, CFM_ITALIC, CFE_ITALIC, true);
   }
@@ -2410,7 +2446,11 @@ void NotesWindow::ApplyItalic() {
 void NotesWindow::ApplyUnderline() {
   EnsureSourceEditForFormat();
   if (PathLooksMarkdown()) {
-    WrapSelectionMarkdown(L"<u>", L"</u>");
+    if (MarkdownSourceActive()) {
+      web_.SourceCommand(L"wrap", L"{\"left\":\"<u>\",\"right\":\"</u>\"}");
+    } else {
+      WrapSelectionMarkdown(L"<u>", L"</u>");
+    }
   } else {
     ApplyCharEffect(edit_, CFM_UNDERLINE, CFE_UNDERLINE, true);
   }
@@ -2419,6 +2459,54 @@ void NotesWindow::ApplyUnderline() {
 void NotesWindow::InsertMdLink() {
   EnsureSourceEditForFormat();
   if (!edit_) {
+    return;
+  }
+  if (wysiwyg_ && PathLooksMarkdown()) {
+    std::wstring selected;
+    if (web_.IsSourceMode()) {
+      const std::wstring sel_json = web_.SourceFind(L"{\"get_sel\":true}", 200);
+      const size_t tp = sel_json.find(L"\"text\":\"");
+      if (tp != std::wstring::npos) {
+        // Minimal extraction of the already JSON-escaped selection.
+        size_t i = tp + 8;
+        std::wstring raw;
+        while (i < sel_json.size() && sel_json[i] != L'"') {
+          if (sel_json[i] == L'\\' && i + 1 < sel_json.size()) {
+            const wchar_t e = sel_json[++i];
+            if (e == L'n') raw.push_back(L'\n');
+            else if (e == L'r') raw.push_back(L'\r');
+            else if (e == L't') raw.push_back(L'\t');
+            else raw.push_back(e);
+            ++i;
+          } else {
+            raw.push_back(sel_json[i++]);
+          }
+        }
+        selected = raw;
+      }
+    }
+    const std::wstring url =
+        PromptText(hwnd_, L"插入链接", L"链接地址：", L"https://");
+    if (url.empty()) {
+      return;
+    }
+    std::wstring text = selected;
+    if (text.empty()) {
+      text = PromptText(hwnd_, L"插入链接", L"显示文字：", url);
+      if (text.empty()) {
+        text = url;
+      }
+    }
+    const std::wstring md = L"[" + text + L"](" + url + L")";
+    if (web_.IsSourceMode()) {
+      web_.SourceCommand(L"insert", std::wstring(L"{\"text\":\"") +
+                                       JsonEscLib(md) + L"\"}");
+    } else {
+      web_.EvalScript(
+          std::wstring(L"try{var api=window.__desknoteGetEditorApi&&window.__desknoteGetEditorApi();"
+                       L"if(api)api.insertText(\"") + JsonEscLib(md) +
+          L"\");}catch(e){}");
+    }
     return;
   }
   CHARRANGE cr{};
@@ -2455,6 +2543,17 @@ void NotesWindow::InsertMdCodeFence() {
   if (!edit_) {
     return;
   }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"wrap", L"{\"left\":\"```\\n\",\"right\":\"\\n```\"}");
+    return;
+  }
+  if (wysiwyg_ && PathLooksMarkdown()) {
+    web_.EvalScript(
+        L"try{if(!window.__desknoteToolbarCommand||!window.__desknoteToolbarCommand(\"代码块\"))"
+        L"{if(window.__desknoteInsertMark)window.__desknoteInsertMark(\"code\");}}"
+        L"catch(e){}");
+    return;
+  }
   WrapSelectionMarkdown(L"```\r\n", L"\r\n```");
 }
 
@@ -2465,6 +2564,19 @@ void NotesWindow::InsertMdHeading(int level) {
   }
   std::wstring prefix(static_cast<size_t>(level), L'#');
   prefix += L" ";
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"prefixLine", std::wstring(L"{\"prefix\":\"") +
+                                         JsonEscLib(prefix) + L"\"}");
+    return;
+  }
+  if (wysiwyg_ && PathLooksMarkdown()) {
+    // Visual view: the heading command is a line prefix, so operate on the
+    // page's source view (same document) after switching to it.
+    SetMarkdownSourceView(true);
+    web_.SourceCommand(L"prefixLine", std::wstring(L"{\"prefix\":\"") +
+                                         JsonEscLib(prefix) + L"\"}");
+    return;
+  }
   // Prefix the current line.
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
@@ -4631,6 +4743,8 @@ void NotesWindow::SwitchToTab(int index, bool save_current) {
       tab_index_ < static_cast<int>(tab_states_.size()) &&
       tab_index_ < static_cast<int>(tab_paths_.size())) {
     tab_states_[static_cast<size_t>(tab_index_)].wysiwyg = wysiwyg_;
+    tab_states_[static_cast<size_t>(tab_index_)].source_view =
+        wysiwyg_ && web_.IsSourceMode();
     tab_states_[static_cast<size_t>(tab_index_)].wrap = word_wrap_;
     if (edit_) {
       CHARRANGE cr{};
@@ -6057,12 +6171,27 @@ void NotesWindow::PromptGotoLine() {
     return;
   }
   EnsureSourceEditForFormat();
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    // Markdown line numbers live in the page's source view; switch to it
+    // first so the prompt reflects the real document.
+    SetMarkdownSourceView(true);
+  }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int cur =
-      static_cast<int>(SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin)) + 1;
+      MarkdownSourceActive()
+          ? 1
+          : static_cast<int>(SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin)) + 1;
   const int total =
-      static_cast<int>(SendMessageW(edit_, EM_GETLINECOUNT, 0, 0));
+      MarkdownSourceActive()
+          ? [&] {
+              const std::wstring n = web_.SourceFind(
+                  L"{\"line_count\":true}", 200);
+              const size_t p = n.find(L"\"count\":");
+              return p == std::wstring::npos ? 1
+                                             : (std::max)(1, _wtoi(n.c_str() + p + 8));
+            }()
+          : static_cast<int>(SendMessageW(edit_, EM_GETLINECOUNT, 0, 0));
   wchar_t hint[64];
   swprintf_s(hint, L"行号（1–%d）：", (std::max)(1, total));
   wchar_t initial[16];
@@ -7074,13 +7203,33 @@ void NotesWindow::CloseTabsToTheRight(int index) {
 void NotesWindow::InsertMdStrike() {
   EnsureSourceEditForFormat();
   if (PathLooksMarkdown()) {
-    WrapSelectionMarkdown(L"~~", L"~~");
+    if (MarkdownSourceActive()) {
+      web_.SourceCommand(L"wrap", L"{\"left\":\"~~\",\"right\":\"~~\"}");
+    } else if (wysiwyg_) {
+      web_.EvalScript(
+          L"try{if(window.__desknoteInsertMark)__desknoteInsertMark(\"strike\")}"
+          L"catch(e){}");
+    } else {
+      WrapSelectionMarkdown(L"~~", L"~~");
+    }
   }
 }
 
 void NotesWindow::InsertMdBullet() {
   EnsureSourceEditForFormat();
   if (!edit_ || !PathLooksMarkdown()) {
+    return;
+  }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"prefixLine", L"{\"prefix\":\"- \"}");
+    return;
+  }
+  if (wysiwyg_) {
+    web_.EvalScript(
+        L"try{if(!window.__desknoteToolbarCommand||!window.__desknoteToolbarCommand(\"无序列表\")){"
+        L"if(window.__desknoteSourceMode&&window.__desknoteSourceMode(true))"
+        L"window.__desknoteSourceCommand(\"prefixLine\",{\"prefix\":\"- \"});}}"
+        L"catch(e){}");
     return;
   }
   CHARRANGE cr{};
@@ -7101,6 +7250,18 @@ void NotesWindow::InsertMdQuote() {
   if (!edit_ || !PathLooksMarkdown()) {
     return;
   }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"prefixLine", L"{\"prefix\":\"> \"}");
+    return;
+  }
+  if (wysiwyg_) {
+    web_.EvalScript(
+        L"try{if(!window.__desknoteToolbarCommand||!window.__desknoteToolbarCommand(\"引用\")){"
+        L"if(window.__desknoteSourceMode&&window.__desknoteSourceMode(true))"
+        L"window.__desknoteSourceCommand(\"prefixLine\",{\"prefix\":\"> \"});}}"
+        L"catch(e){}");
+    return;
+  }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int line =
@@ -7119,6 +7280,17 @@ void NotesWindow::InsertMdHorizontalRule() {
   if (!edit_ || !PathLooksMarkdown()) {
     return;
   }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"insert", L"{\"text\":\"\\n---\\n\"}");
+    return;
+  }
+  if (wysiwyg_) {
+    web_.EvalScript(
+        L"try{if(!window.__desknoteToolbarCommand||!window.__desknoteToolbarCommand(\"分割线\")){"
+        L"var api=window.__desknoteGetEditorApi&&window.__desknoteGetEditorApi();"
+        L"if(api)api.insertText(\"\\n---\\n\");}}catch(e){}");
+    return;
+  }
   SendMessageW(edit_, EM_REPLACESEL, TRUE,
                reinterpret_cast<LPARAM>(L"\r\n---\r\n"));
   MarkDirty();
@@ -7134,6 +7306,18 @@ void NotesWindow::InsertDateTime() {
   wchar_t buf[64];
   swprintf_s(buf, L"%04d-%02d-%02d %02d:%02d:%02d", st.wYear, st.wMonth,
              st.wDay, st.wHour, st.wMinute, st.wSecond);
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"insert", std::wstring(L"{\"text\":\"") +
+                                     JsonEscLib(buf) + L"\"}");
+    return;
+  }
+  if (wysiwyg_ && PathLooksMarkdown()) {
+    web_.EvalScript(
+        std::wstring(L"try{var api=window.__desknoteGetEditorApi&&window.__desknoteGetEditorApi();"
+                     L"if(api)api.insertText(\"") + JsonEscLib(buf) +
+        L"\");}catch(e){}");
+    return;
+  }
   SendMessageW(edit_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(buf));
   MarkDirty();
 }
@@ -7241,6 +7425,10 @@ bool NotesWindow::TryContinueMarkdownList() {
 }
 
 void NotesWindow::InsertSoftLineBreak() {
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"insert", L"{\"text\":\"\\n\"}");
+    return;
+  }
   // WYSIWYG: Toast maps Shift-Enter→Enter; host steals key and runs JS.
   if (wysiwyg_ && web_.Available()) {
     web_.EvalScript(
@@ -8270,6 +8458,18 @@ void NotesWindow::PasteHtmlAsMarkdown() {
   }
   const std::wstring wide = HtmlToMarkdown(WidenUtf8(html));
   EnsureSourceEditForFormat();
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"insert", std::wstring(L"{\"text\":\"") +
+                                     JsonEscLib(wide) + L"\"}");
+    return;
+  }
+  if (wysiwyg_ && PathLooksMarkdown()) {
+    web_.EvalScript(
+        std::wstring(L"try{var api=window.__desknoteGetEditorApi&&window.__desknoteGetEditorApi();"
+                     L"if(api)api.insertText(\"") + JsonEscLib(wide) +
+        L"\");}catch(e){}");
+    return;
+  }
   if (edit_) {
     SendMessageW(edit_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(wide.c_str()));
     MarkDirty();
@@ -8500,6 +8700,7 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
   EnsureTabStates();
   if (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_states_.size())) {
     tab_states_[static_cast<size_t>(tab_index_)].wysiwyg = true;
+    web_.SetSourceMode(tab_states_[static_cast<size_t>(tab_index_)].source_view);
   }
   UpdateModeStrip();
   RefreshTitle();
@@ -9265,6 +9466,14 @@ void NotesWindow::GotoLine(int line0) {
   if (!edit_ || line0 < 0) {
     return;
   }
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    SetMarkdownSourceView(true);
+  }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"setLine", std::wstring(L"{\"line\":") +
+                                      std::to_wstring(line0) + L",\"col\":0}");
+    return;
+  }
   const LRESULT index =
       SendMessageW(edit_, EM_LINEINDEX, static_cast<WPARAM>(line0), 0);
   if (index < 0) {
@@ -9882,6 +10091,13 @@ void NotesWindow::DuplicateCurrentLine() {
     return;
   }
   EnsureSourceEditForFormat();
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    SetMarkdownSourceView(true);
+  }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(L"duplicateLine");
+    return;
+  }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int line =
@@ -9928,6 +10144,13 @@ void NotesWindow::MoveCurrentLine(int delta) {
     return;
   }
   EnsureSourceEditForFormat();
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
+    SetMarkdownSourceView(true);
+  }
+  if (MarkdownSourceActive()) {
+    web_.SourceCommand(delta < 0 ? L"moveLineUp" : L"moveLineDown");
+    return;
+  }
   CHARRANGE cr{};
   SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
   const int line =
@@ -10143,6 +10366,28 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
     }
     return false;
   }
+  if (wysiwyg_ && web_.IsSourceMode() && sync_wysiwyg) {
+    const std::wstring opts =
+        std::wstring(L"{\"what\":\"") + JsonEscLib(find_what_) +
+        L"\",\"match_case\":" + (match_case ? L"true" : L"false") +
+        L",\"whole\":" + (whole ? L"true" : L"false") +
+        L",\"regex\":" + (find_regex_ ? L"true" : L"false") +
+        L",\"wrap\":" + (wrap ? L"true" : L"false") +
+        L",\"direction\":\"" + (down ? L"next" : L"prev") + L"\"}";
+    const std::wstring res = web_.SourceFind(opts, 400);
+    const bool ok = res.find(L"\"ok\":true") != std::wstring::npos;
+    if (status_out) {
+      *status_out = ok ? L"" : L"未找到";
+    }
+    return ok;
+  }
+  if (wysiwyg_ && !web_.IsSourceMode() && sync_wysiwyg) {
+    const bool found = web_.VisualFind(find_what_, match_case, !down, wrap);
+    if (status_out) {
+      *status_out = found ? L"" : L"未找到";
+    }
+    return found;
+  }
   if (wysiwyg_ && sync_wysiwyg) {
     SyncFromWysiwyg();
   }
@@ -10304,6 +10549,19 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
   if (!edit_) {
     return false;
   }
+  if (wysiwyg_ && web_.IsSourceMode()) {
+    const std::wstring opts =
+        std::wstring(L"{\"what\":\"") + JsonEscLib(find_what_) +
+        L"\",\"replacement\":\"" + JsonEscLib(replace_with_) +
+        L"\",\"match_case\":" + (match_case ? L"true" : L"false") +
+        L",\"whole\":" + (whole ? L"true" : L"false") +
+        L",\"regex\":" + (find_regex_ ? L"true" : L"false") +
+        L",\"wrap\":" + (wrap ? L"true" : L"false") +
+        L",\"replace_current\":true}";
+    web_.SourceFind(opts, 400);
+    RunFindOnce(true, wrap, match_case, whole, status_out, true);
+    return true;
+  }
   if (wysiwyg_) {
     SyncFromWysiwyg();
   }
@@ -10376,6 +10634,23 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
 int NotesWindow::RunReplaceAll(bool match_case, bool whole) {
   if (!edit_ || find_what_[0] == 0) {
     return 0;
+  }
+  if (wysiwyg_ && web_.IsSourceMode()) {
+    const std::wstring opts =
+        std::wstring(L"{\"what\":\"") + JsonEscLib(find_what_) +
+        L"\",\"replacement\":\"" + JsonEscLib(replace_with_) +
+        L"\",\"match_case\":" + (match_case ? L"true" : L"false") +
+        L",\"whole\":" + (whole ? L"true" : L"false") +
+        L",\"regex\":" + (find_regex_ ? L"true" : L"false") +
+        L",\"replace_all\":true}";
+    const std::wstring res = web_.SourceFind(opts, 800);
+    // Parse "count":N from the result JSON.
+    int count = 0;
+    const size_t cp = res.find(L"\"count\":");
+    if (cp != std::wstring::npos) {
+      count = _wtoi(res.c_str() + cp + 8);
+    }
+    return count;
   }
   if (wysiwyg_) {
     SyncFromWysiwyg();
@@ -11817,16 +12092,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
         const int line = LibJsonInt(json, L"line");
         if (line >= 0) {
           if (PathLooksMarkdown() && wysiwyg_) {
-            // Markdown 默认打开在只读预览/WYSIWYG；跳行依赖 RichEdit 行号，
-            // 先切到源码编辑模式再 GotoLine。切走前必须 SyncFromWysiwyg：
-            // WYSIWYG 下 RichEdit 只是去掉了「# 标题」行的正文暂存缓冲区，
-            // 直接 wysiwyg_ = false 会让源码模式只看到正文，随后保存丢掉标题行。
-            SyncFromWysiwyg();
-            has_pending_tab_markdown_ = false;
-            pending_tab_markdown_.clear();
-            wysiwyg_ = false;
-            ApplyWysiwygVisibility();
-            LayoutClient();
+            // Markdown lines live in the page's source view; switch to it so
+            // the jump targets the real document (same view SyncFromWysiwyg
+            // uses, no second editor involved).
+            SetMarkdownSourceView(true);
           }
           if (preview_ && preview_web_.Host()) {
             preview_web_.Hide();
@@ -13156,19 +13425,20 @@ void NotesWindow::OpenSidebarResult(int index) {
   if (hit.line < 0) {
     return;
   }
-  if (!PathLooksMarkdown()) {
+  if (PathLooksMarkdown() && wysiwyg_) {
+    SetMarkdownSourceView(true);
+  } else if (!PathLooksMarkdown()) {
     has_pending_tab_markdown_ = false;
     if (wysiwyg_) {
       wysiwyg_ = false;
       ApplyWysiwygVisibility();
-      LayoutClient();
     }
-    if (preview_ && preview_web_.Host()) {
-      preview_web_.Hide();
-    }
-    pending_goto_line_ = hit.line;
-    PostMessageW(hwnd_, WM_APP + 60, 0, 0);
   }
+  if (preview_ && preview_web_.Host()) {
+    preview_web_.Hide();
+  }
+  pending_goto_line_ = hit.line;
+  PostMessageW(hwnd_, WM_APP + 60, 0, 0);
 }
 
 void NotesWindow::RebuildSidebar() {
@@ -14818,8 +15088,9 @@ LRESULT CALLBACK NotesWindow::TitleEditProc(HWND hwnd, UINT msg, WPARAM wparam,
     if (self->wysiwyg_ && self->web_.ContentReady() && self->web_.Host()) {
       SetFocus(self->web_.Host());
       self->web_.EvalScript(
-          L"try{var e=document.querySelector('.ProseMirror');"
-          L"if(e)e.focus()}catch(ex){}");
+          L"try{if(window.__desknoteFocusEditor)window.__desknoteFocusEditor();"
+          L"else{var e=document.querySelector('.ProseMirror');"
+          L"if(e)e.focus()}}catch(ex){}");
     } else if (self->edit_) {
       SetFocus(self->edit_);
     }
@@ -15002,7 +15273,11 @@ LRESULT CALLBACK NotesWindow::EditProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     }
     if (ctrl && !shift && (wparam == 'E' || wparam == 'e')) {
-      self->ShowEditMode();
+      if (self->PathLooksMarkdown() && self->wysiwyg_ && !self->toast_) {
+        self->SetMarkdownSourceView(!self->web_.IsSourceMode());
+      } else {
+        self->ShowEditMode();
+      }
       return 0;
     }
     if (ctrl && shift && (wparam == 'F' || wparam == 'f')) {
@@ -15472,7 +15747,11 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           SearchLibrary();
           return 0;
         case kMenuEditMode:
-          ShowEditMode();
+          if (PathLooksMarkdown() && wysiwyg_ && !toast_) {
+            SetMarkdownSourceView(!web_.IsSourceMode());
+          } else {
+            ShowEditMode();
+          }
           return 0;
         case kMenuPreview:
           PreviewMarkdown();
@@ -16444,18 +16723,23 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (pending_goto_line_ >= 0) {
         const int line = pending_goto_line_;
         pending_goto_line_ = -1;
-        GotoLine(line);
-        if (edit_) {
-          const LRESULT start =
-              SendMessageW(edit_, EM_LINEINDEX, static_cast<WPARAM>(line), 0);
-          if (start >= 0) {
-            const LRESULT len = SendMessageW(
-                edit_, EM_LINELENGTH, static_cast<WPARAM>(start), 0);
-            CHARRANGE cr{};
-            cr.cpMin = static_cast<LONG>(start);
-            cr.cpMax = static_cast<LONG>(start + (std::max)(LRESULT{0}, len));
-            SendMessageW(edit_, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&cr));
-            SendMessageW(edit_, EM_SCROLLCARET, 0, 0);
+        if (MarkdownSourceActive()) {
+          web_.SourceCommand(L"gotoLineSelect", std::wstring(L"{\"line\":") +
+                                                    std::to_wstring(line) + L"}");
+        } else {
+          GotoLine(line);
+          if (edit_) {
+            const LRESULT start =
+                SendMessageW(edit_, EM_LINEINDEX, static_cast<WPARAM>(line), 0);
+            if (start >= 0) {
+              const LRESULT len = SendMessageW(
+                  edit_, EM_LINELENGTH, static_cast<WPARAM>(start), 0);
+              CHARRANGE cr{};
+              cr.cpMin = static_cast<LONG>(start);
+              cr.cpMax = static_cast<LONG>(start + (std::max)(LRESULT{0}, len));
+              SendMessageW(edit_, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&cr));
+              SendMessageW(edit_, EM_SCROLLCARET, 0, 0);
+            }
           }
         }
       }

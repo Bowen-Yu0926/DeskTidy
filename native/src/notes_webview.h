@@ -117,6 +117,19 @@ class NotesWebView {
   bool PrintToPdf(const std::wstring& path, std::wstring* err);
   // Send execCommand to webview (copy, cut, paste, undo, redo, selectAll)
   void ExecCommand(const std::wstring& cmd);
+  // In-page Markdown source view (single document, two views).
+  void SetSourceMode(bool on);
+  // Source-view edit commands: "wrap"/"insert"/"prefixLine"/"duplicateLine"/
+  // "moveLineUp"/"moveLineDown"/"setLine".
+  void SourceCommand(const std::wstring& cmd, const std::wstring& arg_json = L"{}");
+  // Run find/replace in the source view; returns raw JSON result synchronously
+  // (small doc edit, short wait).
+  std::wstring SourceFind(const std::wstring& opts_json, DWORD timeout_ms = 250);
+  // Find-and-select in the visual (ProseMirror) view via window.find.
+  bool VisualFind(const std::wstring& what, bool match_case, bool backwards,
+                  bool wrap, DWORD timeout_ms = 250);
+  bool IsSourceMode() const { return source_mode_; }
+  void SetSourceModeLocal(bool on) { source_mode_ = on; }
 
   HWND Host() const { return host_; }
 
@@ -127,7 +140,7 @@ class NotesWebView {
   // WYSIWYG document changed (Toast `changed` message with markdown).
   std::function<void()> on_changed;
   // Immediate dirty signal (no markdown body) — debounce window safe.
-  std::function<void()> on_dirty;
+  std::function<void(bool real_input)> on_dirty;
   // Page booted empty / resized and wants the host to re-push markdown.
   std::function<void()> on_need_content;
   // Toast applied a setMarkdown/boot — host may swap from staging RichEdit.
@@ -204,6 +217,7 @@ class NotesWebView {
   unsigned render_done_token_ = 0;
   bool print_done_ = false;
   bool print_ok_ = false;
+  bool source_mode_ = false;
   void* controller_ = nullptr;  // ICoreWebView2Controller*
   void* webview_ = nullptr;     // ICoreWebView2*
   // EventRegistrationTokens for the handlers registered in Create(). They are

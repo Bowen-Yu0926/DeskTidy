@@ -1600,10 +1600,34 @@
       scroll-behavior: auto !important;
     }
   }
+  /* In-page Markdown source view: same document, plain textarea. */
+  #dsk-source {
+    display: none;
+    box-sizing: border-box;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    margin: 0;
+    padding: 10px 18px 24px;
+    border: 0;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--text, #22303E);
+    font-family: "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+    font-size: 14px;
+    line-height: 1.65;
+    tab-size: 2;
+    white-space: pre;
+    overflow: auto;
+  }
+  body.dsk-source-mode #dsk-source { display: block; }
+  body.dsk-source-mode #editor { display: none !important; }
 </style>
 </head>
 <body>
   <div id="editor"></div>
+  <textarea id="dsk-source" spellcheck="false" autocorrect="off" autocapitalize="off" wrap="off" aria-label="Markdown 源码"></textarea>
   <!-- Bundle loads async after title chromeReady — Typora-class open. -->
   <script>
 (function () {
@@ -1752,7 +1776,10 @@
 
   function composedMarkdown() {
     var body = "";
-    if (editorApi) {
+    if (sourceMode) {
+      var srcEl = document.getElementById("dsk-source");
+      body = srcEl ? srcEl.value : "";
+    } else if (editorApi) {
       try {
         body = editorApi.getMarkdown() || "";
       } catch (e) {
@@ -1770,7 +1797,7 @@
   window.__desknoteSetHostTitle = function (t) {
     hostTitle = String(t || "").replace(/[\r\n]+/g, " ");
     if (hostTitle) emitTitleLine = true;
-    if (!editorApi) {
+    if (!editorApi && !sourceMode) {
       latestMd = composedMarkdown();
       if (pendingBoot) pendingBoot.md = latestMd;
       return;
@@ -1829,6 +1856,10 @@
   // already owns focus.
   window.__desknoteFocusEditor = function () {
     try {
+      if (sourceMode) {
+        var ta = sourceEl();
+        if (ta) { ta.focus(); return; }
+      }
       var ae = document.activeElement;
       if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT")) {
         return;
@@ -2040,6 +2071,7 @@
     }
     assetBaseUrl = String(baseUrl || "");
     var parts = applyDoc(md || "", theme);
+    loadSourceText(latestMd);
     var el = document.getElementById("editor");
     if (el) {
       el.classList.remove("desknote-body-pending");
@@ -2101,6 +2133,7 @@
     }
     assetBaseUrl = String(baseUrl || "");
     var parts = applyDoc(md || "", theme || "");
+    loadSourceText(latestMd);
     // Body surface ready to cover the RichEdit staging buffer.
     post({ type: "chromeReady", token: myToken });
     if (!editorApi) {
@@ -2146,6 +2179,365 @@
     }
   };
 
+  // ---------------------------------------------------------------------
+  // In-page Markdown source view (single document, two views)
+  // ---------------------------------------------------------------------
+  var sourceMode = false;
+
+  function sourceEl() { return document.getElementById("dsk-source"); }
+
+  function bindSourceInput() {
+    var ta = sourceEl();
+    if (!ta || ta.__dskSourceInputBound) return;
+    ta.__dskSourceInputBound = true;
+    ta.addEventListener("input", function () {
+      if (suppress) return;
+      mdDirty = true;
+      post({ type: "dirty", token: latestSetToken, real: true });
+      scheduleChangePost();
+    });
+    ta.addEventListener("keydown", function (e) {
+      if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        var a = ta.selectionStart, b = ta.selectionEnd;
+        ta.value = ta.value.slice(0, a) + "  " + ta.value.slice(b);
+        try { ta.setSelectionRange(a + 2, a + 2); } catch (_) {}
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+  }
+
+  function loadSourceText(md) {
+    var ta = sourceEl();
+    if (!ta) return;
+    ta.value = splitTitleBody(md || "").body || "";
+  }
+
+  function syncSourceToVisual(body) {
+    if (!editorApi) return;
+    var prevSuppress = suppress;
+    suppress = true;
+    try { editorApi.setMarkdown(body || ""); } catch (e) {}
+    suppress = prevSuppress;
+    healEditorImages();
+    setTimeout(healEditorImages, 60);
+    setTimeout(restoreAllTableSizes, 40);
+  }
+
+  function setSourceMode(on) {
+    on = !!on;
+    if (on === sourceMode) return false;
+    if (on) {
+      refreshLatestMd();
+      loadSourceText(latestMd);
+      sourceMode = true;
+      document.body.classList.add("dsk-source-mode");
+      var ta = sourceEl();
+      if (ta) { try { ta.focus(); } catch (e) {} }
+    } else {
+      var ta2 = sourceEl();
+      var body = ta2 ? (ta2.value || "") : "";
+      sourceMode = false;
+      document.body.classList.remove("dsk-source-mode");
+      if (!editorApi) {
+        latestMd = joinTitleBody(currentTitle(), body);
+        mdDirty = false;
+        if (pendingBoot) pendingBoot.md = latestMd;
+      } else {
+        syncSourceToVisual(body);
+        // Keep the host cache coherent immediately: visual re-render is async
+        // and the next Save may pull before Crepe's markdown walk settles.
+        latestMd = joinTitleBody(currentTitle(), body);
+        mdDirty = false;
+      }
+      try { if (window.__desknoteFocusEditor) window.__desknoteFocusEditor(); } catch (e) {}
+    }
+    return true;
+  }
+
+  // Visual-view formatting helpers: drive the editor's own toolbar buttons
+  // (Crepe commands) so the change goes through the live ProseMirror doc.
+  window.__desknoteGetEditorApi = function () { return editorApi; };
+  window.__desknoteToolbarCommand = function (tip) {
+    if (!editorApi || sourceMode) return false;
+    try {
+      var items = document.querySelectorAll("#editor .milkdown-top-bar .top-bar-item");
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].dataset && items[i].dataset.tip === tip) {
+          items[i].click();
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  };
+  window.__desknoteInsertMark = function (mark) {
+    var tip = mark === "strong" ? "加粗" :
+              mark === "emphasis" ? "斜体" :
+              mark === "strike" ? "删除线" :
+              mark === "code" ? "行内代码" : "";
+    if (tip && window.__desknoteToolbarCommand(tip)) return true;
+    if (!editorApi || sourceMode) return false;
+    try {
+      var md = mark === "strong" ? "**" : mark === "emphasis" ? "*" :
+               mark === "strike" ? "~~" : mark === "code" ? "`" : "";
+      if (!md) return false;
+      var sel = window.getSelection ? String(window.getSelection()) : "";
+      editorApi.insertText(md + sel + md);
+      mdDirty = true;
+      signalDirty();
+      scheduleChangePost();
+      return true;
+    } catch (e) { return false; }
+  };
+  window.__desknoteSetBlockHeading = function (level) {
+    if (!editorApi || sourceMode) return false;
+    try {
+      // Open the gutter heading menu for the block at the caret and pick a level.
+      var sel = window.getSelection ? window.getSelection() : null;
+      var blk = sel && sel.anchorNode ? (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement) : null;
+      var btn = document.getElementById("dsk-gutter-heading");
+      if (btn) {
+        if (!btn.classList || !btn.classList.contains("open")) {
+          try { btn.click(); } catch (e) {}
+        }
+        var opt = document.querySelector('#dsk-gutter-menu .gm-opt[data-level="' + level + '"]');
+        if (opt && !opt.classList.contains("active")) { opt.click(); return true; }
+        if (opt && opt.classList.contains("active")) return true;
+      }
+    } catch (e) {}
+    return false;
+  };
+  // In visual view find: use Blink's window.find to move/highlight the match.
+  window.__desknoteVisualFind = function (what, match_case, backwards, wrap) {
+    if (!what) return false;
+    try {
+      if (typeof window.find === "function") {
+        var ok = window.find(what, !!match_case, !!backwards, !!wrap, false, true, false);
+        if (ok) {
+          var pm = document.querySelector("#editor .ProseMirror");
+          if (pm) { try { pm.focus({ preventScroll: true }); } catch (e) { pm.focus(); } }
+        }
+        return !!ok;
+      }
+    } catch (e) {}
+    return false;
+  };
+
+  window.__desknoteSourceMode = function (on) { return setSourceMode(on); };
+  window.__desknoteIsSourceMode = function () { return sourceMode; };
+
+  // Source-mode commands: line operations, selection formatting, insert/type.
+  function sourceLineRange(ta, pos) {
+    var v = ta.value;
+    var start = v.lastIndexOf("\n", pos - 1) + 1;
+    var end = v.indexOf("\n", pos);
+    if (end < 0) end = v.length;
+    return { start: start, end: end };
+  }
+
+  function sourceReplaceRange(ta, from, to, text, selStart, selEnd) {
+    ta.value = ta.value.slice(0, from) + text + ta.value.slice(to);
+    var s = (selStart == null) ? from + text.length : selStart;
+    var e = (selEnd == null) ? s : selEnd;
+    try { ta.setSelectionRange(s, e); } catch (_) {}
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  window.__desknoteSourceCommand = function (cmd, arg) {
+    var ta = sourceEl();
+    if (!ta || !sourceMode) return false;
+    var v = ta.value;
+    var a = ta.selectionStart, b = ta.selectionEnd;
+    var sel = v.slice(a, b);
+    cmd = String(cmd || "");
+    if (cmd === "wrap") {
+      var left = String((arg && arg.left) || ""), right = String((arg && arg.right) || "");
+      sourceReplaceRange(ta, a, b, left + sel + right,
+                         a + left.length, a + left.length + sel.length);
+      return true;
+    }
+    if (cmd === "insert") {
+      var text = String((arg && arg.text) || "");
+      sourceReplaceRange(ta, a, b, text, a + text.length, a + text.length);
+      return true;
+    }
+    if (cmd === "prefixLine") {
+      var prefix = String((arg && arg.prefix) || "");
+      var r = sourceLineRange(ta, a);
+      sourceReplaceRange(ta, r.start, r.start, prefix, a + prefix.length, b + prefix.length);
+      return true;
+    }
+    if (cmd === "setLine") {
+      var lines = v.split("\n");
+      var lineNo = Math.max(0, Math.min(lines.length - 1, Number(arg && arg.line) || 0));
+      var col = (arg && arg.col != null) ? Math.max(0, Math.min(lines[lineNo].length, Number(arg.col))) : 0;
+      var pos = 0;
+      for (var i = 0; i < lineNo; i++) pos += lines[i].length + 1;
+      ta.focus();
+      try { ta.setSelectionRange(pos + col, pos + col); } catch (_) {}
+      var lh = parseFloat(getComputedStyle(ta).lineHeight) || 22;
+      ta.scrollTop = Math.max(0, lineNo * lh - ta.clientHeight / 3);
+      return true;
+    }
+    if (cmd === "gotoLineSelect") {
+      var gl = v.split("\n");
+      var ln = Math.max(0, Math.min(gl.length - 1, Number(arg && arg.line) || 0));
+      var p0 = 0;
+      for (var gi = 0; gi < ln; gi++) p0 += gl[gi].length + 1;
+      ta.focus();
+      try { ta.setSelectionRange(p0, p0 + gl[ln].length); } catch (_) {}
+      var lh0 = parseFloat(getComputedStyle(ta).lineHeight) || 22;
+      ta.scrollTop = Math.max(0, ln * lh0 - ta.clientHeight / 3);
+      return true;
+    }
+    if (cmd === "lineIndex") {
+      return true; // handled via __desknoteSourceLineCount / Range
+    }
+    if (cmd === "duplicateLine" || cmd === "moveLineUp" || cmd === "moveLineDown") {
+      var lr = sourceLineRange(ta, a);
+      var curLine = v.slice(lr.start, lr.end);
+      if (cmd === "duplicateLine") {
+        var ins = "\n" + curLine;
+        sourceReplaceRange(ta, lr.end, lr.end, ins,
+                           a + ins.length, b + ins.length);
+        return true;
+      }
+      var delta = (cmd === "moveLineUp") ? -1 : 1;
+      var otherStart, otherEnd;
+      if (delta < 0) {
+        if (lr.start === 0) return false;
+        otherEnd = lr.start - 1;
+        otherStart = v.lastIndexOf("\n", otherEnd - 1) + 1;
+      } else {
+        if (lr.end >= v.length) return false;
+        otherStart = lr.end + 1;
+        otherEnd = v.indexOf("\n", otherStart);
+        if (otherEnd < 0) otherEnd = v.length;
+      }
+      var otherLine = v.slice(otherStart, otherEnd);
+      var swapped = (delta < 0) ? (curLine + "\n" + otherLine) : (otherLine + "\n" + curLine);
+      var rangeFrom = (delta < 0) ? otherStart : lr.start;
+      var rangeTo = (delta < 0) ? lr.end : otherEnd;
+      var offsetInCur = a - lr.start;
+      var caret = (delta < 0) ? otherStart + offsetInCur : lr.start + otherLine.length + 1 + offsetInCur;
+      sourceReplaceRange(ta, rangeFrom, rangeTo, swapped, caret, caret);
+      return true;
+    }
+    if (cmd === "getSel") {
+      return { start: a, end: b, text: sel };
+    }
+    if (cmd === "selectAll") {
+      ta.focus();
+      try { ta.setSelectionRange(0, v.length); } catch (_) {}
+      return true;
+    }
+    return false;
+  };
+
+  window.__desknoteSourceFind = function (opts) {
+    var ta = sourceEl();
+    opts = opts || {};
+    if (opts.line_count) {
+      if (!ta || !sourceMode) return { ok: false, count: 0 };
+      return { ok: true, count: ta.value.split("\n").length };
+    }
+    if (opts.get_sel) {
+      if (!ta || !sourceMode) return { ok: false, text: "" };
+      return { ok: true, text: ta.value.slice(ta.selectionStart, ta.selectionEnd) };
+    }
+    if (!ta || !sourceMode) return { ok: false, count: 0 };
+    var what = String(opts.what || "");
+    if (!what) return { ok: false, count: 0 };
+    var flags = "g" + (opts.match_case ? "" : "i");
+    var re;
+    try {
+      var pat = what;
+      if (opts.regex) {
+        if (opts.whole) pat = "\\b(?:" + pat + ")\\b";
+      } else {
+        pat = pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (opts.whole) pat = "\\b(?:" + pat + ")\\b";
+      }
+      re = new RegExp(pat, flags);
+    } catch (e) { return { ok: false, error: "正则表达式无效", count: 0 }; }
+    var v = ta.value;
+    var matches = [];
+    var m;
+    while ((m = re.exec(v)) !== null) {
+      if (m[0].length === 0) { re.lastIndex++; continue; }
+      matches.push({ start: m.index, end: m.index + m[0].length });
+      if (matches.length > 100000) break;
+    }
+    if (!matches.length) {
+      if (opts.alert_on_miss !== false) return { ok: false, count: 0, status: "未找到" };
+      return { ok: false, count: 0 };
+    }
+    var from = ta.selectionStart, to = ta.selectionEnd;
+    if (opts.replace_all) {
+      var repl = String(opts.replacement || "");
+      var out = "";
+      var last = 0;
+      for (var i = 0; i < matches.length; i++) {
+        out += v.slice(last, matches[i].start);
+        var piece = v.slice(matches[i].start, matches[i].end);
+        if (opts.regex) {
+          try { piece = piece.replace(new RegExp(pat, flags.replace("g", "")), repl); } catch (e2) {}
+        } else {
+          piece = repl;
+        }
+        out += piece;
+        last = matches[i].end;
+      }
+      out += v.slice(last);
+      ta.value = out;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      return { ok: true, count: matches.length };
+    }
+    if (opts.replace_current) {
+      var matchAtSel = false;
+      for (var k = 0; k < matches.length; k++) {
+        if (matches[k].start === from && matches[k].end === to) { matchAtSel = true; break; }
+      }
+      if (matchAtSel) {
+        var repl2 = String(opts.replacement || "");
+        var piece2 = v.slice(from, to);
+        if (opts.regex) {
+          try { piece2 = piece2.replace(new RegExp(pat, flags.replace("g", "")), repl2); } catch (e3) {}
+        } else {
+          piece2 = repl2;
+        }
+        sourceReplaceRange(ta, from, to, piece2, from + piece2.length, from + piece2.length);
+        return { ok: true, count: 1, replaced: 1 };
+      }
+    }
+    var pick = null;
+    if (opts.direction === "prev") {
+      for (var j = matches.length - 1; j >= 0; j--) {
+        if (matches[j].start < from) { pick = matches[j]; break; }
+      }
+      if (!pick && opts.wrap) pick = matches[matches.length - 1];
+    } else {
+      for (var q = 0; q < matches.length; q++) {
+        if (matches[q].start >= to) { pick = matches[q]; break; }
+      }
+      if (!pick && opts.wrap) pick = matches[0];
+    }
+    if (!pick) return { ok: false, count: matches.length, status: "未找到" };
+    ta.focus();
+    try { ta.setSelectionRange(pick.start, pick.end); } catch (_) {}
+    var lh = parseFloat(getComputedStyle(ta).lineHeight) || 22;
+    var lineNo = v.slice(0, pick.start).split("\n").length - 1;
+    ta.scrollTop = Math.max(0, lineNo * lh - ta.clientHeight / 3);
+    return { ok: true, count: matches.length };
+  };
+
+  window.__desknoteSourceLineCount = function () {
+    var ta = sourceEl();
+    if (!ta || !sourceMode) return 0;
+    return ta.value.split("\n").length;
+  };
+
   window.__desknoteWysiwygGet = function () {
     if (mdDirty || editorApi) refreshLatestMd();
     // Pull during Save — drop pending dirty timers so a late post cannot
@@ -2184,7 +2576,8 @@
       "#editor .ProseMirror{" +
       'font-family:"' + safe + '","Microsoft YaHei","微软雅黑",sans-serif;' +
       "font-size:" + px + "px;" +
-      "}";
+      "}" +
+      "#dsk-source{font-size:" + Math.round(px * 100) / 100 + "px;}";
   }
 
   window.__desknoteWysiwygResize = function (h) {
@@ -2196,6 +2589,10 @@
   // Shift+Enter: Crepe maps it to a plain Enter; the host steals the key and
   // asks for a hard break instead (Notepad-class line break, no new block).
   window.__desknoteSoftBreak = function () {
+    if (sourceMode) {
+      window.__desknoteSourceCommand("insert", { text: "\n" });
+      return true;
+    }
     if (!editorApi) return false;
     try {
       editorApi.insertHardBreak();
@@ -3396,9 +3793,15 @@
           }
         }
       } else if (msg.type === "insertImage") {
-        if (!editorApi) return;
         var url = msg.url || "";
         if (!url) return;
+        if (sourceMode) {
+          var alt0 = String(msg.alt || "").replace(/[\[\]]/g, " ");
+          var mdImg = "![" + alt0 + "](" + url + ")";
+          window.__desknoteSourceCommand("insert", { text: mdImg });
+          return;
+        }
+        if (!editorApi) return;
         if (msg.baseUrl) {
           assetBaseUrl = String(msg.baseUrl);
           if (editorApi.setAssetBaseUrl) {
@@ -3422,6 +3825,10 @@
           setTimeout(healEditorImages, 40);
         } catch (err) {}
       } else if (msg.type === "insert") {
+        if (sourceMode) {
+          window.__desknoteSourceCommand("insert", { text: String(msg.md || "") });
+          return;
+        }
         if (!editorApi) return;
         try {
           editorApi.insertText(msg.md || "");
@@ -3429,9 +3836,24 @@
           signalDirty();
           scheduleChangePost();
         } catch (err) {}
+      } else if (msg.type === "setSourceMode") {
+        window.__desknoteSourceMode(!!msg.on);
+      } else if (msg.type === "sourceCommand") {
+        window.__desknoteSourceCommand(msg.cmd || "", msg.arg || {});
       } else if (msg.type === "execCommand") {
         try {
           var cmd = String(msg.command || "");
+          var taExec = sourceEl();
+          if (sourceMode && taExec) {
+            taExec.focus();
+            if (cmd === "selectAll") {
+              taExec.select();
+            } else if (cmd === "cut" || cmd === "copy" || cmd === "paste" ||
+                       cmd === "undo" || cmd === "redo") {
+              try { document.execCommand(cmd); } catch (e4) {}
+            }
+            return;
+          }
           if (cmd === "selectAll") {
             if (editorApi && editorApi.selectAll) {
               editorApi.selectAll();
@@ -4280,6 +4702,7 @@
   }
 
   function ready() {
+    bindSourceInput();
     bindSoftBreakKeys();
     bindImageChrome();
     bindImagePluginShortcuts();

@@ -59,6 +59,7 @@ class NotesWindow {
 
   struct TabState {
     bool wysiwyg = false;
+    bool source_view = false;  // Markdown page shown in source view.
     bool wrap = true;  // Per-tab word wrap (Python page.wrap).
     LONG caret = 0;
     int first_visible_line = 0;  // Restore scroll on tab switch.
@@ -121,6 +122,10 @@ class NotesWindow {
   void WrapSelectionMarkdown(const wchar_t* left, const wchar_t* right);
   // Leave preview so Format/insert menu actions hit the visible source editor.
   void EnsureSourceEditForFormat();
+  // Markdown + WYSIWYG + page in source view (single doc, two views).
+  bool MarkdownSourceActive() const;
+  // Switch the Markdown page between visual (WYSIWYG) and source view.
+  void SetMarkdownSourceView(bool on);
   void ApplyBold();
   void ApplyItalic();
   void ApplyUnderline();

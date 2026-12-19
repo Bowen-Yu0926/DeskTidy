@@ -1426,15 +1426,16 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     if (render_token_ != 0 && tok != render_token_) {
       return;
     }
-    // setMarkdown / PullMarkdown / post-Save Toast churn — ignore so a
-    // freshly saved or seeded note does not stick on the unsaved disc.
+    // Source textarea posts real user input with real:true — it must not be
+    // swallowed by the post-Save quiet window (only programmatic echoes are).
+    const bool real_input = JsonBoolField(json, L"real", false);
     if (SetHandshakeActive() || pulling_md_ ||
-        (quiet_dirty_until_ != 0 &&
+        (!real_input && quiet_dirty_until_ != 0 &&
          GetTickCount64() < quiet_dirty_until_)) {
       return;
     }
     if (on_dirty) {
-      on_dirty();
+      on_dirty(real_input);
     } else if (on_changed) {
       on_changed();
     }
@@ -1503,6 +1504,14 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     content_ready_ = true;
     applying_set_ = false;
     applying_set_deadline_ = 0;
+    // Source view is a per-page DOM state; re-assert it after every set so a
+    // tab switch that happened while the page was still rendering restores it.
+    if (source_mode_ && kind_ == Kind::kWysiwyg) {
+      if (auto* w = static_cast<ICoreWebView2*>(webview_)) {
+        w->PostWebMessageAsJson(
+            L"{\"type\":\"setSourceMode\",\"on\":true}");
+      }
+    }
     if (!was_ready && on_content_ready) {
       on_content_ready();
     }
@@ -1670,6 +1679,7 @@ void NotesWebView::Destroy() {
   available_ = false;
   ready_ = false;
   content_ready_ = false;
+  source_mode_ = false;
   visible_state_ = -1;
   has_last_bounds_ = false;
   last_ww_height_ = -1;
@@ -2088,11 +2098,159 @@ bool NotesWebView::PrintToPdf(const std::wstring& path, std::wstring* err) {
   return true;
 }
 
+bool NotesWebView::VisualFind(const std::wstring& what, bool match_case,
+                              bool backwards, bool wrap, DWORD timeout_ms) {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !ready_ || kind_ != Kind::kWysiwyg || what.empty()) {
+    return false;
+  }
+  struct FindWait {
+    bool done = false;
+    bool ok = false;
+  } wait;
+  const auto alive = alive_;
+  const std::wstring script =
+      std::wstring(L"(function(){try{return !!window.__desknoteVisualFind(\"") +
+      JsonEscape(what) + L"\"," + (match_case ? L"true" : L"false") + L"," +
+      (backwards ? L"true" : L"false") + L"," + (wrap ? L"true" : L"false") +
+      L");}catch(e){return false;}})()";
+  web->ExecuteScript(
+      script.c_str(),
+      Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+          [&wait, alive](HRESULT hr, LPCWSTR result_json) -> HRESULT {
+            if (!alive || !*alive) {
+              wait.done = true;
+              return S_OK;
+            }
+            if (SUCCEEDED(hr) && result_json && wcscmp(result_json, L"true") == 0) {
+              wait.ok = true;
+            }
+            wait.done = true;
+            return S_OK;
+          })
+          .Get());
+  const DWORD start = GetTickCount();
+  while (alive && *alive && !wait.done &&
+         GetTickCount() - start < (timeout_ms ? timeout_ms : 250)) {
+    PumpWebViewWaitMessages(parent_);
+    Sleep(5);
+  }
+  return wait.done && wait.ok;
+}
+
 void NotesWebView::ExecCommand(const std::wstring& cmd) {
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web) return;
   std::wstring msg = L"{\"type\":\"execCommand\",\"command\":\"" + JsonEscape(cmd) + L"\"}";
   web->PostWebMessageAsJson(msg.c_str());
+}
+
+void NotesWebView::SetSourceMode(bool on) {
+  source_mode_ = on;
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
+    return;
+  }
+  web->PostWebMessageAsJson(
+      on ? L"{\"type\":\"setSourceMode\",\"on\":true}"
+         : L"{\"type\":\"setSourceMode\",\"on\":false}");
+}
+
+void NotesWebView::SourceCommand(const std::wstring& cmd,
+                                 const std::wstring& arg_json) {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
+    return;
+  }
+  const std::wstring arg = arg_json.empty() ? L"{}" : arg_json;
+  const std::wstring json = L"{\"type\":\"sourceCommand\",\"cmd\":\"" +
+                            JsonEscape(cmd) + L"\",\"arg\":" + arg + L"}";
+  web->PostWebMessageAsJson(json.c_str());
+}
+
+std::wstring NotesWebView::SourceFind(const std::wstring& opts_json,
+                                      DWORD timeout_ms) {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
+    return L"";
+  }
+  struct FindWait {
+    bool done = false;
+    std::wstring result;
+  } wait;
+  const auto alive = alive_;
+  const std::wstring script =
+      L"(function(){try{var r=window.__desknoteSourceFind(" +
+      (opts_json.empty() ? std::wstring(L"{}") : opts_json) +
+      L");return JSON.stringify(r||{});}catch(e){return '';}})()";
+  web->ExecuteScript(
+      script.c_str(),
+      Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+          [&wait, alive](HRESULT hr, LPCWSTR result_json) -> HRESULT {
+            if (!alive || !*alive) {
+              wait.done = true;
+              return S_OK;
+            }
+            if (SUCCEEDED(hr) && result_json) {
+              wait.result = result_json;
+            }
+            wait.done = true;
+            return S_OK;
+          })
+          .Get());
+  const DWORD start = GetTickCount();
+  while (alive && *alive && !wait.done &&
+         GetTickCount() - start < (timeout_ms ? timeout_ms : 250)) {
+    PumpWebViewWaitMessages(parent_);
+    Sleep(5);
+  }
+  if (!wait.done) {
+    return L"";
+  }
+  std::wstring raw = std::move(wait.result);
+  // ExecuteScript returns a JSON-quoted JS string: unwrap the outer quotes.
+  if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (size_t i = 1; i + 1 < raw.size(); ++i) {
+      wchar_t c = raw[i];
+      if (c == L'\\' && i + 2 < raw.size()) {
+        const wchar_t n = raw[++i];
+        if (n == L'n') out.push_back(L'\n');
+        else if (n == L'r') out.push_back(L'\r');
+        else if (n == L't') out.push_back(L'\t');
+        else if (n == L'b') out.push_back(L'\b');
+        else if (n == L'f') out.push_back(L'\f');
+        else if (n == L'"') out.push_back(L'"');
+        else if (n == L'\\') out.push_back(L'\\');
+        else if (n == L'/') out.push_back(L'/');
+        else if (n == L'u' && i + 4 < raw.size()) {
+          unsigned code = 0;
+          bool ok = true;
+          for (int k = 1; k <= 4; ++k) {
+            const wchar_t h = raw[i + k];
+            code <<= 4;
+            if (h >= L'0' && h <= L'9') code |= static_cast<unsigned>(h - L'0');
+            else if (h >= L'a' && h <= L'f') code |= static_cast<unsigned>(h - L'a' + 10);
+            else if (h >= L'A' && h <= L'F') code |= static_cast<unsigned>(h - L'A' + 10);
+            else { ok = false; break; }
+          }
+          if (ok) {
+            out.push_back(static_cast<wchar_t>(code));
+            i += 4;
+          } else {
+            out.push_back(n);
+          }
+        } else {
+          out.push_back(n);
+        }
+      } else {
+        out.push_back(c);
+      }
+    }
+    return out;
+  }
+  return raw;
 }
 
 namespace {
