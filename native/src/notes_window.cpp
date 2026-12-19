@@ -11538,7 +11538,7 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
           c = static_cast<wchar_t>(c - L'A' + L'a');
         }
       }
-      if (synced_keys.count(key) || PathIsCloudSynced(full)) {
+      if (synced_keys.count(key) || (logged_in_now && PathIsCloudSynced(full))) {
         continue;
       }
       if (!first_local) {
@@ -11592,7 +11592,7 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
           c = static_cast<wchar_t>(c - L'A' + L'a');
         }
       }
-      if (synced_keys.count(key) || PathIsCloudSynced(full) ||
+      if (synced_keys.count(key) || (logged_in_now && PathIsCloudSynced(full)) ||
           emitted_local_keys.count(key)) {
         return;
       }

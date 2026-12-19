@@ -635,14 +635,69 @@ Session ParseSessionFromFile(const std::wstring& path, bool* exists_out = nullpt
 
 bool SaveSession(const Session& s);
 
+// Session cache (guarded by g_session_mutex). LoadSession() is called from
+// hot UI paths — tab-bar paint (per tab), library-rail push (per file via
+// PathIsCloudSynced), menu enable checks — and each miss opens + parses the
+// JSON and runs DPAPI CryptUnprotectData on the token. Keyed on the session
+// file's path/mtime/size so a login or logout written by the sibling process
+// (DeskTidy <-> DeskNote shares this file) is still seen on the next call;
+// own-process writes invalidate the entry directly.
+struct SessionCache {
+  bool valid = false;
+  std::wstring path;
+  FILETIME mtime{};
+  ULONGLONG size = 0;
+  bool exists = false;
+  Session session;
+};
+SessionCache g_session_cache;
+
+bool SessionStat(const std::wstring& path, FILETIME* mtime,
+                 ULONGLONG* size) {
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+    return false;
+  }
+  if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+    return false;
+  }
+  *mtime = fad.ftLastWriteTime;
+  *size = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+  return true;
+}
+
+void InvalidateSessionCacheLocked() { g_session_cache.valid = false; }
+
+void InvalidateSessionCache() {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  InvalidateSessionCacheLocked();
+}
+
 Session LoadSession() {
   Session migrated;
   bool should_migrate = false;
   {
     std::lock_guard<std::mutex> lock(g_session_mutex);
-    bool exists = false;
-    Session s = ParseSessionFromFile(SessionPath(), &exists);
+    const std::wstring path = SessionPath();
+    FILETIME mtime{};
+    ULONGLONG size = 0;
+    const bool exists = SessionStat(path, &mtime, &size);
+    if (g_session_cache.valid && g_session_cache.path == path &&
+        g_session_cache.exists == exists &&
+        (!exists ||
+         (CompareFileTime(&g_session_cache.mtime, &mtime) == 0 &&
+          g_session_cache.size == size))) {
+      return g_session_cache.session;
+    }
     if (exists) {
+      bool parsed_exists = false;
+      Session s = ParseSessionFromFile(path, &parsed_exists);
+      g_session_cache.valid = true;
+      g_session_cache.path = path;
+      g_session_cache.exists = parsed_exists;
+      g_session_cache.mtime = mtime;
+      g_session_cache.size = size;
+      g_session_cache.session = s;
       return s;
     }
     // 平滑迁移旧版独立验证器会话（desktidy_totp_session.json -> 桌面共享会话）
@@ -650,11 +705,18 @@ Session LoadSession() {
         JoinPath(NativeDataDir(), L"desktidy_totp_session.json");
     bool legacy_exists = false;
     Session legacy = ParseSessionFromFile(legacy_path, &legacy_exists);
+    Session empty;
     if (legacy_exists && !legacy.token.empty()) {
       migrated = std::move(legacy);
       should_migrate = true;
     } else {
-      return s;
+      g_session_cache.valid = true;
+      g_session_cache.path = path;
+      g_session_cache.exists = false;
+      g_session_cache.mtime = FILETIME{};
+      g_session_cache.size = 0;
+      g_session_cache.session = Session{};
+      return empty;
     }
   }
   if (should_migrate) {
@@ -708,6 +770,7 @@ bool SaveSession(const Session& s) {
   DeleteFileW((path + L".bak").c_str());
   const bool ok = AtomicWriteUtf8File(path, out.str(), false, true);
   if (ok) {
+    InvalidateSessionCacheLocked();
     g_session_gen.fetch_add(1, std::memory_order_acq_rel);
     NotifySharedSessionChanged();
   }
@@ -727,6 +790,7 @@ void ClearSessionFile() {
       DeleteFileW(legacy.c_str());
       DeleteFileW((legacy + L".bak").c_str());
     }
+    InvalidateSessionCacheLocked();
     g_session_gen.fetch_add(1, std::memory_order_acq_rel);
   }
   NotifySharedSessionChanged();
@@ -1230,8 +1294,11 @@ std::wstring VaultHttpGetApiBase() {
 
 void VaultHttpSetSessionFileName(const std::wstring& filename) {
   if (filename.empty()) return;
-  std::lock_guard<std::mutex> lk(g_session_name_mutex);
-  g_session_filename = filename;
+  {
+    std::lock_guard<std::mutex> lk(g_session_name_mutex);
+    g_session_filename = filename;
+  }
+  InvalidateSessionCache();
 }
 
 bool VaultHttpLoggedIn() {
