@@ -6984,6 +6984,9 @@ void NotesWindow::CloseOtherTabs(int keep_index) {
     // here was pure freeze time during batch close.
     UpdateLibraryRailActiveOnly();
   }
+  // Repaint/re-measure chips: tab_paths_ shrank above, and the kept-active
+  // branch never calls SwitchToTab (which is what normally invalidates).
+  RebuildTabControl();
   PersistTabs();
   ScheduleLibraryRailPush();
   for (const auto& cp : closed_paths) {
@@ -11298,6 +11301,10 @@ void NotesWindow::EnsureLibraryListFetch() {
     std::vector<VaultHttpNote> remote;
     const bool ok = VaultHttpListNotes(&remote);
     if (VaultHttpSessionGeneration() != list_session_gen) {
+      // Session changed mid-flight (logout / re-login). Still ping the UI so
+      // library_list_busy_ is cleared now instead of after the 2-minute stale
+      // timeout; the handler re-fetches if a refresh is pending.
+      PostMessageW(hwnd, WM_APP + 85, 0, 0);
       return;
     }
     std::vector<int> prefetch_ids;
@@ -11781,7 +11788,12 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
         if (line >= 0) {
           if (PathLooksMarkdown() && wysiwyg_) {
             // Markdown 默认打开在只读预览/WYSIWYG；跳行依赖 RichEdit 行号，
-            // 先切到源码编辑模式再 GotoLine。
+            // 先切到源码编辑模式再 GotoLine。切走前必须 SyncFromWysiwyg：
+            // WYSIWYG 下 RichEdit 只是去掉了「# 标题」行的正文暂存缓冲区，
+            // 直接 wysiwyg_ = false 会让源码模式只看到正文，随后保存丢掉标题行。
+            SyncFromWysiwyg();
+            has_pending_tab_markdown_ = false;
+            pending_tab_markdown_.clear();
             wysiwyg_ = false;
             ApplyWysiwygVisibility();
             LayoutClient();
@@ -11824,9 +11836,17 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
       // 同步按新拖动顺序重排顶部已打开页签（保持另一区段槽位不动，置顶优先）。
       if (!tab_paths_.empty()) {
         EnsureTabStates();
+        auto fold_key = [](std::wstring s) {
+          for (auto& c : s) {
+            if (c >= L'A' && c <= L'Z') {
+              c = static_cast<wchar_t>(c - L'A' + L'a');
+            }
+          }
+          return s;
+        };
         std::map<std::wstring, size_t> rank;
         for (size_t i = 0; i < order.size(); ++i) {
-          rank[NormalizePathKey(order[i])] = i;
+          rank[fold_key(NormalizePathKey(order[i]))] = i;
         }
         const bool is_online_sec = (section == L"online");
         std::vector<size_t> slots;
@@ -11849,8 +11869,8 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
           std::stable_sort(
               entries.begin(), entries.end(),
               [&](const auto& a, const auto& b) {
-                const auto ia = rank.find(NormalizePathKey(a.first));
-                const auto ib = rank.find(NormalizePathKey(b.first));
+                const auto ia = rank.find(fold_key(NormalizePathKey(a.first)));
+                const auto ib = rank.find(fold_key(NormalizePathKey(b.first)));
                 const size_t ra =
                     (ia != rank.end()) ? ia->second : static_cast<size_t>(-1);
                 const size_t rb =
@@ -12572,6 +12592,9 @@ void NotesWindow::SyncRefreshFromCloud() {
     res->list_ok = VaultHttpListNotes(&res->list);
     if (VaultHttpSessionGeneration() != session_gen) {
       delete res;
+      // Clear sync_cloud_busy_ on the UI thread right away (otherwise it stays
+      // latched for the 3-minute stale timeout and blocks the next sync).
+      PostMessageW(hwnd, WM_APP + 86, 0, 0);
       return;
     }
     if (res->list_ok) {
