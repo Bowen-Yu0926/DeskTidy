@@ -2389,6 +2389,18 @@ bool NotesWindow::MarkdownSourceActive() const {
   return PathLooksMarkdown() && wysiwyg_ && web_.IsSourceMode();
 }
 
+int NotesWindow::SourceViewCurrentLine() {
+  if (!MarkdownSourceActive()) {
+    return -1;
+  }
+  const std::wstring res = web_.SourceFind(L"{\"get_line\":true}", 200);
+  const size_t p = res.find(L"\"line\":");
+  if (p == std::wstring::npos) {
+    return -1;
+  }
+  return _wtoi(res.c_str() + p + 7);
+}
+
 void NotesWindow::SetMarkdownSourceView(bool on) {
   if (!PathLooksMarkdown() || !wysiwyg_) {
     return;
@@ -10064,10 +10076,19 @@ void NotesWindow::ToggleBookmarkAtCaret() {
     // bookmark applies to the visible document.
     SetMarkdownSourceView(true);
   }
-  CHARRANGE cr{};
-  SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
-  const int line =
-      static_cast<int>(SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin));
+  int line = -1;
+  if (MarkdownSourceActive()) {
+    // Read the caret line from the page — the RichEdit hidden buffer's line
+    // numbers do not correspond to the visible document.
+    line = SourceViewCurrentLine();
+  } else {
+    CHARRANGE cr{};
+    SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
+    line = static_cast<int>(SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin));
+  }
+  if (line < 0) {
+    return;
+  }
   if (bookmarks_.count(line)) {
     bookmarks_.erase(line);
   } else {
@@ -10084,10 +10105,15 @@ void NotesWindow::GotoBookmark(bool next) {
   if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode()) {
     SetMarkdownSourceView(true);
   }
-  CHARRANGE cr{};
-  SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
-  const int cur =
-      static_cast<int>(SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin));
+  int cur = 0;
+  if (MarkdownSourceActive()) {
+    const int l = SourceViewCurrentLine();
+    cur = l < 0 ? 0 : l;
+  } else {
+    CHARRANGE cr{};
+    SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
+    cur = static_cast<int>(SendMessageW(edit_, EM_EXLINEFROMCHAR, 0, cr.cpMin));
+  }
   int target = -1;
   if (next) {
     auto it = bookmarks_.upper_bound(cur);

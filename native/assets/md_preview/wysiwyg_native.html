@@ -2490,6 +2490,11 @@
       if (!ta || !sourceMode) return { ok: false, text: "" };
       return { ok: true, text: ta.value.slice(ta.selectionStart, ta.selectionEnd) };
     }
+    if (opts.get_line) {
+      if (!ta || !sourceMode) return { ok: false, line: 0 };
+      var before = ta.value.slice(0, ta.selectionStart);
+      return { ok: true, line: before.split("\n").length - 1 };
+    }
     if (!ta || !sourceMode) return { ok: false, count: 0 };
     var what = String(opts.what || "");
     if (!what) return { ok: false, count: 0 };

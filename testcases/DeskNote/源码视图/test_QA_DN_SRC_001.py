@@ -78,6 +78,15 @@ push("goto_line_select", ta.selectionStart === 4 && ta.selectionEnd === 7, JSON.
 r = __desknoteSourceFind({what: "a.a", regex: true, match_case: false, wrap: true, direction: "next"});
 push("find_regex", r.ok && ta.selectionStart === 0, JSON.stringify([r, ta.selectionStart]));
 
+ta.value = "x\ny\nz"; ta.selectionStart = 4; ta.selectionEnd = 4;
+r = __desknoteSourceFind({get_line: true});
+push("get_line", r.ok && r.line === 2, JSON.stringify(r));
+r = __desknoteSourceFind({get_sel: true});
+push("get_sel_empty", r.ok && r.text === "", JSON.stringify(r));
+ta.selectionStart = 2; ta.selectionEnd = 3;
+r = __desknoteSourceFind({get_sel: true});
+push("get_sel", r.ok && r.text === "y", JSON.stringify(r));
+
 process.stdout.write(JSON.stringify(cases));
 """
     script = preamble + chunk + body

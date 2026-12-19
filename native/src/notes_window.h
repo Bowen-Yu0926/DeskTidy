@@ -124,6 +124,8 @@ class NotesWindow {
   void EnsureSourceEditForFormat();
   // Markdown + WYSIWYG + page in source view (single doc, two views).
   bool MarkdownSourceActive() const;
+  // Caret's 0-based line in the page's source view (-1 when inactive).
+  int SourceViewCurrentLine();
   // Switch the Markdown page between visual (WYSIWYG) and source view.
   void SetMarkdownSourceView(bool on);
   void ApplyBold();
