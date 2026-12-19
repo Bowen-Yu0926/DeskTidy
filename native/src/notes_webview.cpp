@@ -1811,6 +1811,9 @@ void NotesWebView::SetCachedMarkdown(const std::wstring& md,
 
 void NotesWebView::BeginDocumentSwitch(const std::wstring& md,
                                        const std::wstring& base_dir) {
+  // An in-flight pull belongs to the outgoing document; retire it so its
+  // reply cannot overwrite the incoming cache.
+  CancelAsyncPull();
   ++render_token_;
   pending_md_ = md;
   ++markdown_rev_;
@@ -1825,6 +1828,8 @@ void NotesWebView::BeginDocumentSwitch(const std::wstring& md,
 
 void NotesWebView::SetMarkdown(const std::wstring& md,
                                const std::wstring& base_dir) {
+  // Retire any async pull from the previous document (see BeginDocumentSwitch).
+  CancelAsyncPull();
   // Keep cache coherent so SyncFromWysiwyg / Save can skip PullMarkdown IPC.
   pending_md_ = md;
   ++markdown_rev_;
@@ -2197,7 +2202,7 @@ void NotesWebView::PullMarkdownAsync(
             pulling_md_ = false;
             std::wstring pulled;
             bool have_pulled = false;
-            if (SUCCEEDED(hr) && result_json) {
+            if (render_token_ == expected_token && SUCCEEDED(hr) && result_json) {
               const std::wstring raw(result_json);
               if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
                 const std::wstring unq = JsonUnquote(raw);
@@ -2262,6 +2267,11 @@ std::wstring NotesWebView::PullMarkdown(
     DWORD timeout_ms, const std::wstring& expected_first_line) {
   // A synchronous pull owns pending_md_/pulling_md_ now; retire any async one.
   CancelAsyncPull();
+  // Snapshot by value: callers pass CachedMarkdown(), a reference to
+  // pending_md_. ExecuteScript below overwrites pending_md_ before the
+  // stale-document guard runs, so reading the parameter there would compare
+  // the pulled body with itself and never reject anything.
+  const std::wstring expected_head_snapshot = expected_first_line;
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || SetHandshakeActive()) {
     // WebView is not ready or is still applying a new document: its live DOM
@@ -2285,6 +2295,12 @@ std::wstring NotesWebView::PullMarkdown(
           [this, alive, seq, expected_token](HRESULT hr,
                                              LPCWSTR result_json) -> HRESULT {
             if (!alive || !*alive || seq != pull_seq_) {
+              return S_OK;
+            }
+            // Document switched under us (tab switch / SetMarkdown): the reply
+            // belongs to the old DOM; never write it into the new document.
+            if (render_token_ != expected_token) {
+              got_md_ = true;
               return S_OK;
             }
             if (SUCCEEDED(hr) && result_json) {
@@ -2313,7 +2329,11 @@ std::wstring NotesWebView::PullMarkdown(
     PumpWebViewWaitMessages(parent_);
     Sleep(5);
   }
+  // Stop waiting (reply or timeout): invalidate the sequence so a late reply
+  // that lands after we return cannot overwrite pending_md_ behind our back.
+  ++pull_seq_;
   if (!alive || !*alive) {
+    pulling_md_ = false;
     return cache_before;
   }
   pulling_md_ = false;
@@ -2323,12 +2343,12 @@ std::wstring NotesWebView::PullMarkdown(
   // another (title stays correct, body is wrong). If the caller told us which
   // first line to expect and the pulled body has a different non-empty first
   // line, reject it and keep the host cache instead.
-  if (!expected_first_line.empty() && !cache_before.empty()) {
+  if (!expected_head_snapshot.empty() && !cache_before.empty()) {
     auto first_line = [](const std::wstring& s) {
       const size_t e = s.find_first_of(L"\r\n");
       return e == std::wstring::npos ? s : s.substr(0, e);
     };
-    const std::wstring expected_head = first_line(expected_first_line);
+    const std::wstring expected_head = first_line(expected_head_snapshot);
     const std::wstring pulled_head = first_line(pending_md_);
     const std::wstring cached_head = first_line(cache_before);
     // Reject a pull whose first line matches neither the host cache nor the

@@ -1499,12 +1499,12 @@ bool NotesWindow::Create(HINSTANCE instance) {
   };
   web_.on_dirty = [this]() {
     // Immediate (no markdown body) — covers the 150ms changed debounce window.
-    MarkDirty();
+    MarkDirty(/*toast_echo=*/true);
   };
   web_.on_changed = [this]() {
     // Cache already updated in OnWebMessage. Mirror to RichEdit only on
     // Save / SyncFromWysiwyg / tab switch — not every keystroke.
-    MarkDirty();
+    MarkDirty(/*toast_echo=*/true);
     SyncCurrentTabTitleHint();
   };
   web_.on_save = [this]() { SaveAsync(true); };
@@ -4795,7 +4795,9 @@ bool NotesWindow::SeedBlankDraftTab() {
     web_.SetMarkdown(L"# \n\n", NoteBaseDir());
   }
   if (edit_) {
+    loading_ = true;
     SetWindowTextW(edit_, L"# \n\n");
+    loading_ = false;
   }
   SetNativeTitleText(L"");
   return true;
@@ -6431,7 +6433,9 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
     } else if (edit_) {
       const std::wstring full = ComposeMarkdownWithNativeTitle(from_toast);
       web_.SetCachedMarkdown(full);
+      loading_ = true;
       SetWindowTextW(edit_, full.c_str());
+      loading_ = false;
     }
   } else {
     SyncFromWysiwyg();
@@ -6498,7 +6502,9 @@ void NotesWindow::SaveAsync(bool authoritative_pull, bool push_cloud) {
         } else if (edit_) {
           const std::wstring full = ComposeMarkdownWithNativeTitle(from_toast);
           web_.SetCachedMarkdown(full);
+          loading_ = true;
           SetWindowTextW(edit_, full.c_str());
+          loading_ = false;
         }
         SaveWithToastBody(authoritative_pull, push_cloud);
       });
@@ -6729,11 +6735,16 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud) {
   ScheduleSyncFilenameToTitle();
 }
 
-void NotesWindow::MarkDirty() {
+void NotesWindow::MarkDirty(bool toast_echo) {
   if (loading_) {
     return;
   }
-  if (ignore_dirty_until_ != 0 && GetTickCount64() < ignore_dirty_until_) {
+  // Only Toast's debounced dirty/changed echoes are swallowed after a Save.
+  // Real input (RichEdit EN_CHANGE, title edit, menu actions) must still set
+  // dirty_ and arm autosave even inside the 600ms window — otherwise typing
+  // right after Ctrl+S is silently lost on close.
+  if (toast_echo && ignore_dirty_until_ != 0 &&
+      GetTickCount64() < ignore_dirty_until_) {
     return;
   }
   // Already dirty: skip title/status churn on every Toast change post, but
@@ -8303,7 +8314,9 @@ void NotesWindow::SyncFromWysiwyg() {
   GetWindowTextW(edit_, edit_text.data(), len + 1);
   edit_text.resize(static_cast<size_t>(len));
   if (full != edit_text) {
+    loading_ = true;
     SetWindowTextW(edit_, full.c_str());
+    loading_ = false;
   }
 }
 
@@ -8417,7 +8430,9 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
     const MdTitleBody parts = SplitMarkdownTitleBody(md);
     ApplyNativeTitleFromMarkdown(md);
     if (edit_) {
+      loading_ = true;
       SetWindowTextW(edit_, parts.body.c_str());
+      loading_ = false;
     }
     // Prefer session title_hint when the file has no leading "# …".
     if (NativeTitleText().empty() && tab_index_ >= 0 &&
@@ -12405,7 +12420,9 @@ void NotesWindow::DeleteOnlineNote(int note_id,
     } else {
       path_.clear();
       if (edit_) {
+        loading_ = true;
         SetWindowTextW(edit_, L"");
+        loading_ = false;
       }
       SetNativeTitleText(L"");
       RefreshTitle();

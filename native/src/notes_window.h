@@ -223,7 +223,11 @@ class NotesWindow {
   // Keep pinned open tabs on the left (Python pin-to-front).
   void ApplyPinnedTabOrder();
   static std::wstring NormalizePathKey(const std::wstring& path);
-  void MarkDirty();
+  // toast_echo=true: call from Toast `dirty`/`changed` callbacks — these can
+  // be debounced echoes of a Save and are swallowed for ignore_dirty_until_.
+  // Real user edits (EN_CHANGE, title field, menu actions) pass false so
+  // typing within 600ms of a Save is never dropped.
+  void MarkDirty(bool toast_echo = false);
   void RefreshTitle();
   void ApplyChrome();
   void ApplyEditorFont();
