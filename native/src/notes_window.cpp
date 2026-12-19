@@ -14563,6 +14563,9 @@ bool NotesWindow::ApplySidebarRename(const std::wstring& path,
       std::wstring body;
       if (_wcsicmp(NormalizePathKey(path_).c_str(),
                    NormalizePathKey(new_path).c_str()) == 0) {
+        if (wysiwyg_) {
+          SyncFromWysiwyg();
+        }
         body = CurrentPlainText();
       } else {
         std::string raw;
