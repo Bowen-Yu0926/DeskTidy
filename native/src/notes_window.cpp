@@ -10412,6 +10412,12 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
     }
     return false;
   }
+  if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode() &&
+      sync_wysiwyg && (find_regex_ || whole)) {
+    // window.find is literal-only (no regex, no whole-word); run those searches
+    // on the page's source text instead of falling back to a hidden buffer.
+    SetMarkdownSourceView(true);
+  }
   if (wysiwyg_ && web_.IsSourceMode() && sync_wysiwyg) {
     const std::wstring opts =
         std::wstring(L"{\"what\":\"") + JsonEscLib(find_what_) +
