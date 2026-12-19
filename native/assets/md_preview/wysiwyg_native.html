@@ -1839,13 +1839,27 @@
     }, wait);
   }
 
-  function signalDirty() {
-    if (Date.now() < ignoreDirtyPostsUntil) return;
-    post({ type: "dirty", token: latestSetToken });
+  // Real user input (keydown/beforeinput/paste/drop/cut) bumps this; the
+  // post-Save quiet window only suppresses echoes, never real edits — typing
+  // right after Ctrl+S must set the tab dirty so closing cannot lose it.
+  var lastUserInputAt = 0;
+  function noteUserInput() { lastUserInputAt = Date.now(); }
+  function hasRecentUserInput() {
+    return lastUserInputAt > 0 && (Date.now() - lastUserInputAt) < 1500;
+  }
+  function signalDirty(realInput) {
+    var real = !!realInput || hasRecentUserInput();
+    if (!real && Date.now() < ignoreDirtyPostsUntil) return;
+    if (real) {
+      post({ type: "dirty", token: latestSetToken, real: true });
+    } else {
+      post({ type: "dirty", token: latestSetToken });
+    }
   }
 
   function clearPendingDirtyPosts() {
     mdDirty = false;
+    lastUserInputAt = 0;
     ignoreDirtyPostsUntil = Date.now() + 600;
     if (changePostTimer) {
       clearTimeout(changePostTimer);
@@ -4820,6 +4834,14 @@
   }
 
   function ready() {
+    ["keydown", "beforeinput", "paste", "drop", "cut"].forEach(function (evt) {
+      document.addEventListener(evt, function (e) {
+        var t = e.target;
+        if (t && t.closest && (t.closest("#editor") || t.closest("#dsk-source"))) {
+          noteUserInput();
+        }
+      }, true);
+    });
     bindSourceInput();
     bindSoftBreakKeys();
     bindImageChrome();
