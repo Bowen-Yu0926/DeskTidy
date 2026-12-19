@@ -10657,10 +10657,23 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
         L",\"whole\":" + (whole ? L"true" : L"false") +
         L",\"regex\":" + (find_regex_ ? L"true" : L"false") +
         L",\"wrap\":" + (wrap ? L"true" : L"false") +
-        L",\"replace_current\":true}";
-    web_.SourceFind(opts, 400);
-    RunFindOnce(true, wrap, match_case, whole, status_out, true);
-    return true;
+        L",\"direction\":\"next\",\"replace_current\":true}";
+    const std::wstring res = web_.SourceFind(opts, 400);
+    const bool replaced =
+        res.find(L"\"replaced\":1") != std::wstring::npos;
+    if (replaced) {
+      // Selection moved past the replacement: advance to the next match.
+      RunFindOnce(true, wrap, match_case, whole, status_out, true);
+      return true;
+    }
+    // Nothing at the caret matched. The page already selected the next match;
+    // calling RunFindOnce here too would skip it (it would search from the end
+    // of the just-selected match) — report that selected match instead.
+    const bool ok = res.find(L"\"ok\":true") != std::wstring::npos;
+    if (status_out) {
+      *status_out = ok ? L"" : L"未找到";
+    }
+    return ok;
   }
   if (wysiwyg_) {
     SyncFromWysiwyg();
