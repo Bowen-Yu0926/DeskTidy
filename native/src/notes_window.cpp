@@ -15485,6 +15485,8 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         ClearAllOnlineDiskCache();
         library_online_cache_.clear();
         online_body_cache_.clear();
+        pending_online_load_ids_.clear();
+        online_load_failed_ids_.clear();
         library_online_stale_ = true;
         library_list_loaded_once_ = false;
         if (sidebar_account_) {
@@ -16129,6 +16131,8 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
             // body cache still short-circuited later fetches.
             library_online_cache_.clear();
             online_body_cache_.clear();
+            pending_online_load_ids_.clear();
+            online_load_failed_ids_.clear();
             library_online_stale_ = true;
             library_list_loaded_once_ = false;
             if (sidebar_account_) {
