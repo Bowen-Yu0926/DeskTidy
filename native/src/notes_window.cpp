@@ -1549,20 +1549,26 @@ bool NotesWindow::Create(HINSTANCE instance) {
       PersistViewSettings();
     }
   };
-  web_.on_content_ready = [this]() {
-    // WebView2 + Toast cold-start can take seconds — keep RichEdit staging
-    // until the first painted set, then reveal WYSIWYG (Typora-class open).
+  web_.on_document_ready = [this]() {
+    // Toast applied a (re)set document: run a deferred search-hit jump now
+    // that the new content is actually in the page. The source-mode re-assert
+    // is queued just before this callback, so our ExecuteScript lands after it.
     if (!wysiwyg_ || toast_) {
       return;
     }
-    // A pending search-hit jump was deferred until the document is on screen:
-    // the page just finished applying the new doc, so target its line now.
     if (pending_goto_line_ >= 0 && MarkdownSourceActive()) {
       const int line = pending_goto_line_;
       pending_goto_line_ = -1;
       web_.SourceCommand(L"gotoLineSelect",
                          std::wstring(L"{\"line\":") +
                              std::to_wstring(line) + L"}");
+    }
+  };
+  web_.on_content_ready = [this]() {
+    // WebView2 + Toast cold-start can take seconds — keep RichEdit staging
+    // until the first painted set, then reveal WYSIWYG (Typora-class open).
+    if (!wysiwyg_ || toast_) {
+      return;
     }
     // 仅在冷启动或从隐藏/RichEdit 态切回可见时才重排整窗并推送字体；
     // 常规 WYSIWYG 切页中宿主已就位可见且 RichEdit 已隐藏，避免重复触发整窗 MoveWindow 与双 WebView2 IPC。

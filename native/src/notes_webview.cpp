@@ -1526,6 +1526,9 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     if (!was_ready && on_content_ready) {
       on_content_ready();
     }
+    if (on_document_ready) {
+      on_document_ready();
+    }
   } else if (type == L"scroll") {
     scroll_ratio_ = JsonDoubleField(json, L"ratio", 0.0);
     got_scroll_ = true;

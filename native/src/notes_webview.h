@@ -144,6 +144,9 @@ class NotesWebView {
   std::function<void(double)> on_scroll;
   // WYSIWYG document changed (Toast `changed` message with markdown).
   std::function<void()> on_changed;
+  // Page finished applying a SetMarkdown document (Toast `contentReady`),
+  // as opposed to just painting title chrome (`chromeReady`).
+  std::function<void()> on_document_ready;
   // Immediate dirty signal (no markdown body) — debounce window safe.
   std::function<void(bool real_input)> on_dirty;
   // Page booted empty / resized and wants the host to re-push markdown.
