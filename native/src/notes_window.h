@@ -82,6 +82,11 @@ class NotesWindow {
   // push_cloud: also VaultHttpUpdateNote for sync-attributed files.
   // Tab switches pass false so switching never blocks on the network.
   void Save(bool authoritative_pull = false, bool push_cloud = true);
+  // Non-blocking Save for interactive Ctrl+S / menu Save: when the WYSIWYG
+  // editor must be queried first, the write happens asynchronously when
+  // Toast answers (no Sleep-poll wait on the UI thread). Falls back to the
+  // synchronous Save() when no pull is needed.
+  void SaveAsync(bool authoritative_pull = true, bool push_cloud = true);
   void SaveAs();
   // Notepad++ 式：打开系统 hosts（保存时遇 ACL 走提权）。
   void OpenHostsFile();
@@ -167,6 +172,9 @@ class NotesWindow {
   void ToggleToast();
   void ToggleWysiwyg();
   void SyncFromWysiwyg();
+  // Shared tail of Save()/SaveAsync(): write the file from the current
+  // RichEdit text (the WYSIWYG body has already been mirrored there).
+  void SaveWithToastBody(bool authoritative_pull, bool push_cloud);
   // Notepad++-style focus forwarding: restore keyboard focus and caret to the
   // active editor (WebView2 ProseMirror or RichEdit) on window activation,
   // tab switch, or initial content ready.
@@ -432,6 +440,9 @@ class NotesWindow {
   TextFileEncoding text_enc_ = TextFileEncoding::Utf8;
   std::vector<std::wstring> tab_paths_;
   std::vector<std::wstring> sidebar_paths_;
+  // Last tree item whose label RefreshSidebarLabelForPath touched; validated
+  // through lParam on reuse so title keystrokes skip a full tree walk.
+  HTREEITEM sidebar_label_item_ = nullptr;
   // User drag-order for the library tree, keyed by parent dir (normalized).
   // Children listed here sort before everything else, in this exact order;
   // unlisted files keep the default dirs → pinned → newest order after them.
@@ -558,6 +569,11 @@ class NotesWindow {
   int status_full_chars_ = 0;
   int status_full_words_ = 0;
   bool status_full_text_dirty_ = true;
+  // Bumped whenever an in-flight SaveAsync continuation must be ignored.
+  unsigned save_async_gen_ = 0;
+  // WYSIWYG stats cache key: revision of NotesWebView's markdown cache the
+  // last CountTextStats() ran against (UINT_MAX = never).
+  unsigned status_md_rev_ = 0xFFFFFFFFu;
   // Sidebar search prefs, loaded once (avoid app_prefs.json re-read per debounce).
   bool sidebar_search_prefs_loaded_ = false;
   bool notes_search_case_sensitive_ = false;

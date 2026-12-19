@@ -32,6 +32,9 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
+// Host-window timer for PullMarkdownAsync's timeout (not a wait loop).
+constexpr UINT_PTR kAsyncPullTimer = 0x51A1;
+
 int HexNibble(wchar_t c) {
   if (c >= L'0' && c <= L'9') {
     return c - L'0';
@@ -1447,6 +1450,7 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       // debounce must not MarkDirty after Ctrl+S (glyph stuck on disc).
     } else {
       pending_md_ = JsonStringField(json, L"md");
+      ++markdown_rev_;
       got_md_ = true;
       if (type == L"changed" && on_changed) {
         if (quiet_dirty_until_ != 0 &&
@@ -1588,7 +1592,23 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
   }
 }
 
+void NotesWebView::CancelAsyncPull() {
+  if (host_) {
+    KillTimer(host_, kAsyncPullTimer);
+  }
+  if (async_pull_pending_) {
+    ++pull_seq_;
+  }
+  async_pull_pending_ = false;
+  pulling_md_ = false;
+  async_pull_done_ = nullptr;
+  async_pull_cache_before_.clear();
+  async_pull_expected_head_.clear();
+}
+
 void NotesWebView::Destroy() {
+  // An in-flight async pull must not invoke its callback after teardown.
+  CancelAsyncPull();
   if (alive_) {
     *alive_ = false;
   }
@@ -1782,6 +1802,7 @@ void NotesWebView::AckClean() {
 void NotesWebView::SetCachedMarkdown(const std::wstring& md,
                                      const std::wstring& base_dir) {
   pending_md_ = md;
+  ++markdown_rev_;
   if (!base_dir.empty()) {
     pending_base_ = base_dir;
     SetAssetBaseDir(base_dir);
@@ -1792,6 +1813,7 @@ void NotesWebView::BeginDocumentSwitch(const std::wstring& md,
                                        const std::wstring& base_dir) {
   ++render_token_;
   pending_md_ = md;
+  ++markdown_rev_;
   if (!base_dir.empty()) {
     pending_base_ = base_dir;
     SetAssetBaseDir(base_dir);
@@ -1805,6 +1827,7 @@ void NotesWebView::SetMarkdown(const std::wstring& md,
                                const std::wstring& base_dir) {
   // Keep cache coherent so SyncFromWysiwyg / Save can skip PullMarkdown IPC.
   pending_md_ = md;
+  ++markdown_rev_;
   applying_set_ = true;
   applying_set_deadline_ = GetTickCount64() + 5000;
   const std::wstring base = SetAssetBaseDir(base_dir);
@@ -2122,8 +2145,123 @@ std::wstring JsonUnquote(const std::wstring& s) {
 }
 }  // namespace
 
+void NotesWebView::PullMarkdownAsync(
+    DWORD timeout_ms, const std::wstring& expected_first_line,
+    std::function<void(const std::wstring&)> done) {
+  auto* web = static_cast<ICoreWebView2*>(webview_);
+  if (!web || !ready_ || SetHandshakeActive()) {
+    // Not ready / applying a new document: the host cache is authoritative.
+    if (done) {
+      done(pending_md_);
+    }
+    return;
+  }
+  if (async_pull_pending_) {
+    // Supersede the earlier request: its callback is dropped without firing
+    // (the seq bump also makes a late reply for it a no-op). The newer
+    // request delivers the fresher body.
+    ++pull_seq_;
+    async_pull_pending_ = false;
+    async_pull_done_ = nullptr;
+  }
+  const std::wstring cache_before = pending_md_;
+  const unsigned expected_token = render_token_;
+  const unsigned seq = ++pull_seq_;
+  got_md_ = false;
+  pulling_md_ = true;
+  async_pull_pending_ = true;
+  async_pull_cache_before_ = cache_before;
+  async_pull_expected_head_ = expected_first_line;
+  async_pull_done_ = std::move(done);
+  if (host_) {
+    KillTimer(host_, kAsyncPullTimer);
+    SetTimer(host_, kAsyncPullTimer, timeout_ms ? timeout_ms : 250, nullptr);
+  }
+  const auto alive = alive_;
+  web->ExecuteScript(
+      L"(function(){try{if(window.__desknoteWysiwygGetTokenized){"
+      L"return JSON.stringify(window.__desknoteWysiwygGetTokenized());}"
+      L"return (window.__desknoteWysiwygGet?window.__desknoteWysiwygGet():'');"
+      L"}catch(e){return '';}})()",
+      Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+          [this, alive, seq, expected_token](
+              HRESULT hr, LPCWSTR result_json) -> HRESULT {
+            if (!alive || !*alive || seq != pull_seq_ ||
+                !async_pull_pending_) {
+              return S_OK;
+            }
+            if (host_) {
+              KillTimer(host_, kAsyncPullTimer);
+            }
+            async_pull_pending_ = false;
+            pulling_md_ = false;
+            std::wstring pulled;
+            bool have_pulled = false;
+            if (SUCCEEDED(hr) && result_json) {
+              const std::wstring raw(result_json);
+              if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"') {
+                const std::wstring unq = JsonUnquote(raw);
+                if (!unq.empty() && unq.front() == L'{') {
+                  const unsigned tok = static_cast<unsigned>(
+                      JsonDoubleField(unq, L"token", 0.0));
+                  if (expected_token == 0 || tok == expected_token) {
+                    pulled = JsonStringField(unq, L"md");
+                    have_pulled = true;
+                  }
+                } else if (expected_token == 0) {
+                  pulled = unq;
+                  have_pulled = true;
+                }
+              }
+            }
+            std::wstring result = async_pull_cache_before_;
+            if (have_pulled) {
+              // Same stale-document guard as the synchronous PullMarkdown:
+              // a previous tab's DOM must never be saved under this note.
+              bool accept = true;
+              const std::wstring& cache_before = async_pull_cache_before_;
+              const std::wstring& expected_first_line =
+                  async_pull_expected_head_;
+              if (!expected_first_line.empty() && !cache_before.empty()) {
+                auto first_line = [](const std::wstring& s) {
+                  const size_t e = s.find_first_of(L"\r\n");
+                  return e == std::wstring::npos ? s : s.substr(0, e);
+                };
+                const std::wstring expected_head =
+                    first_line(expected_first_line);
+                const std::wstring pulled_head = first_line(pulled);
+                const std::wstring cached_head = first_line(cache_before);
+                const bool has_heading =
+                    expected_head.size() >= 2 && expected_head[0] == L'#' &&
+                    expected_head[1] == L' ';
+                if (has_heading && !pulled_head.empty() &&
+                    pulled_head != cached_head &&
+                    pulled_head != expected_head) {
+                  accept = false;
+                }
+              }
+              if (accept) {
+                result = pulled;
+                pending_md_ = pulled;
+                ++markdown_rev_;
+              }
+            }
+            async_pull_cache_before_.clear();
+            async_pull_expected_head_.clear();
+            auto done = std::move(async_pull_done_);
+            async_pull_done_ = nullptr;
+            if (done) {
+              done(result);
+            }
+            return S_OK;
+          })
+          .Get());
+}
+
 std::wstring NotesWebView::PullMarkdown(
     DWORD timeout_ms, const std::wstring& expected_first_line) {
+  // A synchronous pull owns pending_md_/pulling_md_ now; retire any async one.
+  CancelAsyncPull();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || SetHandshakeActive()) {
     // WebView is not ready or is still applying a new document: its live DOM
@@ -2158,9 +2296,11 @@ std::wstring NotesWebView::PullMarkdown(
                       JsonDoubleField(unq, L"token", 0.0));
                   if (expected_token == 0 || tok == expected_token) {
                     pending_md_ = JsonStringField(unq, L"md");
+                    ++markdown_rev_;
                   }
                 } else if (expected_token == 0) {
                   pending_md_ = unq;
+                  ++markdown_rev_;
                 }
               }
             }
@@ -2201,6 +2341,7 @@ std::wstring NotesWebView::PullMarkdown(
     if (has_heading && !pulled_head.empty() && pulled_head != cached_head &&
         pulled_head != expected_head) {
       pending_md_ = cache_before;
+      ++markdown_rev_;
     }
   }
   return pending_md_;
@@ -2233,6 +2374,22 @@ LRESULT CALLBACK NotesWebView::HostProc(HWND hwnd, UINT msg, WPARAM wparam,
 LRESULT NotesWebView::HandleHost(UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_SIZE) {
     Resize();
+    return 0;
+  }
+  if (msg == WM_TIMER && wparam == kAsyncPullTimer) {
+    KillTimer(host_, kAsyncPullTimer);
+    if (async_pull_pending_) {
+      // Reply never arrived: invalidate the in-flight pull sequence and hand
+      // the authoritative host cache to the waiting caller.
+      ++pull_seq_;
+      async_pull_pending_ = false;
+      pulling_md_ = false;
+      auto done = std::move(async_pull_done_);
+      async_pull_done_ = nullptr;
+      if (done) {
+        done(pending_md_);
+      }
+    }
     return 0;
   }
   if (msg == WM_DROPFILES && parent_) {

@@ -1507,7 +1507,7 @@ bool NotesWindow::Create(HINSTANCE instance) {
     MarkDirty();
     SyncCurrentTabTitleHint();
   };
-  web_.on_save = [this]() { Save(true); };
+  web_.on_save = [this]() { SaveAsync(true); };
   web_.on_context_menu = [this](POINT pt, bool has_sel) {
     HandleWysiwygContextMenu(pt, has_sel);
   };
@@ -2163,6 +2163,7 @@ NotesWindow::~NotesWindow() {
 }
 
 void NotesWindow::Destroy() {
+  ++save_async_gen_;
   if (hwnd_) {
     if (!in_elevated_save_ && dirty_) {
       Save(true);
@@ -3571,27 +3572,50 @@ void NotesWindow::RefreshSidebarLabelForPath(const std::wstring& path) {
     return;
   }
   const std::wstring key = NormalizePathKey(path);
+  auto label_for = [&]() {
+    std::wstring label = NoteDisplayName(path, false);
+    if (PathIsPinned(path)) {
+      label = L"   " + label;
+    }
+    return label;
+  };
+  auto set_label = [&](HTREEITEM h) {
+    std::wstring label = label_for();
+    TVITEMW set{};
+    set.mask = TVIF_HANDLE | TVIF_TEXT;
+    set.hItem = h;
+    set.pszText = label.data();
+    TreeView_SetItem(sidebar_, &set);
+  };
+  // Title typing calls this on every keystroke. Reuse the last tree item if
+  // it is still alive and still points at this path (validated through
+  // lParam, so a sidebar rebuild that recycled the handle is caught).
+  auto item_points_at = [&](HTREEITEM h) -> bool {
+    if (!h) {
+      return false;
+    }
+    TVITEMW ti{};
+    ti.mask = TVIF_HANDLE | TVIF_PARAM;
+    ti.hItem = h;
+    if (!TreeView_GetItem(sidebar_, &ti) || ti.lParam <= 0) {
+      return false;
+    }
+    const size_t idx = static_cast<size_t>(ti.lParam) - 1;
+    return idx < sidebar_paths_.size() &&
+           _wcsicmp(NormalizePathKey(sidebar_paths_[idx]).c_str(),
+                    key.c_str()) == 0;
+  };
+  if (item_points_at(sidebar_label_item_)) {
+    set_label(sidebar_label_item_);
+    return;
+  }
+  sidebar_label_item_ = nullptr;
   std::function<bool(HTREEITEM)> walk = [&](HTREEITEM item) -> bool {
     while (item) {
-      TVITEMW ti{};
-      ti.mask = TVIF_HANDLE | TVIF_PARAM;
-      ti.hItem = item;
-      if (TreeView_GetItem(sidebar_, &ti) && ti.lParam > 0) {
-        const size_t idx = static_cast<size_t>(ti.lParam) - 1;
-        if (idx < sidebar_paths_.size() &&
-            _wcsicmp(NormalizePathKey(sidebar_paths_[idx]).c_str(),
-                     key.c_str()) == 0) {
-          std::wstring label = NoteDisplayName(path, false);
-          if (PathIsPinned(path)) {
-            label = L"   " + label;
-          }
-          TVITEMW set{};
-          set.mask = TVIF_HANDLE | TVIF_TEXT;
-          set.hItem = item;
-          set.pszText = label.data();
-          TreeView_SetItem(sidebar_, &set);
-          return true;
-        }
+      if (item_points_at(item)) {
+        sidebar_label_item_ = item;
+        set_label(item);
+        return true;
       }
       if (HTREEITEM child = TreeView_GetChild(sidebar_, item)) {
         if (walk(child)) {
@@ -6033,6 +6057,8 @@ void NotesWindow::Load() {
   if (!edit_) {
     return;
   }
+  // A pending SaveAsync callback belongs to the previous document.
+  ++save_async_gen_;
   bookmarks_.clear();
   loading_ = true;
   dirty_ = false;
@@ -6410,6 +6436,75 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
   } else {
     SyncFromWysiwyg();
   }
+  SaveWithToastBody(authoritative_pull, push_cloud);
+}
+
+void NotesWindow::SaveAsync(bool authoritative_pull, bool push_cloud) {
+  if (!wysiwyg_) {
+    Save(authoritative_pull, push_cloud);
+    return;
+  }
+  if (in_elevated_save_) {
+    return;
+  }
+  if (lossy_decode_) {
+    Save(authoritative_pull, push_cloud);  // shows the encoding warning
+    return;
+  }
+  const bool cache_warm = !web_.CachedMarkdown().empty();
+  const bool web_doc_ready =
+      web_.Ready() && !has_pending_tab_markdown_ && !web_.IsApplyingSet();
+  const bool need_pull =
+      web_doc_ready && (authoritative_pull || dirty_ || !cache_warm);
+  if (!need_pull) {
+    Save(authoritative_pull, push_cloud);
+    return;
+  }
+  // Non-blocking path: ask Toast for the live markdown and finish the save
+  // from the reply instead of Sleep-polling the host's message pump. Guard
+  // every piece of state the continuation touches against tab switch/close.
+  const HWND hw = hwnd_;
+  const unsigned gen = save_async_gen_;
+  const std::wstring path_at_start = path_;
+  const unsigned tab_at_start =
+      (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_paths_.size()))
+          ? tab_index_
+          : 0xFFFFFFFFu;
+  // Pass the host cache as the expected body: if the WebView is still
+  // rendering a different (previous) note, the pull is rejected instead of
+  // cross-writing that note's body under this tab's cloud id.
+  web_.PullMarkdownAsync(
+      cache_warm ? 250 : 500, web_.CachedMarkdown(),
+      [this, hw, gen, path_at_start, tab_at_start, authoritative_pull,
+       push_cloud](const std::wstring& pulled) {
+        if (gen != save_async_gen_ || !hw || !IsWindow(hw) || hw != hwnd_) {
+          return;
+        }
+        const unsigned tab_now =
+            (tab_index_ >= 0 &&
+             tab_index_ < static_cast<int>(tab_paths_.size()))
+                ? tab_index_
+                : 0xFFFFFFFFu;
+        if (tab_now != tab_at_start || path_ != path_at_start) {
+          return;  // tab switched while Toast was answering
+        }
+        ignore_dirty_until_ = GetTickCount64() + 600;
+        std::wstring from_toast = pulled;
+        if (from_toast.empty()) {
+          from_toast = web_.CachedMarkdown();
+        }
+        if (from_toast.empty()) {
+          SyncFromWysiwyg();
+        } else if (edit_) {
+          const std::wstring full = ComposeMarkdownWithNativeTitle(from_toast);
+          web_.SetCachedMarkdown(full);
+          SetWindowTextW(edit_, full.c_str());
+        }
+        SaveWithToastBody(authoritative_pull, push_cloud);
+      });
+}
+
+void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud) {
   if (!edit_) {
     return;
   }
@@ -6713,8 +6808,19 @@ void NotesWindow::UpdateStatusBar() {
   std::wstring stats_src;
   bool stats_done = false;
   if (wysiwyg_) {
-    // RichEdit is hidden/stale in Toast mode — count from host markdown cache.
-    stats_src = web_.CachedMarkdown();
+    // RichEdit is hidden/stale in Toast mode — count from host markdown cache,
+    // but only when the cache actually changed since the last stats pass.
+    // The 800ms status tick used to copy + hash the whole document every time.
+    if (status_full_text_dirty_ ||
+        web_.MarkdownRevision() != status_md_rev_) {
+      CountTextStats(web_.CachedMarkdown(), &status_full_chars_,
+                     &status_full_words_);
+      status_md_rev_ = web_.MarkdownRevision();
+      status_full_text_dirty_ = false;
+    }
+    chars = status_full_chars_;
+    words = status_full_words_;
+    stats_done = true;
   } else if (edit_) {
     CHARRANGE cr{};
     SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&cr));
@@ -10013,8 +10119,11 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
       }
       for (int attempt = 0; attempt < 2; ++attempt) {
         std::wsmatch m;
-        const std::wstring slice = hay.substr(from);
-        if (!std::regex_search(slice, m, re) || m.empty()) {
+        // Search a sub-range instead of copying hay.substr(from): the copy
+        // is O(n) and the backward loop below runs it once per match.
+        if (!std::regex_search(hay.cbegin() + static_cast<ptrdiff_t>(from),
+                               hay.cend(), m, re) ||
+            m.empty()) {
           return false;
         }
         const size_t abs_start = from + static_cast<size_t>(m.position(0));
@@ -10038,8 +10147,11 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
       size_t pos = 0;
       while (pos < until) {
         std::wsmatch m;
-        const std::wstring slice = hay.substr(pos);
-        if (!std::regex_search(slice, m, re) || m.empty()) {
+        // Sub-range search on a copy-free view of hay; m.position(0) is
+        // relative to the start iterator (pos), so abs still adds pos.
+        if (!std::regex_search(hay.cbegin() + static_cast<ptrdiff_t>(pos),
+                               hay.cend(), m, re) ||
+            m.empty()) {
           break;
         }
         const size_t abs = pos + static_cast<size_t>(m.position(0));
@@ -12969,6 +13081,7 @@ void NotesWindow::RebuildSidebar() {
   }
   TreeView_DeleteAllItems(sidebar_);
   sidebar_paths_.clear();
+  sidebar_label_item_ = nullptr;
   sidebar_multi_.clear();
   sidebar_anchor_path_.clear();
   const std::wstring root = NotesLibraryDir(true);
@@ -14797,7 +14910,7 @@ LRESULT CALLBACK NotesWindow::EditProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (shift) {
         self->SaveAs();
       } else {
-        self->Save(true);
+        self->SaveAsync(true);
       }
       return 0;
     }
@@ -15134,7 +15247,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           CloseTab();
           return 0;
         case kMenuSave:
-          Save(true);
+          SaveAsync(true);
           return 0;
         case kMenuSaveAs:
           SaveAs();
@@ -16282,7 +16395,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         // failed to load) must not be written back, which Save() already
         // guards via pending_online_load_ids_ / online_load_failed_ids_.
         if (dirty_ && !loading_ && !path_.empty()) {
-          Save(wysiwyg_, /*push_cloud=*/true);
+          SaveAsync(wysiwyg_, /*push_cloud=*/true);
         }
         return 0;
       }

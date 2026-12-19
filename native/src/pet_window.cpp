@@ -3466,6 +3466,79 @@ void PetWindow::SetPageBarStyle(const FenceStylePreset* preset) {
   }
 }
 
+// Cached GDI+ resources for PaintPages. The dock bar animates at ~60fps
+// (fade/rise + capsule slide), so rebuilding Fonts/FontFamily/StringFormats
+// on every frame showed up in profiles; reuse them until the DPI scale
+// changes. Released from PetWindow::Destroy().
+void PetWindow::ReleasePageResources() {
+  delete page_fonts_.regular;
+  delete page_fonts_.bold;
+  delete page_fonts_.small;
+  delete page_fonts_.small_bold;
+  page_fonts_.regular = nullptr;
+  page_fonts_.bold = nullptr;
+  page_fonts_.small = nullptr;
+  page_fonts_.small_bold = nullptr;
+  delete page_fonts_.family;
+  page_fonts_.family = nullptr;
+  page_fonts_.scale = 0.f;
+  delete page_fmt_;
+  delete page_fmt_left_;
+  delete page_fmt_left_clip_;
+  page_fmt_ = nullptr;
+  page_fmt_left_ = nullptr;
+  page_fmt_left_clip_ = nullptr;
+}
+
+void PetWindow::EnsurePageFonts(float scale) {
+  if (page_fonts_.regular && page_fonts_.scale == scale) {
+    return;
+  }
+  // Destroy() clears Gdiplus state/caches; delete before creating new ones.
+  ReleasePageResources();
+  EnsureGdiplus();
+  page_fonts_.family = new Gdiplus::FontFamily(L"Microsoft YaHei UI");
+  if (!page_fonts_.family->IsAvailable()) {
+    delete page_fonts_.family;
+    page_fonts_.family = nullptr;
+    // GenericSansSerif() returns a process-lifetime static; borrow it.
+  }
+  const Gdiplus::FontFamily* face =
+      page_fonts_.family ? page_fonts_.family
+                         : Gdiplus::FontFamily::GenericSansSerif();
+  page_fonts_.regular = new Gdiplus::Font(
+      face, 13.f * scale, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+  page_fonts_.bold = new Gdiplus::Font(
+      face, 13.f * scale, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  page_fonts_.small = new Gdiplus::Font(
+      face, 10.f * scale, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+  page_fonts_.small_bold = new Gdiplus::Font(
+      face, 10.f * scale, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+  page_fonts_.scale = scale;
+}
+
+void PetWindow::EnsurePageFormats() {
+  if (page_fmt_) {
+    return;
+  }
+  page_fmt_ = new Gdiplus::StringFormat();
+  page_fmt_->SetAlignment(Gdiplus::StringAlignmentCenter);
+  page_fmt_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  page_fmt_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  page_fmt_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  page_fmt_left_ = new Gdiplus::StringFormat();
+  page_fmt_left_->SetAlignment(Gdiplus::StringAlignmentNear);
+  page_fmt_left_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  page_fmt_left_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                                 Gdiplus::StringFormatFlagsNoClip);
+  page_fmt_left_->SetTrimming(Gdiplus::StringTrimmingNone);
+  page_fmt_left_clip_ = new Gdiplus::StringFormat();
+  page_fmt_left_clip_->SetAlignment(Gdiplus::StringAlignmentNear);
+  page_fmt_left_clip_->SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  page_fmt_left_clip_->SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  page_fmt_left_clip_->SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+}
+
 void PetWindow::PaintPages(HDC, const RECT* target_rect) {
   // target_rect paints into a hidden window at its reveal rect (see
   // PlacePages); without one, only a visible window repaints.
@@ -3540,35 +3613,21 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
   // 已停用常驻 30fps 气泡微浮动，固定纵向偏移为 0，避免重绘时气泡上下跳变并省去 SPI 查询。
   auto float_dy = [&](int) { return 0.f; };
 
+  // Fonts + StringFormats are cached: PaintPages runs every ~16ms while the
+  // dock bar fades/slides, and building 4 GDI+ Fonts (+ FontFamily probe)
+  // per frame was pure churn.
+  EnsurePageFonts(s);
+  EnsurePageFormats();
+  const Gdiplus::Font& font = *page_fonts_.regular;
+  const Gdiplus::Font& font_bold = *page_fonts_.bold;
+  const Gdiplus::Font& font_small = *page_fonts_.small;
+  const Gdiplus::Font& font_small_bold = *page_fonts_.small_bold;
+  const Gdiplus::StringFormat& fmt = *page_fmt_;
+  const Gdiplus::StringFormat& fmt_left = *page_fmt_left_;
+  const Gdiplus::StringFormat& fmt_left_clip = *page_fmt_left_clip_;
+
   PresentTransparent(pages_, target_rect,
                      [&](Gdiplus::Graphics& g, int, int) {
-    Gdiplus::FontFamily family(L"Microsoft YaHei UI");
-    const Gdiplus::FontFamily* font_face =
-        family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif();
-    Gdiplus::Font font(font_face, 13.f * s, Gdiplus::FontStyleRegular,
-                       Gdiplus::UnitPixel);
-    Gdiplus::Font font_bold(font_face, 13.f * s, Gdiplus::FontStyleBold,
-                            Gdiplus::UnitPixel);
-    Gdiplus::Font font_small(font_face, 10.f * s, Gdiplus::FontStyleRegular,
-                             Gdiplus::UnitPixel);
-    Gdiplus::Font font_small_bold(font_face, 10.f * s,
-                                  Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-    Gdiplus::StringFormat fmt;
-    fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-    fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-    Gdiplus::StringFormat fmt_left;
-    fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
-    fmt_left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    fmt_left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
-                            Gdiplus::StringFormatFlagsNoClip);
-    fmt_left.SetTrimming(Gdiplus::StringTrimmingNone);
-    Gdiplus::StringFormat fmt_left_clip;
-    fmt_left_clip.SetAlignment(Gdiplus::StringAlignmentNear);
-    fmt_left_clip.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    fmt_left_clip.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    fmt_left_clip.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
     auto left_fmt_for = [&](const std::wstring& label,
                             const Gdiplus::Font* f, float avail_w) {
       Gdiplus::RectF bounds;
@@ -5083,6 +5142,7 @@ void PetWindow::Destroy() {
   ClearFrames();
   ReleasePresentBuffer();
   ReleaseFlipBuffer();
+  ReleasePageResources();
 }
 
 void PetWindow::Show() {

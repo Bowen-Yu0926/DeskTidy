@@ -53,8 +53,23 @@ class NotesWebView {
   // shell folder and 404 — the page prefixes relative srcs with this dir.
   void SetMarkdown(const std::wstring& md,
                    const std::wstring& base_dir = std::wstring());
+  // Non-blocking pull: ask Toast for its current markdown and deliver the
+  // result (validated against a stale previous-tab document) via `done` on
+  // the UI thread. If the WebView is busy/not ready `done` is called
+  // synchronously with the host cache. Used by the Save path so Ctrl+S does
+  // not stall the message pump on Sleep() polling.
+  void PullMarkdownAsync(DWORD timeout_ms,
+                         const std::wstring& expected_first_line,
+                         std::function<void(const std::wstring&)> done);
+  // Invalidate an in-flight PullMarkdownAsync without invoking its callback
+  // (a synchronous save or teardown is taking over).
+  void CancelAsyncPull();
   // Last known markdown (updated by SetMarkdown / Toast `changed`) — no IPC.
   const std::wstring& CachedMarkdown() const { return pending_md_; }
+  // Monotonic counter bumped on every pending_md_ change. Lets periodic
+  // consumers (e.g. the 800ms note status bar) skip re-hashing the whole
+  // document when nothing changed since the last read.
+  unsigned MarkdownRevision() const { return markdown_rev_; }
   // Host-side title compose without a Toast round-trip.
   void SetCachedMarkdown(const std::wstring& md,
                          const std::wstring& base_dir = std::wstring());
@@ -156,6 +171,13 @@ class NotesWebView {
   bool content_ready_ = false;
   bool got_md_ = false;
   bool pulling_md_ = false;  // Ignore late `changed` completing PullMarkdown.
+  // In-flight async pull from PullMarkdownAsync: when the tokenised script
+  // reply arrives, apply the same stale-document guard as the sync path and
+  // invoke the completion callback on the UI thread.
+  bool async_pull_pending_ = false;
+  std::wstring async_pull_cache_before_;
+  std::wstring async_pull_expected_head_;
+  std::function<void(const std::wstring&)> async_pull_done_;
   // After SetMarkdown, ignore in-flight `changed` bodies from the previous
   // document until Toast posts contentReady for the new set.
   bool applying_set_ = false;
@@ -167,6 +189,7 @@ class NotesWebView {
   ULONGLONG quiet_dirty_until_ = 0;
   std::wstring theme_ = L"light";
   std::wstring pending_md_;
+  unsigned markdown_rev_ = 0;
   std::wstring pending_set_;
   std::wstring pending_base_;
   // Folder currently served under https://note.assets/ (empty = none).

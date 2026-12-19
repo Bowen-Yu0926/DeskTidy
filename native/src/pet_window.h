@@ -14,6 +14,12 @@
 
 struct FenceStylePreset;
 
+namespace Gdiplus {
+class Font;
+class FontFamily;
+class StringFormat;
+}
+
 // Desktop-band pet with optional character/pose packs and light physics.
 class PetWindow {
  public:
@@ -396,6 +402,23 @@ class PetWindow {
   int facing_ = 1;
   HWND buoy_ = nullptr;
   HWND pages_ = nullptr;
+  // GDI+ fonts/StringFormats for PaintPages, built once per scale instead of
+  // per 16ms animation frame (released in Destroy()).
+  struct PageFonts {
+    Gdiplus::FontFamily* family = nullptr;
+    Gdiplus::Font* regular = nullptr;
+    Gdiplus::Font* bold = nullptr;
+    Gdiplus::Font* small = nullptr;
+    Gdiplus::Font* small_bold = nullptr;
+    float scale = 0.f;
+  };
+  PageFonts page_fonts_;
+  Gdiplus::StringFormat* page_fmt_ = nullptr;
+  Gdiplus::StringFormat* page_fmt_left_ = nullptr;
+  Gdiplus::StringFormat* page_fmt_left_clip_ = nullptr;
+  void EnsurePageFonts(float scale);
+  void EnsurePageFormats();
+  void ReleasePageResources();
   // Page-bar preset pushed by App::ApplyChromeTheme (nullptr → the
   // default fence style is used for the dock palette).
   const FenceStylePreset* page_bar_preset_ = nullptr;
