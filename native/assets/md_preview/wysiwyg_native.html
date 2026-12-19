@@ -1618,7 +1618,8 @@
     font-size: 14px;
     line-height: 1.65;
     tab-size: 2;
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     overflow: auto;
   }
   body.dsk-source-mode #dsk-source { display: block; }
@@ -1627,7 +1628,7 @@
 </head>
 <body>
   <div id="editor"></div>
-  <textarea id="dsk-source" spellcheck="false" autocorrect="off" autocapitalize="off" wrap="off" aria-label="Markdown 源码"></textarea>
+  <textarea id="dsk-source" spellcheck="false" autocorrect="off" autocapitalize="off" wrap="soft" aria-label="Markdown 源码"></textarea>
   <!-- Bundle loads async after title chromeReady — Typora-class open. -->
   <script>
 (function () {
@@ -2189,8 +2190,22 @@
   // In-page Markdown source view (single document, two views)
   // ---------------------------------------------------------------------
   var sourceMode = false;
+  var savedVisualScroll = 0;
+  var savedSourceScroll = 0;
 
   function sourceEl() { return document.getElementById("dsk-source"); }
+
+  function readScrollRatio(el) {
+    if (!el) return 0;
+    var max = Math.max(1, el.scrollHeight - el.clientHeight);
+    return el.scrollTop / max;
+  }
+
+  function writeScrollRatio(el, ratio) {
+    if (!el) return;
+    var max = Math.max(1, el.scrollHeight - el.clientHeight);
+    el.scrollTop = Math.max(0, Math.min(1, Number(ratio) || 0)) * max;
+  }
 
   function bindSourceInput() {
     var ta = sourceEl();
@@ -2253,6 +2268,8 @@
     if (on === sourceMode) return false;
     if (on) {
       refreshLatestMd();
+      var visEl = document.getElementById("editor");
+      savedVisualScroll = readScrollRatio(visEl);
       loadSourceText(latestMd);
       sourceMode = true;
       hideImgChrome();
@@ -2265,12 +2282,21 @@
       hideImgCtxMenu();
       document.body.classList.add("dsk-source-mode");
       var ta = sourceEl();
-      if (ta) { try { ta.focus(); } catch (e) {} }
+      if (ta) {
+        try { ta.focus(); } catch (e) {}
+        setTimeout(function () {
+          if (sourceMode) writeScrollRatio(ta, savedSourceScroll);
+        }, 0);
+      }
     } else {
       var ta2 = sourceEl();
       var body = ta2 ? (ta2.value || "") : "";
+      savedSourceScroll = readScrollRatio(ta2);
       sourceMode = false;
       document.body.classList.remove("dsk-source-mode");
+      setTimeout(function () {
+        writeScrollRatio(document.getElementById("editor"), savedVisualScroll);
+      }, 0);
       if (!editorApi) {
         latestMd = joinTitleBody(currentTitle(), body);
         mdDirty = false;
