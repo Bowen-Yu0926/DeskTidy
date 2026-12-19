@@ -8384,6 +8384,9 @@ void NotesWindow::ExportWithPandoc() {
   wchar_t temp[MAX_PATH] = {};
   GetTempPathW(MAX_PATH, temp);
   const std::wstring src = std::wstring(temp) + L"desktidy_note.md";
+  if (wysiwyg_) {
+    SyncFromWysiwyg();
+  }
   {
     std::ofstream out(src, std::ios::binary);
     if (!out) {
@@ -9153,6 +9156,9 @@ void NotesWindow::SyncPreviewToEdit(double ratio) {
 void NotesWindow::UpdatePreview() {
   if (!preview_ || !preview_web_.Ready()) {
     return;
+  }
+  if (wysiwyg_) {
+    SyncFromWysiwyg();
   }
   preview_web_.SetPreview(CurrentPlainText(), NoteBaseDir());
 }
@@ -10301,6 +10307,9 @@ void NotesWindow::RebuildOutline() {
     return;
   }
   SendMessageW(outline_list_, LB_RESETCONTENT, 0, 0);
+  if (wysiwyg_) {
+    SyncFromWysiwyg();
+  }
   const std::wstring text = CurrentPlainText();
   int line = 0;
   size_t i = 0;
@@ -14138,6 +14147,9 @@ void NotesWindow::CleanOrphanNoteAssets() {
   }
   // 将当前尚未落盘的脏编辑正文也纳入引用集合，避免刚插入图片未保存就被清理误删。
   if (dirty_) {
+    if (wysiwyg_) {
+      SyncFromWysiwyg();
+    }
     const std::wstring live_body =
         wysiwyg_ ? web_.CachedMarkdown() : CurrentPlainText();
     if (!live_body.empty()) {
