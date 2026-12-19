@@ -3988,6 +3988,10 @@
   var suppressScrollEmit = false;
   var scrollRaf = 0;
   function scrollContainer() {
+    if (sourceMode) {
+      var ta = sourceEl();
+      if (ta) return ta;
+    }
     return document.getElementById("editor") || document.scrollingElement || document.documentElement;
   }
   function emitScroll() {

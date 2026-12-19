@@ -887,6 +887,16 @@ bool NotesWebView::Create(HWND parent) {
                                     }
                                     return S_OK;
                                   }
+                                  // Ctrl+E toggles the Markdown source view (same
+                                  // key as the host accelerator) — handle it here
+                                  // so it works while the WebView has focus.
+                                  if (ctrl_down && !shift && key == 'E') {
+                                    args->put_Handled(TRUE);
+                                    if (parent_) {
+                                      PostMessageW(parent_, WM_COMMAND, 2135, 0);
+                                    }
+                                    return S_OK;
+                                  }
                                   // Shift+Enter: Toast maps this to Enter (new
                                   // paragraph). Steal the key and soft-break in JS
                                   // (split textblock + pad column — no hardBreak
