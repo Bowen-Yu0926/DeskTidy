@@ -109,7 +109,8 @@ void WriteHideIconsRegistry(bool hidden) {
 // Read item text using caller-owned remote buffers (see CaptureShellIconPositions
 // — one allocation pair reused for every row instead of one per row).
 bool RemoteReadTextInto(HANDLE proc, HWND lv, int index, LPVOID remote_text,
-                        LPVOID remote_item, std::wstring* out) {
+                        LPVOID remote_item, std::wstring* out,
+                        bool* timed_out) {
   // 清空远程首字符，防止超时/空返回时读到上一项残留名称
   const wchar_t nul = L'\0';
   if (!WriteProcessMemory(proc, remote_text, &nul, sizeof(nul), nullptr)) {
@@ -126,8 +127,13 @@ bool RemoteReadTextInto(HANDLE proc, HWND lv, int index, LPVOID remote_text,
   DWORD_PTR res = 0;
   if (!SendMessageTimeoutW(lv, kLvmGetItemTextW, index,
                            reinterpret_cast<LPARAM>(remote_item),
-                           SMTO_ABORTIFHUNG, 80, &res) ||
-      res == 0) {
+                           SMTO_ABORTIFHUNG, 80, &res)) {
+    if (timed_out) {
+      *timed_out = true;
+    }
+    return false;
+  }
+  if (res == 0) {
     return false;
   }
   wchar_t local[512] = {};
@@ -140,12 +146,17 @@ bool RemoteReadTextInto(HANDLE proc, HWND lv, int index, LPVOID remote_text,
 }
 
 bool RemoteGetPosInto(HANDLE proc, HWND lv, int index, LPVOID remote, int* x,
-                      int* y) {
+                      int* y, bool* timed_out) {
   DWORD_PTR res = 0;
   if (!SendMessageTimeoutW(lv, kLvmGetItemPosition, index,
                            reinterpret_cast<LPARAM>(remote), SMTO_ABORTIFHUNG,
-                           80, &res) ||
-      res == 0) {
+                           80, &res)) {
+    if (timed_out) {
+      *timed_out = true;
+    }
+    return false;
+  }
+  if (res == 0) {
     return false;
   }
   POINT_REMOTE pt{};
@@ -195,13 +206,17 @@ std::vector<ShellIconPos> CaptureShellIconPositions() {
   LPVOID remote_pos =
       VirtualAllocEx(proc, nullptr, sizeof(POINT_REMOTE), MEM_COMMIT,
                      PAGE_READWRITE);
+  bool any_timed_out = false;
   if (remote_text && remote_item && remote_pos) {
     int empty = 0;
     for (int i = 0; i < count && i < 256; ++i) {
       ShellIconPos icon;
       if (!RemoteReadTextInto(proc, lv, i, remote_text, remote_item,
-                              &icon.name) ||
+                              &icon.name, &any_timed_out) ||
           icon.name.empty()) {
+        if (any_timed_out) {
+          break;
+        }
         ++empty;
         if (empty >= 3 && out.empty()) {
           break;
@@ -209,20 +224,28 @@ std::vector<ShellIconPos> CaptureShellIconPositions() {
         continue;
       }
       empty = 0;
-      if (!RemoteGetPosInto(proc, lv, i, remote_pos, &icon.x, &icon.y)) {
+      if (!RemoteGetPosInto(proc, lv, i, remote_pos, &icon.x, &icon.y,
+                            &any_timed_out)) {
+        if (any_timed_out) {
+          break;
+        }
         continue;
       }
       out.push_back(std::move(icon));
     }
   }
-  if (remote_pos) {
-    VirtualFreeEx(proc, remote_pos, 0, MEM_RELEASE);
-  }
-  if (remote_item) {
-    VirtualFreeEx(proc, remote_item, 0, MEM_RELEASE);
-  }
-  if (remote_text) {
-    VirtualFreeEx(proc, remote_text, 0, MEM_RELEASE);
+  // 若 SendMessageTimeoutW 曾超时，原消息仍可能在 Explorer 队列中等待处理；
+  // 此时严禁 VirtualFreeEx，否则 Explorer 后续写入已释放地址会直接崩溃。
+  if (!any_timed_out) {
+    if (remote_pos) {
+      VirtualFreeEx(proc, remote_pos, 0, MEM_RELEASE);
+    }
+    if (remote_item) {
+      VirtualFreeEx(proc, remote_item, 0, MEM_RELEASE);
+    }
+    if (remote_text) {
+      VirtualFreeEx(proc, remote_text, 0, MEM_RELEASE);
+    }
   }
   CloseHandle(proc);
   return out;
@@ -257,10 +280,15 @@ int RestoreShellIconPositions(const std::vector<ShellIconPos>& icons) {
   LPVOID remote_item = VirtualAllocEx(
       proc, nullptr, sizeof(LVITEMW_REMOTE), MEM_COMMIT, PAGE_READWRITE);
   int restored = 0;
+  bool any_timed_out = false;
   if (remote_text && remote_item) {
     for (int i = 0; i < count && i < 256; ++i) {
       std::wstring name;
-      if (!RemoteReadTextInto(proc, lv, i, remote_text, remote_item, &name)) {
+      if (!RemoteReadTextInto(proc, lv, i, remote_text, remote_item, &name,
+                              &any_timed_out)) {
+        if (any_timed_out) {
+          break;
+        }
         continue;
       }
       for (const auto& icon : icons) {
@@ -275,11 +303,13 @@ int RestoreShellIconPositions(const std::vector<ShellIconPos>& icons) {
       }
     }
   }
-  if (remote_item) {
-    VirtualFreeEx(proc, remote_item, 0, MEM_RELEASE);
-  }
-  if (remote_text) {
-    VirtualFreeEx(proc, remote_text, 0, MEM_RELEASE);
+  if (!any_timed_out) {
+    if (remote_item) {
+      VirtualFreeEx(proc, remote_item, 0, MEM_RELEASE);
+    }
+    if (remote_text) {
+      VirtualFreeEx(proc, remote_text, 0, MEM_RELEASE);
+    }
   }
   CloseHandle(proc);
   return restored;

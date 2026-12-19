@@ -153,6 +153,8 @@ class NotesWebView {
   std::function<void()> on_need_content;
   // Toast applied a setMarkdown/boot — host may swap from staging RichEdit.
   std::function<void()> on_content_ready;
+  // Fires when the in-page Markdown source/visual view toggles (keeps C++ in sync).
+  std::function<void(bool on)> on_source_mode_changed;
   // Ctrl+F / F3 from WebView (replace Chromium find bar — market note find).
   std::function<void(bool replace)> on_find;
   std::function<void(bool down)> on_find_again;

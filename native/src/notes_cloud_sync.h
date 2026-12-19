@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -87,6 +88,12 @@ void NoteCloudNotifyPushWorker();
 void NoteCloudPushWaitForRetry(unsigned ms);
 // True when note_id has an un-uploaded body queued or in flight.
 bool NoteCloudPushHasPending(int note_id);
+// 若 note_id 已有待上传正文（排队或上传中），原地更新标题并重写正文 H1，
+// 避免重命名竞态用远端旧正文覆盖本地新编辑。
+bool NoteCloudPushUpdatePendingTitle(
+    int note_id, const std::wstring& new_title,
+    const std::function<std::wstring(const std::wstring&, const std::wstring&)>&
+        body_rewriter);
 // Drop a deleted note from pending/inflight queues and persist.
 void NoteCloudPushDrop(int note_id);
 // Clear all queued/inflight pushes (e.g. on logout / account switch).

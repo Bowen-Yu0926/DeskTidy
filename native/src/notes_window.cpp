@@ -1583,6 +1583,14 @@ bool NotesWindow::Create(HINSTANCE instance) {
     PushEditorFontToWeb();
     FocusActiveEditor(false);
   };
+  web_.on_source_mode_changed = [this](bool on) {
+    EnsureTabStates();
+    if (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_states_.size())) {
+      tab_states_[static_cast<size_t>(tab_index_)].source_view = on;
+    }
+    UpdateModeStrip();
+    RefreshTitle();
+  };
   web_.on_find = [this](bool replace) { ShowFind(replace); };
   web_.on_find_again = [this](bool down) { FindAgain(down); };
   web_.on_need_content = [this]() {
@@ -8774,7 +8782,14 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
   EnsureTabStates();
   if (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_states_.size())) {
     tab_states_[static_cast<size_t>(tab_index_)].wysiwyg = true;
-    web_.SetSourceMode(tab_states_[static_cast<size_t>(tab_index_)].source_view);
+    const bool want_source =
+        tab_states_[static_cast<size_t>(tab_index_)].source_view;
+    if (has_pending_tab_markdown_) {
+      // 新文档即将由 WM_APP+83 携 source 字段原子下发，切勿抢先对旧文档执行视图切换。
+      web_.SetSourceModeLocal(want_source);
+    } else {
+      web_.SetSourceMode(want_source);
+    }
   }
   UpdateModeStrip();
   RefreshTitle();
@@ -11619,10 +11634,16 @@ void NotesWindow::EnsureCloudPushWorker() {
         }
       }
       if (auth_expired) {
-        // Clear expired session token so UI stops showing a fake logged-in state
-        // and stops hammering the API until the user signs in again.
-        VaultHttpLogout();
-        ClearAllOnlineDiskCache();
+        // VaultClient::Request 遇到 401 已通过 ClearSessionIfTokenMatches 按旧 token
+        // 原子清理了过期会话，绝不可无条件调 VaultHttpLogout() 误杀用户刚重登的新会话。
+        // 同时必须清除过期会话的 inflight 批次，防止残留 g_push_inflight 或重启后跨账号串写。
+        if (!VaultHttpLoggedIn()) {
+          ClearAllOnlineDiskCache();
+          NoteCloudPushClearAll();
+        } else if (!failed_batch.empty()) {
+          NoteCloudPushCommitBatch(failed_batch);
+        }
+        failed_batch.clear();
       }
       if (!ok_batch.empty()) {
         // Drop the committed bodies from the on-disk pending mirror so a later
@@ -12794,6 +12815,12 @@ void NotesWindow::RenameOnlineNote(int note_id,
     EnsureCloudPushWorker();
     return;
   }
+  // 无本地缓存但队列中已有离线/待同步编辑时，直接原地更新待推条目的标题与正文 H1。
+  if (NoteCloudPushUpdatePendingTitle(note_id, new_title,
+                                      ReplaceOnlineMarkdownTitle)) {
+    EnsureCloudPushWorker();
+    return;
+  }
 
   std::thread([hwnd = hwnd_, note_id, new_title, body]() {
     if (!VaultHttpLoggedIn()) {
@@ -12808,6 +12835,11 @@ void NotesWindow::RenameOnlineNote(int note_id,
         have_body = true;
       }
     }
+    // 若拉取期间用户已产生新编辑入队，原地更新新编辑的标题，严禁用远端旧正文覆盖！
+    if (NoteCloudPushUpdatePendingTitle(note_id, new_title,
+                                        ReplaceOnlineMarkdownTitle)) {
+      return;
+    }
     if (!have_body && !send_body.empty()) {
       have_body = true;
     }
@@ -12817,13 +12849,12 @@ void NotesWindow::RenameOnlineNote(int note_id,
       }
       return;
     }
-    if (NoteCloudPushHasPending(note_id)) {
-      NoteCloudPushEnqueue(note_id, new_title, send_body);
-      return;
-    }
     VaultHttpNote updated;
     if (!VaultHttpUpdateNote(note_id, new_title, send_body, &updated)) {
-      NoteCloudPushEnqueue(note_id, new_title, send_body);
+      if (!NoteCloudPushUpdatePendingTitle(note_id, new_title,
+                                           ReplaceOnlineMarkdownTitle)) {
+        NoteCloudPushEnqueue(note_id, new_title, send_body);
+      }
       if (hwnd && IsWindow(hwnd)) {
         PostMessageW(hwnd, kMsgCloudPushFailed, 0, 0);
       }
@@ -13077,8 +13108,9 @@ void NotesWindow::SyncRefreshFromCloud() {
         }
       }
     }
-    if (VaultHttpSessionGeneration() != session_gen ||
-        !PostMessageW(hwnd, WM_APP + 86, static_cast<WPARAM>(session_gen),
+    // 即使期间会话已切换，也必须投递 WM_APP+86 让 UI 线程复位 sync_cloud_busy_；
+    // WM_APP+86 内部会对比 session_gen 丢弃过期数据。
+    if (!PostMessageW(hwnd, WM_APP + 86, static_cast<WPARAM>(session_gen),
                       reinterpret_cast<LPARAM>(res))) {
       delete res;
     }
@@ -16666,14 +16698,23 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           RememberOnlineBody(b.note_id, b.title, b.body);
           ++updated;
           if (_wcsicmp(path_.c_str(), b.path.c_str()) == 0) {
+            const MdTitleBody parts = SplitMarkdownTitleBody(b.body);
             loading_ = true;
-            SetWindowTextW(edit_, b.body.c_str());
             ApplyNativeTitleFromMarkdown(b.body);
+            if (edit_) {
+              const std::wstring& edit_text =
+                  (wysiwyg_ && title_edit_) ? parts.body : b.body;
+              SetWindowTextW(edit_, edit_text.c_str());
+            }
             loading_ = false;
             dirty_ = false;
+            SyncCurrentTabTitleHint();
             if (wysiwyg_) {
+              has_pending_tab_markdown_ = false;
+              pending_tab_markdown_.clear();
               web_.SetMarkdown(b.body, NoteBaseDir());
             }
+            RebuildTabControl();
           }
         }
       }
@@ -16714,10 +16755,18 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       // still active, and reload broken <img> elements in-place without wiping
       // unsaved WYSIWYG keystrokes or jumping the caret.
       const int loaded_note_id = static_cast<int>(wparam);
-      if (loaded_note_id > 0 &&
-          (!IsOnlineNotePath(path_) ||
-           OnlineNoteIdFromPath(path_) != loaded_note_id)) {
-        return 0;
+      if (loaded_note_id > 0) {
+        int active_note_id = 0;
+        if (IsOnlineNotePath(path_)) {
+          active_note_id = OnlineNoteIdFromPath(path_);
+        } else if (const NoteCloudLink* lnk =
+                       FindNoteCloudLink(cloud_sync_, path_);
+                   lnk && lnk->sync && lnk->note_id > 0) {
+          active_note_id = lnk->note_id;
+        }
+        if (active_note_id != loaded_note_id) {
+          return 0;
+        }
       }
       if (preview_) {
         UpdatePreview();
@@ -16760,17 +16809,15 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_APP + 89: {
       // Online note body fetched on a worker (see Load()).
-      std::unique_ptr<VaultHttpNote> n(reinterpret_cast<VaultHttpNote*>(lparam));
       if (wparam == 2) {
-        // Stale-for-local-version: the worker dropped the body because a
-        // newer local version exists; the cache already has it, just release
-        // the pending guard for that note.
+        // Stale-for-local-version: lparam 是整数 note_id 而非堆指针，必须在 unique_ptr 之前处理。
         const int note_id = static_cast<int>(lparam);
         if (note_id > 0) {
           pending_online_load_ids_.erase(note_id);
         }
         return 0;
       }
+      std::unique_ptr<VaultHttpNote> n(reinterpret_cast<VaultHttpNote*>(lparam));
       if (!n || n->id <= 0) {
         return 0;
       }
@@ -16883,9 +16930,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_APP + 60:
       if (pending_goto_line_ >= 0) {
-        if (MarkdownSourceActive() && !web_.ContentReady()) {
+        if (MarkdownSourceActive() &&
+            (has_pending_tab_markdown_ || web_.IsApplyingSet())) {
           // The page is still applying the new document (set is deferred via
-          // WM_APP+83): keep the target line and jump from on_content_ready so
+          // WM_APP+83): keep the target line and jump from on_document_ready so
           // it lands on the new doc instead of the outgoing one.
           return 0;
         }

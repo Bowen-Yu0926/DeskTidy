@@ -1352,15 +1352,18 @@ std::vector<std::wstring> SearchWindow::BuildRoots() const {
   return roots;
 }
 
-void SearchWindow::RunSearch(const std::wstring& needle) {
+void SearchWindow::RunSearch(const std::wstring& raw_needle) {
   results_.clear();
   const unsigned gen = ++shared_state_->gen;
-  if (needle.empty()) {
+  const size_t first = raw_needle.find_first_not_of(L" \t\r\n");
+  if (first == std::wstring::npos) {
     searching_ = false;
     progress_pct_ = 0;
     PushState(Tr("search_hint"));
     return;
   }
+  const size_t last = raw_needle.find_last_not_of(L" \t\r\n");
+  const std::wstring needle = raw_needle.substr(first, last - first + 1);
   searching_ = true;
   progress_pct_ = 0;
   PushState(L"搜索中…");

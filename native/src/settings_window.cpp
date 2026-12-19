@@ -1813,13 +1813,22 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
 LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   switch (msg) {
     case WM_APP + 70: {
-      // Drain queue — goto_page + rename_page can arrive back-to-back.
-      while (!pending_action_jsons_.empty()) {
+      // 防模态重入 + 生命周期守卫：规则/布局/快照等子模态循环期间禁止重入叠开，
+      // 且若期间窗口被托盘退出销毁，返回后立刻中止避免 UAF。
+      if (action_busy_) {
+        return 0;
+      }
+      const auto alive = alive_;
+      action_busy_ = true;
+      while (*alive && !pending_action_jsons_.empty()) {
         const std::wstring json = std::move(pending_action_jsons_.front());
         pending_action_jsons_.erase(pending_action_jsons_.begin());
         if (!json.empty()) {
           DispatchAction(json);
         }
+      }
+      if (*alive) {
+        action_busy_ = false;
       }
       return 0;
     }

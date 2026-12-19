@@ -1467,6 +1467,7 @@ void RunKeepDiscardRenameDialog(std::wstring saved) {
   dlg.frameless = true;
   dlg.user_data_subdir = L"webview2-rec-done";
   dlg.html_path = MistFindAssetHtml(L"dialogs\\record_done.html");
+  bool mist_ready = false;
   if (!dlg.html_path.empty()) {
     mist_attempted = true;
     dlg.build_state = [&]() {
@@ -1489,6 +1490,7 @@ void RunKeepDiscardRenameDialog(std::wstring saved) {
       }
       const std::wstring id = MistJsonStringField(json, L"id");
       if (id == L"ready") {
+        mist_ready = true;
         MistWebDialogPushState(&dlg);
         return false;
       }
@@ -1508,7 +1510,7 @@ void RunKeepDiscardRenameDialog(std::wstring saved) {
     MistWebDialogRun(&dlg, L"录屏", 540, 360);
   }
 
-  if (!answered && mist_attempted) {
+  if (!answered && mist_attempted && mist_ready) {
     // Host chrome closed without a button — same as Esc：保留。
     choice = Choice::Keep;
     keep_stem = stem;

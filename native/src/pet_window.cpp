@@ -3424,14 +3424,12 @@ void PetWindow::PlacePages() {
     return;
   }
   if (!was_visible) {
-    // Hidden → shown: arm the fade/rise first, paint the first frame
-    // into the still-hidden window at the target rect, then reveal —
-    // the first composited frame is already the correct one. The
-    // capsule starts settled on the selected segment — no slide.
+    // Win11 规范：禁止在隐藏窗口上先调用 UpdateLayeredWindow（Show 后可能空白）；
+    // 先 ShowWindow 再立刻 PaintPages 提交首帧。
     pages_show_tick_ = GetTickCount();
     dock_slide_tick_ = 0;
-    PaintPages(nullptr, &target);
     ShowWindow(pages_, SW_SHOWNOACTIVATE);
+    PaintPages(nullptr, &target);
     StartDockAnimTimer();
     return;
   }
@@ -3473,11 +3471,11 @@ void PetWindow::SetPageBarStyle(const FenceStylePreset* preset) {
 void PetWindow::ReleasePageResources() {
   delete page_fonts_.regular;
   delete page_fonts_.bold;
-  delete page_fonts_.small;
+  delete page_fonts_.small_regular;
   delete page_fonts_.small_bold;
   page_fonts_.regular = nullptr;
   page_fonts_.bold = nullptr;
-  page_fonts_.small = nullptr;
+  page_fonts_.small_regular = nullptr;
   page_fonts_.small_bold = nullptr;
   delete page_fonts_.family;
   page_fonts_.family = nullptr;
@@ -3510,7 +3508,7 @@ void PetWindow::EnsurePageFonts(float scale) {
       face, 13.f * scale, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
   page_fonts_.bold = new Gdiplus::Font(
       face, 13.f * scale, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-  page_fonts_.small = new Gdiplus::Font(
+  page_fonts_.small_regular = new Gdiplus::Font(
       face, 10.f * scale, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
   page_fonts_.small_bold = new Gdiplus::Font(
       face, 10.f * scale, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
@@ -3620,7 +3618,7 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
   EnsurePageFormats();
   const Gdiplus::Font& font = *page_fonts_.regular;
   const Gdiplus::Font& font_bold = *page_fonts_.bold;
-  const Gdiplus::Font& font_small = *page_fonts_.small;
+  const Gdiplus::Font& font_small = *page_fonts_.small_regular;
   const Gdiplus::Font& font_small_bold = *page_fonts_.small_bold;
   const Gdiplus::StringFormat& fmt = *page_fmt_;
   const Gdiplus::StringFormat& fmt_left = *page_fmt_left_;

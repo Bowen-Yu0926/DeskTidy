@@ -289,9 +289,14 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
     return false;
   }
   HINTERNET session = WinHttpOpen(L"DeskTidyNative-FFmpeg",
-                                  WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                  WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS,
                                   0);
+  if (!session) {
+    session = WinHttpOpen(L"DeskTidyNative-FFmpeg",
+                          WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  }
   if (!session) {
     if (error) {
       *error = L"初始化网络失败";

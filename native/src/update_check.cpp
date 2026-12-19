@@ -163,10 +163,22 @@ bool AllowedDownloadHost(const std::wstring& url) {
           h.compare(h.size() - suffix.size(), suffix.size(), suffix) == 0);
 }
 
-bool HttpGetJson(std::string* body, std::wstring* err) {
+HINTERNET OpenUpdaterHttpSession() {
+  // 使用 AUTOMATIC_PROXY 自动遵循 Windows 系统代理（Win10/Win11 原生支持），
+  // 避免未开 TUN 模式时绕过系统代理直连 api.github.com 触发公共 IP 403 限流。
   HINTERNET session =
-      WinHttpOpen(L"DeskTidyNative-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+      WinHttpOpen(L"DeskTidyNative-Updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!session) {
+    session = WinHttpOpen(L"DeskTidyNative-Updater",
+                          WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  }
+  return session;
+}
+
+bool HttpGetJson(std::string* body, std::wstring* err) {
+  HINTERNET session = OpenUpdaterHttpSession();
   if (!session) {
     *err = L"WinHttpOpen failed";
     return false;
@@ -245,6 +257,91 @@ bool HttpGetJson(std::string* body, std::wstring* err) {
   return true;
 }
 
+bool QueryRedirectLocation(HINTERNET req, std::wstring* loc);
+
+// 当 api.github.com 触发未认证 IP 60次/小时 403 限流时，改用网页端
+// https://github.com/<owner>/<repo>/releases/latest 的 302 重定向解析最新 tag，
+// 该路径不受 REST API 频控限制。
+bool HttpResolveLatestTagFromWeb(std::wstring* tag, std::wstring* html_url,
+                                 std::wstring* err) {
+  HINTERNET session = OpenUpdaterHttpSession();
+  if (!session) {
+    if (err) *err = L"WinHttpOpen failed";
+    return false;
+  }
+  WinHttpSetTimeouts(session, 8000, 8000, 8000, 8000);
+  HINTERNET conn =
+      WinHttpConnect(session, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+  HINTERNET req =
+      conn ? WinHttpOpenRequest(
+                 conn, L"HEAD", L"/Bowen-Yu0926/DeskTidy/releases/latest",
+                 nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                 WINHTTP_FLAG_SECURE)
+           : nullptr;
+  if (!req) {
+    if (err) *err = L"open request failed";
+    if (conn) WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    return false;
+  }
+  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+  WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy,
+                   sizeof(policy));
+  WinHttpAddRequestHeaders(
+      req, L"User-Agent: DeskTidyNative-Updater\r\n", static_cast<DWORD>(-1),
+      WINHTTP_ADDREQ_FLAG_ADD);
+  if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                          WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+      !WinHttpReceiveResponse(req, nullptr)) {
+    if (err) *err = L"request failed";
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    return false;
+  }
+  DWORD status = 0;
+  DWORD status_sz = sizeof(status);
+  WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                      WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_sz,
+                      WINHTTP_NO_HEADER_INDEX);
+  std::wstring loc;
+  const bool has_loc =
+      (status == 301 || status == 302 || status == 303 || status == 307 ||
+       status == 308) &&
+      QueryRedirectLocation(req, &loc);
+  WinHttpCloseHandle(req);
+  WinHttpCloseHandle(conn);
+  WinHttpCloseHandle(session);
+  if (!has_loc) {
+    if (err) *err = L"HTTP " + std::to_wstring(status);
+    return false;
+  }
+  const std::wstring marker = L"/releases/tag/";
+  const size_t pos = loc.find(marker);
+  if (pos == std::wstring::npos) {
+    if (err) *err = L"未找到发布标签重定向";
+    return false;
+  }
+  std::wstring t = loc.substr(pos + marker.size());
+  const size_t cut = t.find_first_of(L"?#/");
+  if (cut != std::wstring::npos) {
+    t.resize(cut);
+  }
+  if (t.empty()) {
+    if (err) *err = L"发布标签为空";
+    return false;
+  }
+  if (tag) *tag = t;
+  if (html_url) {
+    if (loc.rfind(L"https://", 0) == 0 && AllowedDownloadHost(loc)) {
+      *html_url = loc;
+    } else {
+      *html_url = L"https://github.com/Bowen-Yu0926/DeskTidy/releases/tag/" + t;
+    }
+  }
+  return true;
+}
+
 bool QueryRedirectLocation(HINTERNET req, std::wstring* loc) {
   DWORD len = 0;
   if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
@@ -269,9 +366,7 @@ bool QueryRedirectLocation(HINTERNET req, std::wstring* loc) {
 // Generic HTTPS GET (text) restricted to the allow-list — used for digest files.
 bool HttpGetTextUrl(const std::wstring& url, std::string* body,
                     std::wstring* err) {
-  HINTERNET session =
-      WinHttpOpen(L"DeskTidyNative-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  HINTERNET session = OpenUpdaterHttpSession();
   if (!session) {
     *err = L"WinHttpOpen failed";
     return false;
@@ -510,9 +605,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
   }
   const std::wstring final_path = JoinPath(dir, fname);
   const std::wstring tmp_path = final_path + L".part";
-  HINTERNET session =
-      WinHttpOpen(L"DeskTidyNative-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  HINTERNET session = OpenUpdaterHttpSession();
   if (!session) {
     *err = L"WinHttpOpen failed";
     return false;
@@ -788,17 +881,17 @@ std::wstring NativeProductVersion() {
   DWORD handle = 0;
   const DWORD size = GetFileVersionInfoSizeW(path, &handle);
   if (!size) {
-    return L"5.0.8";
+    return L"5.0.9";
   }
   std::vector<BYTE> buf(size);
   if (!GetFileVersionInfoW(path, 0, size, buf.data())) {
-    return L"5.0.8";
+    return L"5.0.9";
   }
   VS_FIXEDFILEINFO* fi = nullptr;
   UINT len = 0;
   if (!VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fi), &len) ||
       !fi) {
-    return L"5.0.8";
+    return L"5.0.9";
   }
   wchar_t ver[64];
   swprintf_s(ver, L"%u.%u.%u", HIWORD(fi->dwFileVersionMS),
@@ -857,7 +950,14 @@ void StartUpdateCheckAsync(HWND owner, bool force, bool interactive) {
           SaveUpdateCache(r->latest, r->html_url);
         }
       } else {
-        r->error = err;
+        std::wstring web_err;
+        if (HttpResolveLatestTagFromWeb(&r->latest, &r->html_url, &web_err)) {
+          LogLine(L"[update] api failed (%s), resolved latest via web redirect: %s",
+                  err.c_str(), r->latest.c_str());
+          SaveUpdateCache(r->latest, r->html_url);
+        } else {
+          r->error = err;
+        }
       }
     }
     if (r->latest.empty() || r->current.empty()) {
@@ -894,52 +994,90 @@ void StartUpdateInstallAsync(HWND owner) {
     auto* r = new UpdateInstallResult;
     std::string body;
     std::wstring err;
+    std::wstring web_tag;
+    bool used_web_fallback = false;
     if (!HttpGetJson(&body, &err)) {
+      std::wstring web_err;
+      if (HttpResolveLatestTagFromWeb(&web_tag, nullptr, &web_err)) {
+        used_web_fallback = true;
+        LogLine(L"[update] install api failed (%s), using web release tag: %s",
+                err.c_str(), web_tag.c_str());
+      }
+    }
+    if (body.empty() && !used_web_fallback) {
       r->error = L"获取更新信息失败：" + err;
     } else {
       std::string asset_name;
       std::wstring asset_url;
       long long asset_size = 0;
-      if (!FindExeAsset(body, &asset_name, &asset_url, &asset_size)) {
+      bool have_asset = false;
+      if (!used_web_fallback) {
+        have_asset = FindExeAsset(body, &asset_name, &asset_url, &asset_size);
+      } else {
+        std::wstring ver = web_tag;
+        while (!ver.empty() && (ver.front() == L'v' || ver.front() == L'V')) {
+          ver.erase(ver.begin());
+        }
+        if (!ver.empty()) {
+          const std::wstring wname = std::wstring(kInstallerPrefix) + ver + L".exe";
+          asset_name = NarrowUtf8(wname);
+          asset_url = L"https://github.com/Bowen-Yu0926/DeskTidy/releases/download/" +
+                      web_tag + L"/" + wname;
+          have_asset = true;
+        }
+      }
+      if (!have_asset) {
         r->error = L"该版本未提供 Windows 安装包";
       } else {
-        const std::string checksum = FindChecksum(body, asset_name);
-        const std::wstring dir = JoinPath(NativeDataDir(), L"updates");
-        CreateDirectoryW(dir.c_str(), nullptr);
-        // P2-7: purge stale packages before a new download.
-        {
-          WIN32_FIND_DATAW fd{};
-          const HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-          if (h != INVALID_HANDLE_VALUE) {
-            do {
-              if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                continue;
+        std::string checksum;
+        if (!used_web_fallback) {
+          checksum = FindChecksum(body, asset_name);
+        } else {
+          static const wchar_t* kSidecarExts[] = {L".sha256", L".sha256sum",
+                                                  L".sha256.txt"};
+          for (const wchar_t* ext : kSidecarExts) {
+            std::string sha_text;
+            std::wstring sha_err;
+            if (HttpGetTextUrl(asset_url + ext, &sha_text, &sha_err)) {
+              checksum = FindSha256InText(sha_text, asset_name);
+              if (!checksum.empty()) {
+                break;
               }
-              DeleteFileW((dir + L"\\" + fd.cFileName).c_str());
-            } while (FindNextFileW(h, &fd));
-            FindClose(h);
+            }
           }
         }
-        std::wstring dest;
-        long long bytes = 0;
-        if (!DownloadAsset(asset_url, dir, owner, &err, &dest, &bytes)) {
-          r->error = L"下载失败：" + err;
-          if (!dest.empty()) {
-            DeleteFileW(dest.c_str());
-          }
+        // 缺少校验值时在清空缓存/下载几十 MB 安装包之前直接中止，避免白耗流量与时间。
+        if (checksum.empty()) {
+          r->verify_ok = false;
+          r->has_checksum = false;
+          r->error = L"该版本未提供 sha256 校验值，已取消下载与安装";
+          LogLine(L"[update] no digest before download — refuse install");
         } else {
-          r->path = dest;
-          // Python: no published checksum → refuse install and delete the file
-          // (never fall back to size-only / unconditional pass) — P0-10.
-          if (checksum.empty()) {
-            r->verify_ok = false;
-            r->has_checksum = false;
-            DeleteFileW(dest.c_str());
-            r->path.clear();
-            r->error =
-                L"该版本未提供 sha256 校验值，已取消安装并删除下载文件";
-            LogLine(L"[update] no digest — refuse install, deleted package");
+          const std::wstring dir = JoinPath(NativeDataDir(), L"updates");
+          CreateDirectoryW(dir.c_str(), nullptr);
+          // P2-7: purge stale packages before a new download.
+          {
+            WIN32_FIND_DATAW fd{};
+            const HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+              do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                  continue;
+                }
+                DeleteFileW((dir + L"\\" + fd.cFileName).c_str());
+              } while (FindNextFileW(h, &fd));
+              FindClose(h);
+            }
+          }
+          std::wstring dest;
+          long long bytes = 0;
+          if (!DownloadAsset(asset_url, dir, owner, &err, &dest, &bytes)) {
+            r->error = L"下载失败：" + err;
+            if (!dest.empty()) {
+              DeleteFileW(dest.c_str());
+            }
           } else {
+            r->path = dest;
             r->has_checksum = true;
             std::string hex;
             r->verify_ok = ComputeSha256Hex(dest, &hex) &&
@@ -964,12 +1102,17 @@ void StartUpdateInstallAsync(HWND owner) {
               // signature assets. The rollout window ships with an empty key;
               // rejecting for a "missing manifest" the client never asked for
               // would block every update until the key is embedded.
+              const bool have_sig_urls =
+                  used_web_fallback
+                      ? ((manifest_url = asset_url + L".manifest",
+                          sig_url = asset_url + L".sig", true))
+                      : (FindAssetByName(body, man_name, &manifest_url) &&
+                         FindAssetByName(body, sig_name, &sig_url));
               if (!BuiltinUpdateKey().configured) {
                 sig_ok = true;  // digest-only — see VerifyManifestWithBuiltinKey
                 LogLine(L"[update] builtin signing key not configured — "
                         L"signature check SKIPPED (digest only)");
-              } else if (!FindAssetByName(body, man_name, &manifest_url) ||
-                  !FindAssetByName(body, sig_name, &sig_url)) {
+              } else if (!have_sig_urls) {
                 sig_ok = false;
                 r->error = L"该版本未提供更新签名（manifest/.sig），已取消安装";
                 LogLine(L"[update] manifest/sig asset missing — refuse");

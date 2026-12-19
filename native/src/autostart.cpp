@@ -413,7 +413,7 @@ bool RunValuePresent(bool* has_any_key_out = nullptr) {
   }
   wchar_t buf[1024] = {};
   DWORD type = 0;
-  DWORD size = sizeof(buf);
+  DWORD size = sizeof(buf) - sizeof(wchar_t);
   const LONG rc = RegQueryValueExW(key, kRunValueName, nullptr, &type,
                                    reinterpret_cast<BYTE*>(buf), &size);
   RegCloseKey(key);
@@ -424,6 +424,7 @@ bool RunValuePresent(bool* has_any_key_out = nullptr) {
   if ((type != REG_SZ && type != REG_EXPAND_SZ) || size <= sizeof(wchar_t)) {
     return false;
   }
+  buf[size / sizeof(wchar_t)] = L'\0';
   std::wstring val(buf);
   // 去掉首尾空白与引号，校验有效命令非空（防止空 REG_SZ 误判为已启用）
   size_t a = 0;

@@ -9,6 +9,7 @@
 #include <Windows.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -81,7 +82,12 @@ class FenceWindow {
   // collisions + clamps + persists per-page geometry (H2/H3).
   using GeometryMovedFn = std::function<void(FenceWindow*)>;
 
-  ~FenceWindow() { Destroy(); }
+  ~FenceWindow() {
+    if (alive_) {
+      *alive_ = false;
+    }
+    Destroy();
+  }
   bool Create(HINSTANCE instance, const FenceLayout& layout);
   void Destroy();
   HWND Hwnd() const { return hwnd_; }
@@ -881,4 +887,6 @@ class FenceWindow {
   // EnsureShadowWindow refuse to run afterwards, so a late position
   // message cannot resurrect the shadow while the fence is dying.
   bool shadow_destroying_ = false;
+  // 嵌套消息循环（OLE 拖拽/右键菜单）返回后的生命周期守卫，防止分区被重载/解散后 UAF。
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

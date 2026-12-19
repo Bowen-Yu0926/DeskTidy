@@ -424,5 +424,6 @@ class SettingsWindow {
   std::wstring focus_sub_;
   int64_t msg_token_ = 0;
   int64_t nav_token_ = 0;
+  bool action_busy_ = false;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

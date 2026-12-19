@@ -1529,6 +1529,20 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     if (on_document_ready) {
       on_document_ready();
     }
+  } else if (type == L"sourceMode" && kind_ == Kind::kWysiwyg) {
+    const unsigned tok =
+        static_cast<unsigned>(JsonDoubleField(json, L"token", 0.0));
+    if (SetHandshakeActive() || (render_token_ != 0 && tok != render_token_)) {
+      return;
+    }
+    const bool on = json.find(L"\"on\":true") != std::wstring::npos ||
+                    json.find(L"\"on\": true") != std::wstring::npos;
+    if (source_mode_ != on) {
+      source_mode_ = on;
+      if (on_source_mode_changed) {
+        on_source_mode_changed(on);
+      }
+    }
   } else if (type == L"scroll") {
     scroll_ratio_ = JsonDoubleField(json, L"ratio", 0.0);
     got_scroll_ = true;
@@ -1878,6 +1892,7 @@ void NotesWebView::SetMarkdown(const std::wstring& md,
                             L"\",\"baseUrl\":\"" + JsonEscape(base) +
                             L"\",\"md\":\"" + JsonEscape(md) +
                             L"\",\"token\":" + std::to_wstring(render_token_) +
+                            L",\"source\":" + (source_mode_ ? L"true" : L"false") +
                             L"}";
   web->PostWebMessageAsJson(json.c_str());
 }
@@ -2461,9 +2476,10 @@ std::wstring NotesWebView::PullMarkdown(
   if (async_pull_pending_) {
     superseded = std::move(async_pull_done_);
   }
+  const auto alive = alive_;
   CancelAsyncPull();
   const std::wstring result = PullMarkdownSync(timeout_ms, expected_first_line);
-  if (superseded) {
+  if (superseded && alive && *alive) {
     superseded(result);
   }
   return result;
@@ -2536,13 +2552,12 @@ std::wstring NotesWebView::PullMarkdownSync(
     PumpWebViewWaitMessages(parent_);
     Sleep(5);
   }
+  if (!alive || !*alive) {
+    return cache_before;
+  }
   // Stop waiting (reply or timeout): invalidate the sequence so a late reply
   // that lands after we return cannot overwrite pending_md_ behind our back.
   ++pull_seq_;
-  if (!alive || !*alive) {
-    pulling_md_ = false;
-    return cache_before;
-  }
   pulling_md_ = false;
   // Stale-document guard: the WebView renders asynchronously on tab switch. A
   // pull can therefore return the previous note's body while path_/title are

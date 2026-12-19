@@ -166,21 +166,24 @@ bool ClipboardGetFilesWithEffect(std::vector<std::wstring>* paths, bool* cut) {
                      TYMED_HGLOBAL};
         STGMEDIUM stg{};
         if (SUCCEEDED(data->GetData(&fe, &stg))) {
-          if (stg.hGlobal) {
+          bool got = false;
+          if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal &&
+              GlobalSize(stg.hGlobal) >= sizeof(DWORD)) {
             auto* pe = static_cast<DWORD*>(GlobalLock(stg.hGlobal));
             if (pe) {
               *cut = (*pe & DROPEFFECT_MOVE) != 0;
               GlobalUnlock(stg.hGlobal);
+              got = true;
             }
           }
           ReleaseStgMedium(&stg);
-          if (stg.hGlobal) {
+          if (got) {
             return;
           }
         }
       }
     }
-    if (win32_effect) {
+    if (win32_effect && GlobalSize(win32_effect) >= sizeof(DWORD)) {
       auto* pe = static_cast<DWORD*>(GlobalLock(win32_effect));
       if (pe) {
         *cut = (*pe & DROPEFFECT_MOVE) != 0;
@@ -195,7 +198,7 @@ bool ClipboardGetFilesWithEffect(std::vector<std::wstring>* paths, bool* cut) {
     FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     STGMEDIUM stg{};
     if (SUCCEEDED(data->GetData(&fe, &stg))) {
-      if (stg.hGlobal) {
+      if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal) {
         read_hdrop(static_cast<HDROP>(stg.hGlobal));
         read_effect(data, nullptr);
         ReleaseStgMedium(&stg);

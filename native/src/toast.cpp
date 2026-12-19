@@ -96,7 +96,7 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
     x = work.left + (work.right - work.left - ww) / 2;
     y = work.top + ToastScale(28);
   }
-  if (x != g_last_x || y != g_last_y) {
+  if (x != g_last_x || y != g_last_y || ww != g_rgn_ww || hh != g_rgn_hh) {
     SetWindowPos(hwnd, nullptr, x, y, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE);
     g_last_x = x;
     g_last_y = y;

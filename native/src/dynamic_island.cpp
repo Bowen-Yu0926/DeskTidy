@@ -304,8 +304,9 @@ int DynamicIsland::ComputeFullHeight() const {
   const int desired = S(kPadY) * 2 + S(kHeaderH) + pages_h + folder_sep +
                       folders_h + tool_sep + tools_h;
   const RECT work = PrimaryWorkArea();
-  const int max_h =
-      (std::max)(S(120), static_cast<int>(work.bottom - work.top) - S(16));
+  const int max_h = (std::max)(
+      S(120),
+      static_cast<int>(work.bottom - work.top) - S(kShadowT + kShadowB));
   return (std::min)(desired, max_h);
 }
 
@@ -327,11 +328,15 @@ bool DynamicIsland::Create(HINSTANCE instance) {
   const int vh = ComputeFullHeight();
   const int w = vw + S(kShadowL + kShadowR);
   const int h = vh + S(kShadowT + kShadowB);
-  const int x = work.right - S(kEdgeMargin) - vw - S(kShadowR);
+  const int x = (std::max)(static_cast<int>(work.left),
+                           static_cast<int>(work.right) - S(kEdgeMargin) - vw -
+                               S(kShadowL));
+  const int min_vy = static_cast<int>(work.top) + S(kShadowT);
+  const int max_vy =
+      (std::max)(min_vy, static_cast<int>(work.bottom) - vh - S(kShadowB));
   int vy = anchor_y_ >= 0 ? anchor_y_
                           : (work.top + ((work.bottom - work.top) - vh) / 2);
-  vy = (std::max)(static_cast<int>(work.top) + S(8),
-                  (std::min)(vy, static_cast<int>(work.bottom) - vh - S(8)));
+  vy = (std::max)(min_vy, (std::min)(vy, max_vy));
   const int y = vy - S(kShadowT);
 
   hwnd_ = CreateWindowExW(
@@ -568,12 +573,13 @@ void DynamicIsland::UpdateGeometry() {
   const int vh = ComputeFullHeight();
   const int w = vw + S(kShadowL + kShadowR);
   const int h = vh + S(kShadowT + kShadowB);
-  // 视觉岛体右缘恒贴 work.right - kEdgeMargin，窗体向左/上下外扩边距。
-  const int x = (std::max)(static_cast<int>(work.left) - S(kShadowL),
+  // 窗体物理边界严格受限于 WorkArea（含阴影边距），绝不侵入任务栏。
+  const int x = (std::max)(static_cast<int>(work.left),
                            static_cast<int>(work.right) - S(kEdgeMargin) - vw -
-                               S(kShadowR));
-  const int min_y = static_cast<int>(work.top) + S(8);
-  const int max_y = (std::max)(min_y, static_cast<int>(work.bottom) - vh - S(8));
+                               S(kShadowL));
+  const int min_y = static_cast<int>(work.top) + S(kShadowT);
+  const int max_y =
+      (std::max)(min_y, static_cast<int>(work.bottom) - vh - S(kShadowB));
   int vy = anchor_y_ >= 0 ? anchor_y_
                           : (work.top + ((work.bottom - work.top) - vh) / 2);
   vy = (std::max)(min_y, (std::min)(vy, max_y));
@@ -943,6 +949,7 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_DPICHANGED:
+      InvalidateDisplayGeomCache();
       dpi_ = HIWORD(wparam) > 0 ? HIWORD(wparam) : 96;
       UpdateGeometry();
       Present();
@@ -952,6 +959,7 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       KillTimer(hwnd_, kTimerIslandClock);
       KillTimer(hwnd_, kTimerIslandCollapse);
       ReleaseLayerBuffer();
+      ReleaseFonts();
       return 0;
     default:
       break;

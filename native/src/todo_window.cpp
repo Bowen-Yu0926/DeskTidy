@@ -5,6 +5,7 @@
 #include "i18n.h"
 #include "mist_webview.h"
 #include "paths_util.h"
+#include "toast.h"
 #include "ui_theme.h"
 #include "fence_style.h"
 #include "theme_surface.h"
@@ -1089,8 +1090,9 @@ void TodoWindow::ShowPlaced(const RECT* anchor,
   if (!hwnd_) {
     return;
   }
-  if (!web_available_) {
-    CreateWebView();
+  if (!web_available_ && !CreateWebView()) {
+    ShowToast(L"桌面待办需要 WebView2 Runtime 支持");
+    return;
   }
   if (!IsWindowVisible(hwnd_)) {
     PlaceForShow(anchor, obstacles);
@@ -1185,13 +1187,13 @@ void TodoWindow::Load() {
   }
   ParseTodosJson(json, &items_);
   // 合法的空待办文件形如 {"version": 1, "items": []}，不得误判为损坏；
-  // 仅当未检测到完整 "items":[...] 结构且文件包含半截 JSON 时才回退 .bak。
+  // 若文件损坏（包括断电导致的 0 字节、全 NUL 或半截 JSON），均回退读取 .bak 备份。
   const bool valid_empty_json =
       json.find("\"items\"") != std::string::npos &&
       json.find('[') != std::string::npos &&
       json.find(']') != std::string::npos &&
       json.find('}') != std::string::npos;
-  if (items_.empty() && !valid_empty_json && json.find('{') != std::string::npos) {
+  if (items_.empty() && !valid_empty_json) {
     std::string bak;
     if (ReadTextFile(TodosPath() + L".bak", &bak) && !bak.empty()) {
       ParseTodosJson(bak, &items_);

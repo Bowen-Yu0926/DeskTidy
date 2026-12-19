@@ -930,14 +930,33 @@ bool TotpWidget::RemoveAt(size_t index) {
 
 void TotpWidget::ConfirmAndRemoveAt(size_t index) {
   if (index >= entries_.size()) return;
-  const std::wstring name =
-      entries_[index].title.empty() ? L"该验证器" : entries_[index].title;
+  // 模态弹窗期间后台刷新/导入可能重建 entries_，提前快照稳定标识，确认后重新定位。
+  const int target_id = entries_[index].id;
+  const std::string target_secret = entries_[index].secret;
+  const std::wstring target_title = entries_[index].title;
+  const std::wstring target_issuer = entries_[index].issuer;
+  const std::wstring name = target_title.empty() ? L"该验证器" : target_title;
   const std::wstring msg =
       L"确定要删除“" + name + L"”吗？\n删除后将无法恢复，请确保已备份密钥。";
   if (!MistConfirm(hwnd_, L"删除验证器", msg.c_str(), MistMsgTone::Danger)) {
     return;
   }
-  RemoveAt(index);
+  size_t resolved = entries_.size();
+  for (size_t i = 0; i < entries_.size(); ++i) {
+    const auto& e = entries_[i];
+    if (target_id > 0 && e.id == target_id) {
+      resolved = i;
+      break;
+    }
+    if (target_id <= 0 && e.id <= 0 && e.secret == target_secret &&
+        e.title == target_title && e.issuer == target_issuer) {
+      resolved = i;
+      break;
+    }
+  }
+  if (resolved < entries_.size()) {
+    RemoveAt(resolved);
+  }
 }
 
 // ── 本地存储 ──────────────────────────────────────────────────────────────
@@ -2644,6 +2663,7 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       KillTimer(hwnd_, kTimerTick);
       KillTimer(hwnd_, kTimerCaret);
       ReleaseLayerBuffer();
+      ReleaseFonts();
       return 0;
 
     default:

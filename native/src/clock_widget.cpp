@@ -463,6 +463,7 @@ LRESULT ClockWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_DESTROY:
       KillTimer(hwnd_, kTimerClockTick);
       ReleaseLayerBuffer();
+      ReleaseFonts();
       return 0;
     default:
       break;

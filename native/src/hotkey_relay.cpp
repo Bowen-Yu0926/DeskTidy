@@ -262,10 +262,23 @@ bool HotkeyRelay::WriteMapping(const std::vector<HotkeyDef>& keys) {
 }
 
 bool HotkeyRelay::LaunchHelper() {
-  wchar_t exe[MAX_PATH]{};
-  if (GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) {
-    return false;
+  std::wstring exe_buf(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(nullptr, exe_buf.data(),
+                                       static_cast<DWORD>(exe_buf.size()));
+    if (n == 0) {
+      return false;
+    }
+    if (n < exe_buf.size()) {
+      exe_buf.resize(n);
+      break;
+    }
+    if (exe_buf.size() >= 32768) {
+      return false;
+    }
+    exe_buf.resize(exe_buf.size() * 2);
   }
+  const wchar_t* exe = exe_buf.c_str();
   std::wstring params = L"--hotkey-helper --port ";
   params += std::to_wstring(port_);
   params += L" --mapping \"";

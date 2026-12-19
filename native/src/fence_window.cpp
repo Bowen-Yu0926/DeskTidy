@@ -1125,6 +1125,12 @@ void FenceWindow::PresentLayered() {
   if (!hwnd_) {
     return;
   }
+  // Win11 规范：禁止在隐藏窗口上调用 UpdateLayeredWindow（Show 后可能空白）；
+  // 记脏等待下次 Show() 补绘。
+  if (!IsWindowVisible(hwnd_)) {
+    layer_dirty_ = true;
+    return;
+  }
   int w = 0;
   int h = 0;
   if (!ResolveLayerSize(&w, &h)) {
@@ -3456,14 +3462,18 @@ bool FenceWindow::Show() {
 }
 
 void FenceWindow::Hide() {
-  // A hidden fence must not leave its filter box floating on the desktop.
+  // 隐藏分区时同步清理所有悬浮编辑框、提示与延迟定时器，避免跨页残留或隐藏态触发 ULW。
+  FinishInlineRename(false);
   EndFilter();
+  UpdateHoverTip(-1);
   // Drop any in-flight idle fade: a dimmed layer would come back dim on Show.
   if (fade_alpha_ != 255) {
     fade_alpha_ = 255;
   }
   if (hwnd_) {
     KillTimer(hwnd_, kTimerIdleFade);
+    KillTimer(hwnd_, kTimerAutoHide);
+    KillTimer(hwnd_, kTimerHoverFlush);
   }
   // Persist user-hide so ApplyPageVisibility does not resurrect (P1-2).
   // Fence-level: clear every page_geometries_ row — multi-page membership
@@ -3487,7 +3497,12 @@ void FenceWindow::Hide() {
 }
 
 void FenceWindow::HideTransient() {
+  FinishInlineRename(false);
+  EndFilter();
+  UpdateHoverTip(-1);
   if (hwnd_) {
+    KillTimer(hwnd_, kTimerAutoHide);
+    KillTimer(hwnd_, kTimerHoverFlush);
     ShowWindow(hwnd_, SW_HIDE);
   }
   SyncShadow();
@@ -3870,9 +3885,18 @@ void FenceWindow::ApplyLayoutGeometry(const FenceLayout& layout) {
 
 void FenceWindow::SetTabGroup(const std::string& group) {
   if (group == tab_group_) {
+    if (group.empty() && !tab_entries_.empty()) {
+      tab_entries_.clear();
+      if (hwnd_ && IsWindowVisible(hwnd_)) {
+        PresentLayered();
+      }
+    }
     return;
   }
   tab_group_ = group;
+  if (group.empty()) {
+    tab_entries_.clear();
+  }
   if (hwnd_ && IsWindowVisible(hwnd_)) {
     PresentLayered();
   }
@@ -5330,7 +5354,11 @@ void FenceWindow::BeginIconDrag(int index) {
     icon_press_ = false;
     icon_press_index_ = -1;
     ReleaseCaptureSelf();
+    const auto alive = alive_;
     ShellDoDragFiles(paths);
+    if (!*alive) {
+      return;
+    }
     if (on_drag_done_) {
       on_drag_done_(this);
     }
@@ -5855,8 +5883,12 @@ void FenceWindow::CommitDragOutPins(std::vector<std::wstring> paths) {
   // to WeChat (COPY) or Esc cancel must keep the pin (old code unpinned on
   // every non-fence drop → icons reappeared on the desktop).
   PinDragResult result = PinDragResult::KeptInFence;
+  const auto alive = alive_;
   if (!paths.empty()) {
     result = ShellDoDragPins(paths, Widen(id_));
+    if (!*alive) {
+      return;
+    }
     LogLine(L"[fence] drag-out done paths=%d result=%d",
             static_cast<int>(paths.size()), static_cast<int>(result));
     if (result == PinDragResult::Unpinned) {
@@ -6209,8 +6241,12 @@ void FenceWindow::ShowIconMenu(int index, POINT screen) {
     last_verb = verb;
     needs_rescan = ShellVerbNeedsDesktopRescan(verb);
   };
+  const auto alive = alive_;
   const int shell_cmd = TrackShellContextMenu(hwnd_, screen, paths, extras,
                                               on_verb, on_before);
+  if (!*alive) {
+    return;
+  }
   if (shell_cmd == kExtUnpin) {
     ApplySelectionCommand(3, index);
     return;
@@ -7194,8 +7230,12 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
       on_refresh_(this);
     }
   };
+  const auto alive = alive_;
   const int rc = TrackShellFolderBackgroundMenu(
       hwnd_, screen, menu_folder, extras, on_verb, on_before, on_intercept);
+  if (!*alive) {
+    return;
+  }
   if (rc >= 0) {
     if (rc == kExtFenceRefresh) {
       if (on_refresh_) {
@@ -7344,6 +7384,10 @@ if (!position_locked_) {
     ScopedDesktopPopupMenuGuard menu_guard(hwnd_);
     cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                          screen.x, screen.y, 0, hwnd_, nullptr);
+  }
+  if (!*alive) {
+    DestroyMenu(menu);
+    return;
   }
   PostMessageW(hwnd_, WM_NULL, 0, 0);
   style_menu_open_ = false;

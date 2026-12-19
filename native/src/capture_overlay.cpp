@@ -1114,12 +1114,12 @@ void CaptureOverlay::Cancel() {
     hwnd_ = nullptr;
   }
   ReleaseFrozenFrame();
-  delete anno_family_;
-  anno_family_ = nullptr;
   for (auto& kv : anno_text_fonts_) {
     delete kv.second;
   }
   anno_text_fonts_.clear();
+  delete anno_family_;
+  anno_family_ = nullptr;
 }
 
 void CaptureOverlay::CreateToolbar() {
@@ -2151,8 +2151,8 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
   HBITMAP bmp = mem ? CreateCompatibleBitmap(hdc, iw, ih) : nullptr;
   HGDIOBJ old_bmp = (mem && bmp) ? SelectObject(mem, bmp) : nullptr;
   HDC target_dc = (mem && bmp) ? mem : hdc;
-
-  Gdiplus::Graphics g(target_dc);
+  {
+    Gdiplus::Graphics g(target_dc);
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 
@@ -2244,6 +2244,7 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
   paint_btn(TbCopy, false);
   paint_btn(TbSave, false);
   paint_btn(TbCancel, false);
+  }  // 释放 Gdiplus::Graphics，确保先于 DeleteDC / DeleteObject 完成 flush。
 
   if (mem && bmp) {
     BitBlt(hdc, 0, 0, iw, ih, mem, 0, 0, SRCCOPY);

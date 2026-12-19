@@ -1634,6 +1634,7 @@
 (function () {
   var editorApi = null;   // createDeskNoteEditor() handle
   var suppress = false;
+  var sourceSyncSuppressCount = 0;
   var latestMd = "";
   var mdDirty = false;
   var changePostTimer = null;
@@ -1803,7 +1804,7 @@
       if (pendingBoot) pendingBoot.md = latestMd;
       return;
     }
-    if (suppress) {
+    if (suppress || sourceSyncSuppressCount > 0) {
       latestMd = composedMarkdown();
       return;
     }
@@ -2112,7 +2113,7 @@
         assetBaseUrl: assetBaseUrl,
         onUpload: uploadImageFile,
         onMarkdownUpdated: function (markdown) {
-          if (suppress) return;
+          if (suppress || sourceSyncSuppressCount > 0) return;
           mdDirty = true;
           signalDirty();
           scheduleChangePost();
@@ -2145,7 +2146,7 @@
   // ---------------------------------------------------------------------
   // Host → page
   // ---------------------------------------------------------------------
-  window.__desknoteWysiwygSet = function (md, theme, baseUrl, token) {
+  window.__desknoteWysiwygSet = function (md, theme, baseUrl, token, source) {
     if (typeof token === "number" && token > 0) {
       latestSetToken = token;
     }
@@ -2154,6 +2155,18 @@
     hideImgChrome();
     hideTableActionBar();
     hideGutterHeading();
+    if (typeof source === "boolean" && source !== sourceMode) {
+      // 切页随新文档原子切换目标视图，避免对即将离开的旧文档执行双向同步或闪现。
+      sourceMode = source;
+      document.body.classList.toggle("dsk-source-mode", sourceMode);
+      if (sourceMode) {
+        hideBlockDel();
+        hideTablePicker();
+        hideLightbox();
+        hideImgPicker();
+        hideImgCtxMenu();
+      }
+    }
     if (changePostTimer) {
       clearTimeout(changePostTimer);
       changePostTimer = null;
@@ -2187,7 +2200,9 @@
       suppressTimer = setTimeout(function () {
         suppressTimer = null;
         window.__desknoteWysiwygResize(window.innerHeight);
-        try { focusBody(); } catch (e) {}
+        if (!sourceMode) {
+          try { focusBody(); } catch (e) {}
+        }
       }, 0);
     };
     try {
@@ -2232,7 +2247,7 @@
     if (!ta || ta.__dskSourceInputBound) return;
     ta.__dskSourceInputBound = true;
     ta.addEventListener("input", function () {
-      if (suppress) return;
+      if (suppress || sourceSyncSuppressCount > 0) return;
       mdDirty = true;
       if (!editorApi && pendingBoot && typeof pendingBoot.md === "string") {
         pendingBoot.md = composedMarkdown();
@@ -2275,15 +2290,12 @@
 
   function syncSourceToVisual(body) {
     if (!editorApi) return;
-    // Hold suppress until the next tick: Crepe's setMarkdown can fire
-    // onMarkdownUpdated asynchronously (observer/microtask); restoring
-    // suppress synchronously would let that echo mark the doc dirty right
-    // after a clean source→visual toggle.
-    var prevSuppress = suppress;
-    suppress = true;
+    // 用独立引用计数抑制 Crepe 异步 onMarkdownUpdated 回声，
+    // 避免快速连切视图或与 __desknoteWysiwygSet 重叠时把 suppress 永久锁死为 true。
+    sourceSyncSuppressCount += 1;
     try { editorApi.setMarkdown(body || ""); } catch (e) {}
     setTimeout(function () {
-      suppress = prevSuppress;
+      sourceSyncSuppressCount = Math.max(0, sourceSyncSuppressCount - 1);
     }, 0);
     healEditorImages();
     setTimeout(healEditorImages, 60);
@@ -2337,6 +2349,7 @@
       }
       try { if (window.__desknoteFocusEditor) window.__desknoteFocusEditor(); } catch (e) {}
     }
+    post({ type: "sourceMode", on: sourceMode, token: latestSetToken });
     return true;
   }
 
@@ -3881,7 +3894,8 @@
       }
       if (msg.type === "set") {
         window.__desknoteWysiwygSet(msg.md || "", msg.theme || "",
-                                    msg.baseUrl || "", msg.token || 0);
+                                    msg.baseUrl || "", msg.token || 0,
+                                    typeof msg.source === "boolean" ? msg.source : undefined);
         window.__desknoteWysiwygResize(window.innerHeight);
       } else if (msg.type === "ackClean") {
         // Host saved — drop pending dirty posts so the tab check can stick.

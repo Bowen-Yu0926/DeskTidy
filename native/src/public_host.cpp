@@ -1626,29 +1626,28 @@ int PublicHost::HitTest(int x, int y) const {
   // slots' cached monitor DPI (set in Layout) instead of a MonitorFromPoint +
   // GetDpiForMonitor round-trip on every mouse move. SystemDpi() itself is
   // only consulted when Layout has not run yet.
-  int dpi = 0;
-  for (const auto& s : slots_) {
-    if (s.dpi > dpi) {
-      dpi = s.dpi;
-    }
-  }
-  if (dpi <= 0) {
-    dpi = SystemDpi();
-  }
-  const int font_px = ScalePxForDpi(12, dpi);
-  const int line_h = font_px + ScalePxForDpi(5, dpi);
-  const int label_h = line_h * 2 + ScalePxForDpi(4, dpi);
+  int fallback_dpi = 0;
   for (size_t i = 0; i < slots_.size(); ++i) {
     const RECT& b = slots_[i].bounds;
+    if (x < b.left || x >= b.right || y < b.top || y >= b.bottom) {
+      continue;
+    }
     // Selected slots render a full-bounds highlight plate: honour the full
     // visual highlight box so clicking near its rim starts a multi-drag
     // instead of passing through to blank desktop and clearing selection.
     if (IsSelected(static_cast<int>(i))) {
-      if (x >= b.left && x < b.right && y >= b.top && y < b.bottom) {
-        return static_cast<int>(i);
-      }
-      continue;
+      return static_cast<int>(i);
     }
+    int dpi = slots_[i].dpi;
+    if (dpi <= 0) {
+      if (fallback_dpi <= 0) {
+        fallback_dpi = SystemDpi();
+      }
+      dpi = fallback_dpi;
+    }
+    const int font_px = ScalePxForDpi(12, dpi);
+    const int line_h = font_px + ScalePxForDpi(5, dpi);
+    const int label_h = line_h * 2 + ScalePxForDpi(4, dpi);
     const RECT& ir = slots_[i].icon_rc;
     const int content_l = (std::min)(ir.left, b.left + 2);
     const int content_t = (std::min)(ir.top, b.top + 2);

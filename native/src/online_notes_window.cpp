@@ -456,27 +456,20 @@ std::wstring PromptPassword(HWND owner, const wchar_t* title,
   return ctx.ok ? ctx.value : L"";
 }
 
-// Theme-following host brushes, cached per theme id (same pattern as
-// search_window.cpp; deletion happens on the UI thread between obtaining
-// the new pair and the caller's SetClassLongPtrW).
+// 按主题缓存背景画刷，切换主题时不销毁旧画刷，避免窗口类 GCLP_HBRBACKGROUND
+// 仍持有旧画刷句柄期间发生 Use-After-Delete。
 HBRUSH OnlineThemeBrush(bool content) {
-  static HBRUSH window_brush = nullptr;
-  static HBRUSH content_brush = nullptr;
-  static std::string cached_theme;
-  if (cached_theme != CurrentUiTheme()) {
-    cached_theme = CurrentUiTheme();
-    if (window_brush) {
-      DeleteObject(window_brush);
-    }
-    if (content_brush) {
-      DeleteObject(content_brush);
-    }
+  static std::map<std::string, std::pair<HBRUSH, HBRUSH>> cache;
+  const std::string theme = CurrentUiTheme();
+  auto it = cache.find(theme);
+  if (it == cache.end()) {
     const UiThemeRgb w = CurrentUiThemeWindowRgb();
     const UiThemeRgb c = CurrentUiThemeContentRgb();
-    window_brush = CreateSolidBrush(RGB(w.r, w.g, w.b));
-    content_brush = CreateSolidBrush(RGB(c.r, c.g, c.b));
+    HBRUSH wb = CreateSolidBrush(RGB(w.r, w.g, w.b));
+    HBRUSH cb = CreateSolidBrush(RGB(c.r, c.g, c.b));
+    it = cache.emplace(theme, std::make_pair(wb, cb)).first;
   }
-  return content ? content_brush : window_brush;
+  return content ? it->second.second : it->second.first;
 }
 
 }  // namespace
@@ -1259,6 +1252,7 @@ void OnlineNotesWindow::DeleteCurrent() {
   if (modal_busy_) {
     return;
   }
+  const int target_id = current_id_;
   const auto alive = alive_;
   modal_busy_ = true;
   const bool confirmed =
@@ -1271,7 +1265,7 @@ void OnlineNotesWindow::DeleteCurrent() {
     modal_busy_ = false;
     return;
   }
-  if (!VaultHttpDeleteNote(current_id_)) {
+  if (!VaultHttpDeleteNote(target_id)) {
     MistAlert(hwnd_, L"在线笔记", L"删除失败。", MistMsgTone::Danger);
     if (!alive || !*alive) {
       return;
@@ -1342,6 +1336,9 @@ LRESULT OnlineNotesWindow::HandleMessage(UINT msg, WPARAM wparam,
     }
     case WM_APP + 81: {
       // Deferred from ShowAndCreateNew / open-login: safe after Show returns.
+      if (modal_busy_) {
+        return 0;
+      }
       const auto alive = alive_;
       if (!VaultHttpLoggedIn()) {
         EnsureLogin();

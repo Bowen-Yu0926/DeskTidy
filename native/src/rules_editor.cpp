@@ -198,8 +198,22 @@ bool EditRulesDialog(
       }
       if (index >= 0 && index < static_cast<int>(ctx.rows.size()) &&
           !pattern.empty() && !fence.empty()) {
+        // 大小写不敏感查重：避免保存后静默覆盖同名规则或落盘为无法命中的死规则。
+        int dup = -1;
+        for (size_t i = 0; i < ctx.rows.size(); ++i) {
+          if (static_cast<int>(i) != index &&
+              _wcsicmp(ctx.rows[i].first.c_str(), pattern.c_str()) == 0) {
+            dup = static_cast<int>(i);
+            break;
+          }
+        }
         ctx.rows[static_cast<size_t>(index)] = {pattern, NarrowUtf8(fence)};
-        ctx.selected = index;  // editing keeps the row selected
+        if (dup >= 0) {
+          ctx.rows.erase(ctx.rows.begin() + dup);
+          ctx.selected = (dup < index) ? (index - 1) : index;
+        } else {
+          ctx.selected = index;  // editing keeps the row selected
+        }
         ctx.dirty = true;
         MistWebDialogPushState(&dlg);
       }

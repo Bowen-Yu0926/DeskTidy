@@ -558,9 +558,11 @@ bool IsShowDesktopActive() {
     return false;
   }
   HWND cur = anchor;
-  for (int i = 0; i < 128; ++i) {
+  bool reached_top = false;
+  for (int i = 0; i < 4096; ++i) {
     HWND prev = GetWindow(cur, GW_HWNDPREV);
     if (!prev || prev == cur) {
+      reached_top = true;
       break;
     }
     cur = prev;
@@ -595,7 +597,7 @@ bool IsShowDesktopActive() {
     }
     return false;
   }
-  return true;
+  return reached_top;
 }
 
 bool IsAppsForegroundQuiet() {
@@ -1010,7 +1012,7 @@ void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state,
     // Skip shell UI, invisible/minimized/cloaked ghost windows, WS_EX_TOPMOST
     // windows (inserting a non-topmost window after a topmost one lifts it to
     // HWND_TOP!) and same-process desktop overlays.
-    for (int hops = 0; cur && hops < 512; ++hops) {
+    for (int hops = 0; cur && hops < 4096; ++hops) {
       if (cur == hwnd || !IsWindowVisible(cur) || IsIconic(cur)) {
         cur = GetWindow(cur, GW_HWNDPREV);
         continue;

@@ -666,7 +666,14 @@ bool SessionStat(const std::wstring& path, FILETIME* mtime,
   return true;
 }
 
-void InvalidateSessionCacheLocked() { g_session_cache.valid = false; }
+void InvalidateSessionCacheLocked() {
+  if (!g_session_cache.session.token.empty()) {
+    SecureZeroMemory(g_session_cache.session.token.data(),
+                     g_session_cache.session.token.size() * sizeof(wchar_t));
+  }
+  g_session_cache.session = Session{};
+  g_session_cache.valid = false;
+}
 
 void InvalidateSessionCache() {
   std::lock_guard<std::mutex> lock(g_session_mutex);
@@ -804,22 +811,41 @@ void ClearSessionFile() {
   }
 }
 
-// 统一 401 自动登出（防 TOCTOU）：仅当磁盘上的当前 token 与刚刚报 401 的
-// expired_token 一致时才清理，避免并发慢请求把用户刚刚重新登录的新会话误删。
+// 统一 401 自动登出（防 TOCTOU）：在同一把 g_session_mutex 锁内完成 token 比对与
+// 会话文件删除/缓存失效，避免并发慢请求把用户刚刚重新登录的新会话误删。
 void ClearSessionIfTokenMatches(const std::wstring& expired_token) {
   if (expired_token.empty()) return;
   bool matched = false;
   {
     std::lock_guard<std::mutex> lock(g_session_mutex);
-    Session cur = ParseSessionFromFile(SessionPath());
+    const std::wstring path = SessionPath();
+    Session cur = ParseSessionFromFile(path);
     if (!cur.token.empty() && cur.token == expired_token) {
       matched = true;
+      DeleteFileW(path.c_str());
+      DeleteFileW((path + L".bak").c_str());
+      const std::wstring legacy =
+          JoinPath(NativeDataDir(), L"desktidy_totp_session.json");
+      if (_wcsicmp(legacy.c_str(), path.c_str()) != 0) {
+        DeleteFileW(legacy.c_str());
+        DeleteFileW((legacy + L".bak").c_str());
+      }
+      InvalidateSessionCacheLocked();
+      g_session_gen.fetch_add(1, std::memory_order_acq_rel);
     }
   }
   if (!matched) return;
   LogLine(L"[vault] HTTP 401 detected on authed request; clearing expired session");
   VaultHttpClearMasterKey();
-  ClearSessionFile();
+  NotifySharedSessionChanged();
+  std::function<void()> cb;
+  {
+    std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
+    cb = g_session_clear_cb;
+  }
+  if (cb) {
+    cb();
+  }
 }
 
 bool IsPasswordCheckEndpoint(const std::wstring& rel_path) {
@@ -839,8 +865,12 @@ struct HttpResponse {
 // request/connect 句柄仍每次新建（WinHTTP 文档：request handle 不可跨线程）。
 HINTERNET SharedWinHttpSession() {
   static HINTERNET session = [] {
-    HINTERNET h = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    HINTERNET h = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!h) {
+      h = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
     if (h) {
       // resolve / connect / send / receive. The old 15/15/20/20 allowed a
       // single request to block ~70s, and RequestRetry runs it up to 3 times —
@@ -1895,8 +1925,9 @@ void VaultHttpClearMasterKey() {
       g_master_key.clear();
     }
   }
-  // 同步销毁进程内 AES-GCM 静态密钥句柄与密钥缓存，退出登录不留内存副本。
+  // 同步销毁进程内 AES-GCM 静态密钥句柄与密钥缓存，并失效会话缓存，退出/跨进程切号不留旧状态。
   VaultCryptoClearKeyCache();
+  InvalidateSessionCache();
 }
 
 bool VaultHttpHasMasterKey() {

@@ -1021,6 +1021,45 @@ bool NoteCloudPushHasPending(int note_id) {
   return g_push_queue.count(note_id) > 0 || g_push_inflight.count(note_id) > 0;
 }
 
+bool NoteCloudPushUpdatePendingTitle(
+    int note_id, const std::wstring& new_title,
+    const std::function<std::wstring(const std::wstring&, const std::wstring&)>&
+        body_rewriter) {
+  if (note_id <= 0 || new_title.empty()) {
+    return false;
+  }
+  bool updated = false;
+  {
+    std::lock_guard<std::mutex> lock(g_push_mutex);
+    auto it_q = g_push_queue.find(note_id);
+    if (it_q != g_push_queue.end()) {
+      it_q->second.first = new_title;
+      if (body_rewriter) {
+        it_q->second.second = body_rewriter(it_q->second.second, new_title);
+      }
+      updated = true;
+    } else {
+      auto it_i = g_push_inflight.find(note_id);
+      if (it_i != g_push_inflight.end()) {
+        // 正在上传旧标题批次：将新标题+最新正文再排入队列，确保新标题覆盖旧提交。
+        std::wstring next_body =
+            body_rewriter ? body_rewriter(it_i->second.second, new_title)
+                          : it_i->second.second;
+        g_push_queue[note_id] = {new_title, std::move(next_body)};
+        updated = true;
+      }
+    }
+    if (updated) {
+      g_push_wake = true;
+      PersistPushPendingLocked();
+    }
+  }
+  if (updated) {
+    g_push_cv.notify_all();
+  }
+  return updated;
+}
+
 void NoteCloudPushDrop(int note_id) {
   if (note_id <= 0) {
     return;

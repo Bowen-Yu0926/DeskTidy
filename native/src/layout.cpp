@@ -1454,12 +1454,10 @@ int HealFenceLayouts(std::vector<FenceLayout>* fences) {
     POINT mid{f.x + f.w / 2, f.y + f.h / 2};
     const RECT work = WorkAreaAtPoint(mid);
     const int wh = (std::max)(1, static_cast<int>(work.bottom - work.top));
-    // Only heal *corrupt* heights (hotplug ×10 / virtual bleed). Intentional
-    // tall user fences (~80% work) must survive (Fences keeps user size).
+    // 仅修复真正超出当前显示器工作区高度的异常损坏值（如热插拔 ×10 漂移），
+    // 不硬编码 2000px 或 95% 阈值，避免 4K/竖屏高分区及全高自定义分区重启后被腰斩。
     const bool taller_than_work = f.h > wh;
-    const bool near_full_bleed = f.h * 100 >= wh * 95;
-    const bool absurd_abs = f.h >= 2000 || f.h > wh * 2;
-    if (taller_than_work || near_full_bleed || absurd_abs) {
+    if (taller_than_work) {
       bool restored = false;
       for (const auto& d : defaults) {
         if (d.id == f.id && d.h >= kMinH) {

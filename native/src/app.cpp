@@ -3663,6 +3663,9 @@ void App::OpenSearch() {
   search_.Show();
 }
 void App::TogglePeek() {
+  if (!peek_active_ && (fences_hidden_ || icons_visible_intent_)) {
+    return;
+  }
   peek_active_ = !peek_active_;
   if (peek_active_) {
     // Peek：仅提升到普通窗口顶层（HWND_TOP，绝不使用 HWND_TOPMOST 争抢任务栏层级）。
@@ -3677,6 +3680,11 @@ void App::TogglePeek() {
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
       ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     };
+    // 先提 PublicHost，再提分区，保持分区始终在公共浮层之上（与桌面层 Z-Order 一致）。
+    if (public_visible_ && public_host_.Hwnd() && public_host_.HasItems()) {
+      raise_peek(public_host_.Hwnd());
+      public_host_.RefreshLayer();
+    }
     for (auto& fence : fences_) {
       if (!fence || !fence->Hwnd() ||
           !fence->VisibleOnPage(current_page_)) {
@@ -3689,10 +3697,6 @@ void App::TogglePeek() {
       }
       raise_peek(fence->Hwnd());
       fence->RefreshLayer();
-    }
-    if (public_visible_ && public_host_.Hwnd() && public_host_.HasItems()) {
-      raise_peek(public_host_.Hwnd());
-      public_host_.RefreshLayer();
     }
     if (dock_visible_ && dock_.Hwnd() && dock_.HasItems()) {
       raise_peek(dock_.Hwnd());
@@ -8277,7 +8281,7 @@ void App::SetPage(int page) {
 
   // 3. 入场分区全部就位后，再隐藏离场分区（Leavers）：新画面覆盖旧画面，桌面壁纸绝不暴露
   for (FenceWindow* fence : leavers) {
-    ShowWindow(fence->Hwnd(), SW_HIDE);
+    fence->HideTransient();
   }
 
   // 4. 辅助控件状态平滑保持（原版桌面模式下不复活覆盖层）
@@ -8966,6 +8970,7 @@ void App::OnOrganizeDone(OrganizeJobResult* job) {
       delete job;
       RefreshDesktopIcons();
       ShowToast(L"整理期间钉选有变动，请重试");
+      drain_pending();
       return;
     }
     for (const auto& kv : neu) {

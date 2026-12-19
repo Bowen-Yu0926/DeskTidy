@@ -95,12 +95,12 @@ std::wstring ResolveRecordOutputDir() {
 }
 
 bool BrowseRecordOutputDir(HWND owner) {
-  AppPrefs prefs = LoadAppPrefs();
   const std::wstring path =
       BrowseFolderDialog(owner, L"选择录屏保存文件夹");
   if (path.empty()) {
     return false;
   }
+  AppPrefs prefs = LoadAppPrefs();
   prefs.record_output_dir = path;
   SaveAppPrefs(prefs);
   return true;
@@ -285,7 +285,14 @@ void ConfigureScreenRecord(HWND owner) {
 
   MistWebDialogRun(&dlg, Tr("record_settings").c_str(), 560, 480);
   if (ok) {
-    SaveAppPrefs(prefs);
+    // 模态弹窗期间托盘/热键可能修改了其他偏好，重新加载并仅合并录屏字段。
+    AppPrefs latest = LoadAppPrefs();
+    latest.record_seconds = prefs.record_seconds;
+    latest.record_output_dir = prefs.record_output_dir;
+    latest.record_quality = prefs.record_quality;
+    latest.record_fps = prefs.record_fps;
+    latest.record_mic = prefs.record_mic;
+    SaveAppPrefs(latest);
     ShowToast(Tr("record_saved"));
   }
 }

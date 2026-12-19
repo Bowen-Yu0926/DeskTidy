@@ -420,8 +420,11 @@ void DeleteSelected() {
   }
   // Erase from high to low so indices stay valid.
   std::sort(g_sel.begin(), g_sel.end(), std::greater<int>());
+  g_sel.erase(std::unique(g_sel.begin(), g_sel.end()), g_sel.end());
   for (int idx : g_sel) {
-    g_state->fences.erase(g_state->fences.begin() + idx);
+    if (idx >= 0 && idx < static_cast<int>(g_state->fences.size())) {
+      g_state->fences.erase(g_state->fences.begin() + idx);
+    }
   }
   g_sel.clear();
   g_drag = -1;
@@ -446,7 +449,7 @@ void BrowsePortal() {
         g_hwnd, L"门户文件夹",
         L"所选分区已是门户。\n\n是 = 更换门户文件夹\n否 = 取消门户（转回普通分区）\n取消 = 返回",
         MistMsgKind::YesNoCancel, MistMsgTone::Warn);
-    if (r == MistMsgResult::Cancel) {
+    if (!g_state || r == MistMsgResult::Cancel) {
       return;
     }
     if (r == MistMsgResult::No) {
@@ -467,7 +470,7 @@ void BrowsePortal() {
     return;
   }
   wchar_t path[MAX_PATH] = {};
-  if (SHGetPathFromIDListW(pidl, path)) {
+  if (g_state && SHGetPathFromIDListW(pidl, path)) {
     for (int idx : g_sel) {
       if (idx >= 0 && idx < static_cast<int>(g_state->fences.size())) {
         g_state->fences[static_cast<size_t>(idx)].portal_path = path;
@@ -613,10 +616,11 @@ void RenamePage(int page) {
       page >= static_cast<int>(g_state->page_names.size())) {
     return;
   }
+  const std::wstring cur_name = g_state->page_names[static_cast<size_t>(page)];
   const std::wstring name =
-      PromptText(g_hwnd, Tr("rename_page").c_str(), L"页面名称",
-                 g_state->page_names[static_cast<size_t>(page)]);
-  if (!name.empty()) {
+      PromptText(g_hwnd, Tr("rename_page").c_str(), L"页面名称", cur_name);
+  if (!name.empty() && g_state && page >= 0 &&
+      page < static_cast<int>(g_state->page_names.size())) {
     g_state->page_names[static_cast<size_t>(page)] = name;
   }
 }
@@ -727,12 +731,13 @@ void RenameFence(int idx) {
   if (!g_state || idx < 0 || idx >= static_cast<int>(g_state->fences.size())) {
     return;
   }
-  auto& f = g_state->fences[static_cast<size_t>(idx)];
+  const std::wstring cur_title = g_state->fences[static_cast<size_t>(idx)].title;
   const std::wstring name =
       PromptText(g_hwnd, Tr("rename_fence").c_str(),
-                 Tr("rename_fence_label").c_str(), f.title);
-  if (!name.empty()) {
-    f.title = name;
+                 Tr("rename_fence_label").c_str(), cur_title);
+  if (!name.empty() && g_state && idx >= 0 &&
+      idx < static_cast<int>(g_state->fences.size())) {
+    g_state->fences[static_cast<size_t>(idx)].title = name;
   }
 }
 
@@ -1202,6 +1207,12 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       g_resize = -1;
       g_drag_origins.clear();
       ReleaseCapture();
+      return 0;
+    }
+    case WM_CAPTURECHANGED: {
+      g_drag = -1;
+      g_resize = -1;
+      g_drag_origins.clear();
       return 0;
     }
     case WM_LBUTTONDBLCLK: {

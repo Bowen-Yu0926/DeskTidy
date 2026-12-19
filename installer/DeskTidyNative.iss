@@ -2,7 +2,7 @@
 ; Build: scripts\build_native_installer.bat
 
 #ifndef MyAppVersion
-#define MyAppVersion "5.0.8"
+#define MyAppVersion "5.0.9"
 #endif
 
 #define MyAppName "DeskTidy Native"

@@ -408,7 +408,7 @@ class PetWindow {
     Gdiplus::FontFamily* family = nullptr;
     Gdiplus::Font* regular = nullptr;
     Gdiplus::Font* bold = nullptr;
-    Gdiplus::Font* small = nullptr;
+    Gdiplus::Font* small_regular = nullptr;
     Gdiplus::Font* small_bold = nullptr;
     float scale = 0.f;
   };

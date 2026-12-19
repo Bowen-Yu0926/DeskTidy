@@ -844,6 +844,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     case WM_DPICHANGED: {
+      InvalidateDisplayGeomCache();
       const RECT* prc = reinterpret_cast<const RECT*>(lparam);
       if (prc && hwnd_) {
         SetOverlayScreenPos(hwnd_, prc->left, prc->top, prc->right - prc->left,
