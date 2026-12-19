@@ -2233,10 +2233,16 @@
 
   function syncSourceToVisual(body) {
     if (!editorApi) return;
+    // Hold suppress until the next tick: Crepe's setMarkdown can fire
+    // onMarkdownUpdated asynchronously (observer/microtask); restoring
+    // suppress synchronously would let that echo mark the doc dirty right
+    // after a clean source→visual toggle.
     var prevSuppress = suppress;
     suppress = true;
     try { editorApi.setMarkdown(body || ""); } catch (e) {}
-    suppress = prevSuppress;
+    setTimeout(function () {
+      suppress = prevSuppress;
+    }, 0);
     healEditorImages();
     setTimeout(healEditorImages, 60);
     setTimeout(restoreAllTableSizes, 40);
