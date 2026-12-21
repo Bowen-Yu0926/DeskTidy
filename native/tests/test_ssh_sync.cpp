@@ -1,0 +1,799 @@
+// deskTerm 私钥端到端加密同步测试：加密往返 / 错口令 / 篡改密文与
+// AAD 字段 / KDF 降级拒绝 / 版本向量 / 冲突保留两份+合并 / 离线队列
+// 防抖退避 / 新设备拉取恢复 / 持久化状态不含口令与明文。
+// 真 crypto（Argon2id 仓库实现 + 平台 AES-256-GCM），fake 传输模拟
+// 服务端 revision 前置条件。Linux 可真跑：
+//   for f in argon2 core encoding ref blake2/blake2b; do
+//     gcc -DARGON2_NO_THREADS -I native/third_party/argon2/include
+//       -I native/third_party/argon2/src
+//       -c native/third_party/argon2/src/$f.c -o /tmp/$(basename $f).o; done
+//   g++ -std=c++17 -DARGON2_NO_THREADS -I native/src
+//     -I native/third_party/argon2/include
+//     native/tests/test_ssh_sync.cpp native/src/ssh_sync.cpp
+//     /tmp/argon2.o /tmp/core.o /tmp/encoding.o /tmp/ref.o /tmp/blake2b.o
+//     -lcrypto -o /tmp/t && /tmp/t
+#include "ssh_sync.h"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+void Check(bool cond, const char* what) {
+  ++g_checks;
+  if (!cond) {
+    ++g_failures;
+    std::printf("FAIL: %s\n", what);
+  }
+}
+
+using namespace sshsync;
+
+const char* kPassphrase = "correct horse battery staple";
+const char* kDeviceA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const char* kDeviceB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+// 测试用快速但合规的 KDF（下限 m=19MiB,t=2），生产默认 64MiB,t=3,p=2。
+KdfParams FastKdf() {
+  KdfParams k;
+  k.time_cost = 2;
+  k.memory_kib = 19456;
+  k.parallelism = 1;
+  return k;
+}
+
+Bundle SampleBundle(const std::string& host_name, const std::string& key_body) {
+  Bundle b;
+  sshcore::SshHost h;
+  h.id = "0123456789abcdef0123456789abcdef";
+  h.name = host_name;
+  h.host = "example.com";
+  h.port = 22;
+  h.user = "alice";
+  const std::string key_name = MakeBundleKeyName(
+      "C:\\Users\\alice\\.ssh\\id_ed25519", key_body);
+  h.identity_file = std::string(kBundleKeyPrefix) + key_name;
+  h.last_connected = 1766000000LL;
+  b.store.hosts.push_back(h);
+  b.keys.push_back(KeyFile{key_name, key_body});
+  return b;
+}
+
+const char* kFakeKeyA =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-KEY-A\n"
+    "-----END OPENSSH PRIVATE KEY-----\n";
+const char* kFakeKeyB =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE-KEY-B\n"
+    "-----END OPENSSH PRIVATE KEY-----\n";
+
+// 模拟服务端：存不透明信封 + revision 前置条件，可切离线/鉴权失败。
+struct FakeServer : ITransport {
+  bool online = true;
+  bool auth_ok = true;
+  std::string envelope;
+  std::string revision;
+  int revision_counter = 0;
+  int upload_count = 0;
+
+  SyncError Gate() const {
+    if (!online) return SyncError::Network;
+    if (!auth_ok) return SyncError::Unauthorized;
+    return SyncError::Ok;
+  }
+  SyncError ListMeta(RemoteMeta* out) override {
+    const SyncError g = Gate();
+    if (g != SyncError::Ok) return g;
+    if (envelope.empty()) {
+      *out = RemoteMeta{};
+      return SyncError::Ok;
+    }
+    EnvelopeMeta meta;
+    if (ParseEnvelopeMeta(envelope, &meta) != SyncError::Ok) {
+      return SyncError::ServerError;
+    }
+    out->exists = true;
+    out->revision = revision;
+    out->device_id = meta.device_id;
+    out->vv = meta.vv;
+    out->updated_at = meta.updated_at;
+    out->size = static_cast<long long>(envelope.size());
+    return SyncError::Ok;
+  }
+  SyncError Download(std::string* env_out, RemoteMeta* meta_out) override {
+    const SyncError g = Gate();
+    if (g != SyncError::Ok) return g;
+    if (envelope.empty()) return SyncError::ServerError;
+    *env_out = envelope;
+    return ListMeta(meta_out);
+  }
+  SyncError Upload(const std::string& env, const std::string& base_revision,
+                   RemoteMeta* meta_out) override {
+    const SyncError g = Gate();
+    if (g != SyncError::Ok) return g;
+    if (envelope.empty()) {
+      if (!base_revision.empty()) return SyncError::Conflict;
+    } else if (base_revision != revision) {
+      return SyncError::Conflict;
+    }
+    envelope = env;
+    revision = "rev-" + std::to_string(++revision_counter);
+    ++upload_count;
+    return ListMeta(meta_out);
+  }
+  SyncError Delete(const std::string& base_revision) override {
+    const SyncError g = Gate();
+    if (g != SyncError::Ok) return g;
+    if (!envelope.empty() && base_revision != revision) {
+      return SyncError::Conflict;
+    }
+    envelope.clear();
+    revision.clear();
+    return SyncError::Ok;
+  }
+};
+
+struct FakeDevice {
+  Bundle local;
+  Bundle applied;
+  bool has_applied = false;
+  PersistedState persisted;
+  std::string conflict_copy;
+
+  SyncEngine::CollectFn Collect() {
+    return [this](Bundle* out, std::string*) {
+      *out = local;
+      return true;
+    };
+  }
+  SyncEngine::ApplyFn Apply() {
+    return [this](const Bundle& b, bool, std::string*) {
+      applied = b;
+      local = b;  // 模拟恢复后本地即远端内容
+      has_applied = true;
+      return true;
+    };
+  }
+  SyncEngine::PersistFn Persist() {
+    return [this](const PersistedState& s) { persisted = s; };
+  }
+  SyncEngine::ConflictCopyFn ConflictCopy() {
+    return [this](const std::string& env) { conflict_copy = env; };
+  }
+};
+
+PersistedState DeviceState(const char* device_id) {
+  PersistedState s;
+  s.enabled = true;
+  s.device_id = device_id;
+  return s;
+}
+
+void TestShaAndBundle() {
+  Check(Sha256Hex("abc") ==
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "sha256 known vector");
+  Check(Sha256Hex("") ==
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256 empty vector");
+
+  Bundle b = SampleBundle("示例服务器", kFakeKeyA);
+  std::string err;
+  Check(ValidateBundle(b, &err), "sample bundle valid");
+  const std::string json = SerializeBundle(b);
+  Bundle back;
+  Check(ParseBundle(json, &back, &err), "bundle roundtrip parses");
+  Check(back.store.hosts.size() == 1 && back.keys.size() == 1,
+        "bundle roundtrip counts");
+  if (back.keys.size() == 1) {
+    Check(back.keys[0].content == kFakeKeyA, "bundle key content roundtrip");
+  }
+  // 清单哈希篡改 → 拒绝
+  std::string tampered = json;
+  const size_t pos = tampered.find("FAKE");
+  Check(pos == std::string::npos, "bundle json carries no plaintext key");
+  std::string bad_sha = json;
+  const size_t sha_pos = bad_sha.find("\"sha256\":\"");
+  bad_sha[sha_pos + 10] = bad_sha[sha_pos + 10] == 'a' ? 'b' : 'a';
+  Bundle dummy;
+  Check(!ParseBundle(bad_sha, &dummy, &err), "bundle sha tamper rejected");
+  // 路径穿越名拒绝
+  Check(!IsValidKeyName("../evil"), "key name traversal rejected");
+  Check(!IsValidKeyName("a/b"), "key name slash rejected");
+  Check(!IsValidKeyName(".."), "key name dotdot rejected");
+  Check(IsValidKeyName("id_ed25519-1a2b3c4d"), "key name ok");
+  // 绝对路径引用拒绝（包内只能是 bundle:// 标记）
+  Bundle abs = b;
+  abs.store.hosts[0].identity_file = "C:\\Users\\alice\\.ssh\\id_ed25519";
+  Check(!ValidateBundle(abs, &err), "absolute identity path rejected");
+  WipeBundle(&b);
+  WipeBundle(&back);
+
+  // 自动命令随包往返；老包缺字段默认空；超限命令整包拒绝
+  Bundle with_cmd = SampleBundle("示例服务器", kFakeKeyA);
+  with_cmd.store.hosts[0].startup_commands = "cd /srv/app\ntmux attach";
+  with_cmd.store.hosts[0].startup_enabled = false;
+  Check(ValidateBundle(with_cmd, &err), "bundle startup valid");
+  Bundle cmd_back;
+  Check(ParseBundle(SerializeBundle(with_cmd), &cmd_back, &err) &&
+            cmd_back.store.hosts.size() == 1 &&
+            cmd_back.store.hosts[0].startup_commands ==
+                with_cmd.store.hosts[0].startup_commands &&
+            !cmd_back.store.hosts[0].startup_enabled,
+        "bundle startup roundtrip");
+  Bundle legacy = SampleBundle("示例服务器", kFakeKeyA);
+  Bundle legacy_back;
+  Check(ParseBundle(SerializeBundle(legacy), &legacy_back, &err) &&
+            legacy_back.store.hosts.size() == 1 &&
+            legacy_back.store.hosts[0].startup_commands.empty(),
+        "bundle legacy no startup field ok");
+  Bundle bad_cmd = SampleBundle("示例服务器", kFakeKeyA);
+  bad_cmd.store.hosts[0].startup_commands = std::string(2000, 'x');
+  Check(!ValidateBundle(bad_cmd, &err), "bundle startup oversize rejected");
+  WipeBundle(&with_cmd);
+  WipeBundle(&cmd_back);
+  WipeBundle(&legacy);
+  WipeBundle(&legacy_back);
+  WipeBundle(&bad_cmd);
+}
+
+void TestVersionVector() {
+  VersionVector a, b;
+  Check(ParseVersionVector(std::string(kDeviceA) + ":3," + kDeviceB + ":1",
+                           &a),
+        "vv parse");
+  Check(SerializeVersionVector(a) ==
+            std::string(kDeviceA) + ":3," + kDeviceB + ":1",
+        "vv serialize canonical");
+  Check(!ParseVersionVector("xyz:1", &b), "vv bad device rejected");
+  Check(!ParseVersionVector(std::string(kDeviceA) + ":x", &b),
+        "vv bad counter rejected");
+  Check(!ParseVersionVector(std::string(kDeviceA) + ":1,", &b),
+        "vv trailing comma rejected");
+  VersionVector empty;
+  Check(CompareVersionVectors(a, a) == VvRelation::Equal, "vv equal");
+  Check(CompareVersionVectors(a, empty) == VvRelation::Dominates,
+        "vv dominates empty");
+  Check(CompareVersionVectors(empty, a) == VvRelation::Dominated,
+        "vv dominated by nonempty");
+  VersionVector c;
+  c[kDeviceA] = 4;
+  VersionVector d;
+  d[kDeviceA] = 3;
+  d[kDeviceB] = 2;
+  Check(CompareVersionVectors(c, d) == VvRelation::Concurrent,
+        "vv concurrent");
+  const VersionVector merged = MergeVersionVectors(c, d);
+  Check(merged.at(kDeviceA) == 4 && merged.at(kDeviceB) == 2, "vv merge max");
+}
+
+void TestCryptoRoundtrip(ICrypto* crypto) {
+  Bundle b = SampleBundle("示例服务器", kFakeKeyA);
+  EnvelopeMeta meta;
+  meta.kdf = FastKdf();
+  meta.device_id = kDeviceA;
+  meta.vv[kDeviceA] = 1;
+  meta.updated_at = 1766000000LL;
+  std::string envelope, err;
+  Check(EncryptBundle(b, kPassphrase, meta, crypto, &envelope, &err) ==
+            SyncError::Ok,
+        "encrypt ok");
+  Check(envelope.find("FAKE-KEY") == std::string::npos,
+        "envelope carries no plaintext key");
+  Check(envelope.find("example.com") == std::string::npos,
+        "envelope carries no plaintext host");
+  Check(envelope.find(kPassphrase) == std::string::npos,
+        "envelope carries no passphrase");
+
+  Bundle back;
+  EnvelopeMeta back_meta;
+  Check(DecryptEnvelope(envelope, kPassphrase, crypto, &back, &back_meta,
+                        &err) == SyncError::Ok,
+        "decrypt roundtrip ok");
+  Check(back.keys.size() == 1 && back.keys[0].content == kFakeKeyA,
+        "decrypt key content matches");
+  Check(back_meta.device_id == kDeviceA && back_meta.vv.at(kDeviceA) == 1,
+        "decrypt meta matches");
+  WipeBundle(&back);
+
+  // 错口令
+  Bundle dummy;
+  Check(DecryptEnvelope(envelope, "wrong passphrase entirely", crypto,
+                        &dummy, nullptr, &err) ==
+            SyncError::WrongPassphraseOrTampered,
+        "wrong passphrase rejected");
+  // 短口令拒绝加密
+  std::string env2;
+  Check(EncryptBundle(b, "short", meta, crypto, &env2, &err) ==
+            SyncError::Locked,
+        "short passphrase rejected");
+
+  // 篡改密文一位
+  std::string tampered = envelope;
+  const size_t ct_pos = tampered.find("\"ciphertext\":\"");
+  Check(ct_pos != std::string::npos, "ciphertext field present");
+  char& ch = tampered[ct_pos + 20];
+  ch = ch == 'A' ? 'B' : 'A';
+  Check(DecryptEnvelope(tampered, kPassphrase, crypto, &dummy, nullptr,
+                        &err) == SyncError::WrongPassphraseOrTampered,
+        "tampered ciphertext rejected");
+
+  // 篡改 AAD 字段（vv 冒充更新版本）→ tag 失败
+  std::string tampered_vv = envelope;
+  const size_t vv_pos = tampered_vv.find(std::string(kDeviceA) + ":1");
+  Check(vv_pos != std::string::npos, "vv field present");
+  tampered_vv[vv_pos + 33] = '9';
+  Check(DecryptEnvelope(tampered_vv, kPassphrase, crypto, &dummy, nullptr,
+                        &err) == SyncError::WrongPassphraseOrTampered,
+        "tampered vv (AAD) rejected");
+
+  // KDF 降级：把 memory_kib 改小 → 下限拒绝（先于解密）
+  std::string downgraded = envelope;
+  const size_t mem_pos = downgraded.find("\"memory_kib\":19456");
+  Check(mem_pos != std::string::npos, "kdf field present");
+  downgraded.replace(mem_pos, 18, "\"memory_kib\":1024 ");
+  Check(DecryptEnvelope(downgraded, kPassphrase, crypto, &dummy, nullptr,
+                        &err) == SyncError::KdfTooWeak,
+        "kdf downgrade rejected");
+
+  // PBKDF2 解密兼容路径
+  EnvelopeMeta pb_meta = meta;
+  pb_meta.kdf.algo = "pbkdf2";
+  pb_meta.kdf.iterations = 600000;
+  std::string pb_env;
+  Check(EncryptBundle(b, kPassphrase, pb_meta, crypto, &pb_env, &err) ==
+            SyncError::Ok,
+        "pbkdf2 encrypt ok");
+  Bundle pb_back;
+  Check(DecryptEnvelope(pb_env, kPassphrase, crypto, &pb_back, nullptr,
+                        &err) == SyncError::Ok &&
+            pb_back.keys.size() == 1,
+        "pbkdf2 decrypt roundtrip");
+  WipeBundle(&pb_back);
+  WipeBundle(&b);
+}
+
+void TestMergeBundles() {
+  Bundle local = SampleBundle("本地主机", kFakeKeyA);
+  Bundle remote = SampleBundle("远端主机", kFakeKeyB);
+  // 远端多一台主机
+  sshcore::SshHost extra;
+  extra.id = "ffffffffffffffffffffffffffffffff";
+  extra.name = "远端独有";
+  extra.host = "db.example.com";
+  remote.store.hosts.push_back(extra);
+  const Bundle merged = MergeBundles(local, remote, kDeviceB);
+  Check(merged.store.hosts.size() == 2, "merge hosts union");
+  // 同名不同钥（同源文件名、不同内容 → MakeBundleKeyName 哈希后缀不同，
+  // 故两把钥都在）；同 id 主机取 last_connected 较新（平局取本地）。
+  Check(merged.keys.size() == 2, "merge keys both kept");
+  std::string err;
+  Check(ValidateBundle(merged, &err), "merged bundle valid");
+
+  // 同名同内容 → 一把；同名不同内容 → 改名保留两份
+  Bundle l2 = SampleBundle("h", kFakeKeyA);
+  Bundle r2 = l2;
+  r2.keys[0].content = kFakeKeyB;  // 强制同名不同内容
+  const Bundle m2 = MergeBundles(l2, r2, kDeviceB);
+  Check(m2.keys.size() == 2, "same-name different key both kept");
+  bool has_conflict_name = false;
+  for (const KeyFile& k : m2.keys) {
+    if (k.name.find("-conflict-") != std::string::npos) {
+      has_conflict_name = true;
+    }
+  }
+  Check(has_conflict_name, "conflict key renamed");
+  Check(ValidateBundle(m2, &err), "renamed merge valid");
+}
+
+void TestEngineSyncAndRestore(ICrypto* crypto) {
+  FakeServer server;
+  FakeDevice dev_a;
+  dev_a.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine engine_a(crypto, &server, dev_a.Collect(), dev_a.Apply(),
+                      dev_a.Persist(), dev_a.ConflictCopy());
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+  engine_a.SetConfig(cfg);
+  PersistedState state_a = DeviceState(kDeviceA);
+  state_a.enabled = false;  // 默认关
+  engine_a.RestoreState(state_a);
+  Check(engine_a.state() == SyncState::Disabled, "default disabled");
+  Check(engine_a.Unlock(kPassphrase) == SyncError::Ok, "unlock ok");
+  engine_a.NotifyLocalChanged(1000);
+  Check(engine_a.Tick(100000) == SyncError::Disabled,
+        "disabled tick does not upload");
+  Check(server.upload_count == 0, "disabled no upload");
+
+  engine_a.SetEnabled(true);
+  // 防抖：变更后 5 秒内不传，到期才传
+  engine_a.NotifyLocalChanged(10000);
+  Check(engine_a.state() == SyncState::Pending, "pending after change");
+  Check(engine_a.Tick(14999) == SyncError::Ok && server.upload_count == 0,
+        "debounce holds upload");
+  Check(engine_a.Tick(15000) == SyncError::Ok && server.upload_count == 1,
+        "debounce expiry uploads");
+  Check(engine_a.state() == SyncState::Synced, "synced after upload");
+  Check(!dev_a.persisted.dirty, "dirty cleared after upload");
+  // 持久化状态不含口令/私钥/主机明文
+  const std::string state_json = SerializePersistedState(dev_a.persisted);
+  Check(state_json.find(kPassphrase) == std::string::npos &&
+            state_json.find("FAKE-KEY") == std::string::npos &&
+            state_json.find("example.com") == std::string::npos,
+        "persisted state carries no secrets");
+  PersistedState reparsed;
+  Check(ParsePersistedState(state_json, &reparsed) &&
+            reparsed.device_id == kDeviceA && reparsed.enabled,
+        "persisted state roundtrip");
+
+  // 新设备拉取恢复
+  FakeDevice dev_b;
+  SyncEngine engine_b(crypto, &server, dev_b.Collect(), dev_b.Apply(),
+                      dev_b.Persist(), dev_b.ConflictCopy());
+  engine_b.SetConfig(cfg);
+  engine_b.RestoreState(DeviceState(kDeviceB));
+  Check(engine_b.Unlock("wrong passphrase entirely") == SyncError::Ok,
+        "unlock accepts any long passphrase");
+  Check(engine_b.PullNow(20000) == SyncError::WrongPassphraseOrTampered,
+        "pull with wrong passphrase fails");
+  Check(engine_b.state() == SyncState::Failed, "wrong passphrase failed state");
+  Check(!dev_b.has_applied, "wrong passphrase applies nothing");
+  engine_b.Unlock(kPassphrase);
+  Check(engine_b.PullNow(21000) == SyncError::Ok, "new device pull ok");
+  Check(dev_b.has_applied && dev_b.applied.keys.size() == 1 &&
+            dev_b.applied.keys[0].content == kFakeKeyA,
+        "new device restored key");
+  Check(engine_b.state() == SyncState::Synced, "new device synced");
+}
+
+void TestEngineOfflineQueue(ICrypto* crypto) {
+  FakeServer server;
+  server.online = false;
+  FakeDevice dev;
+  dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                    dev.Persist(), dev.ConflictCopy());
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+  engine.SetConfig(cfg);
+  engine.RestoreState(DeviceState(kDeviceA));
+  engine.Unlock(kPassphrase);
+  engine.NotifyLocalChanged(0);
+  Check(engine.Tick(5000) == SyncError::Network, "offline tick network error");
+  Check(engine.state() == SyncState::Pending, "offline stays pending");
+  Check(dev.persisted.dirty && dev.persisted.attempts == 1 &&
+            dev.persisted.next_retry_ms == 10000,
+        "offline queue persisted with backoff");
+  // 退避未到期不重试
+  Check(engine.Tick(9999) == SyncError::Ok, "backoff holds retry");
+  // 恢复在线后退避到期自动补传
+  server.online = true;
+  Check(engine.Tick(10000) == SyncError::Ok && server.upload_count == 1,
+        "offline queue drains when back online");
+  Check(engine.state() == SyncState::Synced && !dev.persisted.dirty,
+        "queue cleared after drain");
+
+  // 鉴权失效：停自动重试进 Failed，dirty 保留
+  server.auth_ok = false;
+  engine.NotifyLocalChanged(20000);
+  Check(engine.Tick(25000) == SyncError::Unauthorized, "auth failure surfaced");
+  Check(engine.state() == SyncState::Failed, "auth failure failed state");
+  Check(dev.persisted.dirty, "auth failure keeps dirty queue");
+}
+
+void TestEngineConflict(ICrypto* crypto) {
+  FakeServer server;
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+
+  FakeDevice dev_a;
+  dev_a.local = SampleBundle("A 的主机", kFakeKeyA);
+  SyncEngine engine_a(crypto, &server, dev_a.Collect(), dev_a.Apply(),
+                      dev_a.Persist(), dev_a.ConflictCopy());
+  engine_a.SetConfig(cfg);
+  engine_a.RestoreState(DeviceState(kDeviceA));
+  engine_a.Unlock(kPassphrase);
+  engine_a.NotifyLocalChanged(0);
+  Check(engine_a.Tick(5000) == SyncError::Ok, "device A initial upload");
+
+  // 设备 B 从未同步过，本地有自己的修改 → 并发冲突，保留两份
+  FakeDevice dev_b;
+  dev_b.local = SampleBundle("B 的主机", kFakeKeyB);
+  sshcore::SshHost extra;
+  extra.id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+  extra.name = "B 独有";
+  extra.host = "db.example.com";
+  dev_b.local.store.hosts.push_back(extra);
+  SyncEngine engine_b(crypto, &server, dev_b.Collect(), dev_b.Apply(),
+                      dev_b.Persist(), dev_b.ConflictCopy());
+  engine_b.SetConfig(cfg);
+  engine_b.RestoreState(DeviceState(kDeviceB));
+  engine_b.Unlock(kPassphrase);
+  engine_b.NotifyLocalChanged(10000);
+  Check(engine_b.Tick(15000) == SyncError::Conflict,
+        "concurrent edits conflict");
+  Check(engine_b.state() == SyncState::Conflict, "conflict state");
+  Check(!dev_b.conflict_copy.empty(), "remote conflict copy retained");
+  Check(dev_b.conflict_copy.find("FAKE-KEY") == std::string::npos,
+        "conflict copy is ciphertext only");
+  Check(dev_b.local.store.hosts.size() == 2,
+        "local data untouched during conflict");
+
+  // 合并解决：两边主机都在、两把钥都在、上传成功
+  Check(engine_b.ResolveConflict(ConflictStrategy::Merge, 20000) ==
+            SyncError::Ok,
+        "merge resolve ok");
+  Check(engine_b.state() == SyncState::Synced, "synced after merge");
+  Check(dev_b.applied.store.hosts.size() == 2, "merged hosts applied");
+  Check(dev_b.applied.keys.size() == 2, "merged keys both kept");
+
+  // 设备 A 再同步：远端支配 → 拉取合并结果
+  Check(engine_a.SyncNow(30000) == SyncError::Ok, "device A pulls merged");
+  Check(dev_a.applied.store.hosts.size() == 2, "device A got merged hosts");
+  Check(dev_a.applied.keys.size() == 2, "device A got both keys");
+}
+
+void TestVerifyRemotePassphrase(ICrypto* crypto) {
+  FakeServer server;
+  FakeDevice dev;
+  dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                    dev.Persist(), dev.ConflictCopy());
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+  engine.SetConfig(cfg);
+  engine.RestoreState(DeviceState(kDeviceA));
+
+  // 云端无数据：候选口令即首次设置，remote_exists=false。
+  bool exists = true;
+  Check(engine.VerifyRemotePassphrase(kPassphrase, &exists) ==
+                SyncError::Ok &&
+            !exists,
+        "verify with empty remote is first setup");
+  Check(engine.VerifyRemotePassphrase("short", &exists) ==
+            SyncError::Locked,
+        "verify rejects short passphrase");
+
+  // 先正常上传一份云端数据。
+  Check(engine.Unlock(kPassphrase) == SyncError::Ok, "verify-test unlock");
+  engine.NotifyLocalChanged(1000);
+  Check(engine.SyncNow(2000) == SyncError::Ok, "verify-test upload");
+  engine.Lock();
+
+  // 错口令校验失败且不解锁、不应用、不改状态机（防错口令覆盖云端）。
+  exists = false;
+  Check(engine.VerifyRemotePassphrase("wrong passphrase entirely",
+                                      &exists) ==
+                SyncError::WrongPassphraseOrTampered &&
+            exists,
+        "verify wrong passphrase rejected");
+  Check(!engine.unlocked() && !dev.has_applied,
+        "verify wrong passphrase unlocks/applies nothing");
+  Check(engine.state() == SyncState::Locked,
+        "verify failure keeps locked state");
+
+  // 正确口令校验通过，同样不自动解锁/应用。
+  Check(engine.VerifyRemotePassphrase(kPassphrase, &exists) ==
+                SyncError::Ok &&
+            exists,
+        "verify correct passphrase ok");
+  Check(!engine.unlocked() && !dev.has_applied,
+        "verify ok does not unlock or apply");
+
+  // 401 原样上报，UI 据此停重试提示重新登录。
+  server.auth_ok = false;
+  Check(engine.VerifyRemotePassphrase(kPassphrase, &exists) ==
+            SyncError::Unauthorized,
+        "verify unauthorized propagates");
+  server.auth_ok = true;
+  server.online = false;
+  Check(engine.VerifyRemotePassphrase(kPassphrase, &exists) ==
+            SyncError::Network,
+        "verify network propagates");
+}
+
+void TestAccountBinding(ICrypto* crypto) {
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+
+  // 序列化往返含 account / needs_reconfirm（含需转义的账号字符）。
+  PersistedState bound = DeviceState(kDeviceA);
+  bound.account = "a\"b\\c@example.com";
+  bound.needs_reconfirm = true;
+  bound.enabled = false;
+  bound.vv[kDeviceA] = 3;
+  bound.base_revision = "rev-9";
+  bound.dirty = true;
+  PersistedState reparsed;
+  Check(ParsePersistedState(SerializePersistedState(bound), &reparsed) &&
+            reparsed.account == bound.account && reparsed.needs_reconfirm &&
+            !reparsed.enabled,
+        "persisted account roundtrip");
+  // 待确认不变量：旧 vv/base_revision 不得随文件复活。
+  Check(reparsed.vv.empty() && reparsed.base_revision.empty(),
+        "needs_reconfirm clears vv/base_revision on parse");
+
+  // 老状态文件无 account 且有同步历史：保守重置 + 待重新确认。
+  const std::string legacy_json =
+      "{\"version\":1,\"enabled\":true,\"device_id\":\"" +
+      std::string(kDeviceA) + "\",\"vv\":\"" + kDeviceA +
+      ":3\",\"base_revision\":\"rev-9\",\"dirty\":true,"
+      "\"queued_at_ms\":100,\"attempts\":2,\"next_retry_ms\":200}";
+  PersistedState legacy;
+  Check(ParsePersistedState(legacy_json, &legacy) && legacy.needs_reconfirm &&
+            !legacy.enabled && legacy.account.empty() && legacy.vv.empty() &&
+            legacy.base_revision.empty() && !legacy.dirty &&
+            legacy.attempts == 0 && legacy.next_retry_ms == 0,
+        "legacy state without account is conservative");
+  // 老文件无同步历史：等同全新状态，不要求重新确认。
+  PersistedState legacy_fresh;
+  Check(ParsePersistedState("{\"version\":1,\"enabled\":false}",
+                            &legacy_fresh) &&
+            !legacy_fresh.needs_reconfirm,
+        "legacy state without history needs no reconfirm");
+
+  // 换号重置 / 同一账号不重置 / 确认后绑定。
+  FakeServer server;
+  FakeDevice dev;
+  dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                    dev.Persist(), dev.ConflictCopy());
+  engine.SetConfig(cfg);
+  PersistedState alice_state = DeviceState(kDeviceA);
+  alice_state.account = "alice@example.com";
+  alice_state.vv[kDeviceA] = 3;
+  alice_state.base_revision = "rev-9";
+  alice_state.dirty = true;
+  alice_state.attempts = 2;
+  alice_state.next_retry_ms = 999999;
+  engine.RestoreState(alice_state);
+  Check(!engine.SetCurrentAccount("alice@example.com"),
+        "same account needs no reconfirm");
+  Check(engine.persisted().enabled && engine.persisted().dirty &&
+            engine.persisted().vv.at(kDeviceA) == 3 &&
+            engine.persisted().base_revision == "rev-9",
+        "same account keeps vv/base_revision/dirty");
+  Check(engine.Unlock(kPassphrase) == SyncError::Ok, "alice unlock");
+  // 登出只清口令，绑定状态保留；同账号再登录不重置。
+  Check(!engine.SetCurrentAccount(""), "logout keeps binding");
+  Check(!engine.unlocked() && engine.persisted().enabled &&
+            engine.persisted().dirty &&
+            engine.persisted().account == "alice@example.com",
+        "logout clears passphrase only");
+  Check(!engine.SetCurrentAccount("alice@example.com") &&
+            engine.persisted().vv.at(kDeviceA) == 3,
+        "same account relogin keeps state");
+  Check(engine.Unlock(kPassphrase) == SyncError::Ok, "alice re-unlock");
+
+  // 换号：重置 vv/base_revision/dirty/队列、关自动同步、清口令。
+  Check(engine.SetCurrentAccount("bob@example.com"),
+        "account switch needs reconfirm");
+  Check(engine.needs_reconfirm() && !engine.persisted().enabled &&
+            engine.persisted().account.empty() &&
+            engine.persisted().vv.empty() &&
+            engine.persisted().base_revision.empty() &&
+            !engine.persisted().dirty && engine.persisted().attempts == 0 &&
+            engine.persisted().next_retry_ms == 0 && !engine.unlocked(),
+        "account switch resets sync state");
+  Check(dev.persisted.needs_reconfirm && dev.persisted.account.empty(),
+        "account switch reset persisted");
+  // 待重新确认不自动上传：Tick/SyncNow 都被门禁拦下。
+  Check(engine.Tick(1000000) == SyncError::Disabled &&
+            server.upload_count == 0,
+        "needs_reconfirm tick does not upload");
+  Check(engine.Unlock(kPassphrase) == SyncError::Ok,
+        "unlock allowed while reconfirm pending");
+  Check(engine.SyncNow(1000000) == SyncError::Disabled &&
+            server.upload_count == 0,
+        "needs_reconfirm sync does not upload");
+  // 明确重新开启 = 确认绑定当前账号，随后才上传。
+  Check(engine.SetEnabled(true), "reconfirm enable accepted");
+  Check(!engine.needs_reconfirm() &&
+            engine.persisted().account == "bob@example.com" &&
+            engine.persisted().enabled && engine.persisted().dirty,
+        "reconfirm binds current account");
+  Check(engine.SyncNow(1001000) == SyncError::Ok &&
+            server.upload_count == 1 && !engine.persisted().dirty,
+        "upload after reconfirm");
+  Check(dev.persisted.account == "bob@example.com" &&
+            !dev.persisted.needs_reconfirm,
+        "bound account persisted");
+
+  // 老文件引擎：恢复后对账当前账号仍待确认，确认后绑定。
+  FakeServer legacy_server;
+  FakeDevice legacy_dev;
+  legacy_dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine legacy_engine(crypto, &legacy_server, legacy_dev.Collect(),
+                           legacy_dev.Apply(), legacy_dev.Persist(),
+                           legacy_dev.ConflictCopy());
+  legacy_engine.SetConfig(cfg);
+  legacy_engine.RestoreState(legacy);
+  Check(legacy_engine.SetCurrentAccount("alice@example.com") &&
+            legacy_engine.needs_reconfirm() &&
+            !legacy_engine.persisted().enabled,
+        "legacy engine stays reconfirm after account check");
+  Check(legacy_engine.Tick(1000000) == SyncError::Disabled &&
+            legacy_server.upload_count == 0,
+        "legacy engine does not auto upload");
+  Check(legacy_engine.Unlock(kPassphrase) == SyncError::Ok &&
+            legacy_engine.SetEnabled(true) &&
+            legacy_engine.persisted().account == "alice@example.com" &&
+            !legacy_engine.needs_reconfirm(),
+        "legacy confirm binds current account");
+
+  // 全新状态首次开启绑定；换号清口令但无历史不要求重新确认。
+  FakeDevice fresh_dev;
+  fresh_dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine fresh_engine(crypto, &legacy_server, fresh_dev.Collect(),
+                          fresh_dev.Apply(), fresh_dev.Persist(),
+                          fresh_dev.ConflictCopy());
+  fresh_engine.SetConfig(cfg);
+  PersistedState fresh_state = DeviceState(kDeviceB);
+  fresh_state.enabled = false;
+  fresh_engine.RestoreState(fresh_state);
+  Check(!fresh_engine.SetCurrentAccount("alice@example.com"),
+        "fresh state needs no reconfirm");
+  Check(fresh_engine.Unlock(kPassphrase) == SyncError::Ok, "fresh unlock");
+  Check(!fresh_engine.SetCurrentAccount("bob@example.com") &&
+            !fresh_engine.unlocked(),
+        "fresh account switch clears passphrase only");
+  Check(fresh_engine.SetEnabled(true) &&
+            fresh_engine.persisted().account == "bob@example.com",
+        "first enable binds current account");
+
+  // 待重新确认时明确拉取恢复：成功后绑定当前账号，开关仍关。
+  FakeServer bob_server;
+  FakeDevice bob_dev;
+  bob_dev.local = SampleBundle("Bob 的主机", kFakeKeyB);
+  SyncEngine bob_engine(crypto, &bob_server, bob_dev.Collect(),
+                        bob_dev.Apply(), bob_dev.Persist(),
+                        bob_dev.ConflictCopy());
+  bob_engine.SetConfig(cfg);
+  PersistedState bob_state = DeviceState(kDeviceB);
+  bob_state.account = "bob@example.com";
+  bob_engine.RestoreState(bob_state);
+  bob_engine.SetCurrentAccount("bob@example.com");
+  bob_engine.Unlock(kPassphrase);
+  bob_engine.NotifyLocalChanged(0);
+  Check(bob_engine.SyncNow(1000) == SyncError::Ok &&
+            bob_server.upload_count == 1,
+        "bob initial upload for pull test");
+
+  FakeDevice pull_dev;
+  SyncEngine pull_engine(crypto, &bob_server, pull_dev.Collect(),
+                         pull_dev.Apply(), pull_dev.Persist(),
+                         pull_dev.ConflictCopy());
+  pull_engine.SetConfig(cfg);
+  pull_engine.RestoreState(alice_state);  // 本地状态还绑着 alice
+  Check(pull_engine.SetCurrentAccount("bob@example.com") &&
+            pull_engine.needs_reconfirm(),
+        "pull device switch needs reconfirm");
+  Check(pull_engine.Unlock(kPassphrase) == SyncError::Ok,
+        "pull device unlock");
+  Check(pull_engine.PullNow(2000) == SyncError::Ok &&
+            pull_dev.has_applied &&
+            pull_engine.persisted().account == "bob@example.com" &&
+            !pull_engine.needs_reconfirm() &&
+            !pull_engine.persisted().enabled,
+        "explicit pull binds current account");
+}
+
+}  // namespace
+
+int main() {
+  std::unique_ptr<ICrypto> crypto = CreatePlatformCrypto();
+  TestShaAndBundle();
+  TestVersionVector();
+  TestCryptoRoundtrip(crypto.get());
+  TestMergeBundles();
+  TestEngineSyncAndRestore(crypto.get());
+  TestEngineOfflineQueue(crypto.get());
+  TestEngineConflict(crypto.get());
+  TestVerifyRemotePassphrase(crypto.get());
+  TestAccountBinding(crypto.get());
+  std::printf("test_ssh_sync: %d checks, %d failures\n", g_checks,
+              g_failures);
+  return g_failures == 0 ? 0 : 1;
+}

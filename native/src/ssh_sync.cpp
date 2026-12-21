@@ -1,0 +1,1011 @@
+// deskTerm 私钥端到端加密同步：平台层实现。
+// - crypto：Windows BCrypt AES-256-GCM/PBKDF2，Linux OpenSSL（测试真跑）；
+//   Argon2id 两边都复用仓库内 third_party/argon2（与 vault 同参数口径）。
+// - 传输：WinHTTP，base URL 可配置，Bearer token 由 UI 回调提供
+//   （复用 star-nav 登录态，本模块不持久化 token）；服务端接口按
+//   SYNC_PROTOCOL.md 假设实现，暂缓上线。
+// - 私钥落盘：NativeDataDir\ssh_keys\，AtomicWriteUtf8File
+//   restrict_owner=true（DACL 仅当前用户）。
+// - 日志只记状态/错误枚举，绝不记口令、密文、私钥内容。
+#include "ssh_sync.h"
+
+#include "argon2.h"
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+
+#ifdef _WIN32
+#include <Windows.h>
+#include <bcrypt.h>
+#include <winhttp.h>
+
+#include "log.h"
+#include "paths_util.h"
+#include "ssh_store.h"
+
+#include <cstdio>
+#include <ctime>
+#else
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#endif
+
+namespace sshsync {
+namespace {
+
+#ifdef _WIN32
+
+struct BcryptAuthInfo {
+  ULONG cbSize;
+  ULONG dwInfoVersion;
+  PUCHAR pbNonce;
+  ULONG cbNonce;
+  PUCHAR pbAuthData;
+  ULONG cbAuthData;
+  PUCHAR pbTag;
+  ULONG cbTag;
+  PUCHAR pbMacContext;
+  ULONG cbMacContext;
+  ULONG cbAAD;
+  ULONGLONG cbData;
+  ULONG dwFlags;
+};
+
+class PlatformCrypto : public ICrypto {
+ public:
+  bool RandomBytes(size_t n, std::vector<uint8_t>* out) override {
+    out->assign(n, 0);
+    return BCryptGenRandom(nullptr, out->data(), static_cast<ULONG>(n),
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+  }
+
+  bool DeriveKey(const std::string& passphrase,
+                 const std::vector<uint8_t>& salt, const KdfParams& kdf,
+                 std::vector<uint8_t>* key_out) override {
+    if (ValidateKdfParams(kdf) != SyncError::Ok || salt.empty()) return false;
+    key_out->assign(kKeyBytes, 0);
+    if (kdf.algo == "argon2id") {
+      const int rc = argon2id_hash_raw(
+          static_cast<uint32_t>(kdf.time_cost),
+          static_cast<uint32_t>(kdf.memory_kib),
+          static_cast<uint32_t>(kdf.parallelism), passphrase.data(),
+          passphrase.size(), salt.data(), salt.size(), key_out->data(),
+          kKeyBytes);
+      if (rc != ARGON2_OK) SecureWipe(key_out);
+      return rc == ARGON2_OK;
+    }
+    // pbkdf2 解密兼容
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr,
+                                    BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0) {
+      SecureWipe(key_out);
+      return false;
+    }
+    const NTSTATUS st = BCryptDeriveKeyPBKDF2(
+        alg, reinterpret_cast<PUCHAR>(const_cast<char*>(passphrase.data())),
+        static_cast<ULONG>(passphrase.size()),
+        const_cast<PUCHAR>(salt.data()), static_cast<ULONG>(salt.size()),
+        static_cast<ULONG>(kdf.iterations), key_out->data(),
+        static_cast<ULONG>(kKeyBytes), 0);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (st != 0) SecureWipe(key_out);
+    return st == 0;
+  }
+
+  bool AesGcmEncrypt(const std::vector<uint8_t>& key,
+                     const std::vector<uint8_t>& nonce,
+                     const std::string& plain, const std::string& aad,
+                     std::string* cipher_out,
+                     std::vector<uint8_t>* tag_out) override {
+    tag_out->assign(kTagBytes, 0);
+    return GcmCrypt(true, key, nonce, plain, aad, cipher_out, tag_out->data());
+  }
+
+  bool AesGcmDecrypt(const std::vector<uint8_t>& key,
+                     const std::vector<uint8_t>& nonce,
+                     const std::string& cipher,
+                     const std::vector<uint8_t>& tag, const std::string& aad,
+                     std::string* plain_out) override {
+    std::vector<uint8_t> tag_copy = tag;
+    const bool ok = GcmCrypt(false, key, nonce, cipher, aad, plain_out,
+                             tag_copy.data());
+    SecureWipe(&tag_copy);
+    if (!ok) SecureWipe(plain_out);
+    return ok;
+  }
+
+ private:
+  bool GcmCrypt(bool encrypt, const std::vector<uint8_t>& key,
+                const std::vector<uint8_t>& nonce, const std::string& in,
+                const std::string& aad, std::string* out, uint8_t* tag) {
+    if (key.size() != kKeyBytes || nonce.size() != kNonceBytes) return false;
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, nullptr, 0) !=
+        0) {
+      return false;
+    }
+    const wchar_t* mode = BCRYPT_CHAIN_MODE_GCM;
+    bool ok = BCryptSetProperty(
+                  alg, BCRYPT_CHAINING_MODE,
+                  reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(mode)),
+                  static_cast<ULONG>((wcslen(mode) + 1) * sizeof(wchar_t)),
+                  0) == 0;
+    BCRYPT_KEY_HANDLE hkey = nullptr;
+    if (ok) {
+      ok = BCryptGenerateSymmetricKey(
+               alg, &hkey, nullptr, 0, const_cast<PUCHAR>(key.data()),
+               static_cast<ULONG>(key.size()), 0) == 0;
+    }
+    if (ok) {
+      BcryptAuthInfo info{};
+      info.cbSize = sizeof(info);
+      info.dwInfoVersion = 1;
+      info.pbNonce = const_cast<PUCHAR>(nonce.data());
+      info.cbNonce = static_cast<ULONG>(nonce.size());
+      info.pbAuthData =
+          reinterpret_cast<PUCHAR>(const_cast<char*>(aad.data()));
+      info.cbAuthData = static_cast<ULONG>(aad.size());
+      info.pbTag = tag;
+      info.cbTag = static_cast<ULONG>(kTagBytes);
+      info.cbData = in.size();
+      out->assign(in.empty() ? 1 : in.size(), '\0');
+      ULONG out_len = 0;
+      const NTSTATUS st =
+          encrypt
+              ? BCryptEncrypt(hkey,
+                              reinterpret_cast<PUCHAR>(
+                                  const_cast<char*>(in.data())),
+                              static_cast<ULONG>(in.size()), &info, nullptr, 0,
+                              reinterpret_cast<PUCHAR>(out->data()),
+                              static_cast<ULONG>(out->size()), &out_len, 0)
+              : BCryptDecrypt(hkey,
+                              reinterpret_cast<PUCHAR>(
+                                  const_cast<char*>(in.data())),
+                              static_cast<ULONG>(in.size()), &info, nullptr, 0,
+                              reinterpret_cast<PUCHAR>(out->data()),
+                              static_cast<ULONG>(out->size()), &out_len, 0);
+      ok = st == 0;
+      if (ok) {
+        out->resize(out_len);
+      } else {
+        SecureWipe(out);
+      }
+    }
+    if (hkey) BCryptDestroyKey(hkey);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+  }
+};
+
+#else  // !_WIN32：OpenSSL 实现，供 Linux 测试真跑同一套协议逻辑
+
+class PlatformCrypto : public ICrypto {
+ public:
+  bool RandomBytes(size_t n, std::vector<uint8_t>* out) override {
+    out->assign(n, 0);
+    return RAND_bytes(out->data(), static_cast<int>(n)) == 1;
+  }
+
+  bool DeriveKey(const std::string& passphrase,
+                 const std::vector<uint8_t>& salt, const KdfParams& kdf,
+                 std::vector<uint8_t>* key_out) override {
+    if (ValidateKdfParams(kdf) != SyncError::Ok || salt.empty()) return false;
+    key_out->assign(kKeyBytes, 0);
+    if (kdf.algo == "argon2id") {
+      const int rc = argon2id_hash_raw(
+          static_cast<uint32_t>(kdf.time_cost),
+          static_cast<uint32_t>(kdf.memory_kib),
+          static_cast<uint32_t>(kdf.parallelism), passphrase.data(),
+          passphrase.size(), salt.data(), salt.size(), key_out->data(),
+          kKeyBytes);
+      if (rc != ARGON2_OK) SecureWipe(key_out);
+      return rc == ARGON2_OK;
+    }
+    const int rc = PKCS5_PBKDF2_HMAC(
+        passphrase.data(), static_cast<int>(passphrase.size()), salt.data(),
+        static_cast<int>(salt.size()), kdf.iterations, EVP_sha256(),
+        static_cast<int>(kKeyBytes), key_out->data());
+    if (rc != 1) SecureWipe(key_out);
+    return rc == 1;
+  }
+
+  bool AesGcmEncrypt(const std::vector<uint8_t>& key,
+                     const std::vector<uint8_t>& nonce,
+                     const std::string& plain, const std::string& aad,
+                     std::string* cipher_out,
+                     std::vector<uint8_t>* tag_out) override {
+    tag_out->assign(kTagBytes, 0);
+    return GcmCrypt(true, key, nonce, plain, aad, cipher_out, tag_out->data());
+  }
+
+  bool AesGcmDecrypt(const std::vector<uint8_t>& key,
+                     const std::vector<uint8_t>& nonce,
+                     const std::string& cipher,
+                     const std::vector<uint8_t>& tag, const std::string& aad,
+                     std::string* plain_out) override {
+    std::vector<uint8_t> tag_copy = tag;
+    const bool ok = GcmCrypt(false, key, nonce, cipher, aad, plain_out,
+                             tag_copy.data());
+    SecureWipe(&tag_copy);
+    if (!ok) SecureWipe(plain_out);
+    return ok;
+  }
+
+ private:
+  bool GcmCrypt(bool encrypt, const std::vector<uint8_t>& key,
+                const std::vector<uint8_t>& nonce, const std::string& in,
+                const std::string& aad, std::string* out, uint8_t* tag) {
+    if (key.size() != kKeyBytes || nonce.size() != kNonceBytes) return false;
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    bool ok = false;
+    out->assign(in.size(), '\0');
+    int len = 0;
+    do {
+      if (encrypt) {
+        if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr,
+                               nullptr) != 1) break;
+        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
+                                static_cast<int>(nonce.size()),
+                                nullptr) != 1) break;
+        if (EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(),
+                               nonce.data()) != 1) break;
+        if (!aad.empty() &&
+            EVP_EncryptUpdate(ctx, nullptr, &len,
+                              reinterpret_cast<const unsigned char*>(
+                                  aad.data()),
+                              static_cast<int>(aad.size())) != 1) break;
+        if (EVP_EncryptUpdate(
+                ctx, reinterpret_cast<unsigned char*>(out->data()), &len,
+                reinterpret_cast<const unsigned char*>(in.data()),
+                static_cast<int>(in.size())) != 1) break;
+        int final_len = 0;
+        if (EVP_EncryptFinal_ex(
+                ctx,
+                reinterpret_cast<unsigned char*>(out->data()) + len,
+                &final_len) != 1) break;
+        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG,
+                                static_cast<int>(kTagBytes), tag) != 1) break;
+      } else {
+        if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr,
+                               nullptr) != 1) break;
+        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
+                                static_cast<int>(nonce.size()),
+                                nullptr) != 1) break;
+        if (EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(),
+                               nonce.data()) != 1) break;
+        if (!aad.empty() &&
+            EVP_DecryptUpdate(ctx, nullptr, &len,
+                              reinterpret_cast<const unsigned char*>(
+                                  aad.data()),
+                              static_cast<int>(aad.size())) != 1) break;
+        if (EVP_DecryptUpdate(
+                ctx, reinterpret_cast<unsigned char*>(out->data()), &len,
+                reinterpret_cast<const unsigned char*>(in.data()),
+                static_cast<int>(in.size())) != 1) break;
+        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG,
+                                static_cast<int>(kTagBytes), tag) != 1) break;
+        int final_len = 0;
+        if (EVP_DecryptFinal_ex(
+                ctx,
+                reinterpret_cast<unsigned char*>(out->data()) + len,
+                &final_len) != 1) break;
+      }
+      ok = true;
+    } while (false);
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) SecureWipe(out);
+    return ok;
+  }
+};
+
+#endif  // _WIN32
+
+}  // namespace
+
+std::unique_ptr<ICrypto> CreatePlatformCrypto() {
+  return std::unique_ptr<ICrypto>(new PlatformCrypto());
+}
+
+// ---------------------------------------------------------------------------
+// HttpTransport：按 SYNC_PROTOCOL.md §2 假设接口实现（服务端暂缓）。
+// ---------------------------------------------------------------------------
+HttpTransport::HttpTransport(std::string base_url,
+                             std::function<std::string()> token_provider)
+    : base_url_(std::move(base_url)),
+      token_provider_(std::move(token_provider)) {
+  while (!base_url_.empty() && base_url_.back() == '/') base_url_.pop_back();
+}
+
+#ifdef _WIN32
+namespace {
+
+// HTTPS 强制；http 仅 loopback（开发联调）。按解析出的主机名精确
+// 判断——前缀判断会被 http://127.0.0.1.evil.example 这类主机绕过，
+// 把 Bearer <redacted> 明文发到外部（与 vault_http 的口径一致）。
+bool BaseUrlAllowed(const std::string& base) {
+  const std::wstring url = WidenUtf8(base);
+  URL_COMPONENTS parts{};
+  parts.dwStructSize = sizeof(parts);
+  wchar_t host[256] = {};
+  parts.lpszHostName = host;
+  parts.dwHostNameLength = 256;
+  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts) || host[0] == L'\0') {
+    return false;
+  }
+  if (parts.nScheme == INTERNET_SCHEME_HTTPS) return true;
+  if (parts.nScheme != INTERNET_SCHEME_HTTP) return false;
+  return _wcsicmp(host, L"localhost") == 0 ||
+         wcscmp(host, L"127.0.0.1") == 0 || wcscmp(host, L"::1") == 0;
+}
+
+SyncError MapHttpStatus(DWORD status) {
+  if (status == 401 || status == 403) return SyncError::Unauthorized;
+  if (status == 409) return SyncError::Conflict;
+  if (status == 413) return SyncError::TooLarge;
+  if (status == 429 || status >= 500) return SyncError::ServerError;
+  return SyncError::ServerError;
+}
+
+struct HttpResult {
+  SyncError error = SyncError::Network;
+  DWORD status = 0;
+  std::string body;
+  std::string etag;
+};
+
+HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
+                       const std::string& path, const std::string& body,
+                       const std::string& bearer,
+                       const std::string& if_match, bool if_none_match) {
+  HttpResult result;
+  const std::wstring url = WidenUtf8(base_url + path);
+  URL_COMPONENTS parts{};
+  parts.dwStructSize = sizeof(parts);
+  wchar_t host[256] = {};
+  wchar_t url_path[2048] = {};
+  parts.lpszHostName = host;
+  parts.dwHostNameLength = 256;
+  parts.lpszUrlPath = url_path;
+  parts.dwUrlPathLength = 2048;
+  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) {
+    result.error = SyncError::NotConfigured;
+    return result;
+  }
+  HINTERNET session = WinHttpOpen(L"DeskTidy-deskTerm/1.0",
+                                  WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                  WINHTTP_NO_PROXY_NAME,
+                                  WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!session) return result;
+  WinHttpSetTimeouts(session, 10000, 10000, 30000, 30000);
+  HINTERNET connect = WinHttpConnect(session, host, parts.nPort, 0);
+  HINTERNET request = nullptr;
+  if (connect) {
+    const DWORD flags =
+        parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+    request = WinHttpOpenRequest(connect, method, url_path, nullptr,
+                                 WINHTTP_NO_REFERER,
+                                 WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+  }
+  if (request) {
+    std::wstring headers = L"Authorization: Bearer " + WidenUtf8(bearer) +
+                           L"\r\nContent-Type: application/json\r\n";
+    if (!if_match.empty()) {
+      headers += L"If-Match: \"" + WidenUtf8(if_match) + L"\"\r\n";
+    }
+    if (if_none_match) headers += L"If-None-Match: *\r\n";
+    const bool sent = WinHttpSendRequest(
+        request, headers.c_str(), static_cast<DWORD>(headers.size()),
+        body.empty() ? WINHTTP_NO_REQUEST_DATA
+                     : const_cast<char*>(body.data()),
+        static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);
+    SecureWipe(headers.data(), headers.size() * sizeof(wchar_t));
+    headers.clear();
+    if (sent && WinHttpReceiveResponse(request, nullptr)) {
+      DWORD status = 0;
+      DWORD status_len = sizeof(status);
+      WinHttpQueryHeaders(request,
+                          WINHTTP_QUERY_STATUS_CODE |
+                              WINHTTP_QUERY_FLAG_NUMBER,
+                          WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_len,
+                          WINHTTP_NO_HEADER_INDEX);
+      result.status = status;
+      wchar_t etag_buf[512] = {};
+      DWORD etag_len = sizeof(etag_buf);
+      if (WinHttpQueryHeaders(request, WINHTTP_QUERY_ETAG,
+                              WINHTTP_HEADER_NAME_BY_INDEX, etag_buf,
+                              &etag_len, WINHTTP_NO_HEADER_INDEX)) {
+        std::string etag = NarrowUtf8(etag_buf);
+        // 去掉引号与弱校验前缀，只保留 revision 本体。
+        if (etag.rfind("W/", 0) == 0) etag = etag.substr(2);
+        if (etag.size() >= 2 && etag.front() == '"' && etag.back() == '"') {
+          etag = etag.substr(1, etag.size() - 2);
+        }
+        result.etag = etag;
+      }
+      std::string resp;
+      bool too_large = false;
+      while (true) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(request, &avail)) break;
+        if (avail == 0) break;
+        if (resp.size() + avail > kMaxEnvelopeBytes + 64 * 1024) {
+          too_large = true;
+          break;
+        }
+        const size_t old = resp.size();
+        resp.resize(old + avail);
+        DWORD read = 0;
+        if (!WinHttpReadData(request, resp.data() + old, avail, &read)) {
+          break;
+        }
+        resp.resize(old + read);
+        if (read == 0) break;
+      }
+      if (too_large) {
+        SecureWipe(&resp);
+        result.error = SyncError::TooLarge;
+      } else {
+        result.body = std::move(resp);
+        result.error = (status >= 200 && status < 300)
+                           ? SyncError::Ok
+                           : MapHttpStatus(status);
+      }
+    }
+  }
+  if (request) WinHttpCloseHandle(request);
+  if (connect) WinHttpCloseHandle(connect);
+  WinHttpCloseHandle(session);
+  return result;
+}
+
+}  // namespace
+
+SyncError HttpTransport::ListMeta(RemoteMeta* meta_out) {
+  if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
+  const std::string token = token_provider_ ? token_provider_() : "";
+  if (token.empty()) return SyncError::Unauthorized;
+  HttpResult r = HttpRequest(base_url_, L"GET", "/ssh-sync/meta", "", token,
+                             "", false);
+  if (r.status == 404) {
+    if (meta_out) *meta_out = RemoteMeta{};
+    return SyncError::Ok;
+  }
+  if (r.error != SyncError::Ok) return r.error;
+  RemoteMeta meta;
+  if (!ParseRemoteMeta(r.body, &meta)) return SyncError::ServerError;
+  if (meta_out) *meta_out = std::move(meta);
+  return SyncError::Ok;
+}
+
+SyncError HttpTransport::Download(std::string* envelope_json_out,
+                                  RemoteMeta* meta_out) {
+  if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
+  const std::string token = token_provider_ ? token_provider_() : "";
+  if (token.empty()) return SyncError::Unauthorized;
+  HttpResult r = HttpRequest(base_url_, L"GET", "/ssh-sync/blob", "", token,
+                             "", false);
+  if (r.error != SyncError::Ok) {
+    SecureWipe(&r.body);
+    return r.error;
+  }
+  EnvelopeMeta env_meta;
+  const SyncError parse_err = ParseEnvelopeMeta(r.body, &env_meta);
+  if (parse_err != SyncError::Ok) {
+    SecureWipe(&r.body);
+    return parse_err;
+  }
+  if (meta_out) {
+    meta_out->exists = true;
+    meta_out->revision = r.etag;
+    meta_out->device_id = env_meta.device_id;
+    meta_out->vv = env_meta.vv;
+    meta_out->updated_at = env_meta.updated_at;
+    meta_out->size = static_cast<long long>(r.body.size());
+  }
+  if (envelope_json_out) *envelope_json_out = std::move(r.body);
+  return SyncError::Ok;
+}
+
+SyncError HttpTransport::Upload(const std::string& envelope_json,
+                                const std::string& base_revision,
+                                RemoteMeta* meta_out) {
+  if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
+  const std::string token = token_provider_ ? token_provider_() : "";
+  if (token.empty()) return SyncError::Unauthorized;
+  HttpResult r = HttpRequest(base_url_, L"PUT", "/ssh-sync/blob",
+                             envelope_json, token, base_revision,
+                             base_revision.empty());
+  if (r.error != SyncError::Ok) return r.error;
+  RemoteMeta meta;
+  if (!r.body.empty() && ParseRemoteMeta(r.body, &meta)) {
+    if (meta_out) *meta_out = std::move(meta);
+  } else if (meta_out) {
+    meta_out->exists = true;
+    meta_out->revision = r.etag;
+  }
+  return SyncError::Ok;
+}
+
+SyncError HttpTransport::Delete(const std::string& base_revision) {
+  if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
+  const std::string token = token_provider_ ? token_provider_() : "";
+  if (token.empty()) return SyncError::Unauthorized;
+  HttpResult r = HttpRequest(base_url_, L"DELETE", "/ssh-sync/blob", "",
+                             token, base_revision, false);
+  if (r.status == 404) return SyncError::Ok;  // 本就不存在 = 已删
+  return r.error;
+}
+
+#else  // !_WIN32：传输仅 Windows 实现，Linux 测试用 fake transport
+
+SyncError HttpTransport::ListMeta(RemoteMeta*) {
+  return SyncError::NotConfigured;
+}
+SyncError HttpTransport::Download(std::string*, RemoteMeta*) {
+  return SyncError::NotConfigured;
+}
+SyncError HttpTransport::Upload(const std::string&, const std::string&,
+                                RemoteMeta*) {
+  return SyncError::NotConfigured;
+}
+SyncError HttpTransport::Delete(const std::string&) {
+  return SyncError::NotConfigured;
+}
+
+#endif  // _WIN32
+
+// ---------------------------------------------------------------------------
+// UI 挂点（全局引擎）。UI 子任务负责开关/口令/状态/冲突选择/定时器；
+// 本轮 Notify 只记 dirty 队列（开关默认关，不联网）。
+// 注意：collect/apply 每次从磁盘新鲜 Load 主机库；UI 拉取/解决冲突后
+// 必须让终端窗口重新 Load 并 PushState，避免内存旧数据覆盖恢复结果。
+// ---------------------------------------------------------------------------
+#ifdef _WIN32
+namespace {
+
+std::wstring SyncStatePath() {
+  return JoinPath(NativeDataDir(), L"ssh_sync_state.json");
+}
+std::wstring ConflictCopyPath() {
+  return JoinPath(NativeDataDir(), L"ssh_sync_conflict_remote.json");
+}
+std::wstring SshKeysDir() { return JoinPath(NativeDataDir(), L"ssh_keys"); }
+
+bool ReadKeyFileBytes(const std::wstring& path, std::string* out) {
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return false;
+  std::string content;
+  char buf[8192];
+  size_t n = 0;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    content.append(buf, n);
+    if (content.size() > kMaxKeyFileBytes) {
+      fclose(f);
+      SecureWipe(&content);
+      return false;
+    }
+  }
+  fclose(f);
+  if (content.empty()) return false;
+  *out = std::move(content);
+  return true;
+}
+
+// 采集：主机库（DPAPI 解密后内存态）+ identity_file 私钥内容。
+// 私钥缺失/读不出整包失败，绝不静默同步缺钥配置覆盖云端。
+bool CollectLocalBundle(Bundle* out, std::string* err) {
+  SshHostStore store;
+  if (!store.Load() || !store.LoadedOk()) {
+    if (err) *err = "主机库处于保护模式，无法同步";
+    return false;
+  }
+  Bundle bundle;
+  bundle.store = store.data;
+  std::map<std::string, std::string> path_to_name;
+  std::map<std::string, std::string> name_to_sha;  // 只存哈希，不留明文副本
+  for (sshcore::SshHost& host : bundle.store.hosts) {
+    if (host.identity_file.empty()) continue;
+    const std::string source_path = host.identity_file;
+    auto seen = path_to_name.find(source_path);
+    if (seen != path_to_name.end()) {
+      host.identity_file = std::string(kBundleKeyPrefix) + seen->second;
+      continue;
+    }
+    std::string content;
+    if (!ReadKeyFileBytes(WidenUtf8(source_path), &content)) {
+      WipeBundle(&bundle);
+      if (err) {
+        *err = "主机「" + host.name + "」的私钥文件读不出，已取消同步";
+      }
+      return false;
+    }
+    const std::string name = MakeBundleKeyName(source_path, content);
+    const auto dup = name_to_sha.find(name);
+    if (dup == name_to_sha.end()) {
+      name_to_sha[name] = Sha256Hex(content);
+      bundle.keys.push_back(KeyFile{name, content});
+    }
+    SecureWipe(&content);
+    path_to_name[source_path] = name;
+    host.identity_file = std::string(kBundleKeyPrefix) + name;
+  }
+  if (!ValidateBundle(bundle, err)) {
+    WipeBundle(&bundle);
+    return false;
+  }
+  *out = std::move(bundle);
+  return true;
+}
+
+// 应用：私钥写 ssh_keys\（ACL 仅当前用户），被覆盖的旧钥先备份
+// <name>.conflict-<unix>（同样收紧 ACL）；主机库经 DPAPI 落盘。
+bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
+                        std::string* err) {
+  SshHostStore store;
+  if (!store.Load() || !store.LoadedOk()) {
+    if (err) *err = "主机库处于保护模式，无法恢复";
+    return false;
+  }
+  if (bundle.store.hosts.empty() && !store.data.hosts.empty()) {
+    if (err) *err = "云端包为空，拒绝覆盖本地主机";
+    return false;
+  }
+  const std::wstring keys_dir = SshKeysDir();
+  CreateDirectoryW(NativeDataDir().c_str(), nullptr);
+  CreateDirectoryW(keys_dir.c_str(), nullptr);
+  std::map<std::string, std::wstring> name_to_path;
+  for (const KeyFile& key : bundle.keys) {
+    if (!IsValidKeyName(key.name)) {
+      if (err) *err = "私钥文件名不合法，已取消恢复";
+      return false;
+    }
+    const std::wstring path = JoinPath(keys_dir, WidenUtf8(key.name));
+    std::string existing;
+    if (keep_both_backup && ReadKeyFileBytes(path, &existing) &&
+        existing != key.content) {
+      const std::wstring backup =
+          path + L".conflict-" +
+          std::to_wstring(static_cast<long long>(std::time(nullptr)));
+      // 备份失败则中止：保留两份是冲突处理的前提，不能先覆盖再说。
+      if (!AtomicWriteUtf8File(backup, existing, /*keep_bak=*/false,
+                               /*restrict_owner=*/true)) {
+        SecureWipe(&existing);
+        if (err) *err = "备份本地私钥失败，已取消恢复";
+        return false;
+      }
+    }
+    SecureWipe(&existing);
+    if (!AtomicWriteUtf8File(path, key.content, /*keep_bak=*/false,
+                             /*restrict_owner=*/true)) {
+      if (err) *err = "私钥写入失败";
+      return false;
+    }
+    name_to_path[key.name] = path;
+  }
+  sshcore::StoreData restored = bundle.store;
+  const std::string prefix = kBundleKeyPrefix;
+  for (sshcore::SshHost& host : restored.hosts) {
+    if (host.identity_file.rfind(prefix, 0) == 0) {
+      const std::string name = host.identity_file.substr(prefix.size());
+      const auto it = name_to_path.find(name);
+      if (it == name_to_path.end()) {
+        if (err) *err = "恢复包缺少主机引用的私钥";
+        return false;
+      }
+      host.identity_file = NarrowUtf8(it->second);
+    }
+  }
+  // 窗口几何不跨设备：保留本机，只采纳字体。
+  restored.settings.win_x = store.data.settings.win_x;
+  restored.settings.win_y = store.data.settings.win_y;
+  restored.settings.win_w = store.data.settings.win_w;
+  restored.settings.win_h = store.data.settings.win_h;
+  store.data = std::move(restored);
+  if (!store.Save(/*allow_empty=*/bundle.store.hosts.empty())) {
+    if (err) *err = "主机库保存失败";
+    return false;
+  }
+  return true;
+}
+
+struct GlobalSync {
+  // mutex 串行化引擎操作：长耗时接口（Tick/Sync/Pull/Resolve/
+  // Verify，含 Argon2id 约 1.25s + 网络）只允许后台线程调用，
+  // 全程持锁；UI 线程只读 snapshot 缓存与非阻塞 Notify，永不卡。
+  std::mutex mutex;
+  std::unique_ptr<ICrypto> crypto = CreatePlatformCrypto();
+  std::unique_ptr<HttpTransport> transport;
+  std::unique_ptr<SyncEngine> engine;
+  UiConfig ui_cfg;
+  bool ui_configured = false;
+  // UI 快照缓存（snap_mutex 保护，UI 线程随时读）。
+  std::mutex snap_mutex;
+  UiSnapshot snapshot;
+  // 同步进行中 UI 线程的主机变更通知：先记时间戳，操作前后由
+  // 持锁线程补记 dirty（防抖从变更时刻算），不阻塞 UI、不丢队列。
+  std::atomic<long long> pending_notify_ms{0};
+  // 同步进行中得知的登录账号变化：先记待对账账号，操作前后由
+  // 持锁线程补对账（换号重置/登出清口令），调用方不阻塞。
+  std::mutex account_mu;
+  bool has_pending_account = false;
+  std::string pending_account;
+
+  // 调用方须持 mutex 且 engine 已建。
+  void RefreshSnapshotLocked() {
+    UiSnapshot snap;
+    snap.state = engine->state();
+    snap.last_error = engine->last_error();
+    snap.message = engine->last_error_message();
+    snap.enabled = engine->persisted().enabled;
+    snap.unlocked = engine->unlocked();
+    snap.dirty = engine->persisted().dirty ||
+                 pending_notify_ms.load() != 0;
+    snap.needs_reconfirm = engine->needs_reconfirm();
+    std::lock_guard<std::mutex> lock(snap_mutex);
+    snap.busy = snapshot.busy;
+    snapshot = std::move(snap);
+  }
+  void SetBusy(bool busy) {
+    std::lock_guard<std::mutex> lock(snap_mutex);
+    snapshot.busy = busy;
+  }
+  // 调用方须持 mutex。
+  void DrainPendingNotifyLocked() {
+    const long long pending = pending_notify_ms.exchange(0);
+    if (pending != 0 && engine) engine->NotifyLocalChanged(pending);
+  }
+  // 调用方须持 mutex 且 engine 已建。账号对账须在补记 dirty
+  // 之前：换号先重置旧队列，这次本地变更再记进待确认队列。
+  void DrainPendingAccountLocked() {
+    std::string account;
+    {
+      std::lock_guard<std::mutex> lock(account_mu);
+      if (!has_pending_account) return;
+      has_pending_account = false;
+      account = pending_account;
+      pending_account.clear();
+    }
+    if (engine) engine->SetCurrentAccount(account);
+  }
+
+  void EnsureEngine() {
+    if (engine) return;
+    PersistedState state;
+    std::string text;
+    bool exists = false;
+    if (ReadUtf8FileStrict(SyncStatePath(), &text, &exists) && exists) {
+      ParsePersistedState(text, &state);
+    }
+    if (!IsValidDeviceId(state.device_id)) {
+      state.device_id = NewSshHostId();
+    }
+    if (ui_configured && !ui_cfg.base_url.empty()) {
+      state.base_url = ui_cfg.base_url;
+    }
+    transport.reset(
+        new HttpTransport(state.base_url, ui_cfg.token_provider));
+    engine.reset(new SyncEngine(
+        crypto.get(), transport.get(), CollectLocalBundle,
+        ApplyBundleToLocal,
+        [](const PersistedState& s) {
+          AtomicWriteUtf8File(SyncStatePath(), SerializePersistedState(s),
+                              /*keep_bak=*/true, /*restrict_owner=*/true);
+        },
+        [](const std::string& envelope_json) {
+          // 远端冲突副本：密文信封原样落盘 + 仅当前用户 ACL。
+          AtomicWriteUtf8File(ConflictCopyPath(), envelope_json,
+                              /*keep_bak=*/true, /*restrict_owner=*/true);
+        }));
+    engine->RestoreState(state);
+    // 启动即与当前登录账号对账：状态绑的是旧账号（或老文件无
+    // account）时当场重置并要求重新确认，不等首次同步。
+    if (ui_configured && ui_cfg.account_known) {
+      engine->SetCurrentAccount(ui_cfg.account);
+    }
+    DrainPendingAccountLocked();
+    RefreshSnapshotLocked();
+    LogLineA("[ssh-sync] engine ready state=%s enabled=%d reconfirm=%d",
+             SyncStateNameZh(engine->state()),
+             engine->persisted().enabled ? 1 : 0,
+             engine->needs_reconfirm() ? 1 : 0);
+  }
+};
+
+GlobalSync& Global() {
+  static GlobalSync g;
+  return g;
+}
+
+}  // namespace
+
+void SshSyncUiConfigure(const UiConfig& cfg) {
+  GlobalSync& g = Global();
+  std::lock_guard<std::mutex> lock(g.mutex);
+  g.ui_cfg = cfg;
+  g.ui_configured = true;
+  // 重建引擎会清掉驻内存口令（析构 Lock）：仅进程启动时调用一次，
+  // 登录态变化靠 token_provider 每次现取，不重复 Configure。
+  g.engine.reset();
+  g.transport.reset();
+  g.pending_notify_ms.store(0);
+  {
+    std::lock_guard<std::mutex> account_lock(g.account_mu);
+    g.has_pending_account = false;
+    g.pending_account.clear();
+  }
+  g.EnsureEngine();
+}
+
+UiSnapshot SshSyncUiSnapshot() {
+  GlobalSync& g = Global();
+  std::lock_guard<std::mutex> lock(g.snap_mutex);
+  return g.snapshot;
+}
+
+bool SshSyncUiSetAccount(const std::string& account) {
+  GlobalSync& g = Global();
+  std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    // 后台同步进行中：记待对账账号，操作前后补对账。期间传输
+    // 层 token 账号绑定保证旧操作不会传进新账号。
+    std::lock_guard<std::mutex> account_lock(g.account_mu);
+    g.has_pending_account = true;
+    g.pending_account = account;
+    return SshSyncUiSnapshot().needs_reconfirm;
+  }
+  g.EnsureEngine();
+  const bool needs_reconfirm = g.engine->SetCurrentAccount(account);
+  g.RefreshSnapshotLocked();
+  if (needs_reconfirm) {
+    LogLineA("[ssh-sync] account changed, sync needs reconfirm");
+  }
+  return needs_reconfirm;
+}
+
+void SshSyncNotifyLocalChanged(long long now_ms) {
+  GlobalSync& g = Global();
+  std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    // 后台同步进行中：记待补通知（快照先标 dirty），操作结束或
+    // 下一轮 Tick 时补记进持久化队列，UI 线程不等待网络/KDF。
+    g.pending_notify_ms.store(now_ms);
+    std::lock_guard<std::mutex> snap_lock(g.snap_mutex);
+    g.snapshot.dirty = true;
+    return;
+  }
+  g.EnsureEngine();
+  g.DrainPendingAccountLocked();
+  g.engine->NotifyLocalChanged(now_ms);
+  g.RefreshSnapshotLocked();
+}
+
+namespace {
+// 长耗时引擎操作的统一包装（后台线程调用）：busy 标记进快照，
+// 操作前后补记 UI 线程攒下的变更通知，结束后刷新快照。
+template <typename Fn>
+SyncError RunEngineOp(Fn&& fn) {
+  GlobalSync& g = Global();
+  std::lock_guard<std::mutex> lock(g.mutex);
+  g.EnsureEngine();
+  g.DrainPendingAccountLocked();
+  g.DrainPendingNotifyLocked();
+  g.SetBusy(true);
+  g.RefreshSnapshotLocked();
+  const SyncError e = fn(g.engine.get());
+  g.DrainPendingAccountLocked();
+  g.DrainPendingNotifyLocked();
+  g.SetBusy(false);
+  g.RefreshSnapshotLocked();
+  return e;
+}
+}  // namespace
+
+SyncError SshSyncUiTick(long long now_ms) {
+  const SyncError e =
+      RunEngineOp([now_ms](SyncEngine* engine) { return engine->Tick(now_ms); });
+  if (e != SyncError::Ok && e != SyncError::Disabled &&
+      e != SyncError::Locked) {
+    LogLineA("[ssh-sync] tick result=%s state=%s", SyncErrorName(e),
+             SyncStateNameZh(SshSyncUiSnapshot().state));
+  }
+  return e;
+}
+
+SyncState SshSyncUiState() { return SshSyncUiSnapshot().state; }
+
+SyncError SshSyncUiSetEnabled(bool enabled) {
+  const SyncError e = RunEngineOp([enabled](SyncEngine* engine) {
+    // 开启即确认绑定当前账号；待重新确认但账号未明/已变未对账
+    // 时引擎拒绝开启，UI 据此提示重新确认而不是假装已开启。
+    return engine->SetEnabled(enabled) ? SyncError::Ok
+                                       : SyncError::Disabled;
+  });
+  LogLineA("[ssh-sync] enabled=%d result=%s", enabled ? 1 : 0,
+           SyncErrorName(e));
+  return e;
+}
+
+SyncError SshSyncUiUnlock(const std::string& passphrase) {
+  return RunEngineOp([&passphrase](SyncEngine* engine) {
+    return engine->Unlock(passphrase);
+  });
+}
+
+SyncError SshSyncUiVerifyPassphrase(const std::string& candidate,
+                                    bool* remote_exists) {
+  const SyncError e = RunEngineOp([&candidate, remote_exists](
+                                      SyncEngine* engine) {
+    return engine->VerifyRemotePassphrase(candidate, remote_exists);
+  });
+  LogLineA("[ssh-sync] verify result=%s remote=%d", SyncErrorName(e),
+           (remote_exists && *remote_exists) ? 1 : 0);
+  return e;
+}
+
+void SshSyncUiLock() {
+  GlobalSync& g = Global();
+  std::lock_guard<std::mutex> lock(g.mutex);
+  if (g.engine) {
+    g.engine->Lock();  // 口令与冲突明文包清零
+    g.RefreshSnapshotLocked();
+  }
+  LogLineA("[ssh-sync] locked");
+}
+
+SyncError SshSyncUiSyncNow(long long now_ms) {
+  const SyncError e = RunEngineOp(
+      [now_ms](SyncEngine* engine) { return engine->SyncNow(now_ms); });
+  LogLineA("[ssh-sync] sync result=%s state=%s", SyncErrorName(e),
+           SyncStateNameZh(SshSyncUiSnapshot().state));
+  return e;
+}
+
+SyncError SshSyncUiPullNow(long long now_ms) {
+  const SyncError e = RunEngineOp(
+      [now_ms](SyncEngine* engine) { return engine->PullNow(now_ms); });
+  LogLineA("[ssh-sync] pull result=%s state=%s", SyncErrorName(e),
+           SyncStateNameZh(SshSyncUiSnapshot().state));
+  return e;
+}
+
+SyncError SshSyncUiResolveConflict(ConflictStrategy strategy,
+                                   long long now_ms) {
+  const SyncError e = RunEngineOp([strategy, now_ms](SyncEngine* engine) {
+    return engine->ResolveConflict(strategy, now_ms);
+  });
+  LogLineA("[ssh-sync] resolve result=%s state=%s", SyncErrorName(e),
+           SyncStateNameZh(SshSyncUiSnapshot().state));
+  return e;
+}
+
+std::string SshSyncUiLastMessage() { return SshSyncUiSnapshot().message; }
+
+#else  // !_WIN32：UI 挂点仅 Windows，Linux 测试直接用 SyncEngine
+
+void SshSyncUiConfigure(const UiConfig&) {}
+UiSnapshot SshSyncUiSnapshot() { return UiSnapshot{}; }
+bool SshSyncUiSetAccount(const std::string&) { return false; }
+void SshSyncNotifyLocalChanged(long long) {}
+SyncError SshSyncUiTick(long long) { return SyncError::Disabled; }
+SyncState SshSyncUiState() { return SyncState::Disabled; }
+SyncError SshSyncUiSetEnabled(bool) { return SyncError::NotConfigured; }
+SyncError SshSyncUiUnlock(const std::string&) {
+  return SyncError::NotConfigured;
+}
+SyncError SshSyncUiVerifyPassphrase(const std::string&, bool* remote_exists) {
+  if (remote_exists) *remote_exists = false;
+  return SyncError::NotConfigured;
+}
+void SshSyncUiLock() {}
+SyncError SshSyncUiSyncNow(long long) { return SyncError::NotConfigured; }
+SyncError SshSyncUiPullNow(long long) { return SyncError::NotConfigured; }
+SyncError SshSyncUiResolveConflict(ConflictStrategy, long long) {
+  return SyncError::NotConfigured;
+}
+std::string SshSyncUiLastMessage() { return {}; }
+
+#endif  // _WIN32
+
+}  // namespace sshsync
