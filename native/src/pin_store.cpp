@@ -1,5 +1,6 @@
 #include "pin_store.h"
 
+#include "log.h"
 #include "paths_util.h"
 
 #include <Windows.h>
@@ -11,71 +12,11 @@
 
 namespace {
 
-std::string Narrow(const std::wstring& ws) {
-  if (ws.empty()) {
-    return {};
-  }
-  const int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0,
-                                    nullptr, nullptr);
-  std::string out(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) {
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, out.data(), n, nullptr,
-                        nullptr);
-  }
-  return out;
-}
+std::string Narrow(const std::wstring& ws) { return NarrowUtf8(ws); }
 
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) {
-    return {};
-  }
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-  std::wstring out(n > 0 ? n - 1 : 0, L'\0');
-  if (n > 1) {
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
-  }
-  return out;
-}
+std::wstring Widen(const std::string& s) { return WidenUtf8(s); }
 
-std::string EscapeJson(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 8);
-  for (unsigned char c : s) {
-    switch (c) {
-      case '\\':
-        out += "\\\\";
-        break;
-      case '"':
-        out += "\\\"";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      case '\b':
-        out += "\\b";
-        break;
-      case '\f':
-        out += "\\f";
-        break;
-      default:
-        if (c >= 0x20) {
-          out.push_back(static_cast<char>(c));
-        } else {
-          char hex[8];
-          snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned int>(c));
-          out += hex;
-        }
-        break;
-    }
-  }
-  return out;
-}
+std::string EscapeJson(const std::string& s) { return EscapeJsonUtf8(s); }
 
 bool ReadJsonQuoted(const std::string& s, size_t* pos, std::string* out) {
   if (*pos >= s.size() || s[*pos] != '"') {
@@ -215,11 +156,14 @@ std::wstring PinFilePath() {
 
 namespace {
 
+StoreLoadedGuard g_pin_guard;
+
 PinMap ParsePinsJson(const std::string& json, bool* out_ok = nullptr) {
   if (out_ok) {
     *out_ok = false;
   }
   PinMap pins;
+  bool complete = JsonTextLooksComplete(json);
   // Very small parser: "path":"fence_id" pairs inside "pins"
   size_t pos = json.find("\"pins\"");
   if (pos == std::string::npos) {
@@ -246,10 +190,12 @@ PinMap ParsePinsJson(const std::string& json, bool* out_ok = nullptr) {
     }
     std::string path;
     if (!ReadJsonQuoted(json, &pos, &path)) {
+      complete = false;
       break;
     }
     pos = json.find(':', pos);
     if (pos == std::string::npos) {
+      complete = false;
       break;
     }
     ++pos;
@@ -259,10 +205,13 @@ PinMap ParsePinsJson(const std::string& json, bool* out_ok = nullptr) {
       ++pos;
     }
     if (pos >= json.size()) {
+      complete = false;
       break;
     }
     if (json[pos] != '"') {
-      // 跳过非字符串值（正确跟踪嵌套 {} / [] 与字符串引号，避免被内层 } 提前截断）。
+      // 非字符串值读不出归属分区：跳过展示但标记不完整，保存不覆盖原文。
+      // （正确跟踪嵌套 {} / [] 与字符串引号，避免被内层 } 提前截断。）
+      complete = false;
       int depth = 0;
       bool in_str = false;
       while (pos < json.size()) {
@@ -295,6 +244,7 @@ PinMap ParsePinsJson(const std::string& json, bool* out_ok = nullptr) {
     }
     std::string fence;
     if (!ReadJsonQuoted(json, &pos, &fence)) {
+      complete = false;
       break;
     }
     if (!path.empty() && !fence.empty()) {
@@ -302,28 +252,66 @@ PinMap ParsePinsJson(const std::string& json, bool* out_ok = nullptr) {
     }
   }
   if (out_ok) {
-    *out_ok = closed;
+    *out_ok = closed && complete;
   }
   return pins;
 }
 
 PinMap LoadPinsFromPath(const std::wstring& path) {
+  // 非 live 路径（.bak donor 等）只解析不触碰守卫。
+  const bool is_live = (path == PinFilePath());
   std::string json;
-  if (!ReadUtf8FileWithBak(path, &json)) {
-    return {};
-  }
-  bool ok = false;
-  PinMap pins = ParsePinsJson(json, &ok);
-  // 仅当结构损坏（!ok）时回退 .bak，合法空表 {"pins": {}} 保留为空不复活旧数据。
-  if (!ok && !json.empty()) {
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
     std::string bak;
-    if (ReadUtf8FileWithBak(path + L".bak", &bak) && !bak.empty()) {
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty()) {
       bool bak_ok = false;
       PinMap bak_pins = ParsePinsJson(bak, &bak_ok);
       if (bak_ok) {
+        if (is_live) {
+          g_pin_guard.MarkLoaded(true);
+          LogLine(L"[pins] main missing, restored from .bak");
+        }
         return bak_pins;
       }
     }
+    if (is_live) {
+      g_pin_guard.MarkLoaded(true);  // 不存在 = 合法空表
+    }
+    return {};
+  }
+  bool ok = false;
+  PinMap pins;
+  if (read && !json.empty()) {
+    pins = ParsePinsJson(json, &ok);
+    if (ok) {
+      if (is_live) {
+        g_pin_guard.MarkLoaded(true);
+      }
+      return pins;
+    }
+  }
+  // 主文件损坏/截断/读不出/为空：完整 .bak 恢复（合法空表 {"pins":{}}
+  // 上面已 ok 返回，不会复活旧数据）。
+  std::string bak;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty()) {
+    bool bak_ok = false;
+    PinMap bak_pins = ParsePinsJson(bak, &bak_ok);
+    if (bak_ok) {
+      if (is_live) {
+        g_pin_guard.MarkLoaded(true);
+        LogLine(L"[pins] main corrupt, restored from .bak");
+      }
+      return bak_pins;
+    }
+    if (pins.empty()) {
+      pins = std::move(bak_pins);  // 降级展示部分条目
+    }
+  }
+  if (is_live) {
+    g_pin_guard.MarkLoaded(false);
+    LogLine(L"[pins] pins.json incomplete, refusing overwrite");
   }
   return pins;
 }
@@ -332,8 +320,14 @@ PinMap LoadPinsFromPath(const std::wstring& path) {
 
 PinMap LoadPins() { return LoadPinsFromPath(PinFilePath()); }
 
+bool PinsLoadedOk() { return g_pin_guard.loaded_ok(); }
+
 int HealPinsFromBakOnce(PinMap* pins) {
   if (!pins) {
+    return 0;
+  }
+  if (g_pin_guard.state() == StoreLoadState::Degraded) {
+    // 降级加载时合并结果落不了盘；不写 marker，修复后下次启动重试。
     return 0;
   }
   const std::wstring marker =
@@ -371,7 +365,16 @@ int HealPinsFromBakOnce(PinMap* pins) {
   return added;
 }
 
-bool SavePins(const PinMap& pins) {
+bool SavePins(const PinMap& pins, bool force) {
+  if (!g_pin_guard.CanSave(force)) {
+    LogLine(L"[pins] skip SavePins: load was degraded");
+    return false;
+  }
+  if (!force && g_pin_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(PinFilePath())) {
+    LogLine(L"[pins] skip SavePins: disk corrupt, never loaded");
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"pins\": {\n";
   size_t i = 0;
@@ -384,7 +387,12 @@ bool SavePins(const PinMap& pins) {
     out << "\n";
   }
   out << "  }\n}\n";
-  return AtomicWriteUtf8File(PinFilePath(), out.str());
+  const bool ok =
+      AtomicWriteUtf8File(PinFilePath(), out.str(), true, false, true);
+  if (ok) {
+    g_pin_guard.MarkSaved();
+  }
+  return ok;
 }
 
 void SetPin(PinMap* pins, const std::wstring& path, const std::string& fence_id) {

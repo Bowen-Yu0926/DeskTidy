@@ -1,4 +1,5 @@
 #include "totp_add_dialog.h"
+#include "paths_util.h"
 
 #include <commctrl.h>
 
@@ -84,26 +85,9 @@ std::wstring GetText(HWND edit) {
   return out;
 }
 
-std::string WideToUtf8(const std::wstring& w) {
-  if (w.empty()) return "";
-  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(),
-                                    static_cast<int>(w.size()), nullptr, 0,
-                                    nullptr, nullptr);
-  std::string s(n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(),
-                      n, nullptr, nullptr);
-  return s;
-}
+std::string WideToUtf8(const std::wstring& w) { return NarrowUtf8(w); }
 
-std::wstring Utf8ToWide(const std::string& s) {
-  if (s.empty()) return L"";
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(),
-                                    static_cast<int>(s.size()), nullptr, 0);
-  std::wstring w(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(),
-                      n);
-  return w;
-}
+std::wstring Utf8ToWide(const std::string& s) { return WidenUtf8(s); }
 
 }  // namespace
 
@@ -841,6 +825,34 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         return false;
       }
       mist_ui_ok = true;
+      if (id == L"resize") {
+        // 解锁窗比登录窗矮：前端切换账号进登录态时请求长高，
+        // 否则登录表单会被裁掉。height 是 @96 DPI 设计值，
+        // 按窗口 DPI 缩放并保持中心不动、钳在工作区内。
+        const int want = MistJsonIntField(json, L"height", 0);
+        if (dlg.hwnd && want >= 300 && want <= 640) {
+          const UINT dpi = GetDpiForWindow(dlg.hwnd);
+          const int target_h = MulDiv(want, dpi ? dpi : 96, 96);
+          RECT rc{};
+          if (GetWindowRect(dlg.hwnd, &rc)) {
+            const int w = rc.right - rc.left;
+            const int center_y = (rc.top + rc.bottom) / 2;
+            int y = center_y - target_h / 2;
+            HMONITOR mon =
+                MonitorFromWindow(dlg.hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(mon, &mi)) {
+              const int max_y = mi.rcWork.bottom - target_h;
+              if (y > max_y) y = max_y;
+              if (y < mi.rcWork.top) y = mi.rcWork.top;
+            }
+            SetWindowPos(dlg.hwnd, nullptr, rc.left, y, w, target_h,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+          }
+        }
+        return false;
+      }
       if (id == L"local") {
         // 明确选择本机模式：关窗并告知调用方继续本地流程，
         // 与取消/关闭（中止）区分。
@@ -1069,7 +1081,7 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
 
     MistWebDialogRun(&dlg,
                      start_unlock ? L"解锁桌面验证器" : L"云同步账号",
-                     412, start_unlock ? 330 : 510);
+                     412, start_unlock ? 368 : 512);
     if (mist_ui_ok) {
       return succeeded;
     }

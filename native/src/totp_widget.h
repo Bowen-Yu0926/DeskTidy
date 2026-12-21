@@ -23,7 +23,7 @@ class StringFormat;
 // 桌面验证器悬浮卡片。
 //
 // 交互模型：
-//   - 常驻桌面层的悬浮卡片（与 ClockWidget 同为 WS_POPUP + ULW 分层绘制 + SoftSeatToOwner）
+//   - 常驻桌面层的悬浮卡片（WS_POPUP + ULW 分层绘制 + SoftSeatToOwner）
 //   - 列表展示全部验证器（超出可视行数时支持滚轮滚动），每行：头像 / 名称 / 验证码 / 倒计时环
 //   - 点击某行复制验证码并提示 Toast
 //   - 仅在可见时每秒刷新验证码与倒计时
@@ -71,12 +71,8 @@ class TotpWidget {
   // 重新加载数据：已登录且有主密钥时后台线程异步拉取云端，避免阻塞 UI；否则读本地。
   void Reload(const std::vector<BYTE>& master_key);
 
-  // 追加一条（已登录且已解锁时同步云端，否则保存本地）。
-  bool AddEntry(const totp::OtpauthEntry& entry,
-                const std::vector<BYTE>& master_key);
-
   // 批量追加。已登录时逐条上传，全部完成后只刷新一次列表
-  //（逐条 AddEntry 会变成 N 次 POST + N 次 GET）。
+  //（逐条添加会变成 N 次 POST + N 次 GET）。
   // 返回成功写入的条数（含降级到本地的）。
   // degraded 非空时写入「云端失败、降级存本地」的条数，供调用方提示用户。
   int AddEntries(const std::vector<totp::OtpauthEntry>& entries,
@@ -96,10 +92,6 @@ class TotpWidget {
 
   // 删除指定下标。
   bool RemoveAt(size_t index);
-
-  // 当前内存中的条目（供设置页展示/导出）。
-  const std::vector<VaultHttpTotp>& Entries() const { return entries_; }
-
   // 导出快照：导出这一刻的全部条目。cloud=true 时后台重新拉取云端
   // 并与本地合并去重（之后新添加的账号也包含在内），完成后在 UI
   // 线程回调；拉取失败 cloud_ok=false，entries 只含本地条目，调用方
@@ -116,11 +108,12 @@ class TotpWidget {
   // 已有导出拉取在途、正在导入或窗口未创建时返回 false（防重入）。
   bool FetchExportSnapshot(const std::vector<BYTE>& master_key, bool cloud,
                            ExportSnapshotFn done);
-  bool ExportPending() const { return export_pending_; }
   // 导出全流程（账号→拉取→确认→保存）守卫：期间禁止删除/隐藏/
   // 重新加载，避免快照与面板状态被中途改动。由 App 在流程起止设置。
   void SetExporting(bool on) { exporting_ = on; }
-  bool Exporting() const { return exporting_; }
+  // 后台导入在途（含排队批次）：与导出同口径，期间禁止删除/登出/换号，
+  // 防止导入线程用新会话 token + 旧账号主密钥把条目写进别的账号。
+  bool Importing() const { return importing_ || !pending_adds_.empty(); }
 
   void SetOnMoved(MovedFn fn) { on_moved_ = std::move(fn); }
   void SetOnHideRequested(HideFn fn) { on_hide_ = std::move(fn); }
@@ -168,6 +161,10 @@ class TotpWidget {
     std::vector<totp::OtpauthEntry> entries;
     std::vector<BYTE> key;
     AddDoneFn done;
+    // 入队时绑定的会话：启动/上传/回调时校验，登出/换号（代次或账号
+    // 变化）后剩余条目只降级落本地，绝不写入新账号。
+    uint64_t session_gen = 0;
+    std::wstring account;  // 规范化登录名；空 = 本地模式
   };
 
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -308,6 +305,9 @@ class TotpWidget {
   std::shared_ptr<AsyncAddState> add_state_ =
       std::make_shared<AsyncAddState>();
   bool importing_ = false;
+  // 在途导入批次绑定的会话（OnAddDone 校验用）。
+  uint64_t import_session_gen_ = 0;
+  std::wstring import_account_;
   std::shared_ptr<AsyncExportState> export_state_ =
       std::make_shared<AsyncExportState>();
   bool export_pending_ = false;

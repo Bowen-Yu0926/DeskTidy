@@ -133,10 +133,6 @@ struct AppState {
   std::string last_display_fingerprint;
 };
 
-// U7: a page is locked when it is a system page (0/1) or its `locked` flag is
-// set. Mirrors Python system_defaults.is_locked_page_id / is_locked_page.
-bool IsPageLocked(const AppState& state, int page);
-
 std::wstring LayoutFilePath();
 std::vector<FenceLayout> DefaultLayouts();
 // Product defaults match Python system_defaults: 工作 / 文档.
@@ -151,10 +147,12 @@ AppState LoadAppState();
 // Load any layout JSON (snapshots). When inject_defaults is false, missing /
 // empty files stay empty — no synthetic page-2 fence.
 AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults = true);
-bool SaveAppState(const AppState& state);
+// loaded_ok 守卫（审计 #2）：live layout Load 降级（损坏/截断且 .bak
+// 救不回、回落默认布局）时拒绝全量覆盖；force 仅供导入/迁移/用户确认
+// 重置等显式权威覆盖。快照路径的 LoadAppStateFromPath 不触碰守卫。
+bool SaveAppState(const AppState& state, bool force = false);
+bool LayoutLoadedOk();
 // Back-compat helpers
-std::vector<FenceLayout> LoadLayouts();
-bool SaveLayouts(const std::vector<FenceLayout>& layouts);
 std::string MakeFenceId();
 // Clamp / rescue fences that are off-screen or tiny. Does NOT rewrite user
 // proportions (market: Fences keeps resized sizes across reboot). Returns how

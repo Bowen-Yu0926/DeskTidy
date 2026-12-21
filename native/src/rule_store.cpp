@@ -1,5 +1,6 @@
 #include "rule_store.h"
 
+#include "log.h"
 #include "paths_util.h"
 #include "pin_store.h"
 
@@ -14,65 +15,14 @@
 
 namespace {
 
-std::string Narrow(const std::wstring& ws) {
-  if (ws.empty()) {
-    return {};
-  }
-  const int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0,
-                                    nullptr, nullptr);
-  std::string out(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) {
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, out.data(), n, nullptr,
-                        nullptr);
-  }
-  return out;
-}
+StoreLoadedGuard g_rules_guard;
+StoreLoadedGuard g_categories_guard;
 
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) {
-    return {};
-  }
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-  std::wstring out(n > 0 ? n - 1 : 0, L'\0');
-  if (n > 1) {
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
-  }
-  return out;
-}
+std::string Narrow(const std::wstring& ws) { return NarrowUtf8(ws); }
 
-std::string EscapeJson(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 8);
-  for (unsigned char c : s) {
-    switch (c) {
-      case '\\':
-        out += "\\\\";
-        break;
-      case '"':
-        out += "\\\"";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (c >= 0x20) {
-          out.push_back(static_cast<char>(c));
-        } else {
-          char hex[8];
-          snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned int>(c));
-          out += hex;
-        }
-        break;
-    }
-  }
-  return out;
-}
+std::wstring Widen(const std::string& s) { return WidenUtf8(s); }
+
+std::string EscapeJson(const std::string& s) { return EscapeJsonUtf8(s); }
 
 // Locale-invariant Unicode lowercase (Python str.lower). LCMapStringW covers
 // non-ASCII letters that a naive A-Z fold would miss.
@@ -265,12 +215,6 @@ bool FnmatchImpl(const wchar_t* t, const wchar_t* p) {
     ++p;
   }
   return *p == 0;
-}
-
-bool FnmatchFolded(const std::wstring& text, const std::wstring& pattern) {
-  const std::wstring ft = FoldLower(text);
-  const std::wstring fp = FoldLower(pattern);
-  return FnmatchImpl(ft.c_str(), fp.c_str());
 }
 
 // Legacy kind: extension tables (Python PRESET_EXTENSION_GROUPS). Used only to
@@ -631,6 +575,7 @@ RuleMap LoadRules() {
       *out_ok = false;
     }
     RuleMap rules;
+    bool complete = JsonTextLooksComplete(json);
     size_t pos = json.find("\"rules\"");
     if (pos == std::string::npos) {
       return rules;
@@ -665,10 +610,12 @@ RuleMap LoadRules() {
       }
       std::string key;
       if (!ReadQuoted(json, &pos, &key)) {
+        complete = false;
         break;
       }
       pos = json.find(':', pos);
       if (pos == std::string::npos) {
+        complete = false;
         break;
       }
       ++pos;
@@ -678,10 +625,13 @@ RuleMap LoadRules() {
         ++pos;
       }
       if (pos >= json.size()) {
+        complete = false;
         break;
       }
       if (json[pos] != '"') {
+        // 非字符串值读不出目标分区：跳过展示但标记不完整。
         // 遇到 null 或嵌套对象/数组时按嵌套深度跳过，避免被内层 } 提前截断。
+        complete = false;
         int depth = 0;
         bool in_str = false;
         while (pos < json.size()) {
@@ -714,6 +664,7 @@ RuleMap LoadRules() {
       }
       std::string val;
       if (!ReadQuoted(json, &pos, &val)) {
+        complete = false;
         break;
       }
       if (!key.empty() && !val.empty()) {
@@ -721,35 +672,70 @@ RuleMap LoadRules() {
       }
     }
     if (out_ok) {
-      *out_ok = closed;
+      *out_ok = closed && complete;
     }
     return rules;
   };
+  const std::wstring path = RuleFilePath();
   std::string json;
-  RuleMap rules;
-  bool parsed_ok = false;
-  if (ReadUtf8FileWithBak(RuleFilePath(), &json) && !json.empty()) {
-    rules = parse_rules_json(json, &parsed_ok);
-  }
-  if (!parsed_ok) {
-    // 主文件缺失或结构损坏时，显式尝试读取 .bak 备份。
-    std::ifstream bak(RuleFilePath() + L".bak", std::ios::binary);
-    if (bak) {
-      std::ostringstream ss;
-      ss << bak.rdbuf();
-      rules = parse_rules_json(ss.str(), &parsed_ok);
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    std::string bak;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty()) {
+      bool bak_ok = false;
+      RuleMap bak_rules = parse_rules_json(bak, &bak_ok);
+      if (bak_ok) {
+        g_rules_guard.MarkLoaded(true);
+        LogLine(L"[rules] main missing, restored from .bak");
+        MigrateDocumentRulesLocked(&bak_rules);
+        return bak_rules;
+      }
     }
-  }
-  // 合法空规则表 {"rules": {}} 不应复活为 DefaultRules()。
-  if (!parsed_ok) {
+    g_rules_guard.MarkLoaded(true);  // 不存在 = 首次运行默认规则
     return DefaultRules();
   }
-  // 旧规则把文档扩展名指到 system_common（常用）；对齐两页模型迁到文档分区。
-  MigrateDocumentRulesLocked(&rules);
-  return rules;
+  bool parsed_ok = false;
+  RuleMap rules;
+  if (read && !json.empty()) {
+    rules = parse_rules_json(json, &parsed_ok);
+    if (parsed_ok) {
+      // 合法空规则表 {"rules": {}} 不应复活为 DefaultRules()。
+      g_rules_guard.MarkLoaded(true);
+      MigrateDocumentRulesLocked(&rules);
+      return rules;
+    }
+  }
+  std::string bak;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty()) {
+    bool bak_ok = false;
+    RuleMap bak_rules = parse_rules_json(bak, &bak_ok);
+    if (bak_ok) {
+      g_rules_guard.MarkLoaded(true);
+      LogLine(L"[rules] main corrupt, restored from .bak");
+      MigrateDocumentRulesLocked(&bak_rules);
+      return bak_rules;
+    }
+  }
+  // 降级回落默认规则仅供本次整理/展示；保存被守卫拒绝，
+  // 默认规则不会覆盖磁盘上的用户规则原文。
+  g_rules_guard.MarkLoaded(false);
+  LogLine(L"[rules] rules.json incomplete, refusing overwrite");
+  return DefaultRules();
 }
 
-bool SaveRules(const RuleMap& rules) {
+bool RulesLoadedOk() { return g_rules_guard.loaded_ok(); }
+
+bool SaveRules(const RuleMap& rules, bool force) {
+  if (!g_rules_guard.CanSave(force)) {
+    LogLine(L"[rules] skip SaveRules: load was degraded");
+    return false;
+  }
+  if (!force && g_rules_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(RuleFilePath())) {
+    LogLine(L"[rules] skip SaveRules: disk corrupt, never loaded");
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"rules\": {\n";
   size_t i = 0;
@@ -762,7 +748,12 @@ bool SaveRules(const RuleMap& rules) {
     out << "\n";
   }
   out << "  }\n}\n";
-  return AtomicWriteUtf8File(RuleFilePath(), out.str());
+  const bool ok =
+      AtomicWriteUtf8File(RuleFilePath(), out.str(), true, false, true);
+  if (ok) {
+    g_rules_guard.MarkSaved();
+  }
+  return ok;
 }
 
 std::string ValidateRule(const std::wstring& pattern, const std::string& fence_id) {
@@ -1002,8 +993,10 @@ bool ExtractObject(const std::string& json, const char* key, std::string* out) {
   return true;
 }
 
-CategoryFenceMap ParseStrStrObject(const std::string& obj) {
+CategoryFenceMap ParseStrStrObject(const std::string& obj,
+                                   bool* out_ok = nullptr) {
   CategoryFenceMap out;
+  bool complete = true;
   size_t pos = 0;
   while (true) {
     const size_t kq = obj.find('"', pos);
@@ -1013,10 +1006,12 @@ CategoryFenceMap ParseStrStrObject(const std::string& obj) {
     size_t i = kq;
     std::string key;
     if (!ReadQuoted(obj, &i, &key)) {
+      complete = false;
       break;
     }
     const size_t colon = obj.find(':', i);
     if (colon == std::string::npos) {
+      complete = false;
       break;
     }
     size_t v = colon + 1;
@@ -1025,11 +1020,14 @@ CategoryFenceMap ParseStrStrObject(const std::string& obj) {
       ++v;
     }
     if (v >= obj.size()) {
+      complete = false;
       break;
     }
     if (obj[v] != '"') {
+      // 非字符串值读不出目标分区：跳过但标记不完整（保存不覆盖原文）。
       // Skip non-string values (e.g. null / bool / number) without consuming
       // the next key as this entry's value.
+      complete = false;
       while (v < obj.size() && obj[v] != ',' && obj[v] != '}') {
         ++v;
       }
@@ -1039,6 +1037,7 @@ CategoryFenceMap ParseStrStrObject(const std::string& obj) {
     i = v;
     std::string val;
     if (!ReadQuoted(obj, &i, &val)) {
+      complete = false;
       break;
     }
     if (!key.empty() && !val.empty()) {
@@ -1046,11 +1045,16 @@ CategoryFenceMap ParseStrStrObject(const std::string& obj) {
     }
     pos = i;
   }
+  if (out_ok) {
+    *out_ok = complete;
+  }
   return out;
 }
 
-FilenameRulesMap ParseStrListObject(const std::string& obj) {
+FilenameRulesMap ParseStrListObject(const std::string& obj,
+                                    bool* out_ok = nullptr) {
   FilenameRulesMap out;
+  bool complete = true;
   size_t pos = 0;
   while (true) {
     const size_t kq = obj.find('"', pos);
@@ -1060,14 +1064,23 @@ FilenameRulesMap ParseStrListObject(const std::string& obj) {
     size_t i = kq;
     std::string key;
     if (!ReadQuoted(obj, &i, &key)) {
+      complete = false;
       break;
     }
     const size_t colon = obj.find(':', i);
     if (colon == std::string::npos) {
+      complete = false;
       break;
     }
-    const size_t lb = obj.find('[', colon + 1);
-    if (lb == std::string::npos) {
+    // 值必须是紧随冒号的数组；找 '[' 跨过非数组值会把下一条的数组
+    // 误认成本条，标记不完整并停。
+    size_t lb = colon + 1;
+    while (lb < obj.size() && (obj[lb] == ' ' || obj[lb] == '\t' ||
+                               obj[lb] == '\r' || obj[lb] == '\n')) {
+      ++lb;
+    }
+    if (lb >= obj.size() || obj[lb] != '[') {
+      complete = false;
       break;
     }
     size_t rb = std::string::npos;
@@ -1090,6 +1103,7 @@ FilenameRulesMap ParseStrListObject(const std::string& obj) {
       }
     }
     if (rb == std::string::npos) {
+      complete = false;
       break;
     }
     const std::string arr = obj.substr(lb + 1, rb - lb - 1);
@@ -1098,11 +1112,28 @@ FilenameRulesMap ParseStrListObject(const std::string& obj) {
     while (true) {
       const size_t a = arr.find('"', q);
       if (a == std::string::npos) {
+        // 数组尾部只允许空白/逗号；其余（数字/对象等非字符串元素）
+        // 读不出模式，标记不完整。
+        for (size_t k = q; k < arr.size(); ++k) {
+          const char c = arr[k];
+          if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != ',') {
+            complete = false;
+            break;
+          }
+        }
         break;
+      }
+      for (size_t k = q; k < a; ++k) {
+        const char c = arr[k];
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != ',') {
+          complete = false;
+          break;
+        }
       }
       size_t j = a;
       std::string val;
       if (!ReadQuoted(arr, &j, &val)) {
+        complete = false;
         break;
       }
       if (!val.empty()) {
@@ -1115,32 +1146,95 @@ FilenameRulesMap ParseStrListObject(const std::string& obj) {
     }
     pos = rb + 1;
   }
+  if (out_ok) {
+    *out_ok = complete;
+  }
   return out;
 }
 
 bool AtomicWriteCategories(const std::string& json) {
-  return AtomicWriteUtf8File(CategoryFilePath(), json);
+  return AtomicWriteUtf8File(CategoryFilePath(), json, true, false, true);
+}
+
+// 解析类别文件全文。complete=false：结构损坏/截断/任一半字段畸形；
+// 两半已读到的部分仍填入（降级展示/整理用）。
+bool ParseCategoriesJson(const std::string& json, CategoryFenceMap* fence_map,
+                         FilenameRulesMap* filename_rules) {
+  fence_map->clear();
+  filename_rules->clear();
+  bool complete = JsonTextLooksComplete(json);
+  std::string obj;
+  if (json.find("\"category_fence_map\"") != std::string::npos) {
+    bool ok = false;
+    if (ExtractObject(json, "category_fence_map", &obj)) {
+      *fence_map = ParseStrStrObject(obj, &ok);
+    }
+    complete = complete && ok;
+  }
+  if (json.find("\"filename_rules\"") != std::string::npos) {
+    bool ok = false;
+    if (ExtractObject(json, "filename_rules", &obj)) {
+      *filename_rules = ParseStrListObject(obj, &ok);
+    }
+    complete = complete && ok;
+  }
+  return complete;
 }
 
 void LoadCategories(CategoryFenceMap* fence_map,
                     FilenameRulesMap* filename_rules) {
   fence_map->clear();
   filename_rules->clear();
+  const std::wstring path = CategoryFilePath();
   std::string json;
-  if (!ReadUtf8FileWithBak(CategoryFilePath(), &json)) {
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    std::string bak;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+        ParseCategoriesJson(bak, fence_map, filename_rules)) {
+      g_categories_guard.MarkLoaded(true);
+      LogLine(L"[categories] main missing, restored from .bak");
+      return;
+    }
+    fence_map->clear();
+    filename_rules->clear();
+    g_categories_guard.MarkLoaded(true);  // 不存在 = 合法空
     return;
   }
-  std::string obj;
-  if (ExtractObject(json, "category_fence_map", &obj)) {
-    *fence_map = ParseStrStrObject(obj);
+  if (read && !json.empty() &&
+      ParseCategoriesJson(json, fence_map, filename_rules)) {
+    g_categories_guard.MarkLoaded(true);
+    return;
   }
-  if (ExtractObject(json, "filename_rules", &obj)) {
-    *filename_rules = ParseStrListObject(obj);
+  std::string bak;
+  CategoryFenceMap bak_fence;
+  FilenameRulesMap bak_rules;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+      ParseCategoriesJson(bak, &bak_fence, &bak_rules)) {
+    *fence_map = std::move(bak_fence);
+    *filename_rules = std::move(bak_rules);
+    g_categories_guard.MarkLoaded(true);
+    LogLine(L"[categories] main corrupt, restored from .bak");
+    return;
   }
+  // 降级：保留已读到的部分（ParseCategoriesJson 已填），保存被拒绝。
+  g_categories_guard.MarkLoaded(false);
+  LogLine(L"[categories] organize_categories.json incomplete, refusing "
+          L"overwrite");
 }
 
 bool SaveCategories(const CategoryFenceMap& fence_map,
-                    const FilenameRulesMap& filename_rules) {
+                    const FilenameRulesMap& filename_rules, bool force) {
+  if (!g_categories_guard.CanSave(force)) {
+    LogLine(L"[categories] skip SaveCategories: load was degraded");
+    return false;
+  }
+  if (!force && g_categories_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(CategoryFilePath())) {
+    LogLine(L"[categories] skip SaveCategories: disk corrupt, never loaded");
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"category_fence_map\": {\n";
   size_t i = 0;
@@ -1169,7 +1263,11 @@ bool SaveCategories(const CategoryFenceMap& fence_map,
     out << "\n";
   }
   out << "  }\n}\n";
-  return AtomicWriteCategories(out.str());
+  const bool ok = AtomicWriteCategories(out.str());
+  if (ok) {
+    g_categories_guard.MarkSaved();
+  }
+  return ok;
 }
 
 }  // namespace
@@ -1230,16 +1328,18 @@ std::string ResolveCategoryFenceId(const std::wstring& path,
   return {};
 }
 
-bool SaveCategoryFenceMap(const CategoryFenceMap& map) {
+bool CategoriesLoadedOk() { return g_categories_guard.loaded_ok(); }
+
+bool SaveCategoryFenceMap(const CategoryFenceMap& map, bool force) {
   CategoryFenceMap fence_map = map;
   FilenameRulesMap filename_rules = LoadFilenameRules();
-  return SaveCategories(fence_map, filename_rules);
+  return SaveCategories(fence_map, filename_rules, force);
 }
 
-bool SaveFilenameRules(const FilenameRulesMap& map) {
+bool SaveFilenameRules(const FilenameRulesMap& map, bool force) {
   CategoryFenceMap fence_map = LoadCategoryFenceMap();
   FilenameRulesMap filename_rules = map;
-  return SaveCategories(fence_map, filename_rules);
+  return SaveCategories(fence_map, filename_rules, force);
 }
 
 // ---------------------------------------------------------------------------

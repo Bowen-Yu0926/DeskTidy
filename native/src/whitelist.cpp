@@ -1,6 +1,8 @@
 #include "whitelist.h"
 
+#include "log.h"
 #include "mist_msg.h"
+#include "toast.h"
 #include "mist_webview.h"
 #include "paths_util.h"
 
@@ -127,12 +129,6 @@ bool FnmatchImpl(const wchar_t* t, const wchar_t* p) {
   return *p == 0;
 }
 
-bool FnmatchFolded(const std::wstring& text, const std::wstring& pattern) {
-  const std::wstring ft = FoldLower(text);
-  const std::wstring fp = FoldLower(pattern);
-  return FnmatchImpl(ft.c_str(), fp.c_str());
-}
-
 bool HasWildcard(const std::wstring& s) {
   return s.find_first_of(L"*?[") != std::wstring::npos;
 }
@@ -223,88 +219,67 @@ bool g_wl_have_cache = false;
 
 }  // namespace
 
-std::vector<std::wstring> LoadWhitelist() {
-  // Short cache: icon RMB used to re-read+parse JSON every click.
-  std::lock_guard<std::mutex> lock(g_wl_cache_mu);
-  const std::wstring path = WhitelistFile();
-  WIN32_FILE_ATTRIBUTE_DATA fad{};
-  FILETIME write{};
-  ULONGLONG fsize = 0;
-  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
-    write = fad.ftLastWriteTime;
-    fsize = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
-    if (g_wl_have_cache && CompareFileTime(&write, &g_wl_cached_write) == 0 &&
-        fsize == g_wl_cached_size) {
-      return g_wl_cached;
-    }
-  } else if (g_wl_have_cache && g_wl_cached_write.dwLowDateTime == 0 &&
-             g_wl_cached_write.dwHighDateTime == 0 && g_wl_cached_size == 0) {
-    return g_wl_cached;
-  }
+namespace {
 
-  std::vector<std::wstring> out;
-  std::ifstream in(path);
-  if (!in) {
-    g_wl_cached.clear();
-    g_wl_cached_write = {};
-    g_wl_cached_size = 0;
-    g_wl_have_cache = true;
-    return out;
-  }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  const std::string json = ss.str();
+// loaded_ok 守卫。缓存只存完整加载结果；降级/从 .bak 恢复的结果不入
+// 缓存，每次 Load 重读磁盘（损坏文件修复后立即恢复正常保存）。
+StoreLoadedGuard g_wl_guard;
+
+// 解析 names 数组。complete=false：结构损坏/截断/元素非字符串，
+// out 仅为已读到的部分条目（降级展示/整理保护用，不可落盘覆盖）。
+bool ParseWhitelistJson(const std::string& json,
+                        std::vector<std::wstring>* out) {
+  out->clear();
+  bool complete = JsonTextLooksComplete(json);
   const size_t bracket = json.find('[');
-  size_t pos = (bracket == std::string::npos) ? json.size() : bracket + 1;
+  if (bracket == std::string::npos) {
+    return false;
+  }
+  size_t pos = bracket + 1;
+  bool closed = false;
   while (pos < json.size()) {
     while (pos < json.size() &&
            (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' ||
             json[pos] == '\n' || json[pos] == ',')) {
       ++pos;
     }
-    if (pos >= json.size() || json[pos] == ']') {
+    if (pos >= json.size()) {
+      break;
+    }
+    if (json[pos] == ']') {
+      closed = true;
       break;
     }
     if (json[pos] != '"') {
+      complete = false;
       break;
     }
     const size_t q1 = pos;
     size_t q2 = q1 + 1;
-    std::string val;
     while (q2 < json.size() && json[q2] != '"') {
       if (json[q2] == '\\' && q2 + 1 < json.size()) {
-        ++q2;
-        switch (json[q2]) {
-          case 'n':
-            val.push_back('\n');
-            break;
-          case 'r':
-            val.push_back('\r');
-            break;
-          case 't':
-            val.push_back('\t');
-            break;
-          default:
-            val.push_back(json[q2]);
-            break;
-        }
-        ++q2;
+        q2 += 2;
       } else {
-        val.push_back(json[q2++]);
+        ++q2;
       }
     }
     if (q2 >= json.size()) {
+      complete = false;
       break;
     }
     pos = q2 + 1;
-    if (!val.empty()) {
-      out.push_back(WidenUtf8(UnescapeJsonUtf8(json.substr(q1 + 1, q2 - (q1 + 1)))));
+    if (q2 > q1 + 1) {
+      out->push_back(
+          WidenUtf8(UnescapeJsonUtf8(json.substr(q1 + 1, q2 - (q1 + 1)))));
     }
+  }
+  if (!closed) {
+    complete = false;
   }
   // Strip whitespace and drop empties (Python get_organize_whitelist), then
   // case-fold dedup.
   std::vector<std::wstring> cleaned;
-  for (auto& item : out) {
+  for (auto& item : *out) {
     size_t a = 0;
     size_t b = item.size();
     while (a < b && (item[a] == L' ' || item[a] == L'\t' || item[a] == L'\r' ||
@@ -320,16 +295,102 @@ std::vector<std::wstring> LoadWhitelist() {
     }
   }
   Dedup(&cleaned);
-  g_wl_cached = cleaned;
-  g_wl_cached_write = write;
-  g_wl_cached_size = fsize;
-  g_wl_have_cache = true;
-  return cleaned;
+  *out = std::move(cleaned);
+  return complete;
 }
 
-bool SaveWhitelist(const std::vector<std::wstring>& names) {
+}  // namespace
+
+std::vector<std::wstring> LoadWhitelist() {
+  // Short cache: icon RMB used to re-read+parse JSON every click.
+  std::lock_guard<std::mutex> lock(g_wl_cache_mu);
+  const std::wstring path = WhitelistFile();
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  FILETIME write{};
+  ULONGLONG fsize = 0;
+  const bool have_stat =
+      GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) != FALSE;
+  if (have_stat) {
+    write = fad.ftLastWriteTime;
+    fsize = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    if (g_wl_have_cache && CompareFileTime(&write, &g_wl_cached_write) == 0 &&
+        fsize == g_wl_cached_size) {
+      g_wl_guard.MarkLoaded(true);  // 缓存只存完整结果
+      return g_wl_cached;
+    }
+  } else if (g_wl_have_cache && g_wl_cached_write.dwLowDateTime == 0 &&
+             g_wl_cached_write.dwHighDateTime == 0 && g_wl_cached_size == 0) {
+    g_wl_guard.MarkLoaded(true);
+    return g_wl_cached;
+  }
+
+  std::string json;
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    // 主文件不存在：.bak 完整则恢复，否则合法空表。
+    std::string bak;
+    std::vector<std::wstring> bak_names;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+        ParseWhitelistJson(bak, &bak_names)) {
+      g_wl_guard.MarkLoaded(true);
+      LogLine(L"[whitelist] main missing, restored from .bak");
+      return bak_names;
+    }
+    g_wl_cached.clear();
+    g_wl_cached_write = {};
+    g_wl_cached_size = 0;
+    g_wl_have_cache = true;
+    g_wl_guard.MarkLoaded(true);
+    return {};
+  }
+  std::vector<std::wstring> names;
+  if (read && !json.empty() && ParseWhitelistJson(json, &names)) {
+    g_wl_cached = names;
+    g_wl_cached_write = write;
+    g_wl_cached_size = fsize;
+    g_wl_have_cache = true;
+    g_wl_guard.MarkLoaded(true);
+    return names;
+  }
+  // 主文件损坏/截断/读不出：完整 .bak 优先恢复（保存即修复主文件）。
+  std::string bak;
+  std::vector<std::wstring> bak_names;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+      ParseWhitelistJson(bak, &bak_names)) {
+    g_wl_guard.MarkLoaded(true);
+    LogLine(L"[whitelist] main corrupt, restored from .bak");
+    return bak_names;
+  }
+  // 降级：已读到的部分条目仍保护图标不被整理钉走，但保存被守卫拒绝，
+  // 空表/部分表都不会覆盖磁盘原文。
+  if (names.empty() && !bak.empty()) {
+    ParseWhitelistJson(bak, &names);
+  }
+  g_wl_have_cache = false;
+  g_wl_guard.MarkLoaded(false);
+  LogLine(L"[whitelist] whitelist.json incomplete, refusing overwrite");
+  return names;
+}
+
+bool WhitelistLoadedOk() { return g_wl_guard.loaded_ok(); }
+
+bool SaveWhitelist(const std::vector<std::wstring>& names, bool allow_empty,
+                   bool force) {
   std::vector<std::wstring> dedup = names;
   Dedup(&dedup);
+  const std::wstring path = WhitelistFile();
+  const bool disk_nonempty = !FileMissingOrTiny(path, 1);
+  if (!g_wl_guard.CanSave(force, dedup.empty(), disk_nonempty, allow_empty)) {
+    LogLine(L"[whitelist] skip SaveWhitelist: degraded load or empty "
+            L"overwrite blocked");
+    return false;
+  }
+  if (!force && g_wl_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(path)) {
+    LogLine(L"[whitelist] skip SaveWhitelist: disk corrupt, never loaded");
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"names\": [\n";
   for (size_t i = 0; i < dedup.size(); ++i) {
@@ -340,9 +401,10 @@ bool SaveWhitelist(const std::vector<std::wstring>& names) {
     out << "\n";
   }
   out << "  ]\n}\n";
-  const bool ok = AtomicWriteUtf8File(WhitelistFile(), out.str());
-  // 写入成功后显式使缓存失效，避免同一时间戳粒度下 LoadWhitelist 命中旧缓存。
+  const bool ok = AtomicWriteUtf8File(path, out.str(), true, false, true);
   if (ok) {
+    g_wl_guard.MarkSaved();
+    // 写入成功后显式使缓存失效，避免同一时间戳粒度下 LoadWhitelist 命中旧缓存。
     {
       std::lock_guard<std::mutex> lock(g_wl_cache_mu);
       g_wl_have_cache = false;
@@ -415,7 +477,12 @@ void EditWhitelistDialog(HWND owner) {
       return false;
     }
     if (id == L"save") {
-      SaveWhitelist(ctx.names);
+      // 对话框保存是用户显式编辑结果，允许删到空；降级加载时守卫仍拒绝，
+      // 保留对话框并提示，避免编辑无声丢失。
+      if (!SaveWhitelist(ctx.names, /*allow_empty=*/true)) {
+        ShowToast(L"保存失败：白名单文件损坏或磁盘不可写，未覆盖原文件");
+        return false;
+      }
       ctx.saved = true;
       return true;
     }

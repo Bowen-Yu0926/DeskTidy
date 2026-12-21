@@ -1,4 +1,5 @@
 #include "vault_totp_http.h"
+#include "paths_util.h"
 
 #include <cstring>
 #include <string>
@@ -7,57 +8,24 @@
 #include "vault_crypto.h"
 
 // 桥接函数定义在 vault_http.cpp。那边持有 Session / VaultClient / RequestRetry
-// 等编译单元私有符号，这里只暴露四个薄封装，避免把内部结构提到公共头文件。
-extern bool VaultHttpTotpBridgeList(std::string* body_out);
-extern bool VaultHttpTotpBridgeCreate(const std::string& body);
-extern bool VaultHttpTotpBridgeUpdate(int id, const std::string& body);
-extern bool VaultHttpTotpBridgeDelete(int id);
+// 等编译单元私有符号，这里只暴露三个薄封装，避免把内部结构提到公共头文件。
+extern bool VaultHttpTotpBridgeList(std::string* body_out,
+                                    const VaultExpectedSession& expected,
+                                    VaultRequestError* err);
+extern bool VaultHttpTotpBridgeCreate(const std::string& body,
+                                      const VaultExpectedSession& expected,
+                                      VaultRequestError* err);
+extern bool VaultHttpTotpBridgeDelete(int id,
+                                      const VaultExpectedSession& expected,
+                                      VaultRequestError* err);
 
 namespace {
 
-std::string WideToUtf8(const std::wstring& w) {
-  if (w.empty()) return "";
-  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(),
-                                    static_cast<int>(w.size()), nullptr, 0,
-                                    nullptr, nullptr);
-  std::string s(n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(),
-                      n, nullptr, nullptr);
-  return s;
-}
+std::string WideToUtf8(const std::wstring& w) { return NarrowUtf8(w); }
 
-std::wstring Utf8ToWide(const std::string& s) {
-  if (s.empty()) return L"";
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(),
-                                    static_cast<int>(s.size()), nullptr, 0);
-  std::wstring w(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(),
-                      n);
-  return w;
-}
+std::wstring Utf8ToWide(const std::string& s) { return WidenUtf8(s); }
 
-std::string EscapeJson(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 8);
-  for (unsigned char c : s) {
-    switch (c) {
-      case '"':  out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n";  break;
-      case '\r': out += "\\r";  break;
-      case '\t': out += "\\t";  break;
-      default:
-        if (c < 0x20) {
-          char buf[8];
-          snprintf(buf, sizeof(buf), "\\u%04x", c);
-          out += buf;
-        } else {
-          out.push_back(static_cast<char>(c));
-        }
-    }
-  }
-  return out;
-}
+std::string EscapeJson(const std::string& s) { return EscapeJsonUtf8(s); }
 
 // 在 JSON 对象顶层查找指定 key 对应的 value 起始位置（跳过字符串内容与嵌套结构，避免误匹配）。
 bool LocateJsonValue(const std::string& obj, const char* key, size_t* val_pos) {
@@ -289,12 +257,18 @@ std::vector<std::string> ExtractItems(const std::string& json) {
 // ── 公开接口 ──────────────────────────────────────────────────────────────
 
 bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
-                       const std::vector<BYTE>& master_key, bool* complete) {
+                       const std::vector<BYTE>& master_key, bool* complete,
+                       const VaultExpectedSession& expected,
+                       VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   if (complete) *complete = false;
-  if (!out) return false;
+  if (!out) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
 
   std::string body;
-  if (!VaultHttpTotpBridgeList(&body)) {
+  if (!VaultHttpTotpBridgeList(&body, expected, err)) {
     LogLine(L"[totp] VaultHttpTotpList: bridge request failed");
     return false;
   }
@@ -354,13 +328,27 @@ bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
   return true;
 }
 
+bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
+                       const std::vector<BYTE>& master_key, bool* complete) {
+  VaultExpectedSession unbound;
+  return VaultHttpTotpList(out, master_key, complete, unbound, nullptr);
+}
+
 bool VaultHttpTotpCreate(const VaultHttpTotp& item,
-                         const std::vector<BYTE>& master_key,
-                         int* created_id) {
-  if (item.secret.empty()) return false;
+                         const std::vector<BYTE>& master_key, int* created_id,
+                         const VaultExpectedSession& expected,
+                         VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (item.secret.empty()) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
 
   const std::wstring enc = VaultEncryptField(Utf8ToWide(item.secret), master_key);
-  if (enc.empty()) return false;
+  if (enc.empty()) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
 
   std::string body = "{";
   body += "\"title\":\"" + EscapeJson(WideToUtf8(item.title)) + "\"";
@@ -373,34 +361,32 @@ bool VaultHttpTotpCreate(const VaultHttpTotp& item,
   body += ",\"sort_order\":" + std::to_string(item.sort_order);
   body += "}";
 
-  if (!VaultHttpTotpBridgeCreate(body)) return false;
+  // 加密在本地完成不涉及会话；真正发请求前由桥接层在取 token 的
+  // 同一快照上校验 expected，换号则中止（密文不会进新账号）。
+  if (!VaultHttpTotpBridgeCreate(body, expected, err)) return false;
 
   if (created_id) *created_id = 0;  // 由调用方随后 List 一次拿 id
   return true;
 }
 
-bool VaultHttpTotpUpdate(int id, const VaultHttpTotp& item,
-                         const std::vector<BYTE>& master_key) {
-  if (id <= 0 || item.secret.empty()) return false;
+bool VaultHttpTotpCreate(const VaultHttpTotp& item,
+                         const std::vector<BYTE>& master_key,
+                         int* created_id) {
+  VaultExpectedSession unbound;
+  return VaultHttpTotpCreate(item, master_key, created_id, unbound, nullptr);
+}
 
-  const std::wstring enc = VaultEncryptField(Utf8ToWide(item.secret), master_key);
-  if (enc.empty()) return false;
-
-  std::string body = "{";
-  body += "\"title\":\"" + EscapeJson(WideToUtf8(item.title)) + "\"";
-  body += ",\"issuer\":\"" + EscapeJson(WideToUtf8(item.issuer)) + "\"";
-  body += ",\"secret_enc\":\"" + EscapeJson(WideToUtf8(enc)) + "\"";
-  body += ",\"algorithm\":\"" + EscapeJson(WideToUtf8(item.params.algorithm)) + "\"";
-  body += ",\"digits\":" + std::to_string(item.params.digits);
-  body += ",\"period\":" + std::to_string(item.params.period);
-  body += ",\"pinned\":" + std::string(item.pinned ? "true" : "false");
-  body += ",\"sort_order\":" + std::to_string(item.sort_order);
-  body += "}";
-
-  return VaultHttpTotpBridgeUpdate(id, body);
+bool VaultHttpTotpDelete(int id, const VaultExpectedSession& expected,
+                         VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (id <= 0) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
+  return VaultHttpTotpBridgeDelete(id, expected, err);
 }
 
 bool VaultHttpTotpDelete(int id) {
-  if (id <= 0) return false;
-  return VaultHttpTotpBridgeDelete(id);
+  VaultExpectedSession unbound;
+  return VaultHttpTotpDelete(id, unbound, nullptr);
 }

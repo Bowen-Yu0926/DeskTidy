@@ -18,12 +18,7 @@ constexpr int kVaultArgon2MemoryKiB = 65536;
 constexpr int kVaultArgon2Parallelism = 2;
 constexpr int kVaultArgon2TimeCost = 3;
 
-bool VaultDeriveKey(const std::wstring& master_password,
-                    const std::vector<BYTE>& salt, std::vector<BYTE>* key_out);
 // Derive with an explicit iteration count (server-adopted KDF params).
-bool VaultDeriveKeyEx(const std::wstring& master_password,
-                      const std::vector<BYTE>& salt, int iterations,
-                      std::vector<BYTE>* key_out);
 // algo: "pbkdf2" (default) or "argon2id". For argon2id, `iterations` is
 // ignored — Python uses fixed time/memory/parallelism defaults.
 bool VaultDeriveKeyForAlgo(const std::wstring& master_password,
@@ -31,7 +26,6 @@ bool VaultDeriveKeyForAlgo(const std::wstring& master_password,
                            const std::wstring& algo,
                            std::vector<BYTE>* key_out);
 // Preferred KDF when creating a new vault (always argon2id in native).
-inline const wchar_t* VaultPreferredKdfAlgo() { return L"argon2id"; }
 std::wstring VaultEncryptField(const std::wstring& plain,
                                const std::vector<BYTE>& key);
 std::wstring VaultDecryptField(const std::wstring& token,
@@ -41,10 +35,8 @@ std::wstring VaultDecryptField(const std::wstring& token,
 std::wstring VaultMakeKeyCheck(const std::vector<BYTE>& key);
 bool VaultVerifyKeyCheck(const std::wstring& key_check,
                          const std::vector<BYTE>& key);
-std::vector<BYTE> VaultNewSalt(size_t n = 16);
 // Salt wire encoding: base64 (Python vault_crypto.py). Keep the legacy hex
 // helpers so old local vault_zk_salt.txt data stays readable.
-std::string VaultBytesToHex(const std::vector<BYTE>& b);
 std::vector<BYTE> VaultHexToBytes(const std::string& hex);
 std::string VaultBytesToB64(const std::vector<BYTE>& b);
 std::vector<BYTE> VaultB64ToBytes(const std::string& b64);

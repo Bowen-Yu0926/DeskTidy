@@ -1,4 +1,5 @@
 #include "snapshot.h"
+#include "gdiplus_encoder.h"
 
 #include "desktop_items.h"
 #include "display_geom.h"
@@ -7,6 +8,7 @@
 #include "paths_util.h"
 #include "pin_store.h"
 #include "shell_icons.h"
+#include "snapshot_sidecar.h"
 
 #include <Windows.h>
 #include <Wincrypt.h>
@@ -31,31 +33,9 @@
 
 namespace {
 
-std::string Narrow(const std::wstring& ws) {
-  if (ws.empty()) {
-    return {};
-  }
-  const int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0,
-                                    nullptr, nullptr);
-  std::string out(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) {
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, out.data(), n, nullptr,
-                        nullptr);
-  }
-  return out;
-}
+std::string Narrow(const std::wstring& ws) { return NarrowUtf8(ws); }
 
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) {
-    return {};
-  }
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-  std::wstring out(n > 0 ? n - 1 : 0, L'\0');
-  if (n > 1) {
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
-  }
-  return out;
-}
+std::wstring Widen(const std::string& s) { return WidenUtf8(s); }
 
 void EnsureSnapGdiplus() {
   static std::once_flag once;
@@ -64,40 +44,6 @@ void EnsureSnapGdiplus() {
     Gdiplus::GdiplusStartupInput input;
     Gdiplus::GdiplusStartup(&token, &input, nullptr);
   });
-}
-
-int SnapPngEncoderClsid(CLSID* clsid) {
-  if (!clsid) {
-    return -1;
-  }
-  // Process-level cache: enumerate GDI+ image encoders once (was malloc +
-  // full enumeration on every icon→PNG conversion).
-  static CLSID cached{};
-  static std::once_flag once;
-  std::call_once(once, []() {
-    UINT num = 0, size = 0;
-    Gdiplus::GetImageEncodersSize(&num, &size);
-    if (!size) {
-      return;
-    }
-    auto* info = static_cast<Gdiplus::ImageCodecInfo*>(malloc(size));
-    if (!info) {
-      return;
-    }
-    Gdiplus::GetImageEncoders(num, size, info);
-    for (UINT i = 0; i < num; ++i) {
-      if (wcscmp(info[i].MimeType, L"image/png") == 0) {
-        cached = info[i].Clsid;
-        break;
-      }
-    }
-    free(info);
-  });
-  if (cached == CLSID{}) {
-    return -1;
-  }
-  *clsid = cached;
-  return 0;
 }
 
 std::string B64EncodeBytes(const BYTE* data, DWORD len) {
@@ -125,7 +71,7 @@ std::string IconToPngDataUrl(HICON icon, int size = 20) {
   }
   EnsureSnapGdiplus();
   CLSID png{};
-  if (SnapPngEncoderClsid(&png) < 0) {
+  if (GetPngEncoderClsid(&png) < 0) {
     return {};
   }
 
@@ -259,13 +205,18 @@ std::wstring SanitizeName(const std::wstring& name) {
 }
 
 // Resolve the final .json path for a snapshot name, appending _2, _3, … when
-// a file with the sanitized name already exists (dedup, never overwrites).
-std::wstring ResolveSnapshotPath(const std::wstring& name) {
+// a file with the sanitized name already exists (dedup, never overwrites
+// unless the caller confirmed overwrite with the user).
+std::wstring ResolveSnapshotPath(const std::wstring& name,
+                                 bool overwrite = false) {
   std::wstring safe = SanitizeName(name);
   if (safe.empty()) {
     safe = L"snapshot";
   }
   std::wstring path = JoinPath(SnapshotDir(), safe + L".json");
+  if (overwrite) {
+    return path;
+  }
   int i = 2;
   while (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
     path = JoinPath(SnapshotDir(),
@@ -284,6 +235,10 @@ std::wstring PinsSidecarPath(const std::wstring& snapshot_json) {
 
 std::wstring FloatsSidecarPath(const std::wstring& snapshot_json) {
   return StripJsonExt(snapshot_json) + L".floats.json";
+}
+
+bool FileExists(const std::wstring& path) {
+  return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
 bool IsSidecarName(const std::wstring& file) {
@@ -429,34 +384,12 @@ std::wstring SnapshotDir() {
   return dir;
 }
 
-std::wstring DefaultSnapshotName() {
-  SYSTEMTIME st{};
-  GetLocalTime(&st);
-  wchar_t buf[64];
-  swprintf_s(buf, L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay,
-             st.wHour, st.wMinute);
-  return buf;
-}
-
-bool SaveSnapshot(const AppState& state, const std::wstring& name) {
+bool SnapshotNameExists(const std::wstring& name) {
   if (name.empty()) {
     return false;
   }
-  const std::wstring path = ResolveSnapshotPath(name);
-  if (!SaveAppState(state)) {
-    return false;
-  }
-  if (!CopyFileW(LayoutFilePath().c_str(), path.c_str(), FALSE)) {
-    return false;
-  }
-  // Capture each fence's pinned paths (virtual_items) so applying the snapshot
-  // restores the exact content distribution.
-  SavePinsToPath(PinsSidecarPath(path), LoadPins());
-  // Loose float seats (page + rx/ry) — without this, restore reshuffles
-  // public icons after Explorer-hidden tidy mode.
-  CopyFileW(FloatPlacementsPath().c_str(), FloatsSidecarPath(path).c_str(),
-            FALSE);
-  return true;
+  return GetFileAttributesW(ResolveSnapshotPath(name, true).c_str()) !=
+         INVALID_FILE_ATTRIBUTES;
 }
 
 std::vector<SnapshotInfo> ListSnapshots() {
@@ -487,46 +420,6 @@ std::vector<SnapshotInfo> ListSnapshots() {
             [](const SnapshotInfo& a, const SnapshotInfo& b) {
               return a.name > b.name;  // newest snap_YYYY… first
             });
-  return out;
-}
-
-static int CountIconSidecar(const std::wstring& path) {
-  const std::wstring icons_path = IconsSidecarPath(path);
-  FILE* fp = nullptr;
-  if (_wfopen_s(&fp, icons_path.c_str(), L"rb") != 0 || !fp) {
-    return 0;
-  }
-  std::string ij;
-  char buf[4096];
-  while (size_t n = fread(buf, 1, sizeof(buf), fp)) {
-    ij.append(buf, n);
-  }
-  fclose(fp);
-  // Sidecar entries are {"name":"...","x":..,"y":..} (not "path").
-  int icons = 0;
-  size_t q = 0;
-  while ((q = ij.find("\"name\"", q)) != std::string::npos) {
-    ++icons;
-    ++q;
-  }
-  return icons;
-}
-
-std::wstring SnapshotBrief(const std::wstring& path) {
-  const AppState st = LoadAppStateFromPath(path, false);
-  const int fences = static_cast<int>(st.fences.size());
-  const int icons = CountIconSidecar(path);
-  PinMap pins;
-  LoadPinsFromPath(PinsSidecarPath(path), &pins);
-  const int pinned = static_cast<int>(pins.size());
-  std::wstring out = std::to_wstring(fences) + L" 分区 / " +
-                     std::to_wstring(pinned) + L" 钉选";
-  if (icons > 0) {
-    out += L" / " + std::to_wstring(icons) + L" 壳图标";
-  }
-  if (!st.page_names.empty()) {
-    out += L" · " + std::to_wstring(st.page_names.size()) + L" 页";
-  }
   return out;
 }
 
@@ -878,26 +771,116 @@ SnapshotCardData BuildSnapshotCardCached(const SnapshotInfo& info,
   return card;
 }
 
-bool LoadSnapshot(const std::wstring& path, AppState* out) {
-  if (!out || path.empty()) {
+// 恢复前自动备份当前布局为「恢复前_<时间>」快照（布局+pins+floats+图标
+// 位置，与普通快照同构成，可直接再恢复回来）。同秒重复恢复靠后缀去重，
+// 永不覆盖上一份恢复前备份。当前 layout.json 不存在（首运行）时只
+// 备份 pins/floats sidecar（无主 json 不会出现在快照列表），供应用
+// 阶段失败时回滚到「原本就没有」的确切状态。
+//
+// 每个实际存在的组件都查成败：任一失败都删掉半成品备份并返回 false，
+// 调用方必须中止恢复——没有完整退路时不覆盖用户当前布局。（旧实现只
+// 查 layout 拷贝，pins/floats/icons 写失败也照常恢复，备份是残的。）
+// pins/floats 用原文件拷贝而非解析后重写：现行文件即使已降级损坏，
+// 备份也原样保留，恢复失败回滚时能一字不差地放回去。
+static bool BackupCurrentLayoutBeforeRestore(std::wstring* backup_path) {
+  if (backup_path) {
+    backup_path->clear();
+  }
+  const std::wstring layout = LayoutFilePath();
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  wchar_t name[64];
+  swprintf_s(name, L"恢复前_%04d%02d%02d_%02d%02d%02d", st.wYear, st.wMonth,
+             st.wDay, st.wHour, st.wMinute, st.wSecond);
+  const std::wstring path = ResolveSnapshotPath(name);
+  auto fail = [&]() {
+    LogLine(L"[snapshot] pre-restore backup failed, aborting restore: %s",
+            path.c_str());
+    DeleteFileW(path.c_str());
+    DeleteFileW(PinsSidecarPath(path).c_str());
+    DeleteFileW(FloatsSidecarPath(path).c_str());
+    DeleteFileW(IconsSidecarPath(path).c_str());
     return false;
+  };
+  if (FileExists(layout) && !CopyFileW(layout.c_str(), path.c_str(), FALSE)) {
+    return fail();
+  }
+  if (FileExists(PinFilePath()) &&
+      !CopyFileW(PinFilePath().c_str(), PinsSidecarPath(path).c_str(),
+                 FALSE)) {
+    return fail();
+  }
+  if (FileExists(FloatPlacementsPath()) &&
+      !CopyFileW(FloatPlacementsPath().c_str(),
+                 FloatsSidecarPath(path).c_str(), FALSE)) {
+    return fail();
+  }
+  if (!SaveShellIconsSidecar(path, CaptureShellIconPositions())) {
+    return fail();
+  }
+  if (backup_path) {
+    *backup_path = path;
+  }
+  LogLine(L"[snapshot] pre-restore backup saved: %s", path.c_str());
+  return true;
+}
+
+// 应用阶段（layout 已替换后）pins/floats 写失败时，用恢复前备份把
+// layout/pins/floats 原样放回。备份里没有的组件说明恢复前现行文件
+// 本就不存在，删掉恢复刚写进去的对应文件。尽力而为：回滚再失败只能
+// 大声记日志，备份快照本身还在快照列表里可手动恢复。
+static void RollbackRestoreFromBackup(const std::wstring& backup_path) {
+  if (backup_path.empty()) {
+    return;
+  }
+  auto restore_one = [](const std::wstring& backup_file,
+                        const std::wstring& live_file) {
+    if (!FileExists(backup_file)) {
+      DeleteFileW(live_file.c_str());
+      return;
+    }
+    const std::wstring tmp = AtomicTempPathFor(live_file);
+    if (!CopyFileW(backup_file.c_str(), tmp.c_str(), FALSE) ||
+        !MoveFileExW(tmp.c_str(), live_file.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      DeleteFileW(tmp.c_str());
+      LogLine(L"[snapshot] rollback failed for %s (backup: %s)",
+              live_file.c_str(), backup_file.c_str());
+    }
+  };
+  restore_one(backup_path, LayoutFilePath());
+  restore_one(PinsSidecarPath(backup_path), PinFilePath());
+  restore_one(FloatsSidecarPath(backup_path), FloatPlacementsPath());
+  LoadAppState();
+  LoadPins();
+  LoadFloatPlacements();
+}
+
+bool LoadSnapshot(const std::wstring& path, AppState* out,
+                  std::wstring* error) {
+  auto fail_with = [&](const wchar_t* msg) {
+    if (error) {
+      *error = msg;
+    }
+    return false;
+  };
+  if (!out || path.empty()) {
+    return fail_with(L"快照路径无效，已取消恢复，当前布局未改动。");
   }
   // 先完整解析快照文件，再替换现行 layout.json。直接 CopyFileW 到目标路径的
   // 话，破损/截断的快照会先把用户当前布局冲掉，随后解析失败只剩默认值。
   std::string snapshot_json;
-  {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-      return false;
-    }
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    snapshot_json = ss.str();
+  // Strict read: same 8 MiB cap as the live layout loader, checked
+  // before allocating — a snapshot is a layout.json, never bigger.
+  if (!ReadUtf8FileStrict(path, &snapshot_json)) {
+    return fail_with(L"无法读取该快照文件，已取消恢复，当前布局未改动。");
   }
-  if (snapshot_json.empty() ||
-      snapshot_json.find('{') == std::string::npos ||
-      snapshot_json.find('}') == std::string::npos) {
-    return false;
+  // Structural completeness, not just a brace pair: a truncated
+  // snapshot whose head still contains the layout keys must not pass
+  // as a partial layout and overwrite the live one.
+  if (!JsonTextLooksComplete(snapshot_json)) {
+    LogLine(L"[snapshot] reject incomplete snapshot JSON: %s", path.c_str());
+    return fail_with(L"该快照的布局文件已损坏（不完整），已取消恢复，当前布局未改动。");
   }
   // A brace pair alone is not a valid layout: a truncated / hand-edited
   // snapshot (e.g. "{}" or half a file) would load as an empty/default AppState
@@ -911,20 +894,60 @@ bool LoadSnapshot(const std::wstring& path, AppState* out) {
   if (!looks_like_layout) {
     LogLine(L"[snapshot] reject malformed snapshot (missing layout keys): %s",
             path.c_str());
-    return false;
+    return fail_with(L"该快照的布局文件已损坏（缺少布局字段），已取消恢复，当前布局未改动。");
+  }
+  // sidecar 预校验（P2-2）：pins/floats/icons 任一存在就必须结构合法
+  // （字段类型/范围，见 snapshot_sidecar.h），损坏则在触碰任何现行
+  // 文件之前整体中止。缺失 sidecar 是老快照的合法形态，保持旧口径：
+  // 对应现行数据不覆盖。
+  const bool has_pins = FileExists(PinsSidecarPath(path));
+  PinMap snapshot_pins;
+  if (has_pins) {
+    std::string pins_json;
+    std::vector<std::pair<std::string, std::string>> pairs;
+    if (!ReadUtf8FileStrict(PinsSidecarPath(path), &pins_json) ||
+        !snapshot_sidecar::ValidatePinsSidecar(pins_json, &pairs)) {
+      LogLine(L"[snapshot] reject corrupt pins sidecar: %s",
+              PinsSidecarPath(path).c_str());
+      return fail_with(
+          L"该快照的钉选记录（pins）已损坏，已取消恢复，当前布局未改动。");
+    }
+    for (const auto& kv : pairs) {
+      snapshot_pins[NormalizePinKey(Widen(kv.first))] = kv.second;
+    }
+  }
+  const bool has_floats = FileExists(FloatsSidecarPath(path));
+  std::string floats_json;
+  if (has_floats &&
+      (!ReadUtf8FileStrict(FloatsSidecarPath(path), &floats_json) ||
+       !snapshot_sidecar::ValidateFloatsSidecar(floats_json))) {
+    LogLine(L"[snapshot] reject corrupt floats sidecar: %s",
+            FloatsSidecarPath(path).c_str());
+    return fail_with(
+        L"该快照的浮标位置（floats）已损坏，已取消恢复，当前布局未改动。");
+  }
+  if (FileExists(IconsSidecarPath(path))) {
+    std::string icons_json;
+    if (!ReadUtf8FileStrict(IconsSidecarPath(path), &icons_json) ||
+        !snapshot_sidecar::ValidateIconsSidecar(icons_json)) {
+      LogLine(L"[snapshot] reject corrupt icons sidecar: %s",
+              IconsSidecarPath(path).c_str());
+      return fail_with(
+          L"该快照的桌面图标位置（icons）已损坏，已取消恢复，当前布局未改动。");
+    }
   }
   const std::wstring layout = LayoutFilePath();
   const std::wstring tmp = AtomicTempPathFor(layout);
   {
     std::ofstream out_file(tmp, std::ios::binary | std::ios::trunc);
     if (!out_file) {
-      return false;
+      return fail_with(L"无法写入临时文件，已取消恢复，当前布局未改动。");
     }
     out_file << snapshot_json;
     out_file.flush();
     if (!out_file) {
       DeleteFileW(tmp.c_str());
-      return false;
+      return fail_with(L"无法写入临时文件，已取消恢复，当前布局未改动。");
     }
   }
   AppState parsed =
@@ -942,39 +965,54 @@ bool LoadSnapshot(const std::wstring& path, AppState* out) {
     LogLine(L"[snapshot] reject snapshot that parsed to an empty layout: %s",
             path.c_str());
     DeleteFileW(tmp.c_str());
-    return false;
+    return fail_with(L"该快照的布局文件已损坏（解析为空），已取消恢复，当前布局未改动。");
+  }
+  // 快照与 sidecar 已校验通过、尚未覆盖当前布局：先自动备份当前布局为
+  // 「恢复前」快照，备份任一组件失败则中止恢复（不留无退路的覆盖）。
+  std::wstring backup_path;
+  if (!BackupCurrentLayoutBeforeRestore(&backup_path)) {
+    DeleteFileW(tmp.c_str());
+    return fail_with(
+        L"恢复前自动备份当前布局失败，已取消恢复，当前布局未改动。"
+        L"请检查磁盘空间后重试。");
   }
   if (!MoveFileExW(tmp.c_str(), layout.c_str(),
                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     DeleteFileW(tmp.c_str());
-    return false;
+    return fail_with(L"写入布局文件失败，已取消恢复，当前布局未改动。");
+  }
+  // Restore pinned content distribution from the validated sidecar.
+  // 快照恢复是显式权威覆盖：force 绕过 pins 降级守卫。
+  if (has_pins && !SavePins(snapshot_pins, /*force=*/true)) {
+    LogLine(L"[snapshot] pins write failed during restore, rolling back");
+    RollbackRestoreFromBackup(backup_path);
+    return fail_with(L"恢复时写入钉选记录失败，已回滚到恢复前的布局。");
+  }
+  // Restore float seats from the validated sidecar text (atomic write,
+  // same .bak discipline as SaveFloatPlacements).
+  if (has_floats &&
+      !AtomicWriteUtf8File(FloatPlacementsPath(), floats_json,
+                           /*keep_bak=*/true, /*restrict_owner=*/false,
+                           /*bak_requires_valid_json=*/true)) {
+    LogLine(L"[snapshot] floats write failed during restore, rolling back");
+    RollbackRestoreFromBackup(backup_path);
+    return fail_with(L"恢复时写入浮标位置失败，已回滚到恢复前的布局。");
   }
   *out = std::move(parsed);
-  // Restore pinned content distribution from the sidecar when present.
-  PinMap pins;
-  if (LoadPinsFromPath(PinsSidecarPath(path), &pins)) {
-    SavePins(pins);
-  }
-  // Restore float seats when the sidecar exists (older snapshots may lack it).
-  const std::wstring floats_src = FloatsSidecarPath(path);
-  if (GetFileAttributesW(floats_src.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    const std::wstring dst = FloatPlacementsPath();
-    const std::wstring ftmp = AtomicTempPathFor(dst);
-    if (CopyFileW(floats_src.c_str(), ftmp.c_str(), FALSE)) {
-      if (!MoveFileExW(ftmp.c_str(), dst.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(ftmp.c_str());
-      }
-    }
-  }
+  // 恢复已直接替换 layout/floats 文件：重读一遍刷新 loaded_ok 守卫，
+  // 否则恢复前降级的守卫会继续拦截后续正常保存。
+  LoadAppState();
+  LoadPins();
+  LoadFloatPlacements();
   return true;
 }
 
-bool SaveSnapshotWithIcons(const AppState& state, const std::wstring& name) {
+bool SaveSnapshotWithIcons(const AppState& state, const std::wstring& name,
+                           bool overwrite) {
   if (name.empty()) {
     return false;
   }
-  const std::wstring path = ResolveSnapshotPath(name);
+  const std::wstring path = ResolveSnapshotPath(name, overwrite);
   if (!SaveAppState(state)) {
     return false;
   }
@@ -989,14 +1027,27 @@ bool SaveSnapshotWithIcons(const AppState& state, const std::wstring& name) {
   return true;
 }
 
-bool LoadSnapshotWithIcons(const std::wstring& path, AppState* out) {
+bool LoadSnapshotWithIcons(const std::wstring& path, AppState* out,
+                           std::wstring* error) {
   // Layout + pins only. Shell icon positions must be restored by the host
   // AFTER fences reload and RefreshDesktopIcons — otherwise icon reflow
   // immediately stomps the sidecar coordinates (apply looked like a no-op).
-  return LoadSnapshot(path, out);
+  // icons sidecar 已在 LoadSnapshot 预校验内，损坏时整体中止、不会走到
+  // RestoreSnapshotShellIcons。
+  return LoadSnapshot(path, out, error);
 }
 
 bool RestoreSnapshotShellIcons(const std::wstring& path) {
+  // 独立调用时同样先校验：损坏的 icons sidecar 不把半截坐标打到桌面。
+  if (FileExists(IconsSidecarPath(path))) {
+    std::string icons_json;
+    if (!ReadUtf8FileStrict(IconsSidecarPath(path), &icons_json) ||
+        !snapshot_sidecar::ValidateIconsSidecar(icons_json)) {
+      LogLine(L"[snapshot] refuse corrupt icons sidecar: %s",
+              IconsSidecarPath(path).c_str());
+      return false;
+    }
+  }
   const auto icons = LoadShellIconsSidecar(path);
   if (icons.empty()) {
     return false;

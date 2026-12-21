@@ -34,7 +34,6 @@ std::string GenerateNow(const std::string& base32_secret, const Params& p);
 
 // 当前时间步长内剩余秒数（用于倒计时环）。
 int SecondsRemaining(const Params& p, int64_t unix_seconds);
-int SecondsRemainingNow(const Params& p);
 
 // 校验用户输入的验证码（允许前后各一个时间步长的时钟偏差）。
 bool Verify(const std::string& base32_secret, const Params& p,

@@ -1,4 +1,5 @@
 #include "totp_qr_export.h"
+#include "gdiplus_encoder.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
@@ -38,23 +39,6 @@ void EnsureGdiplus() {
            Gdiplus::Ok;
   }();
   (void)started;
-}
-
-int PngEncoderClsid(CLSID* clsid) {
-  UINT num = 0;
-  UINT size = 0;
-  Gdiplus::GetImageEncodersSize(&num, &size);
-  if (size == 0) return -1;
-  std::vector<BYTE> buf(size);
-  auto* info = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
-  if (Gdiplus::GetImageEncoders(num, size, info) != Gdiplus::Ok) return -1;
-  for (UINT i = 0; i < num; ++i) {
-    if (wcscmp(info[i].MimeType, L"image/png") == 0) {
-      *clsid = info[i].Clsid;
-      return static_cast<int>(i);
-    }
-  }
-  return -1;
 }
 
 std::wstring PagePath(const std::wstring& path, int page, int pages) {
@@ -176,7 +160,7 @@ bool ExportTotpQrPng(const std::vector<VaultHttpTotp>& entries,
 
   EnsureGdiplus();
   CLSID png_clsid{};
-  if (PngEncoderClsid(&png_clsid) < 0) {
+  if (GetPngEncoderClsid(&png_clsid) < 0) {
     result->error = L"找不到 PNG 编码器，导出失败。";
     return false;
   }

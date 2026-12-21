@@ -1,6 +1,7 @@
 #include "float_placements.h"
 
 #include "display_geom.h"
+#include "log.h"
 #include "paths_util.h"
 #include "pin_store.h"
 
@@ -165,24 +166,23 @@ std::wstring FloatPlacementsPath() {
   return JoinPath(NativeDataDir(), L"float_placements.json");
 }
 
-FloatPlacementMap LoadFloatPlacements() {
-  FloatPlacementMap map;
-  const std::wstring path = FloatPlacementsPath();
-  std::string json;
-  if (!ReadUtf8FileWithBak(path, &json) || json.empty()) {
-    return map;
-  }
-  if (json.find("\"items\"") == std::string::npos) {
-    std::string bak;
-    if (ReadUtf8FileWithBak(path + L".bak", &bak) &&
-        bak.find("\"items\"") != std::string::npos) {
-      json = std::move(bak);
-    }
-  }
+namespace {
+
+StoreLoadedGuard g_float_guard;
+
+// complete=false：结构损坏/截断/条目缺 path，map 仅已读到部分。
+bool ParseFloatPlacementsJson(const std::string& json,
+                              FloatPlacementMap* out) {
+  out->clear();
+  bool complete = JsonTextLooksComplete(json);
   const size_t items_key = json.find("\"items\"");
   const size_t arr_start =
-      items_key == std::string::npos ? 0 : json.find('[', items_key);
-  size_t pos = arr_start == std::string::npos ? 0 : arr_start + 1;
+      items_key == std::string::npos ? std::string::npos
+                                     : json.find('[', items_key);
+  if (arr_start == std::string::npos) {
+    return false;
+  }
+  size_t pos = arr_start + 1;
   while (pos < json.size()) {
     size_t obj_start = std::string::npos;
     bool in_str = false;
@@ -207,10 +207,12 @@ FloatPlacementMap LoadFloatPlacements() {
     }
     const size_t obj_end = FindObjectEnd(json, obj_start + 1);
     if (obj_end >= json.size()) {
+      complete = false;  // 半截条目（截断写入）
       break;
     }
     std::string path_u8;
-    if (FindStringNear(json, obj_start + 1, obj_end, "path", &path_u8)) {
+    if (FindStringNear(json, obj_start + 1, obj_end, "path", &path_u8) &&
+        !path_u8.empty()) {
       FloatPlacement fp;
       fp.path = WidenUtf8(path_u8);
       FindIntNear(json, obj_start + 1, obj_end, "page", &fp.page);
@@ -233,16 +235,67 @@ FloatPlacementMap LoadFloatPlacements() {
         fp.has_origin = true;
       }
       FindBoolNear(json, obj_start + 1, obj_end, "page_local", &fp.page_local);
-      if (!fp.path.empty()) {
-        map[NormalizePinKey(fp.path)] = fp;
-      }
+      (*out)[NormalizePinKey(fp.path)] = fp;
+    } else {
+      complete = false;  // 缺 path 的条目读不出，保存不覆盖原文
     }
     pos = obj_end + 1;
   }
+  return complete;
+}
+
+}  // namespace
+
+FloatPlacementMap LoadFloatPlacements() {
+  const std::wstring path = FloatPlacementsPath();
+  std::string json;
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    std::string bak;
+    FloatPlacementMap bak_map;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+        ParseFloatPlacementsJson(bak, &bak_map)) {
+      g_float_guard.MarkLoaded(true);
+      LogLine(L"[floats] main missing, restored from .bak");
+      return bak_map;
+    }
+    g_float_guard.MarkLoaded(true);  // 不存在 = 合法空
+    return {};
+  }
+  FloatPlacementMap map;
+  if (read && !json.empty() && ParseFloatPlacementsJson(json, &map)) {
+    g_float_guard.MarkLoaded(true);
+    return map;
+  }
+  std::string bak;
+  FloatPlacementMap bak_map;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+      ParseFloatPlacementsJson(bak, &bak_map)) {
+    g_float_guard.MarkLoaded(true);
+    LogLine(L"[floats] main corrupt, restored from .bak");
+    return bak_map;
+  }
+  if (map.empty() && !bak.empty()) {
+    ParseFloatPlacementsJson(bak, &map);
+  }
+  g_float_guard.MarkLoaded(false);
+  LogLine(L"[floats] float_placements.json incomplete, refusing overwrite");
   return map;
 }
 
-bool SaveFloatPlacements(const FloatPlacementMap& map) {
+bool FloatPlacementsLoadedOk() { return g_float_guard.loaded_ok(); }
+
+bool SaveFloatPlacements(const FloatPlacementMap& map, bool force) {
+  if (!g_float_guard.CanSave(force)) {
+    LogLine(L"[floats] skip SaveFloatPlacements: load was degraded");
+    return false;
+  }
+  if (!force && g_float_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(FloatPlacementsPath())) {
+    LogLine(L"[floats] skip SaveFloatPlacements: disk corrupt, never loaded");
+    return false;
+  }
   std::ostringstream out;
   out.imbue(std::locale::classic());
   out << "{\n  \"items\": [\n";
@@ -267,7 +320,12 @@ bool SaveFloatPlacements(const FloatPlacementMap& map) {
     out << "\n";
   }
   out << "  ]\n}\n";
-  return AtomicWriteUtf8File(FloatPlacementsPath(), out.str());
+  const bool ok =
+      AtomicWriteUtf8File(FloatPlacementsPath(), out.str(), true, false, true);
+  if (ok) {
+    g_float_guard.MarkSaved();
+  }
+  return ok;
 }
 
 void FloatRatiosFromScreen(POINT screen, double* rx, double* ry) {

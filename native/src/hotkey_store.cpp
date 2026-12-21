@@ -2,12 +2,14 @@
 
 #include "display_geom.h"
 #include "i18n.h"
+#include "log.h"
 #include "paths_util.h"
 #include "prompt_text.h"
 
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -211,7 +213,6 @@ std::vector<HotkeyDef> DefaultHotkeys() {
       H("settings", "hk_settings", 0, 0),
       // DeskNote / 记事本 — match docs + Python Ctrl+Shift+N.
       H("notes", "hk_notes", MOD_CONTROL | MOD_SHIFT, 'N'),
-      H("todos", "hk_todos", 0, 0),
   };
 }
 
@@ -256,65 +257,225 @@ std::wstring FormatHotkey(UINT modifiers, UINT vk) {
   return s;
 }
 
-std::vector<HotkeyDef> LoadHotkeys() {
-  auto defs = DefaultHotkeys();
-  std::ifstream in(HotkeyFile());
-  if (!in) {
-    return defs;
-  }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  const std::string json = ss.str();
-  for (auto& d : defs) {
-    size_t pos = 0;
-    while (true) {
-      const size_t start = json.find('{', pos);
-      if (start == std::string::npos) {
-        break;
-      }
-      const size_t end = json.find('}', start);
-      if (end == std::string::npos) {
-        break;
-      }
-      const std::string obj = json.substr(start, end - start + 1);
-      pos = end + 1;
-      std::string id, chord;
-      if (!FindStringField(obj, "id", &id) || id != d.id) {
-        continue;
-      }
+namespace {
+
+// loaded_ok 守卫 + 未知 id 条目暂存（未来版本/已下线动作的绑定保存时
+// 原样回写，不被全量覆盖抹掉）。
+StoreLoadedGuard g_hotkey_guard;
+std::vector<std::pair<std::string, std::string>> g_hotkey_unknown;
+
+// 把 json 里的条目套到 defs 上。complete=false 表示结构损坏/截断或有
+// 条目缺字段/组合键不可解析：已读到的条目照常生效，未读到的 id 一律
+// 置未绑定（绝不回落默认值——截断尾部可能正是用户已解绑的键，
+// 默认复活会把键抢回来）。complete=true 时缺失 id 保留默认值（老文件
+// 早于新动作的合法兼容）。
+bool ParseHotkeysJson(const std::string& json, std::vector<HotkeyDef>* defs,
+                      std::vector<std::pair<std::string, std::string>>* unknown) {
+  bool complete = JsonTextLooksComplete(json);
+  std::vector<std::string> seen;
+  size_t pos = 0;
+  while (true) {
+    const size_t start = json.find('{', pos);
+    if (start == std::string::npos) {
+      break;
+    }
+    const size_t end = json.find('}', start);
+    if (end == std::string::npos) {
+      complete = false;  // 半截对象（截断写入）
+      break;
+    }
+    const std::string obj = json.substr(start, end - start + 1);
+    pos = end + 1;
+    std::string id, chord;
+    if (!FindStringField(obj, "id", &id)) {
       if (FindStringField(obj, "chord", &chord)) {
-        if (chord.empty()) {
-          // Explicit unbind from settings (Delete/Backspace) must persist;
-          // otherwise the default hotkey silently returns on every restart.
-          d.modifiers = 0;
-          d.vk = 0;
-          continue;
+        complete = false;  // 有 chord 无 id 的条目读不出归属
+      }
+      continue;  // 根对象等非条目对象
+    }
+    if (!FindStringField(obj, "chord", &chord)) {
+      complete = false;
+      continue;
+    }
+    seen.push_back(id);
+    HotkeyDef* target = nullptr;
+    for (auto& d : *defs) {
+      if (d.id == id) {
+        target = &d;
+        break;
+      }
+    }
+    if (!target) {
+      bool replaced = false;
+      for (auto& kv : *unknown) {
+        if (kv.first == id) {
+          kv.second = chord;
+          replaced = true;
+          break;
         }
-        UINT mods = 0, vk = 0;
-        if (ParseHotkey(WidenUtf8(chord), &mods, &vk) && vk != 0) {
-          d.modifiers = mods;
-          d.vk = vk;
+      }
+      if (!replaced) {
+        unknown->push_back({id, chord});
+      }
+      continue;
+    }
+    if (chord.empty()) {
+      // Explicit unbind from settings (Delete/Backspace) must persist;
+      // otherwise the default hotkey silently returns on every restart.
+      target->modifiers = 0;
+      target->vk = 0;
+      continue;
+    }
+    UINT mods = 0, vk = 0;
+    if (ParseHotkey(WidenUtf8(chord), &mods, &vk) && vk != 0) {
+      target->modifiers = mods;
+      target->vk = vk;
+    } else {
+      // 不可解析的组合键（损坏/未来格式）：置未绑定且标记降级，
+      // 保存被守卫拦住，磁盘原文保留待修复/升级。
+      target->modifiers = 0;
+      target->vk = 0;
+      complete = false;
+    }
+  }
+  if (!complete) {
+    for (auto& d : *defs) {
+      bool found = false;
+      for (const auto& id : seen) {
+        if (id == d.id) {
+          found = true;
+          break;
         }
+      }
+      if (!found) {
+        d.modifiers = 0;
+        d.vk = 0;  // 未读到 ≠ 未绑定过：不复活
       }
     }
   }
+  return complete;
+}
+
+}  // namespace
+
+std::vector<HotkeyDef> LoadHotkeys() {
+  const std::wstring path = HotkeyFile();
+  std::string json;
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    // 主文件不存在：.bak 完整则恢复（与其它 store 同口径），否则合法默认。
+    std::string bak;
+    bool bak_exists = false;
+    if (ReadUtf8FileStrict(path + L".bak", &bak, &bak_exists) && bak_exists &&
+        !bak.empty()) {
+      auto defs = DefaultHotkeys();
+      std::vector<std::pair<std::string, std::string>> unknown;
+      if (ParseHotkeysJson(bak, &defs, &unknown)) {
+        g_hotkey_unknown = std::move(unknown);
+        g_hotkey_guard.MarkLoaded(true);
+        LogLine(L"[hotkeys] main missing, restored from .bak");
+        return defs;
+      }
+    }
+    g_hotkey_unknown.clear();
+    g_hotkey_guard.MarkLoaded(true);
+    return DefaultHotkeys();
+  }
+  if (read && !json.empty()) {
+    auto defs = DefaultHotkeys();
+    std::vector<std::pair<std::string, std::string>> unknown;
+    if (ParseHotkeysJson(json, &defs, &unknown)) {
+      g_hotkey_unknown = std::move(unknown);
+      g_hotkey_guard.MarkLoaded(true);
+      return defs;
+    }
+    // 主文件损坏/部分解析：先试完整 .bak 恢复。
+    std::string bak;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty()) {
+      auto bak_defs = DefaultHotkeys();
+      std::vector<std::pair<std::string, std::string>> bak_unknown;
+      if (ParseHotkeysJson(bak, &bak_defs, &bak_unknown)) {
+        g_hotkey_unknown = std::move(bak_unknown);
+        g_hotkey_guard.MarkLoaded(true);
+        LogLine(L"[hotkeys] main corrupt, restored from .bak");
+        return bak_defs;
+      }
+    }
+    // 降级展示已读到的条目；保存被守卫拒绝，磁盘原文保留。
+    g_hotkey_unknown = std::move(unknown);
+    g_hotkey_guard.MarkLoaded(false);
+    LogLine(L"[hotkeys] hotkeys.json incomplete, refusing overwrite");
+    return defs;
+  }
+  // 存在却读不出/为空（截断）：试 .bak，救不回则全部未绑定 + 降级。
+  std::string bak;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty()) {
+    auto bak_defs = DefaultHotkeys();
+    std::vector<std::pair<std::string, std::string>> bak_unknown;
+    if (ParseHotkeysJson(bak, &bak_defs, &bak_unknown)) {
+      g_hotkey_unknown = std::move(bak_unknown);
+      g_hotkey_guard.MarkLoaded(true);
+      LogLine(L"[hotkeys] main unreadable/empty, restored from .bak");
+      return bak_defs;
+    }
+  }
+  auto defs = DefaultHotkeys();
+  for (auto& d : defs) {
+    d.modifiers = 0;
+    d.vk = 0;
+  }
+  g_hotkey_unknown.clear();
+  g_hotkey_guard.MarkLoaded(false);
+  LogLine(L"[hotkeys] hotkeys.json unreadable, refusing overwrite");
   return defs;
 }
 
-bool SaveHotkeys(const std::vector<HotkeyDef>& keys) {
+bool HotkeysLoadedOk() { return g_hotkey_guard.loaded_ok(); }
+
+bool SaveHotkeys(const std::vector<HotkeyDef>& keys, bool force) {
+  if (!g_hotkey_guard.CanSave(force)) {
+    LogLine(L"[hotkeys] skip SaveHotkeys: load was degraded");
+    return false;
+  }
+  if (!force && g_hotkey_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(HotkeyFile())) {
+    LogLine(L"[hotkeys] skip SaveHotkeys: disk file corrupt, never loaded");
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"hotkeys\": [\n";
-  for (size_t i = 0; i < keys.size(); ++i) {
-    const auto& k = keys[i];
-    out << "    {\"id\":\"" << Escape(k.id) << "\",\"chord\":\""
-        << Escape(NarrowUtf8(FormatHotkey(k.modifiers, k.vk))) << "\"}";
-    if (i + 1 < keys.size()) {
-      out << ",";
+  bool first = true;
+  auto emit = [&](const std::string& id, const std::string& chord) {
+    if (!first) {
+      out << ",\n";
     }
-    out << "\n";
+    first = false;
+    out << "    {\"id\":\"" << Escape(id) << "\",\"chord\":\""
+        << Escape(chord) << "\"}";
+  };
+  for (const auto& k : keys) {
+    emit(k.id, NarrowUtf8(FormatHotkey(k.modifiers, k.vk)));
   }
-  out << "  ]\n}\n";
-  return AtomicWriteUtf8File(HotkeyFile(), out.str());
+  for (const auto& kv : g_hotkey_unknown) {
+    bool shadowed = false;
+    for (const auto& k : keys) {
+      if (k.id == kv.first) {
+        shadowed = true;
+        break;
+      }
+    }
+    if (!shadowed) {
+      emit(kv.first, kv.second);
+    }
+  }
+  out << "\n  ]\n}\n";
+  const bool ok =
+      AtomicWriteUtf8File(HotkeyFile(), out.str(), true, false, true);
+  if (ok) {
+    g_hotkey_guard.MarkSaved();
+  }
+  return ok;
 }
 
 bool ParseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {

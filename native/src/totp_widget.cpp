@@ -52,6 +52,27 @@ std::recursive_mutex& LocalFileMutex() {
   return mu;
 }
 
+// 导入批次的会话绑定校验：账号规范化口径与 notes_cloud_sync 一致
+// （去空白、ASCII 小写）。代次或账号任一变化都视为登出/换号。
+std::wstring NormalizeImportAccount(const std::wstring& login) {
+  std::wstring out;
+  for (wchar_t c : login) {
+    if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') continue;
+    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    out.push_back(c);
+  }
+  return out;
+}
+
+bool ImportSessionMatches(uint64_t session_gen, const std::wstring& account) {
+  if (account.empty()) {
+    return !VaultHttpLoggedIn();
+  }
+  return VaultHttpLoggedIn() &&
+         VaultHttpSessionGeneration() == session_gen &&
+         NormalizeImportAccount(VaultHttpSessionLogin()) == account;
+}
+
 constexpr int kBaseW = 480;
 constexpr int kRowH = 64;
 constexpr int kGroupH = 28;
@@ -248,6 +269,8 @@ void TotpWidget::Destroy() {
   pending_adds_.clear();
   add_done_ = nullptr;
   importing_ = false;
+  import_session_gen_ = 0;
+  import_account_.clear();
   {
     std::lock_guard<std::mutex> lk(export_state_->mu);
     export_state_->alive = false;
@@ -625,9 +648,17 @@ void TotpWidget::ApplyRemote(std::vector<VaultHttpTotp> remote,
     if (!dup_cloud_ids.empty()) {
       LogLine(L"[totp] 检测到 %zu 条完全重复的云端条目，后台自动清理",
               dup_cloud_ids.size());
-      std::thread([ids = std::move(dup_cloud_ids)]() {
+      // id 来自当前账号的云端列表：捕获期望会话，线程执行前换号则
+      // 中止，绝不拿新账号 token 删新账号里同 id 的条目。
+      const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+      std::thread([ids = std::move(dup_cloud_ids), expected]() {
         for (int id : ids) {
-          VaultHttpTotpDelete(id);
+          VaultRequestError req_err = VaultRequestError::None;
+          if (!VaultHttpTotpDelete(id, expected, &req_err) &&
+              (req_err == VaultRequestError::SessionMismatch ||
+               req_err == VaultRequestError::NotLoggedIn)) {
+            break;  // 会话已变化，剩余 id 不属于当前账号，停止清理
+          }
         }
       }).detach();
     }
@@ -786,17 +817,15 @@ void TotpWidget::OnExportLoaded(uint64_t gen) {
   if (done) done(std::move(snap));
 }
 
-bool TotpWidget::AddEntry(const totp::OtpauthEntry& entry,
-                          const std::vector<BYTE>& master_key) {
-  return AddEntries({entry}, master_key) > 0;
-}
-
 int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
                            const std::vector<BYTE>& master_key,
                            int* degraded_out) {
   if (entries.empty()) return 0;
 
   const bool cloud = !master_key.empty() && VaultHttpLoggedIn();
+  // 批次开始时原子捕获期望会话；逐条请求内部复核，批次中途（兄弟
+  // 进程）换号时剩余条目降级本地，不以新账号 token 写入（P1-2）。
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
   int ok = 0;
   int degraded = 0;   // 云端失败降级到本地的条数（用于提示用户）
   std::vector<VaultHttpTotp> local_fallback;
@@ -830,7 +859,9 @@ int TotpWidget::AddEntries(const std::vector<totp::OtpauthEntry>& entries,
 
     if (cloud) {
       int new_id = 0;
-      if (VaultHttpTotpCreate(item, master_key, &new_id)) {
+      VaultRequestError req_err = VaultRequestError::None;
+      if (VaultHttpTotpCreate(item, master_key, &new_id, expected,
+                              &req_err)) {
         ++ok;
         continue;   // 云端成功后由循环末尾统一 Reload 拉回列表
       }
@@ -887,6 +918,11 @@ void TotpWidget::AddEntriesAsync(
   job.entries = entries;
   job.key = master_key;
   job.done = std::move(done);
+  // 代次与账号必须原子捕获：分开读时中间换号会拼出从未共存过的
+  // (gen, account)，之后整批被误判或漏判。
+  const VaultExpectedSession captured = VaultHttpCaptureExpectedSession();
+  job.session_gen = captured.generation;
+  job.account = captured.account;
   pending_adds_.push_back(std::move(job));
   if (!importing_) StartNextAdd();
 }
@@ -903,6 +939,8 @@ void TotpWidget::StartNextAdd() {
   pending_adds_.erase(pending_adds_.begin());
   importing_ = true;
   add_done_ = std::move(job.done);
+  import_session_gen_ = job.session_gen;
+  import_account_ = job.account;
 
   // 与同步 AddEntries 同口径组装条目（sort_order 单调基准、空 secret
   // 跳过不计数），组装在 UI 线程做，后台只跑网络上传。
@@ -927,6 +965,39 @@ void TotpWidget::StartNextAdd() {
     items.push_back(std::move(item));
   }
 
+  // 排队期间已登出/换号（外部进程广播等绕过 UI 守卫的路径）：整批只
+  // 降级落本地，绝不用新会话 + 旧主密钥写入别的账号。状态恢复与正常
+  // 完成一致：清 importing_、回调 done、继续排空队列。
+  if (!ImportSessionMatches(job.session_gen, job.account)) {
+    LogLine(L"%s", L"TOTP: 导入排队期间会话已变化，条目降级存本地");
+    if (!items.empty()) {
+      AppendLocal(items);
+      for (auto& item : items) {
+        const bool dup = std::any_of(
+            entries_.begin(), entries_.end(), [&](const VaultHttpTotp& e) {
+              return e.id <= 0 && e.title == item.title &&
+                     e.issuer == item.issuer && e.secret == item.secret;
+            });
+        if (!dup) entries_.push_back(item);
+      }
+    }
+    const int saved = static_cast<int>(items.size());
+    importing_ = false;
+    import_session_gen_ = 0;
+    import_account_.clear();
+    if (!job.key.empty()) {
+      SecureZeroMemory(job.key.data(), job.key.size());
+    }
+    ClampScrollOffset();
+    UpdateSizeForContent();
+    Present();
+    AddDoneFn done = std::move(add_done_);
+    add_done_ = nullptr;
+    if (done) done(saved, saved);
+    StartNextAdd();
+    return;
+  }
+
   uint64_t gen = 0;
   {
     std::lock_guard<std::mutex> lk(add_state_->mu);
@@ -937,17 +1008,40 @@ void TotpWidget::StartNextAdd() {
   auto state = add_state_;
   HWND target = hwnd_;
   std::thread([state, target, gen, items = std::move(items),
-               key = std::move(job.key)]() mutable {
+               key = std::move(job.key), session_gen = job.session_gen,
+               account = job.account]() mutable {
     int saved = 0;
     int degraded = 0;
     std::vector<VaultHttpTotp> fallback;
     for (auto& item : items) {
+      // 逐条校验会话代次/账号：导入中途登出/换号后，剩余条目只降级
+      // 落本地，不以新账号 token + 旧账号主密钥写入新账号。
+      if (!ImportSessionMatches(session_gen, account)) {
+        LogLine(L"%s", L"TOTP: 导入中途会话已变化，剩余条目降级存本地");
+        ++degraded;
+        ++saved;
+        fallback.push_back(item);
+        continue;
+      }
       int new_id = 0;
-      if (VaultHttpTotpCreate(item, key, &new_id)) {
+      // 预检（ImportSessionMatches）只是快速降级；请求内部在取 token
+      // 的同一快照上按入队时 gen/account 复核，预检与发请求之间换号
+      // 也中止不发，条目走下面的降级落本地（P1-2）。
+      VaultExpectedSession expected;
+      expected.generation = session_gen;
+      expected.account = account;
+      expected.enabled = true;
+      VaultRequestError req_err = VaultRequestError::None;
+      if (VaultHttpTotpCreate(item, key, &new_id, expected, &req_err)) {
         ++saved;
         continue;
       }
-      LogLine(L"%s", L"TOTP: 云端保存失败，降级存本地");
+      if (req_err == VaultRequestError::SessionMismatch ||
+          req_err == VaultRequestError::NotLoggedIn) {
+        LogLine(L"%s", L"TOTP: 导入中途会话已变化，条目降级存本地");
+      } else {
+        LogLine(L"%s", L"TOTP: 云端保存失败，降级存本地");
+      }
       ++degraded;
       ++saved;
       fallback.push_back(item);
@@ -1006,6 +1100,10 @@ void TotpWidget::OnAddDone(uint64_t gen) {
     return;
   }
   importing_ = false;
+  const bool session_same =
+      ImportSessionMatches(import_session_gen_, import_account_);
+  import_session_gen_ = 0;
+  import_account_.clear();
 
   // 降级条目已落盘；并入内存让 Reload 回来之前也看得到。已在内存
   // 的同条目不重复追加（重复导入同一账号时避免双行）。
@@ -1022,8 +1120,12 @@ void TotpWidget::OnAddDone(uint64_t gen) {
   Present();
 
   // 与同步路径一致：最后统一 Reload 一次拉回云端列表（异步，
-  // OnRemoteLoaded 合并保留 id==0 的降级条目）。
-  Reload(key);
+  // OnRemoteLoaded 合并保留 id==0 的降级条目）。会话已变化时跳过：
+  // 不能拿旧账号主密钥去拉/解新账号的列表，面板状态由登出/换号
+  // 路径统一刷新；本地降级条目已并入内存并落盘，不丢。
+  if (session_same) {
+    Reload(key);
+  }
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
   }
@@ -1036,11 +1138,15 @@ void TotpWidget::OnAddDone(uint64_t gen) {
 
 bool TotpWidget::RemoveAt(size_t index) {
   if (index >= entries_.size()) return false;
+  // 与 ConfirmAndRemoveAt 同口径兜底：导入/导出在途不删，避免与后台
+  // 导入的落盘/回填竞态（删除云端条目还会用当前会话 token）。
+  if (Importing() || export_pending_ || exporting_) return false;
 
   const std::wstring title = entries_[index].title;
   const int id = entries_[index].id;
   if (id > 0 && VaultHttpLoggedIn()) {
-    if (!VaultHttpTotpDelete(id)) {
+    const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+    if (!VaultHttpTotpDelete(id, expected, nullptr)) {
       LogLine(L"%s", L"TOTP: 云端删除失败");
       ShowToast(L"删除失败，请检查网络连接");
       return false;
@@ -1090,6 +1196,10 @@ void TotpWidget::ConfirmAndRemoveAt(size_t index) {
   if (index >= entries_.size()) return;
   if (export_pending_ || exporting_) {
     ShowToast(L"正在导出验证器，稍后再删除");
+    return;
+  }
+  if (Importing()) {
+    ShowToast(L"正在导入验证器，稍后再删除");
     return;
   }
   // 模态弹窗期间后台刷新/导入可能重建 entries_，提前快照稳定标识，确认后重新定位。

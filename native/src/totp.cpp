@@ -195,10 +195,6 @@ int SecondsRemaining(const Params& p, int64_t unix_seconds) {
   return period - static_cast<int>(unix_seconds % period);
 }
 
-int SecondsRemainingNow(const Params& p) {
-  return SecondsRemaining(p, static_cast<int64_t>(time(nullptr)));
-}
-
 bool Verify(const std::string& base32_secret, const Params& p,
             const std::string& user_code, int window) {
   if (user_code.empty()) return false;

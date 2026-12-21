@@ -389,7 +389,8 @@ std::wstring AtomicTempPathFor(const std::wstring& path) {
 }
 
 bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
-                         bool keep_bak, bool restrict_owner) {
+                         bool keep_bak, bool restrict_owner,
+                         bool bak_requires_valid_json) {
   if (path.empty()) {
     return false;
   }
@@ -410,15 +411,39 @@ bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
     DeleteFileW(tmp.c_str());
     return false;
   }
-  if (restrict_owner) {
-    RestrictFileToCurrentUser(tmp);
+  if (restrict_owner && !RestrictFileToCurrentUser(tmp)) {
+    // Callers passing restrict_owner write secrets (private keys, session
+    // token, DPAPI bundles): never publish them with a default ACL.
+    LogLine(L"[paths] restrict-owner failed, refusing write: %s",
+            path.c_str());
+    DeleteFileW(tmp.c_str());
+    return false;
   }
   if (keep_bak) {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
         !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
         (fad.nFileSizeHigh != 0 || fad.nFileSizeLow != 0)) {
-      CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE);
+      bool promote = true;
+      if (bak_requires_valid_json) {
+        // 提升前校验：现有主文件已损坏/截断时不提升，保住上一份好 .bak。
+        // 读不出（锁定/超限）同样不提升——宁可 .bak 旧一版，不可被污染。
+        std::string current;
+        promote = ReadUtf8FileStrict(path, &current) &&
+                  JsonTextLooksComplete(current);
+        if (!promote) {
+          LogLine(L"[paths] skip .bak promotion, main file not valid JSON: %s",
+                  path.c_str());
+        }
+      }
+      if (promote) {
+        CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE);
+        if (restrict_owner) {
+          // CopyFile creates the .bak with the directory's default ACL;
+          // a secret's backup must be as tight as the main file.
+          RestrictFileToCurrentUser(path + L".bak");
+        }
+      }
     }
   }
   if (!MoveFileExW(tmp.c_str(), path.c_str(),
@@ -463,6 +488,49 @@ std::string EscapeJsonUtf8(const std::string& s) {
           out.push_back(kHex[c & 0x0F]);
         } else {
           out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+std::wstring EscapeJsonWide(const std::wstring& s) {
+  static constexpr wchar_t kHex[] = L"0123456789abcdef";
+  std::wstring out;
+  out.reserve(s.size() + 8);
+  for (wchar_t c : s) {
+    switch (c) {
+      case L'\\':
+        out += L"\\\\";
+        break;
+      case L'"':
+        out += L"\\\"";
+        break;
+      case L'\b':
+        out += L"\\b";
+        break;
+      case L'\f':
+        out += L"\\f";
+        break;
+      case L'\n':
+        out += L"\\n";
+        break;
+      case L'\r':
+        out += L"\\r";
+        break;
+      case L'\t':
+        out += L"\\t";
+        break;
+      default:
+        if (c < 0x20 || c == 0x2028 || c == 0x2029) {
+          out += L"\\u";
+          out.push_back(kHex[(c >> 12) & 0x0F]);
+          out.push_back(kHex[(c >> 8) & 0x0F]);
+          out.push_back(kHex[(c >> 4) & 0x0F]);
+          out.push_back(kHex[c & 0x0F]);
+        } else {
+          out.push_back(c);
         }
         break;
     }
@@ -579,40 +647,62 @@ bool FileMissingOrTiny(const std::wstring& path, std::uint32_t min_bytes) {
   return fad.nFileSizeLow < min_bytes;
 }
 
-bool ReadUtf8FileWithBak(const std::wstring& path, std::string* out) {
+bool ReadUtf8FileStrict(const std::wstring& path, std::string* out,
+                        bool* exists) {
+  if (exists) {
+    *exists = false;
+  }
   if (!out) {
     return false;
   }
   out->clear();
-  for (const std::wstring& candidate : {path, path + L".bak"}) {
-    HANDLE h = CreateFileW(
-        candidate.c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-      continue;
-    }
-    LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 8 * 1024 * 1024) {
-      CloseHandle(h);
-      continue;
-    }
-    std::string buf(static_cast<size_t>(sz.QuadPart), '\0');
-    DWORD read = 0;
-    const BOOL ok =
-        ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr);
-    CloseHandle(h);
-    if (!ok || read == 0) {
-      continue;
-    }
-    buf.resize(read);
-    *out = std::move(buf);
-    if (candidate != path) {
-      LogLine(L"[paths] restored %s from .bak", path.c_str());
-    }
-    return true;
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) ||
+      (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    return false;  // 不存在（或不是文件）
   }
-  return false;
+  if (exists) {
+    *exists = true;
+  }
+  HANDLE h = CreateFileW(
+      path.c_str(), GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return false;  // 存在却打不开（锁定/权限）
+  }
+  LARGE_INTEGER sz{};
+  if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 ||
+      sz.QuadPart > 8 * 1024 * 1024) {
+    CloseHandle(h);
+    return false;
+  }
+  if (sz.QuadPart == 0) {
+    CloseHandle(h);
+    return true;  // 空文件：读到了，内容为空（由调用方判损坏/合法）
+  }
+  std::string buf(static_cast<size_t>(sz.QuadPart), '\0');
+  DWORD read = 0;
+  const BOOL ok =
+      ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr);
+  CloseHandle(h);
+  if (!ok || read != buf.size()) {
+    return false;  // 短读：内容不可信
+  }
+  *out = std::move(buf);
+  return true;
+}
+
+bool StoreDiskMainLooksCorrupt(const std::wstring& path) {
+  std::string current;
+  bool exists = false;
+  if (!ReadUtf8FileStrict(path, &current, &exists)) {
+    return exists;  // 存在却读不出 → 损坏口径；不存在 → 可写
+  }
+  if (current.empty()) {
+    return false;
+  }
+  return !JsonTextLooksComplete(current);
 }
 
 namespace {

@@ -5,20 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>验证器云同步账号</title>
 <style>
+  /* 与 account_login.html 共用同一套登录框结构/token（标题+说明、状态/
+     错误横幅、字段、主按钮、浏览器登录、底部取消）；宿主注入六主题
+     派生 vars 覆盖浅色回退，本页不写死蓝色底/边框。功能差异只保留
+     本框的解锁态（已登录账号 pill + 切换账号）、本机模式入口与
+     高级同步服务器地址。 */
   :root {
-    --card: #FFFFFF;
-    --border: #DCE3E9;
-    --border-hover: #C3CFDA;
-    --text: #22303E;
-    --muted: #5C7185;
-    --faint: #607386;
+    --card: #FFFFFF; --card-sub: #EDF1F4;
+    --border: #D9E1E8; --border-hover: #C3CFDA;
+    --text: #22303E; --muted: #5C7185; --faint: #607386;
     --hover: #EDF1F4;
-    --primary: #4F7EC4;
-    --primary-hover: #3D68AC;
-    --danger: #D83931;
-    --danger-soft: #FDECEC;
-    --accent-soft: #E7EEF7;
-    --shadow: 0 8px 24px rgba(31,46,61,.12), 0 0 0 1px rgba(31,46,61,.04);
+    --accent: #4F7EC4; --accent-soft: rgba(79, 126, 196, 0.12);
+    --accent-border: rgba(79, 126, 196, 0.45); --accent-hover: #3D68AC;
+    --nav-active: #3D68AC;
+    --primary: #4F7EC4; --primary-hover: #3D68AC;
+    --danger: #D83931; --danger-soft: #FDECEC;
+    --shadow-lg: 0 18px 48px rgba(31, 46, 61, 0.22);
     --radius: 12px;
   }
   * { box-sizing: border-box; }
@@ -27,54 +29,50 @@
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
     background: transparent; color: var(--text); font-size: 13px;
     -webkit-font-smoothing: antialiased;
-    user-select: none;
   }
   #wrap {
-    height: 100%; display: flex; align-items: center; justify-content: center;
-    padding: 12px; background: transparent;
+    height: 100%; display: flex; padding: 12px; overflow-y: auto;
+    background: transparent;
   }
   #card {
-    width: 100%; max-width: 380px; position: relative;
+    width: 100%; max-width: 380px; margin: auto; position: relative;
     background: var(--card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 18px 22px 18px;
-    box-shadow: var(--shadow);
-    animation: mistIn 160ms cubic-bezier(0.16,1,0.3,1);
+    border-radius: var(--radius); padding: 20px 22px 16px;
+    box-shadow: var(--shadow-lg);
+    animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   @keyframes mistIn {
-    from { opacity:0; transform:translateY(8px) scale(.97); }
-    to   { opacity:1; transform:none; }
+    from { opacity: 0; transform: translateY(8px) scale(0.97); }
+    to { opacity: 1; transform: none; }
   }
   #close {
-    position: absolute; top: 12px; right: 12px;
+    position: absolute; top: 10px; right: 10px;
     width: 28px; height: 28px; border: none;
     background: transparent; color: var(--faint); font-size: 16px;
     border-radius: 8px; cursor: pointer; line-height: 1;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease;
   }
   #close:hover { background: var(--hover); color: var(--text); }
+  #close:disabled { opacity: 0.45; cursor: default; }
+  #close:disabled:hover { background: transparent; color: var(--faint); }
   .head-title {
     margin: 0 28px 4px 0; font-size: 16px; font-weight: 600; color: var(--text);
   }
-  .head-sub {
-    margin: 0 0 12px; font-size: 12px; color: var(--muted); line-height: 1.5;
+  .head-sub { margin: 0 0 12px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+  /* 状态（进行中，accent）与错误（danger）分开：进行中不再染红。 */
+  .banner {
+    display: none; margin-bottom: 12px; padding: 8px 12px; border-radius: 10px;
+    font-size: 12px; line-height: 1.5;
   }
-  .tabs {
-    display: flex; gap: 0; margin-bottom: 16px;
-    border-bottom: 1px solid var(--border);
-  }
-  .tab {
-    flex: 1; padding: 8px 0; font-size: 13px; font-weight: 500;
-    color: var(--muted); background: none; border: none;
-    border-bottom: 2px solid transparent; margin-bottom: -1px;
-    cursor: pointer; transition: all 140ms ease;
-  }
-  .tab.active { color: var(--primary); border-bottom-color: var(--primary); }
-  .tab:hover:not(.active) { color: var(--text); }
+  .banner.show { display: block; }
+  #status-box { background: var(--accent-soft); color: var(--nav-active); }
+  #error-box { background: var(--danger-soft); color: var(--danger); }
+  /* 已登录未解锁：当前账号 pill + 切换账号（本框独有）。 */
   .account-pill {
     display: flex; align-items: center; justify-content: space-between;
     gap: 8px; padding: 9px 12px; margin-bottom: 14px;
-    border-radius: 8px; background: var(--accent-soft);
-    border: 1px solid rgba(79,126,196,.16);
+    border-radius: 10px; background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
   }
   .account-pill .acct-name {
     font-weight: 600; color: var(--text); overflow: hidden;
@@ -83,109 +81,114 @@
   .account-pill .acct-label { font-size: 11px; color: var(--muted); }
   .link-btn {
     border: none; background: none; padding: 2px 4px;
-    color: var(--primary); font-size: 12px; cursor: pointer;
+    color: var(--nav-active); font-size: 12px; cursor: pointer;
     font-family: inherit; white-space: nowrap;
   }
   .link-btn:hover { text-decoration: underline; }
+  .link-btn:disabled { opacity: 0.55; cursor: default; text-decoration: none; }
+  .adv { margin: 2px 0 12px; font-size: 12px; color: var(--muted); }
+  .adv summary { cursor: pointer; color: var(--muted); }
+  .adv summary:hover { color: var(--text); }
+  .adv .field { margin-top: 8px; margin-bottom: 0; }
   .field { margin-bottom: 10px; }
   .field label {
     display: block; margin-bottom: 5px;
     font-size: 12px; color: var(--muted); font-weight: 500;
   }
   .field input {
-    width: 100%; height: 34px; padding: 0 10px;
+    width: 100%; height: 36px; padding: 0 11px;
     border: 1px solid var(--border-hover); border-radius: 10px;
-    font: inherit; color: var(--text); background: var(--card, #fff);
-    transition: all 140ms ease; user-select: text;
+    font: inherit; color: var(--text); background: var(--card-sub);
+    transition: border-color 140ms ease;
   }
-  .field input:focus { border-color: var(--primary); }
-  #error-box {
-    display: none; margin-bottom: 12px;
-    padding: 8px 10px; border-radius: 6px;
-    background: var(--danger-soft); color: var(--danger);
-    font-size: 12px; line-height: 1.45;
+  .field input:focus { border-color: var(--accent); }
+  .field input.error { border-color: var(--danger); }
+  .field input:disabled { opacity: 0.6; }
+  #submit {
+    width: 100%; height: 36px; margin-top: 2px;
+    background: var(--primary); border: 1px solid transparent; border-radius: 8px;
+    color: #fff; font: inherit; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: background 140ms ease, transform 140ms ease;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
   }
-  #error-box.show { display: block; }
-  .actions {
-    display: flex; align-items: center; justify-content: flex-end;
-    gap: 8px; margin-top: 16px;
+  #submit:hover { background: var(--primary-hover); }
+  #submit:active { transform: scale(0.98); }
+  #submit:disabled { opacity: 0.55; cursor: default; transform: none; }
+  .spin {
+    display: none; width: 14px; height: 14px; flex-shrink: 0;
+    border: 2px solid rgba(255, 255, 255, 0.4);
+    border-top-color: #fff; border-radius: 50%;
+    animation: spin 0.7s linear infinite;
   }
-  .actions .spacer { flex: 1; }
-  .btn {
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #submit.loading .spin { display: block; }
+  .divider {
+    display: flex; align-items: center; gap: 10px;
+    margin: 10px 0; color: var(--muted); font-size: 11px;
+  }
+  .divider::before, .divider::after {
+    content: ""; flex: 1; height: 1px; background: var(--border);
+  }
+  #browser-login {
+    width: 100%; height: 36px;
+    background: var(--accent-soft); border: 1px solid var(--accent-border);
+    border-radius: 8px; color: var(--nav-active);
+    font: inherit; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: border-color 140ms ease, background 140ms ease;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+  }
+  #browser-login svg {
+    width: 15px; height: 15px; flex-shrink: 0;
+    stroke: currentColor; fill: none; stroke-width: 1.7;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  #browser-login:hover { border-color: var(--accent); }
+  #browser-login:disabled { opacity: 0.55; cursor: default; }
+  #browser-login:disabled:hover { border-color: var(--accent-border); }
+  .foot {
+    display: flex; align-items: center; gap: 8px; margin-top: 12px;
+  }
+  .foot .hint { font-size: 12px; color: var(--faint); }
+  .foot .spacer { flex: 1; }
+  .btn-cancel {
     height: 34px; padding: 0 14px; border-radius: 8px;
     font: inherit; font-weight: 600; cursor: pointer;
-    border: 1px solid var(--border-hover); background: var(--card, #fff); color: var(--text);
-    transition: all 140ms ease;
+    border: 1px solid var(--border-hover); background: var(--card);
+    color: var(--text); transition: background 140ms ease;
   }
-  .btn:hover { background: var(--hover); }
-  .btn.primary {
-    border-color: var(--primary); background: var(--primary); color: #fff;
-  }
-  .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
-  .btn:disabled { opacity: .6; cursor: not-allowed; }
-  .browser-login-wrap { margin-top: 12px; }
-  .btn-browser {
-    width: 100%; height: 34px; border-radius: 9px;
-    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
-    border: 1px solid var(--border-hover);
-    background: var(--accent-soft); color: var(--primary);
-    display: flex; align-items: center; justify-content: center; gap: 6px;
-    transition: all 140ms ease;
-  }
-  .btn-browser:hover { border-color: var(--primary); filter: brightness(0.98); }
-  .btn-browser:disabled { opacity: .6; cursor: not-allowed; }
-  .adv {
-    margin-top: 6px; margin-bottom: 4px;
-    font-size: 12px; color: var(--muted);
-  }
-  .adv summary { cursor: pointer; user-select: none; color: var(--muted); }
-  .adv summary:hover { color: var(--text); }
-  .adv .field { margin-top: 8px; margin-bottom: 0; }
+  .btn-cancel:hover { background: var(--hover); }
+  .btn-cancel:disabled { opacity: 0.55; cursor: default; }
+  .btn-cancel:disabled:hover { background: var(--card); }
   .hidden { display: none !important; }
-
-  /* Batch-3 component spec: one focus ring for every interactive element. */
-  button:focus-visible, input:focus-visible, select:focus-visible,
-  textarea:focus-visible, a:focus-visible, summary:focus-visible,
-  .item:focus-visible, #scan-zone:focus-visible {
-    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
+  button:focus-visible, input:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  .chip:focus-within {
-    outline: 2px solid var(--accent, var(--primary, #4F7EC4));
-    outline-offset: 2px;
-  }
-
-  /* Batch-5 family details: selection, thin token scrollbars, reduced
-     motion. color-scheme lets UA chrome (scrollbars, form controls)
-     follow the injected theme; applyUiTheme pins it inline on push. */
   :root { color-scheme: light dark; }
-  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  ::selection { background: var(--accent-soft); color: var(--text); }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    background: var(--border-hover);
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
-  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
     }
+    /* Loading spinner is functional feedback, not decoration: keep it. */
+    .spin { animation: spin 0.7s linear infinite !important; }
   }
 </style>
 </head>
 <body>
 <div id="wrap">
-  <div id="card">
-    <button id="close" title="关闭">×</button>
+  <div id="card" role="dialog" aria-modal="true" aria-labelledby="title">
+    <button id="close" type="button" aria-label="关闭" title="关闭">×</button>
     <h2 class="head-title" id="title">云同步账号</h2>
     <p class="head-sub" id="sub">DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。</p>
-
-    <div class="tabs hidden" id="tabs">
-      <button class="tab active" data-tab="login">登录</button>
-      <!-- 注册入口已关闭：单页签无需占用额外高度 -->
-    </div>
 
     <div class="account-pill hidden" id="unlock-pill">
       <div>
@@ -195,7 +198,8 @@
       <button class="link-btn" id="btn-switch" type="button">切换账号</button>
     </div>
 
-    <div id="error-box"></div>
+    <div class="banner" id="status-box" role="status"></div>
+    <div class="banner" id="error-box" role="alert"></div>
 
     <div class="field" id="f-login">
       <label for="inp-login">账号（用户名或邮箱）</label>
@@ -203,98 +207,130 @@
     </div>
     <div class="field" id="f-pass">
       <label for="inp-pass" id="lbl-pass">密码</label>
-      <input id="inp-pass" type="password" autocomplete="current-password" placeholder="请输入密码（本机不保存明文）" />
-    </div>
-    <div class="field hidden" id="f-pass2">
-      <label for="inp-pass2">确认密码</label>
-      <input id="inp-pass2" type="password" autocomplete="new-password" placeholder="请再次输入密码" />
+      <input id="inp-pass" type="password" autocomplete="current-password" placeholder="请输入密码" />
     </div>
 
     <details class="adv" id="adv-box">
       <summary>高级：同步服务器地址（支持自建 HTTPS）</summary>
       <div class="field">
-        <input id="inp-api" type="text" placeholder="https://your-server.example/api/" />
+        <input id="inp-api" type="text" aria-label="同步服务器地址"
+               placeholder="https://your-server.example/api/" />
       </div>
     </details>
 
-    <div class="browser-login-wrap" id="browser-login-wrap">
-      <button class="btn-browser" id="btn-browser-login" type="button">🌐 使用浏览器一键登录</button>
+    <button id="submit" type="button">
+      <span class="spin"></span>
+      <span id="submit-label">登录</span>
+    </button>
+    <div id="browser-block">
+      <div class="divider">或</div>
+      <button id="browser-login" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
+        <span id="browser-label">使用浏览器一键登录</span>
+      </button>
     </div>
 
-    <div class="actions">
+    <div class="foot">
       <button class="link-btn hidden" id="btn-local" type="button">仅使用本机模式</button>
+      <span class="hint" id="foot-hint">账号由站长开通</span>
       <span class="spacer"></span>
-      <button class="btn" id="btn-cancel" type="button">取消</button>
-      <button class="btn primary" id="btn-submit" type="button">登录</button>
+      <button class="btn-cancel" id="btn-cancel" type="button">取消</button>
     </div>
   </div>
 </div>
 <script>
 (() => {
-  const post = (obj) => {
+  'use strict';
+  const post = obj => {
     try { window.chrome.webview.postMessage(JSON.stringify(obj)); } catch (e) {}
   };
-  const $ = (id) => document.getElementById(id);
+  const $ = id => document.getElementById(id);
   let mode = 'login';  // 注册已关闭，只剩 login / unlock
   let busy = false;
   let allowLocal = false;
+  let busyKind = '';
 
-  const setError = (msg) => {
-    const el = $('error-box');
-    if (!msg) { el.textContent = ''; el.classList.remove('show'); return; }
-    el.textContent = msg;
-    el.classList.add('show');
-  };
+  function showError(msg) {
+    const box = $('error-box');
+    $('status-box').classList.remove('show');
+    box.textContent = msg || '';
+    box.classList.toggle('show', !!msg);
+  }
+  function showStatus(msg) {
+    const box = $('status-box');
+    $('error-box').classList.remove('show');
+    box.textContent = msg || '';
+    box.classList.toggle('show', !!msg);
+  }
+  function clearBanners() {
+    $('error-box').classList.remove('show');
+    $('status-box').classList.remove('show');
+    document.querySelectorAll('input.error')
+      .forEach(el => el.classList.remove('error'));
+  }
 
-  const setBusy = (on) => {
+  // busy 口径与在线笔记登录框一致：进行中禁用提交/浏览器/取消/关闭/
+  // 本机模式/切换账号，Esc 也不关窗，等宿主结果回填。
+  function setBusy(on, kind) {
     busy = on;
-    $('btn-submit').disabled = on;
+    busyKind = on ? (kind || mode) : '';
+    const btn = $('submit');
+    btn.disabled = on;
+    btn.classList.toggle('loading', on && busyKind !== 'browser');
+    $('submit-label').textContent = on && busyKind !== 'browser'
+      ? (mode === 'unlock' ? '解锁中…' : '登录中…')
+      : (mode === 'unlock' ? '解锁' : '登录');
+    $('browser-login').disabled = on;
+    $('browser-label').textContent =
+      (on && busyKind === 'browser') ? '等待浏览器授权…' : '使用浏览器一键登录';
     $('btn-cancel').disabled = on;
-    $('btn-browser-login').disabled = on;
-    if (on) {
-      $('btn-submit').textContent = mode === 'unlock' ? '解锁中…' : '登录中…';
-    } else {
-      $('btn-submit').textContent = mode === 'unlock' ? '解锁' : '登录';
-    }
-  };
+    $('close').disabled = on;
+    $('btn-local').disabled = on;
+    $('btn-switch').disabled = on;
+    $('inp-login').disabled = on;
+    $('inp-pass').disabled = on;
+    $('inp-api').disabled = on;
+  }
 
-  const applyMode = (nextMode, loginName) => {
-    mode = nextMode;
-    setError('');
+  function cancel() {
+    if (busy) return;
+    post({ type: 'action', id: 'cancel' });
+  }
+
+  // 解锁窗比登录窗矮：切换账号进登录态时请宿主把窗口长高，
+  // 否则登录表单会被裁掉（宿主 totp_add_dialog 处理 resize）。
+  function requestResize() {
+    post({ type: 'action', id: 'resize',
+           height: mode === 'unlock' ? 368 : 512 });
+  }
+
+  function applyMode(nextMode, loginName) {
+    mode = nextMode === 'unlock' ? 'unlock' : 'login';
+    clearBanners();
     setBusy(false);
     const isUnlock = mode === 'unlock';
-    $('tabs').classList.add('hidden');
     $('unlock-pill').classList.toggle('hidden', !isUnlock);
     $('f-login').classList.toggle('hidden', isUnlock);
-    // 注册入口已关闭，确认密码框恒隐藏。
-    $('f-pass2').classList.add('hidden');
     $('adv-box').classList.toggle('hidden', isUnlock);
+    $('browser-block').classList.toggle('hidden', isUnlock);
     $('btn-local').classList.toggle('hidden', !allowLocal);
-    $('browser-login-wrap').classList.toggle('hidden', isUnlock);
+    $('foot-hint').classList.toggle('hidden', isUnlock || allowLocal);
     $('title').textContent = isUnlock ? '解锁桌面验证器' : '云同步账号';
     $('sub').textContent = isUnlock
       ? '重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。'
       : 'DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。';
     $('lbl-pass').textContent = isUnlock ? '账号密码' : '密码';
-    document.querySelectorAll('.tab').forEach((t) => {
-      t.classList.toggle('active', t.dataset.tab === mode);
-    });
+    $('submit-label').textContent = isUnlock ? '解锁' : '登录';
     if (typeof loginName === 'string' && loginName) {
       $('acct-name').textContent = loginName;
       if (!$('inp-login').value) $('inp-login').value = loginName;
     }
+    requestResize();
     setTimeout(() => {
       if (isUnlock) $('inp-pass').focus();
       else $('inp-login').focus();
     }, 30);
-  };
-
-  document.querySelectorAll('.tab').forEach((t) => {
-    t.addEventListener('click', () => {
-      if (busy) return;
-      applyMode(t.dataset.tab);
-    });
-  });
+  }
 
   $('btn-switch').addEventListener('click', () => {
     if (busy) return;
@@ -309,44 +345,55 @@
     post({ type: 'action', id: 'local' });
   });
 
-  $('btn-browser-login').addEventListener('click', () => {
+  $('browser-login').addEventListener('click', () => {
     if (busy) return;
-    setError('');
-    const api_base = $('inp-api').value.trim();
-    setBusy(true);
-    post({ type: 'action', id: 'browser_login', api_base });
+    clearBanners();
+    setBusy(true, 'browser');
+    showStatus('已打开浏览器，请在星航导航完成登录授权（90 秒内有效）…');
+    post({ type: 'action', id: 'browser_login',
+           api_base: $('inp-api').value.trim() });
   });
 
-  $('btn-cancel').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
-  $('close').addEventListener('click', () => post({ type: 'action', id: 'cancel' }));
+  $('btn-cancel').addEventListener('click', cancel);
+  $('close').addEventListener('click', cancel);
 
-  const submit = () => {
+  function submit() {
     if (busy) return;
-    setError('');
+    clearBanners();
     const login = $('inp-login').value.trim();
     const pass = $('inp-pass').value;
     if (mode !== 'unlock' && !login) {
-      setError('请输入账号。');
+      $('inp-login').classList.add('error');
       $('inp-login').focus();
+      showError('请输入账号。');
       return;
     }
     if (!pass) {
-      setError('请输入密码。');
+      $('inp-pass').classList.add('error');
       $('inp-pass').focus();
+      showError('请输入密码。');
       return;
     }
-    const api_base = $('inp-api').value.trim();
-    setBusy(true);
-    post({ type: 'action', id: mode, login, password: pass, api_base });
-  };
-
-  $('btn-submit').addEventListener('click', submit);
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') post({ type: 'action', id: 'cancel' });
-    else if (e.key === 'Enter') submit();
+    setBusy(true, mode);
+    showStatus(mode === 'unlock' ? '正在解锁，请稍候…' : '正在登录，请稍候…');
+    post({ type: 'action', id: mode, login, password: pass,
+           api_base: $('inp-api').value.trim() });
+  }
+  $('submit').addEventListener('click', submit);
+  document.querySelectorAll('input').forEach(el => {
+    el.addEventListener('input', () => el.classList.remove('error'));
+  });
+  document.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    else if (e.key === 'Enter' &&
+             !/^(BUTTON|SUMMARY|A)$/.test(document.activeElement.tagName)) {
+      e.preventDefault();
+      submit();
+    }
   });
 
-  const handleHostMessage = (raw) => {
+  const handleHostMessage = raw => {
     let msg = raw;
     if (typeof msg === 'string') {
       try { msg = JSON.parse(msg); } catch (e) { return; }
@@ -357,21 +404,22 @@
       if (typeof msg.api_base === 'string') $('inp-api').value = msg.api_base;
       applyMode(msg.mode || 'login', msg.login || '');
     } else if (msg.type === 'busy') {
-      // Argon2id 派生要跑几百毫秒到一秒，期间主线程不阻塞，
-      // 但界面要明确告诉用户正在处理，避免重复点击。
-      setBusy(true);
-      setError(msg.message || '正在处理，请稍候…');
+      // Argon2id 派生要跑几百毫秒到一秒：状态横幅（accent）明确告诉
+      // 用户正在处理，不再借红色错误横幅。
+      if (!busy) setBusy(true, mode);
+      showStatus(msg.message || '正在处理，请稍候…');
     } else if (msg.type === 'error') {
       setBusy(false);
-      setError(msg.message || '操作失败，请重试。');
+      showError(msg.message || '操作失败，请重试。');
       $('inp-pass').select();
       $('inp-pass').focus();
     }
   };
-  // MistWebDialogPostJson / MistWebDialogPushState 通过 window.applyState(m) 推送
   window.applyState = handleHostMessage;
-  window.chrome.webview.addEventListener('message', (ev) => handleHostMessage(ev.data));
-
+  try {
+    window.chrome.webview.addEventListener('message',
+      ev => handleHostMessage(ev.data));
+  } catch (e) {}
   post({ type: 'action', id: 'ready' });
 })();
 </script>

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "totp.h"
+#include "vault_session_guard.h"
 
 // TOTP 验证器云端同步（StarNav Worker + D1）。
 //
@@ -31,16 +32,26 @@ struct VaultHttpTotp {
 bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
                        const std::vector<BYTE>& master_key,
                        bool* complete = nullptr);
+// 会话绑定版（P1-2）：expected 不一致时不发请求，*err 为
+// SessionMismatch/NotLoggedIn；发出后失败为 Failed，成功为 None。
+bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
+                       const std::vector<BYTE>& master_key, bool* complete,
+                       const VaultExpectedSession& expected,
+                       VaultRequestError* err = nullptr);
 
 // 新增。secret 用主密钥加密后上传。
 // 成功时 *created_id 写入服务端分配的 id。
 bool VaultHttpTotpCreate(const VaultHttpTotp& item,
                          const std::vector<BYTE>& master_key,
                          int* created_id);
-
-// 更新指定 id。
-bool VaultHttpTotpUpdate(int id, const VaultHttpTotp& item,
-                         const std::vector<BYTE>& master_key);
+// 会话绑定版：导入批次把入队时捕获的 gen/account 传进来，校验与取
+// token 之间换号时中止不发，绝不以新账号 token + 旧主密钥写入新账号。
+bool VaultHttpTotpCreate(const VaultHttpTotp& item,
+                         const std::vector<BYTE>& master_key, int* created_id,
+                         const VaultExpectedSession& expected,
+                         VaultRequestError* err = nullptr);
 
 // 删除。
 bool VaultHttpTotpDelete(int id);
+bool VaultHttpTotpDelete(int id, const VaultExpectedSession& expected,
+                         VaultRequestError* err = nullptr);

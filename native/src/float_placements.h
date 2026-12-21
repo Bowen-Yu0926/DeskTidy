@@ -28,7 +28,10 @@ using FloatPlacementMap = std::unordered_map<std::wstring, FloatPlacement>;
 
 std::wstring FloatPlacementsPath();
 FloatPlacementMap LoadFloatPlacements();
-bool SaveFloatPlacements(const FloatPlacementMap& map);
+// loaded_ok 守卫（审计 #2）：Load 降级（损坏/截断且 .bak 救不回）时拒绝
+// 全量覆盖；force 仅供快照恢复/导入等显式权威覆盖。
+bool SaveFloatPlacements(const FloatPlacementMap& map, bool force = false);
+bool FloatPlacementsLoadedOk();
 
 void UpsertFloatPlacement(FloatPlacementMap* map, const std::wstring& path,
                           int page, POINT screen);

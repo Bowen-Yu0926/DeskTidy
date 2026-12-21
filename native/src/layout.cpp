@@ -16,65 +16,11 @@
 
 namespace {
 
-std::string Narrow(const std::wstring& ws) {
-  if (ws.empty()) {
-    return {};
-  }
-  const int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0,
-                                    nullptr, nullptr);
-  std::string out(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) {
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, out.data(), n, nullptr,
-                        nullptr);
-  }
-  return out;
-}
+std::string Narrow(const std::wstring& ws) { return NarrowUtf8(ws); }
 
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) {
-    return {};
-  }
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-  std::wstring out(n > 0 ? n - 1 : 0, L'\0');
-  if (n > 1) {
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
-  }
-  return out;
-}
+std::wstring Widen(const std::string& s) { return WidenUtf8(s); }
 
-std::string EscapeJson(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 8);
-  for (unsigned char c : s) {
-    switch (c) {
-      case '\\':
-        out += "\\\\";
-        break;
-      case '"':
-        out += "\\\"";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (c >= 0x20) {
-          out.push_back(static_cast<char>(c));
-        } else {
-          char hex[8];
-          snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned int>(c));
-          out += hex;
-        }
-        break;
-    }
-  }
-  return out;
-}
+std::string EscapeJson(const std::string& s) { return EscapeJsonUtf8(s); }
 
 // Find a JSON key `"<key>"` followed by `:` at the given brace depth (or any
 // depth when `required_depth < 0`), ignoring occurrences inside string values.
@@ -483,70 +429,102 @@ std::string MakeFenceId() {
   return buf;
 }
 
-bool IsPageLocked(const AppState& state, int page) {
-  // System pages 0/1 are always locked (Python is_locked_page_id).
-  if (page == 0 || page == 1) {
-    return true;
-  }
-  if (page < 0 || page >= static_cast<int>(state.page_locked.size())) {
-    return false;
-  }
-  return state.page_locked[static_cast<size_t>(page)];
-}
-
 // Hard cap: a healthy layout.json is a few KB. A runaway EscapeJson /
 // FindStringArray bug once wrote ~2GB of backslashes — never mmap that again.
 constexpr std::uintmax_t kMaxLayoutJsonBytes = 8ull * 1024ull * 1024ull;
 
-// Read a layout JSON, falling back to the .bak copy when the main file is
-// missing, empty, oversized, or truncated (no brace pair). Returns false only
-// when both copies are unusable.
-bool ReadLayoutJson(const std::wstring& path, std::string* out) {
-  for (const std::wstring& candidate : {path, path + L".bak"}) {
+namespace {
+
+StoreLoadedGuard g_layout_guard;
+
+// 布局文件完整：结构完整且带顶层 fences 键（SaveAppState 恒写；
+// 缺 fences 的完整 JSON 不是布局文件，降级处理不覆盖原文）。
+bool LayoutJsonComplete(const std::string& json) {
+  return JsonTextLooksComplete(json) &&
+         FindJsonKeyColon(json, "fences", 1) != std::string::npos;
+}
+
+// Read a layout JSON. 主文件完整 → 用主文件；主文件损坏/截断/读不出 →
+// 完整 .bak 恢复；都救不回 → 返回可读到的部分内容供降级展示，
+// complete=false。exists 表示主文件存在（区分首次运行与损坏）。
+// Returns false only when neither copy is readable at all.
+bool ReadLayoutJson(const std::wstring& path, std::string* out,
+                    bool* complete, bool* exists) {
+  *complete = false;
+  *exists = false;
+  std::string main_json;
+  bool main_exists = false;
+  bool main_read = false;
+  {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(candidate.c_str(), GetFileExInfoStandard, &fad)) {
-      continue;
-    }
-    const ULARGE_INTEGER sz{fad.nFileSizeLow, fad.nFileSizeHigh};
-    if (sz.QuadPart == 0 || sz.QuadPart > kMaxLayoutJsonBytes) {
-      LogLine(L"[layout] skip oversized/empty %s (%llu bytes)",
-              candidate.c_str(),
-              static_cast<unsigned long long>(sz.QuadPart));
-      // Quarantine runaway main file so the next save cannot promote it to .bak.
-      if (sz.QuadPart > kMaxLayoutJsonBytes && candidate == path) {
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+        !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      const ULARGE_INTEGER sz{fad.nFileSizeLow, fad.nFileSizeHigh};
+      if (sz.QuadPart > kMaxLayoutJsonBytes) {
+        LogLine(L"[layout] skip oversized %s (%llu bytes)", path.c_str(),
+                static_cast<unsigned long long>(sz.QuadPart));
+        // Quarantine runaway main file so the next save cannot promote it
+        // to .bak; 原文保存在 .corrupt，之后按主文件不存在处理。
         const std::wstring bad = path + L".corrupt";
         DeleteFileW(bad.c_str());
         MoveFileExW(path.c_str(), bad.c_str(), MOVEFILE_REPLACE_EXISTING);
         LogLine(L"[layout] quarantined oversized main → %s", bad.c_str());
+      } else {
+        main_read = ReadUtf8FileStrict(path, &main_json, &main_exists);
       }
-      continue;
     }
-    std::ifstream in(candidate, std::ios::binary);
-    if (!in) {
-      continue;
-    }
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    const std::string s = ss.str();
-    if (s.find('{') != std::string::npos && s.find('}') != std::string::npos) {
-      *out = s;
-      return true;
-    }
+  }
+  *exists = main_exists;
+  if (main_read && LayoutJsonComplete(main_json)) {
+    *out = std::move(main_json);
+    *complete = true;
+    return true;
+  }
+  std::string bak_json;
+  if (ReadUtf8FileStrict(path + L".bak", &bak_json) &&
+      LayoutJsonComplete(bak_json)) {
+    LogLine(L"[layout] restored %s from .bak", path.c_str());
+    *out = std::move(bak_json);
+    *complete = true;
+    return true;
+  }
+  // 降级：部分内容仍解析展示（分区位置尽量保留），但守卫拒绝保存覆盖。
+  if (main_read && !main_json.empty()) {
+    *out = std::move(main_json);
+    return true;
+  }
+  if (!bak_json.empty()) {
+    *out = std::move(bak_json);
+    return true;
   }
   return false;
 }
 
+}  // namespace
+
 AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
   AppState state;
+  const bool is_live = _wcsicmp(path.c_str(), LayoutFilePath().c_str()) == 0;
   std::string json;
-  if (!ReadLayoutJson(path, &json)) {
-    // U2: corrupt/missing layout — log, then fall back to defaults. The next
-    // SaveAppState will rewrite a good file (the bad one is kept as .bak there).
+  bool complete = false;
+  bool exists = false;
+  if (!ReadLayoutJson(path, &json, &complete, &exists)) {
+    // 缺失（首次运行）→ 默认布局可保存；存在却读不出 → 降级默认，
+    // 守卫拒绝 SaveAppState 全量覆盖，磁盘原文保留待修复。
     LogLine(L"[layout] layout.json unreadable or truncated — using defaults");
+    if (is_live) {
+      g_layout_guard.MarkLoaded(!exists);
+    }
     if (inject_defaults) {
       state.fences = DefaultLayouts();
     }
     return state;
+  }
+  if (is_live) {
+    g_layout_guard.MarkLoaded(complete);
+    if (!complete) {
+      LogLine(L"[layout] layout.json incomplete, refusing overwrite");
+    }
   }
   FindNumber(json, "current_page", &state.current_page);
   FindBool(json, "dock_visible", &state.dock_visible);
@@ -996,8 +974,19 @@ AppState LoadAppState() {
   return LoadAppStateFromPath(LayoutFilePath(), true);
 }
 
-bool SaveAppState(const AppState& state) {
+bool LayoutLoadedOk() { return g_layout_guard.loaded_ok(); }
+
+bool SaveAppState(const AppState& state, bool force) {
   const std::wstring path = LayoutFilePath();
+  if (!g_layout_guard.CanSave(force)) {
+    LogLine(L"[layout] skip SaveAppState: load was degraded");
+    return false;
+  }
+  if (!force && g_layout_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(path)) {
+    LogLine(L"[layout] skip SaveAppState: disk corrupt, never loaded");
+    return false;
+  }
   std::string previous;
   {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -1031,7 +1020,10 @@ bool SaveAppState(const AppState& state) {
 
   size_t pos = 0;
   std::string obj;
-  while (!previous.empty() && NextFlatJsonObject(previous, &pos, &obj)) {
+  // profile donor 只取完整旧文件：损坏原文的行不回灌新文件。
+  const bool previous_complete =
+      !previous.empty() && LayoutJsonComplete(previous);
+  while (previous_complete && NextFlatJsonObject(previous, &pos, &obj)) {
     std::string fp, id;
     if (!FindString(obj, "fp", &fp) || fp.empty() ||
         (can_recompute_profile && fp == profile_fp) ||
@@ -1233,13 +1225,19 @@ bool SaveAppState(const AppState& state) {
             json.size());
     return false;
   }
-  // Only promote a previous *good* layout to .bak — never a runaway 2GB file.
+  // Only promote a previous *good* layout to .bak — never a runaway 2GB
+  // file, and never a corrupt/truncated one (would pollute the last good
+  // .bak; 损坏主文件保留在原地直到被新文件替换，.bak 仍可恢复).
   WIN32_FILE_ATTRIBUTE_DATA fad{};
   if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
       !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
     const ULARGE_INTEGER sz{fad.nFileSizeLow, fad.nFileSizeHigh};
     if (sz.QuadPart > 0 && sz.QuadPart <= kMaxLayoutJsonBytes) {
-      CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE);
+      if (previous_complete) {
+        CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE);
+      } else {
+        LogLine(L"[layout] skip .bak promotion, main file incomplete");
+      }
     } else if (sz.QuadPart > kMaxLayoutJsonBytes) {
       const std::wstring bad = path + L".corrupt";
       DeleteFileW(bad.c_str());
@@ -1252,17 +1250,8 @@ bool SaveAppState(const AppState& state) {
     LogLine(L"[layout] save failed: MoveFileExW replace");
     return false;
   }
+  g_layout_guard.MarkSaved();
   return true;
-}
-
-std::vector<FenceLayout> LoadLayouts() {
-  return LoadAppState().fences;
-}
-
-bool SaveLayouts(const std::vector<FenceLayout>& layouts) {
-  AppState state = LoadAppState();
-  state.fences = layouts;
-  return SaveAppState(state);
 }
 
 std::wstring NormalizeStoredPath(const std::wstring& path) {

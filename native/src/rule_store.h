@@ -65,7 +65,10 @@ class RuleMap {
 std::wstring RuleFilePath();
 RuleMap DefaultRules();
 RuleMap LoadRules();
-bool SaveRules(const RuleMap& rules);
+// loaded_ok 守卫（审计 #2）：Load 降级（损坏/截断且 .bak 救不回、回落
+// 默认规则）时拒绝全量覆盖；force 仅供导入/迁移等显式权威覆盖。
+bool SaveRules(const RuleMap& rules, bool force = false);
+bool RulesLoadedOk();
 
 // U1 filename_rules / category_fence_map (Python organize_targets.py +
 // fence_rules.py legacy organize categories). Semantics:
@@ -86,8 +89,11 @@ FilenameRulesMap LoadFilenameRules();
 // single-map loaders each re-read + re-parse the whole file).
 void LoadCategoriesBoth(CategoryFenceMap* fence_map,
                         FilenameRulesMap* filename_rules);
-bool SaveCategoryFenceMap(const CategoryFenceMap& map);
-bool SaveFilenameRules(const FilenameRulesMap& map);
+// 同上守卫：类别文件任一半降级时整文件保存拒绝（另一半靠 Load 合并
+// 回写，降级合并会把读不出的那半抹掉）。
+bool SaveCategoryFenceMap(const CategoryFenceMap& map, bool force = false);
+bool SaveFilenameRules(const FilenameRulesMap& map, bool force = false);
+bool CategoriesLoadedOk();
 
 // U1 settings-UI editable forms (single-line, ';' separated entries so no
 // newline escaping is needed across the WebView2 JSON boundary):

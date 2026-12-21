@@ -152,26 +152,6 @@ bool GcmCrypt(bool encrypt, const std::vector<BYTE>& key,
 
 }  // namespace
 
-std::vector<BYTE> VaultNewSalt(size_t n) {
-  std::vector<BYTE> salt(n);
-  if (n > 0 && BCryptGenRandom(nullptr, salt.data(), static_cast<ULONG>(n),
-                               BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
-    return {};
-  }
-  return salt;
-}
-
-std::string VaultBytesToHex(const std::vector<BYTE>& b) {
-  static const char* hex = "0123456789abcdef";
-  std::string o;
-  o.reserve(b.size() * 2);
-  for (BYTE c : b) {
-    o.push_back(hex[c >> 4]);
-    o.push_back(hex[c & 0xf]);
-  }
-  return o;
-}
-
 std::vector<BYTE> VaultHexToBytes(const std::string& hex) {
   std::vector<BYTE> out;
   if (hex.size() % 2) {
@@ -198,18 +178,6 @@ std::vector<BYTE> VaultHexToBytes(const std::string& hex) {
     out.push_back(static_cast<BYTE>((hi << 4) | lo));
   }
   return out;
-}
-
-bool VaultDeriveKey(const std::wstring& master_password,
-                    const std::vector<BYTE>& salt, std::vector<BYTE>* key_out) {
-  return VaultDeriveKeyEx(master_password, salt, kVaultKdfIterations, key_out);
-}
-
-bool VaultDeriveKeyEx(const std::wstring& master_password,
-                      const std::vector<BYTE>& salt, int iterations,
-                      std::vector<BYTE>* key_out) {
-  return VaultDeriveKeyForAlgo(master_password, salt, iterations, L"pbkdf2",
-                               key_out);
 }
 
 bool VaultDeriveKeyForAlgo(const std::wstring& master_password,

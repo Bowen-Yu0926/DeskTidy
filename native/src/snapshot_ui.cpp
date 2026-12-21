@@ -3,6 +3,7 @@
 #include "i18n.h"
 #include "mist_msg.h"
 #include "mist_webview.h"
+#include "paths_util.h"
 #include "prompt_text.h"
 #include "snapshot.h"
 #include "toast.h"
@@ -10,94 +11,120 @@
 #include <Windows.h>
 
 #include <algorithm>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
-std::wstring BaseName(const std::wstring& path) {
-  const size_t slash = path.find_last_of(L"\\/");
-  if (slash == std::wstring::npos) {
-    return path;
-  }
-  return path.substr(slash + 1);
-}
-
-std::wstring StripJsonExt(const std::wstring& path) {
-  const std::wstring suf = L".json";
-  if (path.size() >= suf.size() &&
-      _wcsicmp(path.c_str() + (path.size() - suf.size()), suf.c_str()) == 0) {
-    return path.substr(0, path.size() - suf.size());
-  }
-  return path;
-}
-
-// Non-destructive structured preview: per-fence geometry + icon (pinned) count
-// + title. No PNG thumbnail — a clear text summary is shown instead.
-std::wstring SnapshotPreviewText(const std::wstring& path) {
-  SnapshotInfo info;
-  info.path = path;
-  info.name = StripJsonExt(BaseName(path));
-  SnapshotCardOptions opts;
-  opts.render_thumbs = false;
-  const SnapshotCardData card = BuildSnapshotCard(info, opts);
-  if (card.boxes.empty() && card.name.empty()) {
-    return L"（无法读取预览）";
-  }
-  std::wstring out = L"页=" + std::to_wstring(card.focus_page) + L"  分区=" +
-                     std::to_wstring(card.boxes.size()) + L"\n";
-  for (size_t i = 0; i < card.boxes.size() && i < 12; ++i) {
-    const auto& b = card.boxes[i];
-    out += L" · " + b.title + L"  (" + std::to_wstring(b.w) + L"x" +
-           std::to_wstring(b.h) + L") 图标=" + std::to_wstring(b.icon_count) +
-           L"  p" + std::to_wstring(b.page) + L"\n";
-  }
-  if (card.boxes.size() > 12) {
-    out += L" · …\n";
-  }
-  return out;
-}
-
 struct Ctx {
   std::vector<SnapshotInfo> list;
-  std::vector<std::wstring> previews;
+  // Structured preview cards, parallel to list. Geometry/meta only
+  // (render_thumbs=false): the dialog paints the same desktop schematic
+  // as the settings snapshot page, without icon PNG encoding.
+  std::vector<SnapshotCardData> cards;
   AppState* applied = nullptr;
   std::wstring* applied_path = nullptr;
   bool restored = false;
-  int sel = 0;
+  int sel = -1;
 };
 
-void EnsurePreviews(Ctx* ctx) {
-  ctx->previews.resize(ctx->list.size());
-  for (size_t i = 0; i < ctx->list.size(); ++i) {
-    if (ctx->previews[i].empty()) {
-      ctx->previews[i] = SnapshotPreviewText(ctx->list[i].path);
-    }
+void EnsureCards(Ctx* ctx) {
+  if (ctx->cards.size() == ctx->list.size()) {
+    return;
+  }
+  ctx->cards.clear();
+  ctx->cards.reserve(ctx->list.size());
+  SnapshotCardOptions opts;
+  opts.render_thumbs = false;
+  for (const auto& info : ctx->list) {
+    ctx->cards.push_back(BuildSnapshotCard(info, opts));
   }
 }
 
-std::wstring BuildState(Ctx* ctx) {
-  EnsurePreviews(ctx);
-  if (ctx->sel < 0) {
-    ctx->sel = 0;
+// Same item shape the settings page consumes (settings_window.cpp
+// snapshots[]): name/meta/focus_page/work size/page_names/preview boxes/
+// free icons, minus pin/icon thumbs. Keep the two in step so the manager
+// preview and the settings preview stay one language.
+void AppendCardJson(std::wstring* json, const SnapshotInfo& info,
+                    const SnapshotCardData& card) {
+  *json += L"{\"name\":\"";
+  *json += MistJsonEscape(info.name);
+  *json += L"\",\"meta\":\"";
+  *json += MistJsonEscape(card.meta);
+  *json += L"\",\"focus_page\":";
+  *json += std::to_wstring(card.focus_page);
+  *json += L",\"work_w\":";
+  *json += std::to_wstring(card.work_w);
+  *json += L",\"work_h\":";
+  *json += std::to_wstring(card.work_h);
+  *json += L",\"page_names\":[";
+  for (size_t p = 0; p < card.page_names.size(); ++p) {
+    if (p) {
+      *json += L',';
+    }
+    *json += L'"';
+    *json += MistJsonEscape(card.page_names[p]);
+    *json += L'"';
   }
-  if (ctx->sel >= static_cast<int>(ctx->list.size())) {
-    ctx->sel = ctx->list.empty() ? -1 : 0;
+  *json += L"],\"preview\":[";
+  for (size_t j = 0; j < card.boxes.size(); ++j) {
+    if (j) {
+      *json += L',';
+    }
+    const auto& b = card.boxes[j];
+    *json += L"{\"title\":\"";
+    *json += MistJsonEscape(b.title);
+    *json += L"\",\"x\":";
+    *json += std::to_wstring(b.x);
+    *json += L",\"y\":";
+    *json += std::to_wstring(b.y);
+    *json += L",\"w\":";
+    *json += std::to_wstring(b.w);
+    *json += L",\"h\":";
+    *json += std::to_wstring(b.h);
+    *json += L",\"page\":";
+    *json += std::to_wstring(b.page);
+    *json += L",\"style_id\":\"";
+    *json += MistJsonEscape(WidenUtf8(b.style_id));
+    *json += L"\",\"collapsed\":";
+    *json += b.collapsed ? L"true" : L"false";
+    *json += L",\"icon_count\":";
+    *json += std::to_wstring(b.icon_count);
+    *json += L'}';
+  }
+  *json += L"],\"icons\":[";
+  for (size_t k = 0; k < card.icons.size(); ++k) {
+    if (k) {
+      *json += L',';
+    }
+    *json += L"{\"x\":";
+    *json += std::to_wstring(card.icons[k].x);
+    *json += L",\"y\":";
+    *json += std::to_wstring(card.icons[k].y);
+    *json += L'}';
+  }
+  *json += L"]}";
+}
+
+std::wstring BuildState(Ctx* ctx) {
+  EnsureCards(ctx);
+  if (ctx->list.empty()) {
+    ctx->sel = -1;
+  } else if (ctx->sel < 0 || ctx->sel >= static_cast<int>(ctx->list.size())) {
+    ctx->sel = 0;
   }
   std::wstring json = L"{\"type\":\"state\",\"sel\":";
   json += std::to_wstring(ctx->sel);
-  json += L",\"items\":[";
+  // Empty-state copy comes from i18n (snap_empty) so the dialog's empty
+  // panel is reachable and localised instead of a dead HTML branch.
+  json += L",\"empty_hint\":\"";
+  json += MistJsonEscape(Tr("snap_empty"));
+  json += L"\",\"items\":[";
   for (size_t i = 0; i < ctx->list.size(); ++i) {
     if (i) {
       json += L',';
     }
-    json += L"{\"name\":\"";
-    json += MistJsonEscape(ctx->list[i].name);
-    json += L"\",\"preview\":\"";
-    json += MistJsonEscape(ctx->previews[i]);
-    json += L"\"}";
+    AppendCardJson(&json, ctx->list[i], ctx->cards[i]);
   }
   json += L"]}";
   return json;
@@ -110,18 +137,14 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
   if (!applied) {
     return false;
   }
-  auto list = ListSnapshots();
-  if (list.empty()) {
-    MistAlert(owner, Tr("snap_title").c_str(), Tr("snap_empty").c_str(),
-              MistMsgTone::Info);
-    return false;
-  }
-
   Ctx ctx;
-  ctx.list = std::move(list);
+  ctx.list = ListSnapshots();
   ctx.applied = applied;
   ctx.applied_path = applied_path;
-  ctx.sel = 0;
+  // No snapshots: still open the manager so its empty state (with the
+  // snap_empty guidance) is what the user sees, instead of a bare alert
+  // that made the HTML empty branch unreachable.
+  ctx.sel = ctx.list.empty() ? -1 : 0;
 
   MistWebDialog dlg;
   dlg.owner = owner;
@@ -162,8 +185,14 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
                        MistMsgTone::Warn)) {
         return;
       }
-      if (!LoadSnapshotWithIcons(item.path, ctx.applied)) {
-        MistAlert(parent, Tr("snap_title").c_str(), Tr("snap_read_fail").c_str(),
+      // LoadSnapshotWithIcons backs the current layout up as a
+      // 「恢复前」snapshot before overwriting (snapshot.cpp); a failed
+      // backup aborts the restore there.
+      std::wstring restore_error;
+      if (!LoadSnapshotWithIcons(item.path, ctx.applied, &restore_error)) {
+        MistAlert(parent, Tr("snap_title").c_str(),
+                  restore_error.empty() ? Tr("snap_read_fail").c_str()
+                                        : restore_error.c_str(),
                   MistMsgTone::Warn);
         return;
       }
@@ -191,15 +220,15 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
         }
         if (cur_idx >= 0) {
           ctx.list.erase(ctx.list.begin() + cur_idx);
-          if (cur_idx < static_cast<int>(ctx.previews.size())) {
-            ctx.previews.erase(ctx.previews.begin() + cur_idx);
+          if (cur_idx < static_cast<int>(ctx.cards.size())) {
+            ctx.cards.erase(ctx.cards.begin() + cur_idx);
           }
         }
-        if (ctx.list.empty()) {
-          MistWebDialogClose(&dlg);
-          return;
-        }
-        ctx.sel = std::min(sel, static_cast<int>(ctx.list.size()) - 1);
+        // Deleting the last snapshot lands on the empty state instead of
+        // closing the manager under the user.
+        ctx.sel = ctx.list.empty()
+                      ? -1
+                      : std::min(sel, static_cast<int>(ctx.list.size()) - 1);
         MistWebDialogPushState(&dlg);
       } else {
         MistAlert(parent, Tr("snap_title").c_str(),
@@ -220,8 +249,16 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
         return;
       }
       ctx.list = ListSnapshots();
-      ctx.previews.clear();
+      ctx.cards.clear();
+      // Keep the renamed snapshot selected (a collision suffix may have
+      // changed the final name; fall back to the first entry then).
       ctx.sel = 0;
+      for (size_t i = 0; i < ctx.list.size(); ++i) {
+        if (ctx.list[i].name == nv) {
+          ctx.sel = static_cast<int>(i);
+          break;
+        }
+      }
       MistWebDialogPushState(&dlg);
     }
   };
@@ -236,7 +273,10 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
       return false;
     }
     if (id == L"select") {
-      ctx.sel = MistJsonIntField(json, L"index", ctx.sel);
+      const int next = MistJsonIntField(json, L"index", ctx.sel);
+      if (next >= 0 && next < static_cast<int>(ctx.list.size())) {
+        ctx.sel = next;
+      }
       return false;
     }
     if (id == L"restore" || id == L"delete" || id == L"rename") {
@@ -259,6 +299,6 @@ bool ManageSnapshotsDialog(HWND owner, AppState* applied,
     return false;
   };
 
-  MistWebDialogRun(&dlg, Tr("snap_mgr_title").c_str(), 680, 500);
+  MistWebDialogRun(&dlg, Tr("snap_mgr_title").c_str(), 720, 520);
   return ctx.restored;
 }

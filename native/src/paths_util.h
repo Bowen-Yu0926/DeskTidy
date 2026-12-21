@@ -37,8 +37,177 @@ std::wstring NativeExeDir();
 
 // Atomic UTF-8 write: unique temp + flush + MoveFileEx replace (optional .bak).
 // 当 restrict_owner 为 true 时，在落盘替换前先对临时文件收紧 DACL 仅允许当前用户访问。
+// 当 bak_requires_valid_json 为 true 时（JSON store 专用），提升 .bak 前先校验
+// 现有主文件结构完整（JsonTextLooksComplete）：主文件已损坏/截断时不提升，
+// 避免把损坏内容覆盖掉上一份好 .bak。非 JSON 载荷（笔记正文、DPAPI 包）
+// 不传此参，行为不变。
 bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
-                         bool keep_bak = true, bool restrict_owner = false);
+                         bool keep_bak = true, bool restrict_owner = false,
+                         bool bak_requires_valid_json = false);
+
+// ---------------------------------------------------------------------------
+// Store loaded_ok 守卫（审计 #2，仿验证器 local_loaded_ 口径）
+// ---------------------------------------------------------------------------
+// 每个 JSON store 在 Load 时记录内存是否与磁盘完整对齐：
+//   Ok       — 文件不存在（合法空/默认）或主文件完整解析，或主文件损坏但
+//              已从完整 .bak 恢复（保存即修复主文件，.bak 不被污染）。
+//   Degraded — 主文件存在却读不出/部分解析，且 .bak 也救不回完整数据：
+//              内存只是降级展示，Save 拒绝全量覆盖主文件（force 除外）。
+//   Unknown  — 本进程尚未 Load 过该 store：Save 前由 store 做一次磁盘
+//              结构校验（StoreDiskMainLooksCorrupt），主文件损坏则拒绝。
+// force 仅供显式权威覆盖：导入配置、快照恢复、Python 迁移、用户确认重置。
+enum class StoreLoadState { Unknown, Ok, Degraded };
+
+class StoreLoadedGuard {
+ public:
+  StoreLoadState state() const { return state_; }
+  bool loaded_ok() const { return state_ == StoreLoadState::Ok; }
+  void MarkLoaded(bool complete) {
+    state_ = complete ? StoreLoadState::Ok : StoreLoadState::Degraded;
+  }
+  void MarkSaved() { state_ = StoreLoadState::Ok; }
+  // saving_empty/disk_nonempty/allow_empty：空表覆盖拦截（验证器口径）。
+  // 仅白名单等「变空即丢保护」store 传入 saving_empty；allow_empty
+  // 只在用户显式删到空（对话框保存）时传 true。
+  bool CanSave(bool force, bool saving_empty = false,
+               bool disk_nonempty = false, bool allow_empty = false) const {
+    if (force) {
+      return true;
+    }
+    if (state_ == StoreLoadState::Degraded) {
+      return false;
+    }
+    if (saving_empty && disk_nonempty && !allow_empty) {
+      return false;
+    }
+    return true;
+  }
+
+ private:
+  StoreLoadState state_ = StoreLoadState::Unknown;
+};
+
+// 结构完整性校验（纯逻辑，可移植测试）：BOM/空白后须为 { 或 [ 起头，
+// 括号配平且类型匹配，字符串终止且转义合法，根闭合后只有空白，
+// 无 NUL/裸控制字符。截断、半截写入、全 NUL、尾部垃圾均判不完整。
+// 不校验字段语义——各 store 在此之上再查自己的必填结构。
+inline bool JsonTextLooksComplete(const std::string& s) {
+  size_t i = 0;
+  if (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xEF &&
+      static_cast<unsigned char>(s[1]) == 0xBB &&
+      static_cast<unsigned char>(s[2]) == 0xBF) {
+    i = 3;
+  }
+  auto skip_ws = [&]() {
+    while (i < s.size() &&
+           (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) {
+      ++i;
+    }
+  };
+  skip_ws();
+  if (i >= s.size() || (s[i] != '{' && s[i] != '[')) {
+    return false;
+  }
+  // Expected closers, innermost last. Cap depth so a hostile run of
+  // brackets cannot grow this without bound.
+  char stack[512];
+  size_t depth = 0;
+  bool root_closed = false;
+  while (i < s.size()) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (root_closed) {
+      if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+        return false;  // trailing garbage after the root value
+      }
+      ++i;
+      continue;
+    }
+    if (c == '"') {
+      ++i;
+      bool closed = false;
+      while (i < s.size()) {
+        const unsigned char ch = static_cast<unsigned char>(s[i]);
+        if (ch == '"') {
+          closed = true;
+          ++i;
+          break;
+        }
+        if (ch < 0x20) {
+          return false;  // raw control char (incl. NUL) inside a string
+        }
+        if (ch == '\\') {
+          if (i + 1 >= s.size()) {
+            return false;
+          }
+          const char esc = s[i + 1];
+          if (esc == 'u') {
+            if (i + 5 >= s.size()) {
+              return false;
+            }
+            for (size_t k = i + 2; k <= i + 5; ++k) {
+              const char h = s[k];
+              const bool hex = (h >= '0' && h <= '9') ||
+                               (h >= 'a' && h <= 'f') ||
+                               (h >= 'A' && h <= 'F');
+              if (!hex) {
+                return false;
+              }
+            }
+            i += 6;
+            continue;
+          }
+          if (esc != '"' && esc != '\\' && esc != '/' && esc != 'b' &&
+              esc != 'f' && esc != 'n' && esc != 'r' && esc != 't') {
+            return false;
+          }
+          i += 2;
+          continue;
+        }
+        ++i;
+      }
+      if (!closed) {
+        return false;  // unterminated string (truncated write)
+      }
+      continue;
+    }
+    if (c == '{' || c == '[') {
+      if (depth >= sizeof(stack)) {
+        return false;
+      }
+      stack[depth++] = (c == '{') ? '}' : ']';
+      ++i;
+      continue;
+    }
+    if (c == '}' || c == ']') {
+      if (depth == 0 || stack[depth - 1] != static_cast<char>(c)) {
+        return false;  // mismatched closer
+      }
+      --depth;
+      ++i;
+      if (depth == 0) {
+        root_closed = true;
+      }
+      continue;
+    }
+    if (c < 0x20 && c != '\t' && c != '\r' && c != '\n') {
+      return false;  // NUL / control bytes outside strings
+    }
+    ++i;
+  }
+  return root_closed;
+}
+
+// 严格读单个文件（不回退 .bak）：区分「不存在」与「存在却读不出」。
+// 返回 true 表示完整读到（空文件也算读到，out 为空）；exists（可空）
+// 表示文件存在（目录不算）。超 8MiB 视为读不出（exists=true）。
+bool ReadUtf8FileStrict(const std::wstring& path, std::string* out,
+                        bool* exists = nullptr);
+
+// Save 前磁盘校验（guard 为 Unknown 时用）：主文件存在、非空，且读不出
+// 或结构不完整 → true（拒绝覆盖）。不存在/为空/完整 → false。
+// 注意空文件在此不算损坏（Unknown 路径无法区分合法空与截断空，
+// 正常路径都先 Load，由 Load 的 Degraded 判定兜住截断空）。
+bool StoreDiskMainLooksCorrupt(const std::wstring& path);
 
 // Unique scratch path for a manual temp-write-then-replace sequence, e.g. a
 // caller that needs extra checks before promoting the file. Every call returns
@@ -49,15 +218,16 @@ std::wstring AtomicTempPathFor(const std::wstring& path);
 // Escape a UTF-8 string for embedding inside a JSON "..." value.
 std::string EscapeJsonUtf8(const std::string& s);
 
+// Wide twin of EscapeJsonUtf8 (same escapes, plus U+2028/U+2029 so the
+// result is also safe inside a JS string literal in WebView messages).
+std::wstring EscapeJsonWide(const std::wstring& s);
+
 // Decode a JSON string body (the text between the quotes, escapes still
 // present) into UTF-8. Handles \" \\ \/ \b \f \n \r \t and \uXXXX (including
 // surrogate pairs). Python's json.dump defaults to ensure_ascii=True, so every
 // non-ASCII title/path arrives as \uXXXX — decoders that only unescape \\ and
 // \" turn those into literal "u5DE5" text.
 std::string UnescapeJsonUtf8(const std::string& body);
-
-// Read a UTF-8 text file; if missing/empty/tiny, try path.bak (layout-style).
-bool ReadUtf8FileWithBak(const std::wstring& path, std::string* out);
 
 // True when path is missing or its size is below min_bytes (treat as empty).
 bool FileMissingOrTiny(const std::wstring& path, std::uint32_t min_bytes = 8);

@@ -1,6 +1,7 @@
 #include "page_folders.h"
 #include "desktop_dblclick.h"
 
+#include "log.h"
 #include "mist_msg.h"
 #include "mist_webview.h"
 #include "paths_util.h"
@@ -20,13 +21,20 @@ std::wstring CfgPath() {
   return JoinPath(NativeDataDir(), L"page_folders.json");
 }
 
-std::vector<PageFolderItem> ParsePageFoldersJson(const std::string& json) {
-  std::vector<PageFolderItem> out;
+StoreLoadedGuard g_page_folders_guard;
+
+// complete=false：结构损坏/截断/条目缺 path，out 仅已读到部分。
+bool ParsePageFoldersJson(const std::string& json,
+                          std::vector<PageFolderItem>* out_items) {
+  std::vector<PageFolderItem>& out = *out_items;
+  out.clear();
+  bool complete = JsonTextLooksComplete(json);
   size_t pos = 0;
   const size_t arr = json.find('[');
-  if (arr != std::string::npos) {
-    pos = arr + 1;
+  if (arr == std::string::npos) {
+    return false;
   }
+  pos = arr + 1;
   while (true) {
     const size_t start = json.find('{', pos);
     if (start == std::string::npos) {
@@ -51,6 +59,7 @@ std::vector<PageFolderItem> ParsePageFoldersJson(const std::string& json) {
       }
     }
     if (end == std::string::npos) {
+      complete = false;  // 半截条目（截断写入）
       break;
     }
     const std::string obj = json.substr(start, end - start + 1);
@@ -99,6 +108,7 @@ std::vector<PageFolderItem> ParsePageFoldersJson(const std::string& json) {
     it.path = WidenUtf8(field("path"));
     it.name = WidenUtf8(field("name"));
     if (it.path.empty()) {
+      complete = false;  // 缺 path 的条目读不出，保存不覆盖原文
       continue;
     }
     if (it.name.empty()) {
@@ -108,7 +118,7 @@ std::vector<PageFolderItem> ParsePageFoldersJson(const std::string& json) {
     }
     out.push_back(std::move(it));
   }
-  return out;
+  return complete;
 }
 
 }  // namespace
@@ -118,14 +128,56 @@ std::vector<PageFolderItem> LoadPageFolders() {
   // <exe>\data; adopt before the first read so settings/page-bar stay filled.
   AdoptOrphanPortableSidecarOnce();
 
+  const std::wstring path = CfgPath();
   std::string json;
-  if (!ReadUtf8FileWithBak(CfgPath(), &json)) {
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    std::string bak;
+    std::vector<PageFolderItem> bak_items;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+        ParsePageFoldersJson(bak, &bak_items)) {
+      g_page_folders_guard.MarkLoaded(true);
+      LogLine(L"[page_folders] main missing, restored from .bak");
+      return bak_items;
+    }
+    g_page_folders_guard.MarkLoaded(true);  // 不存在 = 合法空
     return {};
   }
-  return ParsePageFoldersJson(json);
+  std::vector<PageFolderItem> items;
+  if (read && !json.empty() && ParsePageFoldersJson(json, &items)) {
+    g_page_folders_guard.MarkLoaded(true);
+    return items;
+  }
+  std::string bak;
+  std::vector<PageFolderItem> bak_items;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+      ParsePageFoldersJson(bak, &bak_items)) {
+    g_page_folders_guard.MarkLoaded(true);
+    LogLine(L"[page_folders] main corrupt, restored from .bak");
+    return bak_items;
+  }
+  if (items.empty() && !bak.empty()) {
+    ParsePageFoldersJson(bak, &items);
+  }
+  g_page_folders_guard.MarkLoaded(false);
+  LogLine(L"[page_folders] page_folders.json incomplete, refusing overwrite");
+  return items;
 }
 
-bool SavePageFolders(const std::vector<PageFolderItem>& items) {
+bool PageFoldersLoadedOk() { return g_page_folders_guard.loaded_ok(); }
+
+bool SavePageFolders(const std::vector<PageFolderItem>& items, bool force) {
+  if (!g_page_folders_guard.CanSave(force)) {
+    LogLine(L"[page_folders] skip SavePageFolders: load was degraded");
+    return false;
+  }
+  if (!force && g_page_folders_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(CfgPath())) {
+    LogLine(L"[page_folders] skip SavePageFolders: disk corrupt, never "
+            L"loaded");
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"folders\": [\n";
   for (size_t i = 0; i < items.size(); ++i) {
@@ -138,7 +190,11 @@ bool SavePageFolders(const std::vector<PageFolderItem>& items) {
     out << "\n";
   }
   out << "  ]\n}\n";
-  return AtomicWriteUtf8File(CfgPath(), out.str());
+  const bool ok = AtomicWriteUtf8File(CfgPath(), out.str(), true, false, true);
+  if (ok) {
+    g_page_folders_guard.MarkSaved();
+  }
+  return ok;
 }
 
 namespace {
@@ -195,6 +251,7 @@ bool PersistIfDirty(Ctx* ctx) {
     return true;
   }
   if (!SavePageFolders(ctx->items)) {
+    ShowToast(L"保存失败：分页文件夹文件损坏或磁盘不可写，未覆盖原文件");
     return false;
   }
   ctx->dirty = false;
@@ -320,41 +377,4 @@ void EditPageFoldersDialog(HWND owner) {
   MistWebDialogRun(&dlg, L"分页文件夹", 660, 520);
   // Closing the title-bar X used to discard unsaved adds — flush once more.
   PersistIfDirty(&ctx);
-}
-
-void OpenPageFolderMenu(HWND owner) {
-  auto items = LoadPageFolders();
-  if (items.empty()) {
-    if (MistConfirm(owner, L"分页文件夹", L"还没有分页文件夹。现在添加？",
-                    MistMsgTone::Info)) {
-      EditPageFoldersDialog(owner);
-    }
-    return;
-  }
-  HMENU menu = CreatePopupMenu();
-  for (size_t i = 0; i < items.size() && i < 20; ++i) {
-    AppendMenuW(menu, MF_STRING, static_cast<UINT>(i + 1), items[i].name.c_str());
-  }
-  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, 100, L"编辑列表…");
-  POINT pt{};
-  GetCursorPos(&pt);
-  int cmd = 0;
-  {
-    ScopedDesktopPopupMenuGuard menu_guard(owner);
-    cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0,
-                         owner, nullptr);
-  }
-  PostMessageW(owner, WM_NULL, 0, 0);
-  DestroyMenu(menu);
-  if (cmd == 100) {
-    EditPageFoldersDialog(owner);
-    return;
-  }
-  if (cmd >= 1 && cmd <= static_cast<int>(items.size())) {
-    const auto& it = items[static_cast<size_t>(cmd - 1)];
-    CreateDirectoryW(it.path.c_str(), nullptr);
-    ShellExecuteW(owner, L"open", it.path.c_str(), nullptr, nullptr,
-                  SW_SHOWNORMAL);
-  }
 }

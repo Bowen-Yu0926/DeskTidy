@@ -50,11 +50,11 @@ struct SnapshotCardData {
 
 std::wstring SnapshotDir();
 // Default save name (today's timestamp, editable) — Python default_snapshot_name.
-std::wstring DefaultSnapshotName();
-bool SaveSnapshot(const AppState& state, const std::wstring& name);
+// 同名快照是否已存在（保存前据此弹覆盖确认；默认保存不覆盖、自动加后缀）。
+bool SnapshotNameExists(const std::wstring& name);
+// overwrite=true 时覆盖同名快照（调用方须先经用户确认），否则自动加后缀。
 std::vector<SnapshotInfo> ListSnapshots();
 // Non-destructive summary for UI cards (does not touch live layout file).
-std::wstring SnapshotBrief(const std::wstring& path);
 
 // Bounds the thumbnail work BuildSnapshotCard performs. Each thumb is an icon
 // extract + GDI+ PNG encode + base64, so a settings list over many snapshots
@@ -82,12 +82,18 @@ SnapshotCardData BuildSnapshotCardCached(const SnapshotInfo& info,
 // Last-write time of a snapshot json as a single comparable value
 // (0 when the file is missing). Used to pick the most recent snapshots.
 ULONGLONG SnapshotMtimeQuad(const std::wstring& path);
-bool LoadSnapshot(const std::wstring& path, AppState* out);
+// error（可空）：失败原因的人读文案。恢复前先校验布局与 pins/floats/
+// icons 三份 sidecar 结构，任一损坏都不触碰现行文件；校验通过后先
+// 自动备份当前布局为「恢复前」快照，备份失败中止恢复。
+bool LoadSnapshot(const std::wstring& path, AppState* out,
+                  std::wstring* error = nullptr);
 // Also capture Explorer icon positions alongside fence layout.
-bool SaveSnapshotWithIcons(const AppState& state, const std::wstring& name);
+bool SaveSnapshotWithIcons(const AppState& state, const std::wstring& name,
+                           bool overwrite = false);
 // Load layout + pins only. Caller must ReloadFencesFromState then
 // RestoreSnapshotShellIcons so RefreshDesktopIcons does not stomp positions.
-bool LoadSnapshotWithIcons(const std::wstring& path, AppState* out);
+bool LoadSnapshotWithIcons(const std::wstring& path, AppState* out,
+                           std::wstring* error = nullptr);
 bool RestoreSnapshotShellIcons(const std::wstring& path);
 // Rename a snapshot (moves json + icons + pins sidecars). Returns false on
 // invalid name or filesystem error. Name collisions get a numeric suffix.

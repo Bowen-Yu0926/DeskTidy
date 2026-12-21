@@ -46,29 +46,7 @@ std::wstring SessionPath() {
   return JoinPath(NativeDataDir(), g_session_filename);
 }
 
-std::string EscapeJson(const std::string& s) {
-  std::string o;
-  o.reserve(s.size() + 8);
-  for (unsigned char c : s) {
-    if (c == '\\' || c == '"') {
-      o.push_back('\\');
-      o.push_back(static_cast<char>(c));
-    } else if (c == '\n') {
-      o += "\\n";
-    } else if (c == '\r') {
-      o += "\\r";
-    } else if (c == '\t') {
-      o += "\\t";
-    } else if (c < 0x20) {
-      char buf[8];
-      snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-      o += buf;
-    } else {
-      o.push_back(static_cast<char>(c));
-    }
-  }
-  return o;
-}
+std::string EscapeJson(const std::string& s) { return EscapeJsonUtf8(s); }
 
 // RFC 3986 percent-encoding for a path segment (asset filenames may contain
 // spaces / non-ASCII). Unreserved bytes survive; everything else becomes %XX.
@@ -680,57 +658,121 @@ void InvalidateSessionCache() {
   InvalidateSessionCacheLocked();
 }
 
+// LoadSession 的持锁版：调用方必须已持有 g_session_mutex。需要迁移旧
+// 会话文件时置 *should_migrate 并把待迁移会话放进 *migrated_out，
+// 由调用方释放锁后 SaveSession（SaveSession 自己也要拿同一把锁），
+// 再重新快照——迁移落盘会递增代次，快照必须取迁移后的状态。
+Session LoadSessionLocked(bool* should_migrate, Session* migrated_out) {
+  *should_migrate = false;
+  const std::wstring path = SessionPath();
+  FILETIME mtime{};
+  ULONGLONG size = 0;
+  const bool exists = SessionStat(path, &mtime, &size);
+  if (g_session_cache.valid && g_session_cache.path == path &&
+      g_session_cache.exists == exists &&
+      (!exists ||
+       (CompareFileTime(&g_session_cache.mtime, &mtime) == 0 &&
+        g_session_cache.size == size))) {
+    return g_session_cache.session;
+  }
+  if (exists) {
+    bool parsed_exists = false;
+    Session s = ParseSessionFromFile(path, &parsed_exists);
+    g_session_cache.valid = true;
+    g_session_cache.path = path;
+    g_session_cache.exists = parsed_exists;
+    g_session_cache.mtime = mtime;
+    g_session_cache.size = size;
+    g_session_cache.session = s;
+    return s;
+  }
+  // 平滑迁移旧版独立验证器会话（desktidy_totp_session.json -> 桌面共享会话）
+  const std::wstring legacy_path =
+      JoinPath(NativeDataDir(), L"desktidy_totp_session.json");
+  bool legacy_exists = false;
+  Session legacy = ParseSessionFromFile(legacy_path, &legacy_exists);
+  if (legacy_exists && !legacy.token.empty()) {
+    *migrated_out = std::move(legacy);
+    *should_migrate = true;
+    return *migrated_out;
+  }
+  g_session_cache.valid = true;
+  g_session_cache.path = path;
+  g_session_cache.exists = false;
+  g_session_cache.mtime = FILETIME{};
+  g_session_cache.size = 0;
+  g_session_cache.session = Session{};
+  return Session{};
+}
+
 Session LoadSession() {
   Session migrated;
   bool should_migrate = false;
+  Session s;
   {
     std::lock_guard<std::mutex> lock(g_session_mutex);
-    const std::wstring path = SessionPath();
-    FILETIME mtime{};
-    ULONGLONG size = 0;
-    const bool exists = SessionStat(path, &mtime, &size);
-    if (g_session_cache.valid && g_session_cache.path == path &&
-        g_session_cache.exists == exists &&
-        (!exists ||
-         (CompareFileTime(&g_session_cache.mtime, &mtime) == 0 &&
-          g_session_cache.size == size))) {
-      return g_session_cache.session;
-    }
-    if (exists) {
-      bool parsed_exists = false;
-      Session s = ParseSessionFromFile(path, &parsed_exists);
-      g_session_cache.valid = true;
-      g_session_cache.path = path;
-      g_session_cache.exists = parsed_exists;
-      g_session_cache.mtime = mtime;
-      g_session_cache.size = size;
-      g_session_cache.session = s;
-      return s;
-    }
-    // 平滑迁移旧版独立验证器会话（desktidy_totp_session.json -> 桌面共享会话）
-    const std::wstring legacy_path =
-        JoinPath(NativeDataDir(), L"desktidy_totp_session.json");
-    bool legacy_exists = false;
-    Session legacy = ParseSessionFromFile(legacy_path, &legacy_exists);
-    Session empty;
-    if (legacy_exists && !legacy.token.empty()) {
-      migrated = std::move(legacy);
-      should_migrate = true;
-    } else {
-      g_session_cache.valid = true;
-      g_session_cache.path = path;
-      g_session_cache.exists = false;
-      g_session_cache.mtime = FILETIME{};
-      g_session_cache.size = 0;
-      g_session_cache.session = Session{};
-      return empty;
-    }
+    s = LoadSessionLocked(&should_migrate, &migrated);
   }
   if (should_migrate) {
     SaveSession(migrated);
     return migrated;
   }
-  return Session{};
+  return s;
+}
+
+// 会话快照 + 期望校验（P1-2 临界区设计）：在同一把 g_session_mutex 内
+// 一次性读出 {代次, login, token} 并校验 expected。SaveSession /
+// ClearSessionFile / ClearSessionIfTokenMatches 也都在这把锁内完成
+// 「写文件 + 递增代次」，所以本进程内的换号要么整体发生在快照之前
+// （校验看到新账号 -> 中止），要么整体发生在快照之后（请求用快照里
+// 期望账号自己的 token 发出，至多被服务端 401 拒绝，且 401 清理按
+// 旧 token 比对、不会误清新会话）。兄弟进程换号不递增本进程代次，
+// 但 LoadSessionLocked 按文件 mtime/size 重读共享会话文件，快照里
+// 的 login 已是新账号，账号比对同样中止。校验通过后调用方只准用
+// *out 里的 token，绝不重新 LoadSession 取 token。
+// expected 为 nullptr 时不做绑定（旧调用方兼容），仍走同一快照路径。
+// 返回 false 时请求不得发出；*err 区分 NotLoggedIn / SessionMismatch。
+bool AcquireAuthedSession(const VaultExpectedSession* expected, Session* out,
+                          VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (!out) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
+  bool migrate_tried = false;
+  for (;;) {
+    Session migrated;
+    bool should_migrate = false;
+    Session s;
+    uint64_t generation = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_session_mutex);
+      generation = g_session_gen.load(std::memory_order_acquire);
+      s = LoadSessionLocked(&should_migrate, &migrated);
+    }
+    if (should_migrate && !migrate_tried) {
+      migrate_tried = true;
+      SaveSession(migrated);  // 落盘后重新快照再校验（失败也不死循环）
+      continue;
+    }
+    if (s.token.empty()) {
+      if (err) *err = VaultRequestError::NotLoggedIn;
+      return false;
+    }
+    if (expected) {
+      const VaultRequestError check = VaultCheckExpectedSession(
+          *expected, generation, s.login, /*has_token=*/true);
+      if (check != VaultRequestError::None) {
+        LogLine(L"%s",
+                L"[vault] session changed since caller validation; "
+                L"aborting request without sending");
+        if (err) *err = check;
+        return false;
+      }
+    }
+    *out = std::move(s);
+    return true;
+  }
 }
 
 void NotifySharedSessionChanged() {
@@ -741,8 +783,47 @@ void NotifySharedSessionChanged() {
   }
 }
 
-bool SaveSession(const Session& s) {
-  std::lock_guard<std::mutex> lock(g_session_mutex);
+// 登出/换号时清理在线笔记的本机残留：待上传队列镜像（含正文）与在线笔记
+// 磁盘缓存（含正文）。放在 vault 层而不是各 UI 入口，是因为登出入口有
+// 主程序、DeskNote 侧栏、独立在线笔记窗、401 自动清理等多处，且主程序
+// 并不链接 notes_cloud_sync——只清文件层，运行中的 DeskNote 再由共享会话
+// 广播清内存队列/缓存（其队列条目另有账号绑定兜底，见 notes_cloud_sync）。
+// 递归删 online_note_cache 下全部账号子目录与旧版平铺文件。
+void ClearOnlineNoteLocalFiles() {
+  const std::wstring pending =
+      JoinPath(NativeDataDir(), L"notes_push_pending.json");
+  DeleteFileW(pending.c_str());
+  DeleteFileW((pending + L".bak").c_str());
+  const std::wstring cache_dir =
+      JoinPath(NativeDataDir(), L"online_note_cache");
+  std::vector<std::wstring> dirs{cache_dir};
+  for (size_t i = 0; i < dirs.size(); ++i) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(JoinPath(dirs[i], L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+      continue;
+    }
+    do {
+      const std::wstring name = fd.cFileName;
+      if (name == L"." || name == L"..") {
+        continue;
+      }
+      const std::wstring child = JoinPath(dirs[i], name);
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        dirs.push_back(child);
+      } else {
+        DeleteFileW(child.c_str());
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  for (size_t i = dirs.size(); i-- > 1;) {
+    RemoveDirectoryW(dirs[i].c_str());
+  }
+}
+
+// 持锁版保存：调用方已持有 g_session_mutex。
+bool SaveSessionLocked(const Session& s) {
   const std::string disk_token =
       s.token.empty() ? std::string() : ProtectTokenForDisk(s.token);
   if (!s.token.empty() && disk_token.empty()) {
@@ -775,13 +856,45 @@ bool SaveSession(const Session& s) {
   const std::wstring path = SessionPath();
   // 禁用 .bak 并在替换落地前先对临时文件收紧仅当前用户可读 DACL，消除窗口期。
   DeleteFileW((path + L".bak").c_str());
+  // 代次只在身份（login/token）变化时递增：SetApiBase、主密钥落盘、
+  // key_check 回写这类同会话字段更新若也递增，会把正在推送/导入的
+  // 批次整批误判为「会话已变化」隔离掉（且 Unlock 内捕获的期望会在
+  // SetMasterKey 落盘后立刻失效）。身份比对在同一把锁内读当前文件，
+  // 与写入原子完成。
+  const Session prev = ParseSessionFromFile(path);
+  const bool identity_changed =
+      prev.token != s.token ||
+      VaultNormalizeAccount(prev.login) != VaultNormalizeAccount(s.login);
   const bool ok = AtomicWriteUtf8File(path, out.str(), false, true);
   if (ok) {
     InvalidateSessionCacheLocked();
-    g_session_gen.fetch_add(1, std::memory_order_acq_rel);
+    if (identity_changed) {
+      g_session_gen.fetch_add(1, std::memory_order_acq_rel);
+    }
     NotifySharedSessionChanged();
   }
   return ok;
+}
+
+bool SaveSession(const Session& s) {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  return SaveSessionLocked(s);
+}
+
+// 条件保存：仅当当前会话仍是 s 所属的那一次登录（login+token 都未
+// 变）时才写回。字段回写类路径（主密钥落盘、key_check 回写）先
+// LoadSession 再改字段再 Save，中间换号会把旧账号会话整体覆盖回
+// 文件、甚至把旧主密钥写进新账号会话；这里在同一把锁内复核+写入。
+bool SaveSessionIfSameLogin(const Session& s) {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  bool should_migrate = false;
+  Session migrated;
+  const Session cur = LoadSessionLocked(&should_migrate, &migrated);
+  if (should_migrate || cur.token.empty() || cur.token != s.token ||
+      VaultNormalizeAccount(cur.login) != VaultNormalizeAccount(s.login)) {
+    return false;
+  }
+  return SaveSessionLocked(s);
 }
 
 void ClearSessionFile() {
@@ -800,6 +913,8 @@ void ClearSessionFile() {
     InvalidateSessionCacheLocked();
     g_session_gen.fetch_add(1, std::memory_order_acq_rel);
   }
+  // 登出即清在线笔记队列镜像与磁盘缓存正文，不等 DeskNote 是否在运行。
+  ClearOnlineNoteLocalFiles();
   NotifySharedSessionChanged();
   std::function<void()> cb;
   {
@@ -837,6 +952,7 @@ void ClearSessionIfTokenMatches(const std::wstring& expired_token) {
   if (!matched) return;
   LogLine(L"[vault] HTTP 401 detected on authed request; clearing expired session");
   VaultHttpClearMasterKey();
+  ClearOnlineNoteLocalFiles();
   NotifySharedSessionChanged();
   std::function<void()> cb;
   {
@@ -902,18 +1018,6 @@ void CacheByethostCookie(const std::string& v) {
   std::lock_guard<std::mutex> lk(g_cookie_mutex);
   g_byethost_cookie = v;
 }
-
-// title+username 的查重键（不区分大小写，与 _wcsicmp 比较语义一致）。
-std::wstring CredFoldKey(const std::wstring& title, const std::wstring& user) {
-  auto fold = [](std::wstring s) {
-    for (auto& c : s) {
-      c = static_cast<wchar_t>(towlower(c));
-    }
-    return s;
-  };
-  return fold(title) + L"\n" + fold(user);
-}
-
 class VaultClient {
  public:
   explicit VaultClient(const std::wstring& api_base)
@@ -1134,176 +1238,6 @@ class VaultClient {
   std::wstring token_;
 };
 
-std::wstring MatchKey(const VaultHttpCredential& e) {
-  return e.title + L"\n" + e.username;
-}
-
-// Reads the first field that exists. Servers differ on the column names they
-// expose: this repo's PHP backend returns username/password/url/note, while
-// star-nav (the unified Worker+D1 backend) returns the raw columns
-// username_enc/password_enc/url_enc/note_enc. Both mean the same thing here —
-// with enc_ver=1 the value is already client-side ciphertext, otherwise it is
-// plaintext.
-bool FindAnyString(const std::string& obj,
-                   std::initializer_list<const char*> names,
-                   std::string* out) {
-  for (const char* n : names) {
-    if (FindStringField(obj, n, out)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-VaultHttpCredential ParseCredentialObj(const std::string& obj) {
-  VaultHttpCredential c;
-  FindIntField(obj, "id", &c.id);
-  std::string title, user, pass, url, note;
-  if (FindStringField(obj, "title", &title)) {
-    c.title = WidenUtf8(title);
-  }
-  if (FindAnyString(obj, {"username", "username_enc"}, &user)) {
-    c.username = WidenUtf8(user);
-  }
-  if (FindAnyString(obj, {"password", "password_enc"}, &pass)) {
-    c.password = WidenUtf8(pass);
-  }
-  if (FindAnyString(obj, {"url", "url_enc"}, &url)) {
-    c.url = WidenUtf8(url);
-  }
-  if (FindAnyString(obj, {"note", "note_enc"}, &note)) {
-    c.note = WidenUtf8(note);
-  }
-  FindBoolField(obj, "pinned", &c.pinned);
-  FindIntField(obj, "sort_order", &c.sort_order);
-  FindIntField(obj, "enc_ver", &c.enc_ver);
-  return c;
-}
-
-std::vector<VaultHttpCredential> ParseCredentialItems(const std::string& json) {
-  std::vector<VaultHttpCredential> out;
-  size_t pos = 0;
-  size_t limit = json.size();
-  const size_t items = json.find("\"items\"");
-  if (items != std::string::npos) {
-    const size_t lb = json.find('[', items + 7);
-    if (lb == std::string::npos) {
-      return out;
-    }
-    pos = lb + 1;
-    // Bound scanning to the matching closing ']' of the "items" array.
-    bool in_str = false;
-    int arr_depth = 0;
-    for (size_t i = lb; i < json.size(); ++i) {
-      const char ch = json[i];
-      if (in_str) {
-        if (ch == '\\' && i + 1 < json.size()) {
-          ++i;
-        } else if (ch == '"') {
-          in_str = false;
-        }
-        continue;
-      }
-      if (ch == '"') {
-        in_str = true;
-      } else if (ch == '[') {
-        ++arr_depth;
-      } else if (ch == ']') {
-        --arr_depth;
-        if (arr_depth == 0) {
-          limit = i;
-          break;
-        }
-      }
-    }
-  } else {
-    const size_t lb = json.find('[');
-    if (lb == std::string::npos) {
-      return out;
-    }
-    pos = lb + 1;
-  }
-  while (pos < limit) {
-    const size_t start = json.find('{', pos);
-    if (start == std::string::npos || start >= limit) {
-      break;
-    }
-    size_t end = std::string::npos;
-    bool in_str = false;
-    int depth = 0;
-    for (size_t i = start; i < limit; ++i) {
-      const char ch = json[i];
-      if (in_str) {
-        if (ch == '\\' && i + 1 < limit) {
-          ++i;
-        } else if (ch == '"') {
-          in_str = false;
-        }
-        continue;
-      }
-      if (ch == '"') {
-        in_str = true;
-      } else if (ch == '{') {
-        ++depth;
-      } else if (ch == '}') {
-        --depth;
-        if (depth == 0) {
-          end = i;
-          break;
-        }
-      }
-    }
-    if (end == std::string::npos) {
-      break;
-    }
-    const std::string obj = json.substr(start, end - start + 1);
-    pos = end + 1;
-    if (obj.find("\"title\"") == std::string::npos &&
-        obj.find("\"username\"") == std::string::npos &&
-        obj.find("\"username_enc\"") == std::string::npos) {
-      continue;
-    }
-    out.push_back(ParseCredentialObj(obj));
-  }
-  return out;
-}
-
-std::string MakeCredBody(const std::wstring& title, const std::wstring& user,
-                         const std::wstring& pass, const std::wstring& url,
-                         const std::wstring& note, bool pinned,
-                         int sort_order) {
-  std::ostringstream ss;
-  ss << "{\"title\":\"" << EscapeJson(NarrowUtf8(title)) << "\","
-     << "\"username\":\"" << EscapeJson(NarrowUtf8(user)) << "\","
-     << "\"password\":\"" << EscapeJson(NarrowUtf8(pass)) << "\","
-     << "\"url\":\"" << EscapeJson(NarrowUtf8(url)) << "\","
-     << "\"note\":\"" << EscapeJson(NarrowUtf8(note)) << "\","
-     << "\"pinned\":" << (pinned ? "true" : "false") << ","
-     << "\"sort_order\":" << sort_order << ","
-     << "\"enc_ver\":0}";
-  return ss.str();
-}
-
-std::string MakeCredBodyZk(const std::wstring& title, const std::wstring& user,
-                           const std::wstring& pass, const std::wstring& url,
-                           const std::wstring& note, bool pinned,
-                           int sort_order, const std::vector<BYTE>& key) {
-  std::ostringstream ss;
-  ss << "{\"title\":\"" << EscapeJson(NarrowUtf8(title)) << "\","
-     << "\"username\":\""
-     << EscapeJson(NarrowUtf8(VaultEncryptField(user, key))) << "\","
-     << "\"password\":\""
-     << EscapeJson(NarrowUtf8(VaultEncryptField(pass, key))) << "\","
-     << "\"url\":\"" << EscapeJson(NarrowUtf8(VaultEncryptField(url, key)))
-     << "\","
-     << "\"note\":\"" << EscapeJson(NarrowUtf8(VaultEncryptField(note, key)))
-     << "\","
-     << "\"pinned\":" << (pinned ? "true" : "false") << ","
-     << "\"sort_order\":" << sort_order << ","
-     << "\"enc_ver\":1}";
-  return ss.str();
-}
-
 }  // namespace
 
 UINT VaultHttpSharedSessionMessage() {
@@ -1313,22 +1247,17 @@ UINT VaultHttpSharedSessionMessage() {
 }
 
 void VaultHttpSetApiBase(const std::wstring& api_base) {
-  Session s = LoadSession();
+  // 持锁内读-改-写：分开 Load/Save 时中间换号会把旧账号会话写回文件。
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  bool should_migrate = false;
+  Session migrated;
+  Session s = LoadSessionLocked(&should_migrate, &migrated);
   s.api_base = NormalizeBase(api_base);
-  SaveSession(s);
+  SaveSessionLocked(s);
 }
 
 std::wstring VaultHttpGetApiBase() {
   return NormalizeBase(LoadSession().api_base);
-}
-
-void VaultHttpSetSessionFileName(const std::wstring& filename) {
-  if (filename.empty()) return;
-  {
-    std::lock_guard<std::mutex> lk(g_session_name_mutex);
-    g_session_filename = filename;
-  }
-  InvalidateSessionCache();
 }
 
 bool VaultHttpLoggedIn() {
@@ -1339,56 +1268,17 @@ std::wstring VaultHttpSessionLogin() {
   return LoadSession().login;
 }
 
+std::string VaultHttpBearerTokenUtf8() {
+  Session s = LoadSession();
+  std::string token = NarrowUtf8(s.token);
+  if (!s.token.empty()) {
+    SecureZeroMemory(s.token.data(), s.token.size() * sizeof(wchar_t));
+  }
+  return token;
+}
+
 bool VaultHttpSessionIsAdmin() {
   return LoadSession().is_admin;
-}
-
-bool VaultHttpImportPythonSessionIfNeeded() {
-  if (VaultHttpLoggedIn()) {
-    return true;
-  }
-  wchar_t profile[MAX_PATH] = {};
-  DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) {
-    return false;
-  }
-  const std::wstring py =
-      JoinPath(profile, L".desktidy\\account_vault_session.json");
-  const DWORD attr = GetFileAttributesW(py.c_str());
-  if (attr == INVALID_FILE_ATTRIBUTES ||
-      (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-    return false;
-  }
-  // Parse Python session (same JSON keys) into native session file.
-  std::ifstream in(py, std::ios::binary);
-  if (!in) {
-    return false;
-  }
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  const std::string json = ss.str();
-  std::string api, login, token;
-  FindStringField(json, "api_base", &api);
-  FindStringField(json, "login", &login);
-  FindStringField(json, "token", &token);
-  if (token.empty()) {
-    return false;
-  }
-  Session s;
-  s.api_base = api.empty() ? kDefaultBase : NormalizeBase(WidenUtf8(api));
-  s.login = WidenUtf8(login);
-  s.token = WidenUtf8(token);
-  return SaveSession(s) && VaultHttpLoggedIn();
-}
-
-bool VaultHttpHealth() {
-  Session s = LoadSession();
-  VaultClient client(s.api_base);
-  HttpResponse resp;
-  if (!client.Request(L"GET", L"health", nullptr, false, &resp)) {
-    return false;
-  }
-  return JsonOkTrue(resp.body) || resp.body.find("\"service\"") != std::string::npos;
 }
 
 bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
@@ -1437,6 +1327,11 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   if (_wcsicmp(prev_login.c_str(), next_login.c_str()) != 0) {
     VaultHttpClearMasterKey();
     s.master_key_dpapi.clear();
+    if (!prev_login.empty()) {
+      // 直接换号（未经登出）：旧账号的待上传正文与磁盘缓存不得被新账号
+      // 会话继承/唤醒。队列条目另有账号绑定，这里清文件层残留。
+      ClearOnlineNoteLocalFiles();
+    }
   }
   s.login = next_login;
   s.token = WidenUtf8(token);
@@ -1539,6 +1434,34 @@ uint64_t VaultHttpSessionGeneration() {
   return g_session_gen.load(std::memory_order_acquire);
 }
 
+VaultExpectedSession VaultHttpCaptureExpectedSession() {
+  bool migrate_tried = false;
+  for (;;) {
+    Session migrated;
+    bool should_migrate = false;
+    Session s;
+    uint64_t generation = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_session_mutex);
+      generation = g_session_gen.load(std::memory_order_acquire);
+      s = LoadSessionLocked(&should_migrate, &migrated);
+    }
+    if (should_migrate && !migrate_tried) {
+      migrate_tried = true;
+      SaveSession(migrated);
+      continue;
+    }
+    VaultExpectedSession expected;
+    expected.generation = generation;
+    // 未登录时 account 为空：enabled 恒 true，带它发请求必然中止，
+    // 不会因为捕获时没账号就放行给之后登录的账号。
+    expected.account =
+        s.token.empty() ? std::wstring() : VaultNormalizeAccount(s.login);
+    expected.enabled = true;
+    return expected;
+  }
+}
+
 void VaultHttpSetOnSessionCleared(std::function<void()> cb) {
   std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
   g_session_clear_cb = std::move(cb);
@@ -1561,343 +1484,10 @@ bool RequestRetry(VaultClient* client, const wchar_t* method,
   return false;
 }
 
-bool VaultHttpListCredentialsEx(std::vector<VaultHttpCredential>* out);
-
-std::vector<VaultHttpCredential> VaultHttpListCredentials() {
-  std::vector<VaultHttpCredential> out;
-  VaultHttpListCredentialsEx(&out);
-  return out;
-}
-
-bool VaultHttpListCredentialsEx(std::vector<VaultHttpCredential>* out) {
-  if (!out) {
-    return false;
-  }
-  Session s = LoadSession();
-  if (s.token.empty()) {
-    return false;
-  }
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-  HttpResponse resp;
-  if (!RequestRetry(&client, L"GET", L"credentials", nullptr, true, &resp) ||
-      !JsonOkTrue(resp.body)) {
-    return false;
-  }
-  *out = ParseCredentialItems(resp.body);
-  return true;
-}
-
-bool VaultHttpUpsertCredential(const std::wstring& title,
-                               const std::wstring& user,
-                               const std::wstring& pass,
-                               const std::wstring& url,
-                               const std::wstring& note, bool pinned,
-                               int sort_order) {
-  Session s = LoadSession();
-  if (s.token.empty()) {
-    return false;
-  }
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-
-  int existing_id = 0;
-  HttpResponse list_resp;
-  if (client.Request(L"GET", L"credentials", nullptr, true, &list_resp) &&
-      JsonOkTrue(list_resp.body)) {
-    for (const auto& r : ParseCredentialItems(list_resp.body)) {
-      if (_wcsicmp(r.title.c_str(), title.c_str()) == 0 &&
-          _wcsicmp(r.username.c_str(), user.c_str()) == 0) {
-        existing_id = r.id;
-        break;
-      }
-    }
-  }
-
-  const std::string payload =
-      MakeCredBody(title, user, pass, url, note, pinned, sort_order);
-  HttpResponse resp;
-  if (existing_id > 0) {
-    const std::wstring path = L"credentials/" + std::to_wstring(existing_id);
-    if (!client.Request(L"PUT", path, &payload, true, &resp)) {
-      return false;
-    }
-  } else {
-    if (!client.Request(L"POST", L"credentials", &payload, true, &resp)) {
-      return false;
-    }
-  }
-  return JsonOkTrue(resp.body);
-}
-
-bool VaultHttpDeleteCredential(int id) {
-  if (id <= 0) {
-    return false;
-  }
-  Session s = LoadSession();
-  if (s.token.empty()) {
-    return false;
-  }
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-  HttpResponse resp;
-  const std::wstring path = L"credentials/" + std::to_wstring(id);
-  if (!client.Request(L"DELETE", path, nullptr, true, &resp)) {
-    return false;
-  }
-  return JsonOkTrue(resp.body) || resp.status == 204;
-}
-
-bool VaultHttpPushAll(const std::vector<VaultHttpCredential>& entries) {
-  Session s = LoadSession();
-  if (s.token.empty()) {
-    return false;
-  }
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-
-  // 一次拉取远端列表建立 title+username 索引，消除循环内 N 次列表 GET
-  // （与 Upsert 内部的单次 GET 查重语义对齐，故这里也用单次 Request）。
-  std::vector<VaultHttpCredential> remote;
-  bool have_remote = false;
-  {
-    HttpResponse list_resp;
-    if (client.Request(L"GET", L"credentials", nullptr, true, &list_resp) &&
-        JsonOkTrue(list_resp.body)) {
-      remote = ParseCredentialItems(list_resp.body);
-      have_remote = true;
-    }
-  }
-
-  bool any_ok = true;
-  if (have_remote) {
-    std::unordered_map<std::wstring, int> index;
-    index.reserve(remote.size());
-    for (const auto& r : remote) {
-      index.emplace(CredFoldKey(r.title, r.username), r.id);
-    }
-    for (const auto& e : entries) {
-      if (e.title.empty() && e.username.empty()) {
-        continue;
-      }
-      const std::string payload = MakeCredBody(
-          e.title, e.username, e.password, e.url, e.note, e.pinned, e.sort_order);
-      const std::wstring key = CredFoldKey(e.title, e.username);
-      const auto it = index.find(key);
-      HttpResponse resp;
-      if (it != index.end() && it->second > 0) {
-        const std::wstring path = L"credentials/" + std::to_wstring(it->second);
-        if (!client.Request(L"PUT", path, &payload, true, &resp) ||
-            !JsonOkTrue(resp.body)) {
-          any_ok = false;
-        }
-      } else if (!client.Request(L"POST", L"credentials", &payload, true,
-                                 &resp) ||
-                 !JsonOkTrue(resp.body)) {
-        any_ok = false;
-      } else {
-        // 服务端返回新建条目 id，写回索引以保持本地重复条目的原去重语义。
-        int new_id = 0;
-        if (FindIntField(resp.body, "id", &new_id) && new_id > 0) {
-          index[key] = new_id;
-        }
-      }
-    }
-  } else {
-    // 首次列表拉取失败：回退原逐条 upsert，保持既有容错语义。
-    for (const auto& e : entries) {
-      if (e.title.empty() && e.username.empty()) {
-        continue;
-      }
-      if (!VaultHttpUpsertCredential(e.title, e.username, e.password, e.url,
-                                     e.note, e.pinned, e.sort_order)) {
-        any_ok = false;
-      }
-    }
-  }
-
-  // 删除远端中本地已删除的条目（仅在全部上传成功时执行，且跳过 E2E 加密行避免误删）。
-  auto delete_missing = [&](const std::vector<VaultHttpCredential>& list) {
-    for (const auto& r : list) {
-      if (r.enc_ver == 1) {
-        continue;
-      }
-      bool found = false;
-      for (const auto& e : entries) {
-        if (_wcsicmp(e.title.c_str(), r.title.c_str()) == 0 &&
-            _wcsicmp(e.username.c_str(), r.username.c_str()) == 0) {
-          found = true;
-          break;
-        }
-      }
-      if (!found && r.id > 0) {
-        const std::wstring path = L"credentials/" + std::to_wstring(r.id);
-        HttpResponse resp;
-        if (!client.Request(L"DELETE", path, nullptr, true, &resp) ||
-            !(JsonOkTrue(resp.body) || resp.status == 204)) {
-          any_ok = false;
-        }
-      }
-    }
-  };
-
-  if (any_ok) {
-    if (have_remote) {
-      delete_missing(remote);
-    } else {
-      HttpResponse list_resp2;
-      if (RequestRetry(&client, L"GET", L"credentials", nullptr, true,
-                       &list_resp2) &&
-          JsonOkTrue(list_resp2.body)) {
-        delete_missing(ParseCredentialItems(list_resp2.body));
-      }
-    }
-  }
-  return any_ok;
-}
-
-bool VaultHttpPushAllZk(const std::vector<VaultHttpCredential>& entries,
-                        const std::vector<BYTE>& key) {
-  Session s = LoadSession();
-  if (s.token.empty() || key.size() != kVaultKeyLen) {
-    return false;
-  }
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-  bool any_ok = true;
-  std::vector<VaultHttpCredential> remote;
-  std::vector<bool> undecryptable;
-  {
-    HttpResponse list_resp;
-    if (!RequestRetry(&client, L"GET", L"credentials", nullptr, true,
-                      &list_resp) ||
-        !JsonOkTrue(list_resp.body)) {
-      // 首次拉取远端列表失败时中止推送，避免盲目 POST 制造全量重复条目。
-      return false;
-    }
-    remote = ParseCredentialItems(list_resp.body);
-    undecryptable.assign(remote.size(), false);
-    for (size_t idx = 0; idx < remote.size(); ++idx) {
-      auto& r = remote[idx];
-      if (r.enc_ver == 1 && !r.username.empty()) {
-        bool dec_ok = false;
-        r.username = VaultDecryptField(r.username, key, &dec_ok);
-        if (!dec_ok) {
-          undecryptable[idx] = true;
-        }
-      }
-    }
-  }
-  for (const auto& e : entries) {
-    if (e.title.empty() && e.username.empty()) {
-      continue;
-    }
-    int existing_id = 0;
-    for (const auto& r : remote) {
-      if (_wcsicmp(r.title.c_str(), e.title.c_str()) == 0 &&
-          _wcsicmp(r.username.c_str(), e.username.c_str()) == 0) {
-        existing_id = r.id;
-        break;
-      }
-    }
-    const std::string payload = MakeCredBodyZk(
-        e.title, e.username, e.password, e.url, e.note, e.pinned, e.sort_order,
-        key);
-    HttpResponse resp;
-    if (existing_id > 0) {
-      const std::wstring path =
-          L"credentials/" + std::to_wstring(existing_id);
-      if (!client.Request(L"PUT", path, &payload, true, &resp) ||
-          !JsonOkTrue(resp.body)) {
-        any_ok = false;
-      }
-    } else if (!client.Request(L"POST", L"credentials", &payload, true,
-                               &resp) ||
-               !JsonOkTrue(resp.body)) {
-      any_ok = false;
-    } else {
-      int created_id = 0;
-      if (FindIntField(resp.body, "id", &created_id) && created_id > 0) {
-        VaultHttpCredential added = e;
-        added.id = created_id;
-        remote.push_back(std::move(added));
-        undecryptable.push_back(false);
-      }
-    }
-  }
-  // Delete remote rows absent from local (only when all uploads succeeded).
-  if (any_ok) {
-    for (size_t idx = 0; idx < remote.size(); ++idx) {
-      if (idx < undecryptable.size() && undecryptable[idx]) {
-        continue;
-      }
-      const auto& r = remote[idx];
-      bool found = false;
-      for (const auto& e : entries) {
-        if (_wcsicmp(e.title.c_str(), r.title.c_str()) == 0 &&
-            _wcsicmp(e.username.c_str(), r.username.c_str()) == 0) {
-          found = true;
-          break;
-        }
-      }
-      if (!found && r.id > 0) {
-        const std::wstring path = L"credentials/" + std::to_wstring(r.id);
-        HttpResponse resp;
-        if (!client.Request(L"DELETE", path, nullptr, true, &resp) ||
-            !(JsonOkTrue(resp.body) || resp.status == 204)) {
-          any_ok = false;
-        }
-      }
-    }
-  }
-  return any_ok;
-}
-
-bool VaultHttpPullMergeZk(std::vector<VaultHttpCredential>* entries,
-                          const std::vector<BYTE>& key) {
-  if (!entries || key.size() != kVaultKeyLen) {
-    return false;
-  }
-  std::vector<VaultHttpCredential> remote;
-  if (!VaultHttpListCredentialsEx(&remote)) {
-    return false;
-  }
-  for (auto& r : remote) {
-    bool row_ok = true;
-    if (r.enc_ver == 1) {
-      bool ok_u = true, ok_p = true, ok_url = true, ok_n = true;
-      r.username = VaultDecryptField(r.username, key, &ok_u);
-      r.password = VaultDecryptField(r.password, key, &ok_p);
-      r.url = VaultDecryptField(r.url, key, &ok_url);
-      r.note = VaultDecryptField(r.note, key, &ok_n);
-      row_ok = ok_u && ok_p && ok_url && ok_n;
-    }
-    if (!row_ok) {
-      continue;  // Never overwrite valid local credentials with failed decrypts.
-    }
-    bool found = false;
-    for (auto& local : *entries) {
-      if (_wcsicmp(MatchKey(local).c_str(), MatchKey(r).c_str()) == 0) {
-        local = r;
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      entries->push_back(r);
-    }
-  }
-  return true;
-}
-
 // --- Master key (in process memory only) ---
 namespace {
 std::mutex g_master_mutex;
 std::vector<BYTE> g_master_key;
-std::vector<BYTE> MasterKeyCopy() {
-  std::lock_guard<std::mutex> lk(g_master_mutex);
-  return g_master_key;
-}
 }  // namespace
 
 void VaultHttpSetMasterKey(const std::vector<BYTE>& key) {
@@ -1911,7 +1501,8 @@ void VaultHttpSetMasterKey(const std::vector<BYTE>& key) {
       const std::string protected_mk = ProtectMasterKeyForDisk(key);
       if (!protected_mk.empty() && s.master_key_dpapi != protected_mk) {
         s.master_key_dpapi = protected_mk;
-        SaveSession(s);
+        // 期间换号则放弃落盘，绝不把旧主密钥写进新账号会话。
+        SaveSessionIfSameLogin(s);
       }
     }
   }
@@ -1969,11 +1560,13 @@ namespace {
 // key_check = 用主密钥加密固定串 "desktidy-vault" 的结果。
 // 服务端只存不解析；客户端下次解锁时拿它验证密码是否正确。
 // 失败不阻断解锁——key_check 只是便利性校验，缺了它下次会重新上传。
-bool UploadKeyCheck(const std::wstring& check) {
+bool UploadKeyCheck(const std::wstring& check,
+                    const VaultExpectedSession& expected) {
   if (check.empty()) return false;
 
-  Session s = LoadSession();
-  if (s.token.empty()) return false;
+  // key_check 由期望账号的主密钥生成：解锁期间换号时绝不上传到新账号。
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, nullptr)) return false;
 
   VaultClient client(s.api_base);
   client.SetToken(s.token);
@@ -1999,6 +1592,9 @@ bool VaultHttpUnlock(const std::wstring& password) {
   if (password.empty()) {
     return false;
   }
+  // 派生参数/主密钥/key_check 都属于捕获时的账号；后续 key-check
+  // 上传与本地回写都按这份期望绑定，解锁期间换号不串写新账号。
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
 
   // 派生参数来自会话文件（登录时从服务端响应写入）。
   // 跨设备登录同一账号会拿到相同的 salt/iterations/algo，从而派生出相同密钥。
@@ -2035,30 +1631,23 @@ bool VaultHttpUnlock(const std::wstring& password) {
   if (key_check.empty()) {
     const std::wstring check = VaultMakeKeyCheck(key);
     if (!check.empty()) {
-      UploadKeyCheck(check);
+      UploadKeyCheck(check, expected);
 
       // 同步写回本地会话。不写回的话，在下次重新登录拉到服务端的
       // key_check 之前，本地一直是空值：
       //   1. 重启后解锁会跳过密钥校验，输错密码也放行；
       //   2. 每次解锁都会重复上传同一个 key_check。
       // 两者都只是「能用但不对」，所以失败也不影响本次解锁。
-      Session s2 = LoadSession();
-      if (!s2.token.empty()) {
+      Session s2;
+      if (AcquireAuthedSession(&expected, &s2, nullptr)) {
         s2.key_check = check;
-        SaveSession(s2);
+        SaveSessionIfSameLogin(s2);
       }
     }
   }
 
   SecureZeroMemory(key.data(), key.size());
   return true;
-}
-
-bool VaultHttpPushLocalMirror(const std::vector<VaultHttpCredential>& entries) {
-  if (VaultHttpHasMasterKey()) {
-    return VaultHttpPushAllZk(entries, MasterKeyCopy());
-  }
-  return VaultHttpPushAll(entries);
 }
 
 bool VaultHttpGetKdfParams(std::wstring* salt_b64, int* iterations,
@@ -2080,113 +1669,6 @@ bool VaultHttpGetKdfParams(std::wstring* salt_b64, int* iterations,
     return true;
   }
   return false;
-}
-
-void VaultHttpSetKdfParams(const std::wstring& salt_b64, int iterations,
-                           const std::wstring& key_check,
-                           const std::wstring& algo) {
-  Session s = LoadSession();
-  s.kdf_salt = salt_b64;
-  s.kdf_iterations = iterations;
-  s.key_check = key_check;
-  s.kdf_algo = algo;
-  SaveSession(s);
-}
-
-bool VaultHttpEnsureMaster(const std::wstring& salt_b64, int iterations,
-                           const std::wstring& key_check,
-                           const std::wstring& algo) {
-  Session s = LoadSession();
-  if (s.token.empty()) {
-    return false;
-  }
-  std::ostringstream body;
-  body << "{\"kdf_salt\":\"" << EscapeJson(NarrowUtf8(salt_b64)) << "\","
-       << "\"kdf_iterations\":" << iterations << ","
-       << "\"kdf_algo\":\"" << EscapeJson(NarrowUtf8(algo)) << "\","
-       << "\"key_check\":\"" << EscapeJson(NarrowUtf8(key_check)) << "\"}";
-  const std::string payload = body.str();
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-  HttpResponse resp;
-  if (!client.Request(L"PUT", L"auth/master", &payload, true, &resp)) {
-    return false;
-  }
-  return JsonOkTrue(resp.body);
-}
-
-bool VaultHttpPullMerge(std::vector<VaultHttpCredential>* entries) {
-  if (!entries) {
-    return false;
-  }
-  std::vector<VaultHttpCredential> remote;
-  if (!VaultHttpListCredentialsEx(&remote)) {
-    return false;  // offline / network error — do not overwrite local.
-  }
-  const std::vector<BYTE> key = MasterKeyCopy();
-  const bool have_key = key.size() == kVaultKeyLen;
-  // Index local by title+username. P1-26: never merge enc_ver=1 ciphertext as
-  // plaintext when the master key is absent or decryption fails.
-  for (auto& r : remote) {
-    if (r.enc_ver == 1) {
-      if (!have_key) {
-        continue;
-      }
-      bool ok_u = true, ok_p = true, ok_url = true, ok_n = true;
-      r.username = VaultDecryptField(r.username, key, &ok_u);
-      r.password = VaultDecryptField(r.password, key, &ok_p);
-      r.url = VaultDecryptField(r.url, key, &ok_url);
-      r.note = VaultDecryptField(r.note, key, &ok_n);
-      if (!(ok_u && ok_p && ok_url && ok_n)) {
-        continue;
-      }
-    }
-    bool found = false;
-    for (auto& local : *entries) {
-      if (_wcsicmp(MatchKey(local).c_str(), MatchKey(r).c_str()) == 0) {
-        local = r;
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      entries->push_back(r);
-    }
-  }
-  return true;
-}
-
-int VaultHttpMigrateLegacyToE2e(const std::vector<BYTE>& key) {
-  if (key.size() != kVaultKeyLen) {
-    return 0;
-  }
-  std::vector<VaultHttpCredential> remote;
-  if (!VaultHttpListCredentialsEx(&remote)) {
-    return 0;
-  }
-  Session s = LoadSession();
-  if (s.token.empty()) {
-    return 0;
-  }
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-  int migrated = 0;
-  for (const auto& r : remote) {
-    if (r.enc_ver != 0) {
-      continue;
-    }
-    const std::string payload = MakeCredBodyZk(
-        r.title, r.username, r.password, r.url, r.note, r.pinned, r.sort_order,
-        key);
-    HttpResponse resp;
-    const std::wstring path =
-        L"credentials/" + std::to_wstring(r.id);
-    if (client.Request(L"PUT", path, &payload, true, &resp) &&
-        JsonOkTrue(resp.body)) {
-      ++migrated;
-    }
-  }
-  return migrated;
 }
 
 namespace {
@@ -2278,13 +1760,17 @@ std::string MakeNoteBody(const std::wstring& title, const std::wstring& body,
 
 }  // namespace
 
-bool VaultHttpListNotes(std::vector<VaultHttpNote>* out) {
+bool VaultHttpListNotes(std::vector<VaultHttpNote>* out,
+                        const VaultExpectedSession& expected,
+                        VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   if (!out) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   out->clear();
-  Session s = LoadSession();
-  if (s.token.empty()) {
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2292,18 +1778,28 @@ bool VaultHttpListNotes(std::vector<VaultHttpNote>* out) {
   HttpResponse resp;
   if (!RequestRetry(&client, L"GET", L"notes", nullptr, true, &resp) ||
       !JsonOkTrue(resp.body)) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   *out = ParseNoteItems(resp.body);
   return true;
 }
 
-bool VaultHttpGetNote(int id, VaultHttpNote* out) {
+bool VaultHttpListNotes(std::vector<VaultHttpNote>* out) {
+  VaultExpectedSession unbound;
+  return VaultHttpListNotes(out, unbound, nullptr);
+}
+
+bool VaultHttpGetNote(int id, VaultHttpNote* out,
+                      const VaultExpectedSession& expected,
+                      VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   if (id <= 0 || !out) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
-  Session s = LoadSession();
-  if (s.token.empty()) {
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2312,17 +1808,27 @@ bool VaultHttpGetNote(int id, VaultHttpNote* out) {
   const std::wstring path = L"notes/" + std::to_wstring(id);
   if (!RequestRetry(&client, L"GET", path, nullptr, true, &resp) ||
       !JsonOkTrue(resp.body)) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   *out = ParseNoteObj(resp.body);
+  if (out->id <= 0 && err) *err = VaultRequestError::Failed;
   return out->id > 0;
+}
+
+bool VaultHttpGetNote(int id, VaultHttpNote* out) {
+  VaultExpectedSession unbound;
+  return VaultHttpGetNote(id, out, unbound, nullptr);
 }
 
 bool VaultHttpCreateNote(const std::wstring& title, const std::wstring& body,
                          VaultHttpNote* created,
+                         const VaultExpectedSession& expected,
+                         VaultRequestError* err,
                          const std::wstring& client_uid) {
-  Session s = LoadSession();
-  if (s.token.empty()) {
+  if (err) *err = VaultRequestError::None;
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2331,6 +1837,7 @@ bool VaultHttpCreateNote(const std::wstring& title, const std::wstring& body,
   HttpResponse resp;
   if (!RequestRetry(&client, L"POST", L"notes", &payload, true, &resp) ||
       !JsonOkTrue(resp.body)) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   if (created) {
@@ -2339,17 +1846,29 @@ bool VaultHttpCreateNote(const std::wstring& title, const std::wstring& body,
   return true;
 }
 
+bool VaultHttpCreateNote(const std::wstring& title, const std::wstring& body,
+                         VaultHttpNote* created,
+                         const std::wstring& client_uid) {
+  VaultExpectedSession unbound;
+  return VaultHttpCreateNote(title, body, created, unbound, nullptr,
+                             client_uid);
+}
+
 bool VaultHttpUpdateNote(int id, const std::wstring& title,
                          const std::wstring& body, VaultHttpNote* updated,
-                         int* out_status, const std::wstring& client_uid) {
+                         const VaultExpectedSession& expected,
+                         VaultRequestError* err, int* out_status,
+                         const std::wstring& client_uid) {
+  if (err) *err = VaultRequestError::None;
   if (out_status) {
     *out_status = 0;
   }
   if (id <= 0) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
-  Session s = LoadSession();
-  if (s.token.empty()) {
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2363,6 +1882,7 @@ bool VaultHttpUpdateNote(int id, const std::wstring& title,
     *out_status = static_cast<int>(resp.status);
   }
   if (!transport_ok || !JsonOkTrue(resp.body)) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   if (updated) {
@@ -2371,12 +1891,23 @@ bool VaultHttpUpdateNote(int id, const std::wstring& title,
   return true;
 }
 
-bool VaultHttpDeleteNote(int id) {
+bool VaultHttpUpdateNote(int id, const std::wstring& title,
+                         const std::wstring& body, VaultHttpNote* updated,
+                         int* out_status, const std::wstring& client_uid) {
+  VaultExpectedSession unbound;
+  return VaultHttpUpdateNote(id, title, body, updated, unbound, nullptr,
+                             out_status, client_uid);
+}
+
+bool VaultHttpDeleteNote(int id, const VaultExpectedSession& expected,
+                         VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   if (id <= 0) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
-  Session s = LoadSession();
-  if (s.token.empty()) {
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2385,19 +1916,29 @@ bool VaultHttpDeleteNote(int id) {
   const std::wstring path = L"notes/" + std::to_wstring(id);
   if (!RequestRetry(&client, L"DELETE", path, nullptr, true, &resp) ||
       !JsonOkTrue(resp.body)) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   return true;
 }
 
+bool VaultHttpDeleteNote(int id) {
+  VaultExpectedSession unbound;
+  return VaultHttpDeleteNote(id, unbound, nullptr);
+}
+
 bool VaultHttpPutNoteAsset(int note_id, const std::wstring& name,
                            const std::wstring& mime,
-                           const std::string& data_b64) {
+                           const std::string& data_b64,
+                           const VaultExpectedSession& expected,
+                           VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   if (note_id <= 0 || name.empty() || data_b64.empty()) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
-  Session s = LoadSession();
-  if (s.token.empty()) {
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2407,17 +1948,31 @@ bool VaultHttpPutNoteAsset(int note_id, const std::wstring& name,
       L"notes/" + std::to_wstring(note_id) + L"/assets/" + UrlEncodePath(name);
   const std::string payload = "{\"data\":\"" + data_b64 + "\",\"mime\":\"" +
                               EscapeJson(NarrowUtf8(mime)) + "\"}";
-  return client.Request(L"PUT", path, &payload, true, &resp) &&
-         JsonOkTrue(resp.body);
+  const bool ok = client.Request(L"PUT", path, &payload, true, &resp) &&
+                  JsonOkTrue(resp.body);
+  if (!ok && err) *err = VaultRequestError::Failed;
+  return ok;
+}
+
+bool VaultHttpPutNoteAsset(int note_id, const std::wstring& name,
+                           const std::wstring& mime,
+                           const std::string& data_b64) {
+  VaultExpectedSession unbound;
+  return VaultHttpPutNoteAsset(note_id, name, mime, data_b64, unbound,
+                               nullptr);
 }
 
 bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
-                           std::vector<BYTE>* out_bytes) {
+                           std::vector<BYTE>* out_bytes,
+                           const VaultExpectedSession& expected,
+                           VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   if (note_id <= 0 || name.empty() || !out_bytes) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
-  Session s = LoadSession();
-  if (s.token.empty()) {
+  Session s;
+  if (!AcquireAuthedSession(&expected, &s, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2429,6 +1984,7 @@ bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
   // and reject HTML challenge/error pages so broken HTML is never persisted.
   if (!client.RequestRaw(L"GET", path, nullptr, true, &resp) ||
       resp.status != 200 || resp.body.empty()) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   {
@@ -2445,6 +2001,7 @@ bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
       }
       if (head.rfind("<!doctype", 0) == 0 || head.rfind("<html", 0) == 0 ||
           head.rfind("<script", 0) == 0) {
+        if (err) *err = VaultRequestError::Failed;
         return false;
       }
     }
@@ -2454,88 +2011,80 @@ bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
   return true;
 }
 
+bool VaultHttpGetNoteAsset(int note_id, const std::wstring& name,
+                           std::vector<BYTE>* out_bytes) {
+  VaultExpectedSession unbound;
+  return VaultHttpGetNoteAsset(note_id, name, out_bytes, unbound, nullptr);
+}
+
 // ============================================================================
 // TOTP 验证器同步桥接
 //
 // vault_totp_http.cpp 需要复用本文件的会话加载与 HTTP 客户端，但那些符号
 // （Session / VaultClient / RequestRetry / LoadSession）都是本编译单元私有的。
-// 与其把内部结构暴露到公共头文件，不如在这里提供四个薄封装，把 HTTP 细节
+// 与其把内部结构暴露到公共头文件，不如在这里提供三个薄封装，把 HTTP 细节
 // 留在 vault_http.cpp 内，TOTP 模块只关心 JSON 编解码。
 // ============================================================================
 
-namespace {
-
-// 读取已登录会话。未登录返回 false。
-bool LoadAuthedSession(Session* s) {
-  if (!s) return false;
-  *s = LoadSession();
-  return !s->token.empty();
-}
-
-}  // namespace
-
-bool VaultHttpTotpBridgeList(std::string* body_out) {
-  if (!body_out) return false;
-
+bool VaultHttpTotpBridgeList(std::string* body_out,
+                             const VaultExpectedSession& expected,
+                             VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (!body_out) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
   Session s;
-  if (!LoadAuthedSession(&s)) return false;
+  if (!AcquireAuthedSession(&expected, &s, err)) return false;
   VaultClient client(s.api_base);
   client.SetToken(s.token);
 
   HttpResponse resp;
-  if (!RequestRetry(&client, L"GET", L"totp", nullptr, true, &resp)) {
-    return false;
-  }
-  if (!JsonOkTrue(resp.body)) {
+  if (!RequestRetry(&client, L"GET", L"totp", nullptr, true, &resp) ||
+      !JsonOkTrue(resp.body)) {
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   *body_out = resp.body;
   return true;
 }
 
-bool VaultHttpTotpBridgeCreate(const std::string& body) {
+bool VaultHttpTotpBridgeCreate(const std::string& body,
+                               const VaultExpectedSession& expected,
+                               VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   Session s;
-  if (!LoadAuthedSession(&s)) return false;
+  if (!AcquireAuthedSession(&expected, &s, err)) return false;
   VaultClient client(s.api_base);
   client.SetToken(s.token);
 
   HttpResponse resp;
-  if (!RequestRetry(&client, L"POST", L"totp", &body, true, &resp)) {
-    return false;
-  }
-  return JsonOkTrue(resp.body);
+  const bool ok = RequestRetry(&client, L"POST", L"totp", &body, true,
+                               &resp) &&
+                  JsonOkTrue(resp.body);
+  if (!ok && err) *err = VaultRequestError::Failed;
+  return ok;
 }
 
-bool VaultHttpTotpBridgeUpdate(int id, const std::string& body) {
-  if (id <= 0) return false;
-
+bool VaultHttpTotpBridgeDelete(int id, const VaultExpectedSession& expected,
+                               VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (id <= 0) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
   Session s;
-  if (!LoadAuthedSession(&s)) return false;
+  if (!AcquireAuthedSession(&expected, &s, err)) return false;
   VaultClient client(s.api_base);
   client.SetToken(s.token);
 
   const std::wstring path = L"totp/" + std::to_wstring(id);
   HttpResponse resp;
-  if (!RequestRetry(&client, L"PUT", path, &body, true, &resp)) {
-    return false;
-  }
-  return JsonOkTrue(resp.body);
-}
-
-bool VaultHttpTotpBridgeDelete(int id) {
-  if (id <= 0) return false;
-
-  Session s;
-  if (!LoadAuthedSession(&s)) return false;
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-
-  const std::wstring path = L"totp/" + std::to_wstring(id);
-  HttpResponse resp;
-  if (!RequestRetry(&client, L"DELETE", path, nullptr, true, &resp)) {
-    return false;
-  }
-  return JsonOkTrue(resp.body);
+  const bool ok = RequestRetry(&client, L"DELETE", path, nullptr, true,
+                               &resp) &&
+                  JsonOkTrue(resp.body);
+  if (!ok && err) *err = VaultRequestError::Failed;
+  return ok;
 }
 
 // ============================================================================
@@ -2559,12 +2108,17 @@ std::wstring ExtractError(const std::string& body, const wchar_t* fallback) {
   return fallback;
 }
 
-// 读取已登录会话。未登录返回 false。
-// VaultClient 没有默认构造函数，调用方需自行用 session.api_base 构造。
-bool LoadAdminSession(Session* s) {
-  if (!s) return false;
-  *s = LoadSession();
-  return !s->token.empty();
+// 按期望会话读取已登录快照（校验与 token 同一临界区，见
+// AcquireAuthedSession）。失败时 *error 写明未登录/会话已变化。
+bool LoadAdminSession(Session* s, const VaultExpectedSession& expected,
+                      std::wstring* error, VaultRequestError* err) {
+  if (AcquireAuthedSession(&expected, s, err)) return true;
+  if (error) {
+    *error = (err && *err == VaultRequestError::SessionMismatch)
+                 ? L"会话已变化，已取消操作，请重新确认"
+                 : L"未登录";
+  }
+  return false;
 }
 
 // 在 vault_http.cpp 内部解析 {"items":[{...},...]}。
@@ -2612,13 +2166,18 @@ std::vector<std::string> ParseJsonItems(const std::string& json) {
 }  // namespace
 
 bool VaultHttpAdminListUsers(std::vector<VaultAdminUser>* out,
-                             std::wstring* error) {
-  if (!out) return false;
+                             std::wstring* error,
+                             const VaultExpectedSession& expected,
+                             VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (!out) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
   out->clear();
 
   Session s;
-  if (!LoadAdminSession(&s)) {
-    if (error) *error = L"未登录";
+  if (!LoadAdminSession(&s, expected, error, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2627,10 +2186,12 @@ bool VaultHttpAdminListUsers(std::vector<VaultAdminUser>* out,
   HttpResponse resp;
   if (!RequestRetry(&client, L"GET", L"admin/users", nullptr, true, &resp)) {
     if (error) *error = L"无法连接服务器";
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   if (!JsonOkTrue(resp.body)) {
     if (error) *error = ExtractError(resp.body, L"获取账号列表失败");
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
 
@@ -2654,10 +2215,12 @@ bool VaultHttpAdminListUsers(std::vector<VaultAdminUser>* out,
 bool VaultHttpAdminCreateUser(const std::wstring& login,
                               const std::wstring& password,
                               const std::wstring& display_name, bool is_admin,
-                              std::wstring* error) {
+                              std::wstring* error,
+                              const VaultExpectedSession& expected,
+                              VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
   Session s;
-  if (!LoadAdminSession(&s)) {
-    if (error) *error = L"未登录";
+  if (!LoadAdminSession(&s, expected, error, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2677,22 +2240,28 @@ bool VaultHttpAdminCreateUser(const std::wstring& login,
 
   if (!req_ok) {
     if (error) *error = L"无法连接服务器";
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   if (!JsonOkTrue(resp.body)) {
     if (error) *error = ExtractError(resp.body, L"创建失败");
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   return true;
 }
 
 bool VaultHttpAdminResetPassword(int user_id, const std::wstring& password,
-                                 std::wstring* error) {
-  if (user_id <= 0) return false;
-
+                                 std::wstring* error,
+                                 const VaultExpectedSession& expected,
+                                 VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (user_id <= 0) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
   Session s;
-  if (!LoadAdminSession(&s)) {
-    if (error) *error = L"未登录";
+  if (!LoadAdminSession(&s, expected, error, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2709,60 +2278,27 @@ bool VaultHttpAdminResetPassword(int user_id, const std::wstring& password,
 
   if (!req_ok) {
     if (error) *error = L"无法连接服务器";
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   if (!JsonOkTrue(resp.body)) {
     if (error) *error = ExtractError(resp.body, L"重置密码失败");
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   return true;
 }
 
-bool VaultHttpAdminUpdateUser(int user_id, const std::wstring& display_name,
-                              int is_admin, std::wstring* error) {
-  if (user_id <= 0) return false;
-
+bool VaultHttpAdminDeleteUser(int user_id, std::wstring* error,
+                              const VaultExpectedSession& expected,
+                              VaultRequestError* err) {
+  if (err) *err = VaultRequestError::None;
+  if (user_id <= 0) {
+    if (err) *err = VaultRequestError::Failed;
+    return false;
+  }
   Session s;
-  if (!LoadAdminSession(&s)) {
-    if (error) *error = L"未登录";
-    return false;
-  }
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-
-  std::ostringstream body;
-  body << "{";
-  bool first = true;
-  if (!display_name.empty()) {
-    body << "\"displayName\":\"" << EscapeJson(NarrowUtf8(display_name)) << "\"";
-    first = false;
-  }
-  if (is_admin >= 0) {
-    if (!first) body << ",";
-    body << "\"is_admin\":" << (is_admin ? "true" : "false");
-  }
-  body << "}";
-  const std::string payload = body.str();
-
-  const std::wstring path = L"admin/users/" + std::to_wstring(user_id);
-  HttpResponse resp;
-  if (!RequestRetry(&client, L"PUT", path, &payload, true, &resp)) {
-    if (error) *error = L"无法连接服务器";
-    return false;
-  }
-  if (!JsonOkTrue(resp.body)) {
-    if (error) *error = ExtractError(resp.body, L"更新失败");
-    return false;
-  }
-  return true;
-}
-
-bool VaultHttpAdminDeleteUser(int user_id, std::wstring* error) {
-  if (user_id <= 0) return false;
-
-  Session s;
-  if (!LoadAdminSession(&s)) {
-    if (error) *error = L"未登录";
+  if (!LoadAdminSession(&s, expected, error, err)) {
     return false;
   }
   VaultClient client(s.api_base);
@@ -2772,13 +2308,43 @@ bool VaultHttpAdminDeleteUser(int user_id, std::wstring* error) {
   HttpResponse resp;
   if (!RequestRetry(&client, L"DELETE", path, nullptr, true, &resp)) {
     if (error) *error = L"无法连接服务器";
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   if (!JsonOkTrue(resp.body)) {
     if (error) *error = ExtractError(resp.body, L"删除失败");
+    if (err) *err = VaultRequestError::Failed;
     return false;
   }
   return true;
+}
+
+// 未绑定版管理员接口（兼容旧调用方；新链路应传 expected）。
+bool VaultHttpAdminListUsers(std::vector<VaultAdminUser>* out,
+                             std::wstring* error) {
+  VaultExpectedSession unbound;
+  return VaultHttpAdminListUsers(out, error, unbound, nullptr);
+}
+
+bool VaultHttpAdminCreateUser(const std::wstring& login,
+                              const std::wstring& password,
+                              const std::wstring& display_name, bool is_admin,
+                              std::wstring* error) {
+  VaultExpectedSession unbound;
+  return VaultHttpAdminCreateUser(login, password, display_name, is_admin,
+                                  error, unbound, nullptr);
+}
+
+bool VaultHttpAdminResetPassword(int user_id, const std::wstring& password,
+                                 std::wstring* error) {
+  VaultExpectedSession unbound;
+  return VaultHttpAdminResetPassword(user_id, password, error, unbound,
+                                     nullptr);
+}
+
+bool VaultHttpAdminDeleteUser(int user_id, std::wstring* error) {
+  VaultExpectedSession unbound;
+  return VaultHttpAdminDeleteUser(user_id, error, unbound, nullptr);
 }
 
 namespace {
@@ -3016,6 +2582,9 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
   if (_wcsicmp(s.login.c_str(), next_login.c_str()) != 0) {
     VaultHttpClearMasterKey();
     s.master_key_dpapi.clear();
+    if (!s.login.empty()) {
+      ClearOnlineNoteLocalFiles();  // 换号：清旧账号在线笔记残留（同 LoginEx）
+    }
   }
   s.login = next_login;
   s.token = WidenUtf8(token);
@@ -3038,26 +2607,5 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
     set_err(L"保存本地加密会话失败");
     return false;
   }
-  return true;
-}
-
-bool VaultHttpCreateBrowserHandoffUrl(std::wstring* url_out) {
-  if (!url_out) return false;
-  url_out->clear();
-  Session s = LoadSession();
-  if (s.token.empty()) return false;
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-  const std::string empty = "{}";
-  HttpResponse resp;
-  if (!RequestRetry(&client, L"POST", L"auth/handoff/create", &empty, true, &resp)) {
-    return false;
-  }
-  std::string code;
-  if (!JsonOkTrue(resp.body) || !FindStringField(resp.body, "code", &code) ||
-      code.empty()) {
-    return false;
-  }
-  *url_out = WebOriginFromApiBase(s.api_base) + L"#handoff=" + WidenUtf8(code);
   return true;
 }
