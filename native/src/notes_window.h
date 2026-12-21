@@ -63,7 +63,14 @@ class NotesWindow {
     LONG caret = 0;
     int first_visible_line = 0;  // Restore scroll on tab switch.
     // First ATX heading text when non-empty → tab chip label (Typora-like).
+    // Local body-only notes keep this empty (label falls back to filename);
+    // it must never hold a display-only fallback that Compose would write
+    // back into the document as a forced "# filename" (AUDIT2/3).
     std::wstring title_hint;
+    // ATX level of the document's leading heading (1-6); preserved on save
+    // so a "## Title" note is not downgraded to H1. Reset to 1 when the
+    // title is cleared (a newly typed title is a fresh H1).
+    int title_level = 1;
     // Cross-tab replace-all baseline (AUDIT2 P0-4): fingerprint of the file
     // as last opened / saved by us. Before replace-all writes a non-current
     // tab straight to disk it re-hashes the file; a mismatch means the file
@@ -196,10 +203,21 @@ class NotesWindow {
   void CopyPathToClipboard(const std::wstring& path);
   void ToggleToast();
   void ToggleWysiwyg();
-  void SyncFromWysiwyg();
+  // Mirror the WYSIWYG body into RichEdit staging. Returns false when the
+  // page pull timed out/failed while there were unsaved edits: staging may
+  // then be older than the page, so save/export callers must abort rather
+  // than write the stale copy and mark the note saved (AUDIT2/3).
+  bool SyncFromWysiwyg();
+  // A save pull timed out: keep dirty_, tell the user (throttled toast +
+  // status), and re-arm autosave so it retries instead of dropping input.
+  void ReportPullSaveFailure();
   // Shared tail of Save()/SaveAsync(): write the file from the current
   // RichEdit text (the WYSIWYG body has already been mirrored there).
-  void SaveWithToastBody(bool authoritative_pull, bool push_cloud);
+  // intentional_empty: the save pull proved the user cleared title+body
+  // (content-ready, token-checked pull, dirty) — write the empty document
+  // instead of letting the empty-seed guard refuse the clear.
+  void SaveWithToastBody(bool authoritative_pull, bool push_cloud,
+                         bool intentional_empty = false);
   // Notepad++-style focus forwarding: restore keyboard focus and caret to the
   // active editor (WebView2 ProseMirror or RichEdit) on window activation,
   // tab switch, or initial content ready.
@@ -502,8 +520,11 @@ class NotesWindow {
   std::vector<NoteSearchHit> sidebar_hits_;
   std::vector<TabState> tab_states_;
   int tab_index_ = 0;
-  wchar_t find_what_[256]{};
-  wchar_t replace_with_[256]{};
+  // Sized to findguard::kMaxFindChars + NUL. Longer dialog input is
+  // rejected with a status message, never silently truncated (AUDIT2/3:
+  // a truncated needle widens replace-all's blast radius).
+  wchar_t find_what_[1024]{};
+  wchar_t replace_with_[1024]{};
   bool find_match_case_ = false;
   bool find_whole_word_ = false;
   bool find_regex_ = false;
@@ -577,6 +598,9 @@ class NotesWindow {
   bool in_elevated_save_ = false;
   // Swallow Toast dirty/changed for a beat after Save (debounced posts).
   ULONGLONG ignore_dirty_until_ = 0;
+  // Last pull-timeout toast tick (throttle: autosave retries every few
+  // seconds while the page is hung, the user needs one notice, not a stream).
+  ULONGLONG pull_fail_toast_at_ = 0;
   bool title_applying_ = false;  // suppress EN_CHANGE while SetWindowText title
   // Default edit mode — blank preview stage feels broken on new notes.
   bool preview_ = false;

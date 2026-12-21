@@ -1,5 +1,6 @@
 #include "docx_export.h"
 
+#include "ipc_guard.h"
 #include "log.h"
 #include "paths_util.h"
 
@@ -233,9 +234,11 @@ std::wstring ProbeImagePath(const std::wstring& src, const std::wstring& base_di
     std::wstring norm = cand;
     for (auto& c : norm) if (c == L'/') c = L'\\';
 
-    auto is_real_file = [](const std::wstring& path) {
-      const DWORD attr = GetFileAttributesW(path.c_str());
-      return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+    // Containment (AUDIT3 P1-4): DOCX export embeds the file, so only
+    // images inside the note's directory (incl. its assets/) qualify.
+    auto is_real_file = [&](const std::wstring& path) {
+      return !base_dir.empty() &&
+             ipcguard::ExistingImageWithinDirs(path, {base_dir});
     };
     if (norm.size() >= 2 && norm[1] == L':') {
       if (is_real_file(norm)) {
@@ -598,7 +601,10 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
                           const std::wstring& title,
                           const std::wstring& base_dir,
                           const std::wstring& dst_docx_path,
-                          std::wstring* err) {
+                          std::wstring* err, int* images_embedded,
+                          int* images_missing) {
+  if (images_embedded) *images_embedded = 0;
+  if (images_missing) *images_missing = 0;
   if (dst_docx_path.empty()) {
     if (err) *err = L"目标保存路径为空。";
     return false;
@@ -665,6 +671,15 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
 
   // 2. Discover and copy images
   std::vector<ImgItem> images;
+  // Unique references that could not be embedded (missing/remote/copy
+  // failure), reported to the caller so export success stays honest.
+  std::vector<std::wstring> missing_srcs;
+  auto note_missing = [&](const std::wstring& raw_src) {
+    for (const auto& s : missing_srcs) {
+      if (s == raw_src) return;
+    }
+    missing_srcs.push_back(raw_src);
+  };
   auto find_image = [&](const std::wstring& raw_src) -> size_t {
     for (size_t k = 0; k < images.size(); ++k) {
       if (images[k].original_src == raw_src) return k;
@@ -673,6 +688,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     const DWORD attr =
         disk_p.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(disk_p.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+      note_missing(raw_src);
       return static_cast<size_t>(-1);
     }
     ImgItem item;
@@ -686,6 +702,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
 
     std::wstring target_media = word_media_dir + L"\\" + item.media_filename;
     if (!CopyFileW(disk_p.c_str(), target_media.c_str(), TRUE)) {
+      note_missing(raw_src);
       return static_cast<size_t>(-1);
     }
 
@@ -726,6 +743,13 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
         pos += 2;
       }
     }
+  }
+
+  if (images_embedded) {
+    *images_embedded = static_cast<int>(images.size());
+  }
+  if (images_missing) {
+    *images_missing = static_cast<int>(missing_srcs.size());
   }
 
   // 3. Write [Content_Types].xml

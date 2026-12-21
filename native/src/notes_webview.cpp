@@ -1,7 +1,9 @@
 #include "notes_webview.h"
 
+#include "i18n.h"
 #include "paths_util.h"
 #include "ui_theme.h"
+#include "webview_guard.h"
 
 #include <objbase.h>
 #include <objidl.h>
@@ -701,13 +703,7 @@ std::wstring FindLibraryHtml() {
 }
 
 std::wstring FileUrlFromPath(const std::wstring& path) {
-  std::wstring abs = path;
-  for (auto& c : abs) {
-    if (c == L'\\') {
-      c = L'/';
-    }
-  }
-  return L"file:///" + abs;
+  return webguard::FileUrlFromPath(path);
 }
 
 }  // namespace
@@ -940,12 +936,13 @@ bool NotesWebView::Create(HWND parent) {
                       available_ = true;
                       // Library rail: no Chromium "Reload / Inspect" menu —
                       // notes_library.html owns right-click (Typora / VS Code).
+                      webguard::HardenSettings(web);
+                      webguard::InstallWindowAndPermissionGuards(web);
                       if (kind_ == Kind::kLibrary) {
                         ICoreWebView2Settings* settings = nullptr;
                         if (SUCCEEDED(web->get_Settings(&settings)) &&
                             settings) {
                           settings->put_AreDefaultContextMenusEnabled(FALSE);
-                          settings->put_AreDevToolsEnabled(FALSE);
                           settings->Release();
                         }
                       }
@@ -981,12 +978,11 @@ bool NotesWebView::Create(HWND parent) {
                                 if (!alive || !*alive) {
                                   return S_OK;
                                 }
-                                LPWSTR raw = nullptr;
-                                if (SUCCEEDED(args->TryGetWebMessageAsString(
-                                        &raw)) &&
-                                    raw) {
-                                  OnWebMessage(raw);
-                                  CoTaskMemFree(raw);
+                                std::wstring message;
+                                if (webguard::AcceptWebMessage(
+                                        args, /*allow_app_desknote=*/true,
+                                        /*max_chars=*/64u << 20, &message)) {
+                                  OnWebMessage(message);
                                 }
                                 return S_OK;
                               })
@@ -1011,22 +1007,31 @@ bool NotesWebView::Create(HWND parent) {
                                 }
                                 const std::wstring uri(uri_raw);
                                 CoTaskMemFree(uri_raw);
-                                if (!on_external_drop) {
+                                if (secguard::IsAllowedWebViewNavigation(
+                                        uri, /*allow_app_desknote=*/true)) {
+                                  // Shell pages navigate freely; a dropped
+                                  // local file also arrives as file:/// and
+                                  // is distinguished by not being a shell
+                                  // page (handled below).
+                                  if (!on_external_drop ||
+                                      IsDeskNoteShellHtmlUri(uri) ||
+                                      _wcsnicmp(uri.c_str(), L"file:", 5) != 0) {
+                                    return S_OK;
+                                  }
+                                  const std::wstring path =
+                                      PathFromFileUri(uri);
+                                  if (path.empty()) {
+                                    return S_OK;
+                                  }
+                                  args->put_Cancel(TRUE);
+                                  on_external_drop(
+                                      std::vector<std::wstring>{path});
                                   return S_OK;
                                 }
-                                if (_wcsnicmp(uri.c_str(), L"file:", 5) != 0) {
-                                  return S_OK;
-                                }
-                                if (IsDeskNoteShellHtmlUri(uri)) {
-                                  return S_OK;
-                                }
-                                const std::wstring path = PathFromFileUri(uri);
-                                if (path.empty()) {
-                                  return S_OK;
-                                }
+                                // http/https/custom schemes and UNC file:
+                                // never navigate the bridge host away;
+                                // external links use openExternal.
                                 args->put_Cancel(TRUE);
-                                on_external_drop(
-                                    std::vector<std::wstring>{path});
                                 return S_OK;
                               })
                               .Get(),
@@ -1170,6 +1175,7 @@ bool NotesWebView::Create(HWND parent) {
 }
 
 void NotesWebView::NavigateHome() {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web) {
     return;
@@ -1325,6 +1331,7 @@ std::wstring JsonEscapeW(const std::wstring& pass) {
 
 
 void NotesWebView::PushLibraryData() {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || kind_ != Kind::kLibrary) {
     return;
@@ -1337,7 +1344,8 @@ void NotesWebView::PushLibraryData() {
   web->ExecuteScript(UiThemePushScript().c_str(), nullptr);
   std::wstring script =
       L"(function(){try{var m=" + payload +
-      L";if(typeof window.applyState==='function'){window.applyState(m);}"
+      L";if(m&&!m.lang){m.lang='" + WidenUtf8(CurrentLang()) +
+      L"';}if(typeof window.applyState==='function'){window.applyState(m);}"
       L"}catch(e){}})();";
   web->ExecuteScript(script.c_str(), nullptr);
   content_ready_ = true;
@@ -1459,6 +1467,13 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
     if (pulling_md_ || SetHandshakeActive()) {
       // Pull owns pending_md_; SetMarkdown owns it until contentReady — a late
       // debounce must not MarkDirty after Ctrl+S (glyph stuck on disc).
+      // But do not drop the body outright (AUDIT2/3): it is newer than the
+      // pre-pull cache, so stash it — if the pull then times out, the stash
+      // is adopted instead of letting the old cache overwrite new input.
+      if (pulling_md_ && !SetHandshakeActive()) {
+        pull_stash_md_ = JsonStringField(json, L"md");
+        pull_stash_valid_ = true;
+      }
     } else {
       pending_md_ = JsonStringField(json, L"md");
       ++markdown_rev_;
@@ -1547,6 +1562,18 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
       if (on_source_mode_changed) {
         on_source_mode_changed(on);
       }
+    }
+  } else if (type == L"titleFromSource" && kind_ == Kind::kWysiwyg) {
+    const unsigned tok =
+        static_cast<unsigned>(JsonDoubleField(json, L"token", 0.0));
+    if (SetHandshakeActive() || (render_token_ != 0 && tok != render_token_)) {
+      return;
+    }
+    if (on_title_from_source) {
+      const int level =
+          static_cast<int>(JsonDoubleField(json, L"level", 1.0));
+      on_title_from_source(JsonStringField(json, L"title"),
+                           level < 1 ? 1 : (level > 6 ? 6 : level));
     }
   } else if (type == L"scroll") {
     scroll_ratio_ = JsonDoubleField(json, L"ratio", 0.0);
@@ -1646,6 +1673,8 @@ void NotesWebView::CancelAsyncPull() {
   async_pull_done_ = nullptr;
   async_pull_cache_before_.clear();
   async_pull_expected_head_.clear();
+  pull_stash_md_.clear();
+  pull_stash_valid_ = false;
 }
 
 void NotesWebView::Destroy() {
@@ -1714,14 +1743,24 @@ void NotesWebView::Destroy() {
   content_ready_ = false;
   source_mode_ = false;
   visible_state_ = -1;
+  webguard::ResetSuspendState(suspend_state_);
   has_last_bounds_ = false;
   last_ww_height_ = -1;
+}
+
+void NotesWebView::ResumeForHostCall() {
+  webguard::ResumeForHostCall(suspend_state_,
+                              static_cast<ICoreWebView2*>(webview_));
 }
 
 void NotesWebView::Show() {
   if (!host_) {
     return;
   }
+  // Resume a hide-suspended page before revealing it; editor content,
+  // caret, scroll and library state survive the round trip.
+  webguard::ResumeOnShow(suspend_state_,
+                         static_cast<ICoreWebView2*>(webview_));
   bool changed = false;
   if (!IsWindowVisible(host_)) {
     ShowWindow(host_, SW_SHOW);
@@ -1745,6 +1784,15 @@ void NotesWebView::Hide() {
     static_cast<ICoreWebView2Controller*>(controller_)->put_IsVisible(FALSE);
     visible_state_ = 0;
   }
+  // Suspend the hidden page (editor/viewer/library mode switches);
+  // Show() resumes. Only a ready page suspends, and any host call
+  // into the page resumes it first (ResumeForHostCall), so pulls,
+  // pushes and PDF export never stall on a suspended page. A failed
+  // suspend leaves it running hidden, as before.
+  webguard::SuspendOnHide(
+      suspend_state_,
+      static_cast<ICoreWebView2Controller*>(controller_),
+      static_cast<ICoreWebView2*>(webview_), ready_);
 }
 
 void NotesWebView::FocusEditor() {
@@ -1799,6 +1847,7 @@ void NotesWebView::Resize() {
 }
 
 void NotesWebView::EvalScript(const std::wstring& js) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || js.empty()) {
     return;
@@ -1809,6 +1858,7 @@ void NotesWebView::EvalScript(const std::wstring& js) {
 void NotesWebView::InsertImage(const std::wstring& url,
                                const std::wstring& alt,
                                const std::wstring& base_url) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || kind_ != Kind::kWysiwyg || url.empty()) {
     return;
@@ -1825,6 +1875,7 @@ void NotesWebView::InsertImage(const std::wstring& url,
 }
 
 void NotesWebView::ReloadBrokenImages() {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
     return;
@@ -1833,6 +1884,7 @@ void NotesWebView::ReloadBrokenImages() {
 }
 
 void NotesWebView::AckClean() {
+  ResumeForHostCall();
   // Cover Toast 150ms debounce + trailing exit-slot + in-flight posts.
   quiet_dirty_until_ = GetTickCount64() + 600;
   auto* web = static_cast<ICoreWebView2*>(webview_);
@@ -1871,6 +1923,7 @@ void NotesWebView::BeginDocumentSwitch(const std::wstring& md,
 
 void NotesWebView::SetMarkdown(const std::wstring& md,
                                const std::wstring& base_dir) {
+  ResumeForHostCall();
   // Retire any async pull from the previous document (see BeginDocumentSwitch).
   CancelAsyncPull();
   // Keep cache coherent so SyncFromWysiwyg / Save can skip PullMarkdown IPC.
@@ -1893,7 +1946,9 @@ void NotesWebView::SetMarkdown(const std::wstring& md,
   const std::wstring theme =
       theme_.empty() ? L"light" : theme_;
   ++render_token_;
-  const std::wstring json = L"{\"type\":\"set\",\"theme\":\"" + theme +
+  const std::wstring json = L"{\"type\":\"set\",\"lang\":\"" +
+                            WidenUtf8(CurrentLang()) +
+                            L"\",\"theme\":\"" + theme +
                             L"\",\"baseUrl\":\"" + JsonEscape(base) +
                             L"\",\"md\":\"" + JsonEscape(md) +
                             L"\",\"token\":" + std::to_wstring(render_token_) +
@@ -1931,7 +1986,9 @@ void NotesWebView::ClearAssetBaseDir() {
 }
 
 void NotesWebView::SetPreview(const std::wstring& md,
-                              const std::wstring& base_dir) {  auto* web = static_cast<ICoreWebView2*>(webview_);
+                              const std::wstring& base_dir) {
+  ResumeForHostCall();
+  auto* web = static_cast<ICoreWebView2*>(webview_);
   const std::wstring base = SetAssetBaseDir(base_dir);
   if (!web || !ready_) {
     pending_set_ = md;
@@ -1945,13 +2002,15 @@ void NotesWebView::SetPreview(const std::wstring& md,
   ++render_token_;
   render_done_token_ = 0;
   const std::wstring json =
-      L"{\"type\":\"set\",\"theme\":\"" + theme + L"\",\"baseUrl\":\"" +
+      L"{\"type\":\"set\",\"lang\":\"" + WidenUtf8(CurrentLang()) +
+      L"\",\"theme\":\"" + theme + L"\",\"baseUrl\":\"" +
       JsonEscape(base) + L"\",\"md\":\"" + JsonEscape(md) +
       L"\",\"token\":" + std::to_wstring(render_token_) + L"}";
   web->PostWebMessageAsJson(json.c_str());
 }
 
 void NotesWebView::SetScrollRatio(double ratio) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_) {
     return;
@@ -2014,6 +2073,7 @@ void PumpWebViewWaitMessages(HWND parent) {
 }  // namespace
 
 bool NotesWebView::WaitRendered(DWORD timeout_ms) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_) {
     return false;
@@ -2035,6 +2095,7 @@ bool NotesWebView::WaitRendered(DWORD timeout_ms) {
 }
 
 double NotesWebView::RequestScrollRatio(DWORD timeout_ms) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_) {
     return scroll_ratio_;
@@ -2056,6 +2117,7 @@ double NotesWebView::RequestScrollRatio(DWORD timeout_ms) {
 }
 
 bool NotesWebView::PrintToPdf(const std::wstring& path, std::wstring* err) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_) {
     if (err) {
@@ -2134,6 +2196,7 @@ bool NotesWebView::PrintToPdf(const std::wstring& path, std::wstring* err) {
 
 bool NotesWebView::VisualFind(const std::wstring& what, bool match_case,
                               bool backwards, bool wrap, DWORD timeout_ms) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || kind_ != Kind::kWysiwyg || what.empty()) {
     return false;
@@ -2176,6 +2239,7 @@ bool NotesWebView::VisualFind(const std::wstring& what, bool match_case,
 }
 
 void NotesWebView::ExecCommand(const std::wstring& cmd) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web) return;
   std::wstring msg = L"{\"type\":\"execCommand\",\"command\":\"" + JsonEscape(cmd) + L"\"}";
@@ -2183,6 +2247,7 @@ void NotesWebView::ExecCommand(const std::wstring& cmd) {
 }
 
 void NotesWebView::SetSourceMode(bool on) {
+  ResumeForHostCall();
   source_mode_ = on;
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
@@ -2198,6 +2263,7 @@ void NotesWebView::SetSourceMode(bool on) {
 
 void NotesWebView::SourceCommand(const std::wstring& cmd,
                                  const std::wstring& arg_json) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
     return;
@@ -2211,6 +2277,7 @@ void NotesWebView::SourceCommand(const std::wstring& cmd,
 
 std::wstring NotesWebView::SourceFind(const std::wstring& opts_json,
                                       DWORD timeout_ms) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || kind_ != Kind::kWysiwyg) {
     return L"";
@@ -2352,14 +2419,24 @@ std::wstring JsonUnquote(const std::wstring& s) {
 }
 }  // namespace
 
+void NotesWebView::AdoptPullStash() {
+  if (pull_stash_valid_) {
+    pending_md_ = pull_stash_md_;
+    ++markdown_rev_;
+  }
+  pull_stash_md_.clear();
+  pull_stash_valid_ = false;
+}
+
 void NotesWebView::PullMarkdownAsync(
     DWORD timeout_ms, const std::wstring& expected_first_line,
-    std::function<void(const std::wstring&)> done) {
+    std::function<void(bool ok, const std::wstring&)> done) {
+  ResumeForHostCall();
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !ready_ || SetHandshakeActive()) {
     // Not ready / applying a new document: the host cache is authoritative.
     if (done) {
-      done(pending_md_);
+      done(true, pending_md_);
     }
     return;
   }
@@ -2376,6 +2453,8 @@ void NotesWebView::PullMarkdownAsync(
   const unsigned seq = ++pull_seq_;
   got_md_ = false;
   pulling_md_ = true;
+  pull_stash_md_.clear();
+  pull_stash_valid_ = false;
   async_pull_pending_ = true;
   async_pull_cache_before_ = cache_before;
   async_pull_expected_head_ = expected_first_line;
@@ -2425,6 +2504,7 @@ void NotesWebView::PullMarkdownAsync(
               }
             }
             std::wstring result = async_pull_cache_before_;
+            bool ok = false;
             if (have_pulled) {
               // Same stale-document guard as the synchronous PullMarkdown:
               // a previous tab's DOM must never be saved under this note.
@@ -2457,41 +2537,59 @@ void NotesWebView::PullMarkdownAsync(
                 result = pulled;
                 pending_md_ = pulled;
                 ++markdown_rev_;
+                ok = true;
               }
+            }
+            if (!ok) {
+              // Script failure / stale reply / guard rejection: the cache
+              // may miss the last input. Adopt any newer stashed `changed`
+              // body and report failure so Save aborts instead of marking
+              // the note saved from the old cache (AUDIT2/3).
+              AdoptPullStash();
+              result = pending_md_;
+            } else {
+              pull_stash_md_.clear();
+              pull_stash_valid_ = false;
             }
             async_pull_cache_before_.clear();
             async_pull_expected_head_.clear();
             auto done = std::move(async_pull_done_);
             async_pull_done_ = nullptr;
             if (done) {
-              done(result);
+              done(ok, result);
             }
             return S_OK;
           })
           .Get());
 }
 
-std::wstring NotesWebView::PullMarkdown(
+NotesWebView::PullResult NotesWebView::PullMarkdownChecked(
     DWORD timeout_ms, const std::wstring& expected_first_line) {
   // A synchronous pull owns pending_md_/pulling_md_ now; retire any async one.
   // Its owner (e.g. SaveAsync) still needs its continuation to run — dropping
   // it would silently lose the save — so deliver the synchronous pull's result
   // to the superseded callback instead of discarding it.
-  std::function<void(const std::wstring&)> superseded;
+  std::function<void(bool ok, const std::wstring&)> superseded;
   if (async_pull_pending_) {
     superseded = std::move(async_pull_done_);
   }
   const auto alive = alive_;
   CancelAsyncPull();
-  const std::wstring result = PullMarkdownSync(timeout_ms, expected_first_line);
+  const PullResult result = PullMarkdownSync(timeout_ms, expected_first_line);
   if (superseded && alive && *alive) {
-    superseded(result);
+    superseded(result.ok, result.md);
   }
   return result;
 }
 
-std::wstring NotesWebView::PullMarkdownSync(
+std::wstring NotesWebView::PullMarkdown(
     DWORD timeout_ms, const std::wstring& expected_first_line) {
+  return PullMarkdownChecked(timeout_ms, expected_first_line).md;
+}
+
+NotesWebView::PullResult NotesWebView::PullMarkdownSync(
+    DWORD timeout_ms, const std::wstring& expected_first_line) {
+  ResumeForHostCall();
   // Snapshot by value: callers pass CachedMarkdown(), a reference to
   // pending_md_. ExecuteScript below overwrites pending_md_ before the
   // stale-document guard runs, so reading the parameter there would compare
@@ -2501,13 +2599,19 @@ std::wstring NotesWebView::PullMarkdownSync(
   if (!web || !ready_ || SetHandshakeActive()) {
     // WebView is not ready or is still applying a new document: its live DOM
     // may still belong to the previous tab, so return the authoritative host cache.
-    return pending_md_;
+    return PullResult{true, pending_md_};
   }
   const std::wstring cache_before = pending_md_;
   const unsigned expected_token = render_token_;
   got_md_ = false;
   auto token_validated = std::make_shared<bool>(false);
+  // True only when the page actually answered for this document. Timeout,
+  // script failure and stale-token replies leave it false so the caller
+  // can abort instead of saving the old cache (AUDIT2/3).
+  auto answered = std::make_shared<bool>(false);
   pulling_md_ = true;
+  pull_stash_md_.clear();
+  pull_stash_valid_ = false;
   const unsigned seq = ++pull_seq_;
   const auto alive = alive_;
   // Token-tagged pull: verify the returned markdown belongs to expected_token
@@ -2518,13 +2622,15 @@ std::wstring NotesWebView::PullMarkdownSync(
       L"return (window.__desknoteWysiwygGet?window.__desknoteWysiwygGet():'');"
       L"}catch(e){return '';}})()",
       Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-          [this, alive, seq, expected_token, token_validated](
+          [this, alive, seq, expected_token, token_validated, answered](
               HRESULT hr, LPCWSTR result_json) -> HRESULT {
             if (!alive || !*alive || seq != pull_seq_) {
               return S_OK;
             }
             // Document switched under us (tab switch / SetMarkdown): the reply
             // belongs to the old DOM; never write it into the new document.
+            // got_md_ ends the wait but `answered` stays false: this is a
+            // failed pull, not a body the caller may save.
             if (render_token_ != expected_token) {
               got_md_ = true;
               return S_OK;
@@ -2539,12 +2645,14 @@ std::wstring NotesWebView::PullMarkdownSync(
                   if (expected_token == 0 || tok == expected_token) {
                     pending_md_ = JsonStringField(unq, L"md");
                     ++markdown_rev_;
+                    *answered = true;
                     *token_validated =
                         (expected_token != 0 && tok == expected_token);
                   }
                 } else if (expected_token == 0) {
                   pending_md_ = unq;
                   ++markdown_rev_;
+                  *answered = true;
                 }
               }
             }
@@ -2558,12 +2666,21 @@ std::wstring NotesWebView::PullMarkdownSync(
     Sleep(5);
   }
   if (!alive || !*alive) {
-    return cache_before;
+    return PullResult{false, cache_before};
   }
   // Stop waiting (reply or timeout): invalidate the sequence so a late reply
   // that lands after we return cannot overwrite pending_md_ behind our back.
   ++pull_seq_;
   pulling_md_ = false;
+  if (!*answered) {
+    // Timeout / script failure / stale reply: pending_md_ still holds the
+    // pre-pull cache, which may miss the last input. Adopt any newer
+    // stashed `changed` body and report failure (AUDIT2/3).
+    AdoptPullStash();
+    return PullResult{false, pending_md_};
+  }
+  pull_stash_md_.clear();
+  pull_stash_valid_ = false;
   // Stale-document guard: the WebView renders asynchronously on tab switch. A
   // pull can therefore return the previous note's body while path_/title are
   // already the current note — that cross-writes one note's content into
@@ -2593,9 +2710,12 @@ std::wstring NotesWebView::PullMarkdownSync(
         pulled_head != expected_head) {
       pending_md_ = cache_before;
       ++markdown_rev_;
+      // Rejected as a stale document: the cache is not proven current, so
+      // a save must abort rather than mark the note saved from it.
+      return PullResult{false, pending_md_};
     }
   }
-  return pending_md_;
+  return PullResult{true, pending_md_};
 }
 
 LRESULT CALLBACK NotesWebView::HostProc(HWND hwnd, UINT msg, WPARAM wparam,
@@ -2630,15 +2750,19 @@ LRESULT NotesWebView::HandleHost(UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_TIMER && wparam == kAsyncPullTimer) {
     KillTimer(host_, kAsyncPullTimer);
     if (async_pull_pending_) {
-      // Reply never arrived: invalidate the in-flight pull sequence and hand
-      // the authoritative host cache to the waiting caller.
+      // Reply never arrived (AUDIT2/3 pull 超时): invalidate the in-flight
+      // pull sequence, adopt any newer stashed `changed` body, and report
+      // failure — the caller must not save/mark-clean from the old cache.
       ++pull_seq_;
       async_pull_pending_ = false;
       pulling_md_ = false;
+      AdoptPullStash();
       auto done = std::move(async_pull_done_);
       async_pull_done_ = nullptr;
+      async_pull_cache_before_.clear();
+      async_pull_expected_head_.clear();
       if (done) {
-        done(pending_md_);
+        done(false, pending_md_);
       }
     }
     return 0;

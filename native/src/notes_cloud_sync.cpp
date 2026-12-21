@@ -1,4 +1,5 @@
 #include "notes_cloud_sync.h"
+#include "notes_cloud_model.h"
 
 #include "log.h"
 #include "paths_util.h"
@@ -120,38 +121,8 @@ std::string Esc(const std::string& s) {
   return o;
 }
 
-std::wstring NormPath(std::wstring p) {
-  for (auto& c : p) {
-    if (c == L'/') {
-      c = L'\\';
-    }
-    if (c >= L'A' && c <= L'Z') {
-      c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-  }
-  while (!p.empty() && (p.back() == L'\\' || p.back() == L' ')) {
-    p.pop_back();
-  }
-  return p;
-}
-
-std::wstring NormUid(std::wstring u) {
-  std::wstring out;
-  out.reserve(u.size());
-  for (wchar_t c : u) {
-    if (c >= L'A' && c <= L'Z') {
-      c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') ||
-        c == L'-' || c == L'_') {
-      out.push_back(c);
-    }
-  }
-  if (out.size() < 8 || out.size() > 64) {
-    return {};
-  }
-  return out;
-}
+using cloudmodel::NormPath;
+using cloudmodel::NormUid;
 
 std::wstring RelativeUnderRoot(const std::wstring& root,
                                const std::wstring& full) {
@@ -600,41 +571,16 @@ const NoteCloudLink* FindNoteCloudLinkByNoteId(const NoteCloudSyncStore& store,
 }
 
 bool NoteCloudLinkUsableForCurrent(const NoteCloudLink& link) {
-  if (!link.sync || link.note_id <= 0 || link.account.empty()) {
-    return false;
-  }
-  const std::wstring current = NoteCloudCurrentAccount();
-  return !current.empty() && link.account == current;
+  return cloudmodel::LinkUsableForAccount(link, NoteCloudCurrentAccount());
 }
 
 bool NoteCloudPendingDeleteUsableForCurrent(const NoteCloudPendingDelete& d) {
-  if (d.note_id <= 0 || d.account.empty()) {
-    return false;
-  }
-  const std::wstring current = NoteCloudCurrentAccount();
-  return !current.empty() && d.account == current;
+  return cloudmodel::PendingDeleteUsableForAccount(
+      d, NoteCloudCurrentAccount());
 }
 
 std::wstring NoteCloudBodyFingerprint(const std::wstring& body) {
-  // FNV-1a 64 over newline-normalised text; trailing blank lines ignored so
-  // a server-side trim does not read as a remote edit.
-  unsigned long long h = 1469598103934665603ull;
-  size_t end = body.size();
-  while (end > 0 && (body[end - 1] == L'\n' || body[end - 1] == L'\r' ||
-                     body[end - 1] == L' ' || body[end - 1] == L'\t')) {
-    --end;
-  }
-  for (size_t i = 0; i < end; ++i) {
-    const wchar_t ch = body[i];
-    if (ch == L'\r') {
-      continue;
-    }
-    h ^= static_cast<unsigned long long>(static_cast<unsigned short>(ch));
-    h *= 1099511628211ull;
-  }
-  wchar_t buf[32];
-  swprintf_s(buf, L"%016llx", h);
-  return buf;
+  return cloudmodel::NoteCloudBodyFingerprint(body);
 }
 
 std::wstring NoteCloudGenerateUid() {
@@ -1111,18 +1057,7 @@ void LoadPushPending() {
 }  // namespace
 
 std::wstring NoteCloudNormalizeAccount(const std::wstring& login) {
-  std::wstring out;
-  out.reserve(login.size());
-  for (wchar_t c : login) {
-    if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') {
-      continue;
-    }
-    if (c >= L'A' && c <= L'Z') {
-      c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    out.push_back(c);
-  }
-  return out;
+  return cloudmodel::NoteCloudNormalizeAccount(login);
 }
 
 std::wstring NoteCloudCurrentAccount() {

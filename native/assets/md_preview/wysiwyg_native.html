@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-yRFDgUmRT6+1oBJRBo6Iz1Ca3o37NnoTjdPg7dUaomc='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https: http:; font-src 'self' file: data:; media-src 'self' file: data: blob: https: http:; connect-src 'self' https://note.assets; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>deskNote WYSIWYG</title>
   <!-- Milkdown Crepe, pre-bundled to a single file pair (tools/build_crepe.js).
@@ -435,7 +436,8 @@
     /* Empty-document hint (only while the sole block is empty). */
     #editor .ProseMirror > p:only-child:empty::before,
     #editor .ProseMirror > p:only-child:has(> br:only-child)::before {
-      content: "开始输入…（输入 / 插入块，Ctrl+N 新建，Ctrl+Shift+O 大纲）";
+      content: var(--dsk-empty-hint,
+        "开始输入…（输入 / 插入块，Ctrl+N 新建，Ctrl+Shift+O 大纲）");
       color: #9AA7B5;
       pointer-events: none;
     }
@@ -1641,6 +1643,11 @@
   }
   body.dsk-source-mode #dsk-source { display: block; }
   body.dsk-source-mode #editor { display: none !important; }
+  /* Huge documents: soft-wrap layout dominates source-view cost. */
+  #dsk-source.dsk-source-nowrap {
+    white-space: pre;
+    overflow-wrap: normal;
+  }
 </style>
 </head>
 <body>
@@ -1649,6 +1656,197 @@
   <!-- Bundle loads async after title chromeReady — Typora-class open. -->
   <script>
 (function () {
+  // i18n 第三批：宿主 state.lang 下发语言；静态文案 data-i18n
+  // （-title/-placeholder/-aria 为属性），动态文案 tx(key, vars)，
+  // {n} 等占位由 tx 替换。zh 为原文，en 缺失回退 zh，永不空白。
+  const I18N = {
+      "zh": {
+          "empty_hint": "开始输入…（输入 / 插入块，Ctrl+N 新建，Ctrl+Shift+O 大纲）",
+          "source_aria": "Markdown 源码",
+          "image_too_big": "图片过大（超过 8 MB），请压缩后再插入。",
+          "tip_bold": "加粗",
+          "tip_italic": "斜体",
+          "tip_strike": "删除线",
+          "tip_code": "行内代码",
+          "tip_bullet_list": "无序列表",
+          "tip_ordered_list": "有序列表",
+          "tip_task_list": "任务列表",
+          "tip_link": "插入链接",
+          "tip_image": "插入图片",
+          "tip_table": "插入表格",
+          "tip_code_block": "代码块",
+          "tip_math": "数学公式",
+          "tip_quote": "引用",
+          "tip_divider": "分割线",
+          "tip_heading": "段落与标题",
+          "tip_align_left": "靠左对齐",
+          "tip_align_center": "居中对齐",
+          "tip_align_right": "靠右对齐",
+          "find_regex_too_long": "正则表达式过长，已拒绝执行",
+          "find_doc_too_big": "文档过大，正则查找已拒绝（可改用普通查找）",
+          "find_regex_backtrack": "正则可能导致灾难性回溯，已拒绝执行",
+          "find_regex_invalid": "正则表达式无效",
+          "find_not_found": "未找到",
+          "copied_image": "✓ 已复制图片",
+          "copied": "✓ 已复制",
+          "ctx_copy_image": "📋 复制图片",
+          "ctx_save_image": "💾 图片另存为…",
+          "lb_close": "关闭",
+          "lb_zoom_out": "缩小",
+          "lb_zoom_in": "放大",
+          "lb_reset": "原始比例",
+          "lb_rotate": "↻ 旋转",
+          "lb_rotate_title": "顺时针旋转 90°",
+          "lb_copy": "📋 复制",
+          "lb_copy_title": "复制图片 (Ctrl+C)",
+          "lb_save": "💾 另存为",
+          "lb_save_title": "图片另存为",
+          "img_picker_title": "插入图片",
+          "img_picker_local": "选择本地图片…",
+          "img_picker_url_ph": "或粘贴图片链接 https://...",
+          "img_picker_insert": "插入",
+          "img_picker_hint": "支持多选导入，也可直接 Ctrl+V 粘贴或拖拽图片到文档",
+          "img_preview": "预览",
+          "img_delete": "删除图片",
+          "block_delete": "删除此控件",
+          "table_picker_title": "插入表格",
+          "table_dim": "{r} × {c} 表格",
+          "table_picker_hint": "滑动或拖动选择行列数，点击完成插入",
+          "tbl_add_row_before": "↑ 插行",
+          "tbl_add_row_before_title": "在当前行上方插入一行",
+          "tbl_add_row_after": "↓ 插行",
+          "tbl_add_row_after_title": "在当前行下方插入一行",
+          "tbl_add_col_before": "← 插列",
+          "tbl_add_col_before_title": "在当前列左侧插入一列",
+          "tbl_add_col_after": "→ 插列",
+          "tbl_add_col_after_title": "在当前列右侧插入一列",
+          "tbl_delete_row": "删行",
+          "tbl_delete_row_title": "删除当前行",
+          "tbl_delete_col": "删列",
+          "tbl_delete_col_title": "删除当前列",
+          "tbl_delete_table": "删表",
+          "tbl_delete_table_title": "删除整个表格",
+          "tbl_header_no_row_above": "表头行上方不可插行",
+          "tbl_header_no_delete": "表头行不可直接删除",
+          "cell_copied": "已复制",
+          "cell_text_copied": "已复制单元格文字",
+          "gutter_title": "点击切换正文或标题级别",
+          "body_text": "正文",
+          "heading_n": "标题 {n}"
+      },
+      "en": {
+          "empty_hint": "Start typing… (/ inserts a block, Ctrl+N new, Ctrl+Shift+O outline)",
+          "source_aria": "Markdown source",
+          "image_too_big": "Image is too large (over 8 MB). Compress it before inserting.",
+          "tip_bold": "Bold",
+          "tip_italic": "Italic",
+          "tip_strike": "Strikethrough",
+          "tip_code": "Inline code",
+          "tip_bullet_list": "Bulleted list",
+          "tip_ordered_list": "Numbered list",
+          "tip_task_list": "Task list",
+          "tip_link": "Insert link",
+          "tip_image": "Insert image",
+          "tip_table": "Insert table",
+          "tip_code_block": "Code block",
+          "tip_math": "Math formula",
+          "tip_quote": "Quote",
+          "tip_divider": "Divider",
+          "tip_heading": "Paragraph & headings",
+          "tip_align_left": "Align left",
+          "tip_align_center": "Align center",
+          "tip_align_right": "Align right",
+          "find_regex_too_long": "Regex too long; not run",
+          "find_doc_too_big": "Document too large for regex find (use plain find instead)",
+          "find_regex_backtrack": "Regex may cause catastrophic backtracking; not run",
+          "find_regex_invalid": "Invalid regex",
+          "find_not_found": "Not found",
+          "copied_image": "✓ Image copied",
+          "copied": "✓ Copied",
+          "ctx_copy_image": "📋 Copy image",
+          "ctx_save_image": "💾 Save image as…",
+          "lb_close": "Close",
+          "lb_zoom_out": "Zoom out",
+          "lb_zoom_in": "Zoom in",
+          "lb_reset": "Actual size",
+          "lb_rotate": "↻ Rotate",
+          "lb_rotate_title": "Rotate 90° clockwise",
+          "lb_copy": "📋 Copy",
+          "lb_copy_title": "Copy image (Ctrl+C)",
+          "lb_save": "💾 Save as",
+          "lb_save_title": "Save image as",
+          "img_picker_title": "Insert image",
+          "img_picker_local": "Choose a local image…",
+          "img_picker_url_ph": "Or paste an image URL https://...",
+          "img_picker_insert": "Insert",
+          "img_picker_hint": "Multi-select supported; or paste with Ctrl+V / drag images into the doc",
+          "img_preview": "Preview",
+          "img_delete": "Delete image",
+          "block_delete": "Delete this block",
+          "table_picker_title": "Insert table",
+          "table_dim": "{r} × {c} table",
+          "table_picker_hint": "Hover or drag to pick rows/columns, click to insert",
+          "tbl_add_row_before": "↑ Row",
+          "tbl_add_row_before_title": "Insert a row above",
+          "tbl_add_row_after": "↓ Row",
+          "tbl_add_row_after_title": "Insert a row below",
+          "tbl_add_col_before": "← Col",
+          "tbl_add_col_before_title": "Insert a column to the left",
+          "tbl_add_col_after": "→ Col",
+          "tbl_add_col_after_title": "Insert a column to the right",
+          "tbl_delete_row": "Del row",
+          "tbl_delete_row_title": "Delete this row",
+          "tbl_delete_col": "Del col",
+          "tbl_delete_col_title": "Delete this column",
+          "tbl_delete_table": "Del table",
+          "tbl_delete_table_title": "Delete the whole table",
+          "tbl_header_no_row_above": "Cannot insert above the header row",
+          "tbl_header_no_delete": "The header row cannot be deleted directly",
+          "cell_copied": "Copied",
+          "cell_text_copied": "Cell text copied",
+          "gutter_title": "Click to switch body/heading level",
+          "body_text": "Body",
+          "heading_n": "Heading {n}"
+      }
+  };
+  let lang = 'zh';
+  function tx(key, vars) {
+    const pack = I18N[lang === 'en' ? 'en' : 'zh'] || I18N.zh;
+    let s = pack[key] || I18N.zh[key] || key;
+    if (vars) {
+      Object.keys(vars).forEach((k) => {
+        s = s.split('{' + k + '}').join(String(vars[k]));
+      });
+    }
+    return s;
+  }
+  function applyLang(next) {
+    lang = next === 'en' ? 'en' : 'zh';
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    if (I18N.zh.doc_title) document.title = tx('doc_title');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = tx(el.getAttribute('data-i18n'));
+    });
+    [['data-i18n-title', 'title'], ['data-i18n-placeholder', 'placeholder'],
+     ['data-i18n-aria', 'aria-label']].forEach(([dataAttr, attr]) => {
+      document.querySelectorAll('[' + dataAttr + ']').forEach((el) => {
+        el.setAttribute(attr, tx(el.getAttribute(dataAttr)));
+      });
+    });
+    // Toolbar tips are matched by key (host may pass the zh label), so
+    // re-label in place instead of rebuilding the bar.
+    document.querySelectorAll('[data-tip-key]').forEach((el) => {
+      el.dataset.tip = tx(el.dataset.tipKey);
+    });
+    document.documentElement.style.setProperty(
+      '--dsk-empty-hint', JSON.stringify(tx('empty_hint')));
+    document.querySelectorAll('#dsk-gutter-menu .gm-opt').forEach((el) => {
+      var lv = parseInt(el.dataset.level, 10) || 0;
+      el.textContent = lv === 0 ? tx('body_text') : tx('heading_n', { n: lv });
+    });
+    var src = document.getElementById('dsk-source');
+    if (src) src.setAttribute('aria-label', tx('source_aria'));
+  }
   var editorApi = null;   // createDeskNoteEditor() handle
   var suppress = false;
   var sourceSyncSuppressCount = 0;
@@ -1656,7 +1854,6 @@
   var mdDirty = false;
   var changePostTimer = null;
   var ignoreDirtyPostsUntil = 0;
-  var CHANGE_POST_MS = 150;
   var bundleLoading = false;
   var bundleLoaded = false;
   var pendingBoot = null;  // { md, theme, baseUrl } while the bundle loads
@@ -1690,7 +1887,7 @@
     if (!file) return Promise.resolve("");
     if (file.size && file.size > MAX_IMAGE_BYTES) {
       try {
-        alert("图片过大（超过 8 MB），请压缩后再插入。");
+        alert(tx("image_too_big"));
       } catch (e) {}
       return Promise.resolve("");
     }
@@ -1724,6 +1921,8 @@
     });
   }
 
+  // [desknote-pure:start] Pure document logic (no DOM): extracted and
+  // unit-tested by native/tests/test_desknote_js.mjs. Keep it that way.
   function trimStr(s) {
     return String(s || "").replace(/^\s+|\s+$/g, "");
   }
@@ -1735,57 +1934,405 @@
   var docGen = 0;
   var suppressTimer = null;
 
+  function isYamlFmLine(ln) {
+    return /^\s*$/.test(ln) || /^\s*#/.test(ln) ||
+      /^[A-Za-z0-9_.\-]+\s*:/.test(ln) || /^-\s+/.test(ln) ||
+      /^\s+-\s+/.test(ln) || /^\s+/.test(ln);
+  }
+
+  // Head-only parse of a full document: optional YAML frontmatter, blank
+  // lines after it, then a leading ATX heading (the document title).
+  // Returns ranges into `md` so callers can preserve the head byte-for-byte
+  // and never copy/scan the body (large-document title sync + source view).
+  // Frontmatter closing-fence scan is capped: a `---` opener with no YAML
+  // close inside 256K is a thematic break, not frontmatter.
+  function parseDocHead(md) {
+    var raw = String(md || "");
+    var pos = raw.charCodeAt(0) === 0xfeff ? 1 : 0;
+    var fmEnd = pos;
+    var fm = "";
+    if (raw.slice(pos, pos + 3) === "---" &&
+        (raw[pos + 3] === "\n" ||
+         (raw[pos + 3] === "\r" && raw[pos + 4] === "\n"))) {
+      var scanLimit = Math.min(raw.length, pos + 262144);
+      var lineStart = raw.indexOf("\n", pos) + 1;
+      var lines = 0;
+      var closed = -1;
+      while (lineStart > 0 && lineStart <= scanLimit) {
+        var nl = raw.indexOf("\n", lineStart);
+        var lineEnd = nl < 0 ? raw.length : nl;
+        var line = raw.slice(lineStart, lineEnd).replace(/\r$/, "");
+        if (line === "---" && lines > 0) {
+          closed = nl < 0 ? raw.length : nl + 1;
+          break;
+        }
+        if (!isYamlFmLine(line)) break;
+        lines++;
+        if (nl < 0) break;
+        lineStart = nl + 1;
+      }
+      if (closed > 0) {
+        fmEnd = closed;
+        fm = raw.slice(pos, fmEnd);
+      }
+    }
+    var headStart = fmEnd;
+    if (fm) {
+      while (headStart < raw.length &&
+             (raw[headStart] === "\n" || raw[headStart] === "\r")) {
+        headStart++;
+      }
+    }
+    var nl2 = raw.indexOf("\n", headStart);
+    var lineEnd2 = nl2 < 0 ? raw.length : nl2;
+    var firstLine = raw.slice(headStart, lineEnd2).replace(/\r$/, "");
+    var m = /^(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/.exec(firstLine);
+    if (m) {
+      var bodyStart = nl2 < 0 ? raw.length : nl2 + 1;
+      while (bodyStart < raw.length &&
+             (raw[bodyStart] === "\n" || raw[bodyStart] === "\r")) {
+        bodyStart++;
+      }
+      return {
+        fm: fm, fmEnd: fmEnd, hasTitle: true,
+        title: trimStr((m[2] || "").replace(/\s+#+$/, "")),
+        hashes: m[1], titleStart: headStart,
+        titleLineEnd: nl2 < 0 ? raw.length : nl2 + 1,
+        bodyStart: bodyStart
+      };
+    }
+    return {
+      fm: fm, fmEnd: fmEnd, hasTitle: false, title: "", hashes: "#",
+      titleStart: headStart, titleLineEnd: headStart, bodyStart: headStart
+    };
+  }
+
   // Leading ATX heading ↔ native title strip; remainder is the body (Typora).
   function splitTitleBody(md) {
     var raw = String(md || "");
-    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
-    var prefix = "";
-    if (/^---\r?\n/.test(raw)) {
-      var fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
-      if (fmMatch) {
-        var fmLines = fmMatch[1].split(/\r?\n/);
-        var looksLikeYaml = fmLines.length > 0 && fmLines.every(function (ln) {
-          return /^\s*$/.test(ln) || /^\s*#/.test(ln) ||
-            /^[A-Za-z0-9_.\-]+\s*:/.test(ln) || /^\s+-\s+/.test(ln) || /^\s+/.test(ln);
-        });
-        if (looksLikeYaml) {
-          prefix = fmMatch[0];
-          raw = raw.slice(fmMatch[0].length).replace(/^\r?\n*/, "");
-        }
-      }
-    }
-    frontMatterPrefix = prefix;
-    var m = /^(#{1,6})(?:[ \t]+(.*?))?[ \t]*\r?\n([\s\S]*)$/.exec(raw);
-    if (m) {
-      emitTitleLine = true;
-      titleHashes = m[1];
-      return {
-        title: trimStr((m[2] || "").replace(/\s+#+\s*$/, "")),
-        body: m[3].replace(/^\r?\n*/, "")
-      };
-    }
-    m = /^(#{1,6})(?:[ \t]+(.*?))?\s*$/.exec(raw);
-    if (m) {
-      emitTitleLine = true;
-      titleHashes = m[1];
-      return { title: trimStr((m[2] || "").replace(/\s+#+\s*$/, "")), body: "" };
-    }
-    emitTitleLine = false;
-    titleHashes = "#";
-    return { title: "", body: raw };
+    var head = parseDocHead(raw);
+    frontMatterPrefix = head.fm;
+    emitTitleLine = head.hasTitle;
+    titleHashes = head.hasTitle ? head.hashes : "#";
+    return { title: head.title, body: raw.slice(head.bodyStart) };
   }
 
   function joinTitleBody(title, body) {
     var t = trimStr(title).replace(/[\r\n]+/g, " ");
-    var b = String(body || "").replace(/^\r?\n+/, "");
-    // Body-only notes: do not invent an empty "# \n\n" on first save.
-    if (!t && !emitTitleLine) return frontMatterPrefix + b;
+    var rawBody = String(body || "");
+    // Empty title = no title line (body-only note, or the user cleared
+    // the title): never emit "# \n\n" / a resurrected heading. Title+body
+    // both empty composes to "" (frontmatter-only keeps the frontmatter),
+    // so a cleared note saves empty and stays empty on reopen.
+    if (!t) {
+      emitTitleLine = false;
+      if (!trimStr(rawBody)) return frontMatterPrefix;
+      return frontMatterPrefix + rawBody;
+    }
+    var b = rawBody.replace(/^\r?\n+/, "");
     emitTitleLine = true;
     return frontMatterPrefix + (titleHashes || "#") + " " + t + "\n\n" + b;
   }
 
+  // Replace / insert / delete only the title line of a full document,
+  // preserving frontmatter, blank lines, body bytes and line endings.
+  // An unchanged title returns the input byte-for-byte (source view and
+  // disk agree; an unedited round-trip never rewrites the document).
+  function replaceTitleInDoc(md, newTitle, hashesForNew) {
+    var raw = String(md || "");
+    var head = parseDocHead(raw);
+    var t = trimStr(newTitle).replace(/[\r\n]+/g, " ");
+    if (head.hasTitle) {
+      if (t === head.title) return raw;
+      if (!t) {
+        return raw.slice(0, head.titleStart) + raw.slice(head.bodyStart);
+      }
+      var line = raw.slice(head.titleStart, head.titleLineEnd);
+      var eol = /\r\n$/.test(line) ? "\r\n" : (/\n$/.test(line) ? "\n" : "");
+      return raw.slice(0, head.titleStart) + head.hashes + " " + t + eol +
+        raw.slice(head.titleLineEnd);
+    }
+    if (!t) return raw;
+    var hashes = /^#{1,6}$/.test(hashesForNew || "") ? hashesForNew : "#";
+    return raw.slice(0, head.bodyStart) + hashes + " " + t + "\n\n" +
+      raw.slice(head.bodyStart);
+  }
+
+  // --- Visual-edit reserialization convergence ---------------------------
+  // Crepe getMarkdown() reserializes the WHOLE body on any edit (list
+  // markers, ordered numbering, emphasis style, table separators, blank
+  // lines…). Splice the reserialized body against the original body at
+  // block level: blocks that are unchanged under a conservative
+  // normalization keep their original bytes (and separators); only
+  // genuinely changed/new blocks take the reserialized text. This is a
+  // minimal-diff layer, not a full fidelity serializer: a block whose
+  // formatting Crepe rewrote beyond the normalization rules (reference
+  // links, HTML, hard breaks…) still comes back reserialized, and a
+  // split/merged block is emitted new. Semantic marks (bold/italic/code/
+  // links/heading level/task state/table alignment) are part of the key,
+  // so a real formatting edit is never reverted.
+  function segmentBlocks(md) {
+    var raw = String(md || "");
+    var blocks = [];
+    var sep = "";
+    var cur = null;
+    var curSep = "";
+    var fence = null;
+    var inMath = false;
+    var pos = 0;
+    while (pos < raw.length) {
+      var nl = raw.indexOf("\n", pos);
+      var end = nl < 0 ? raw.length : nl + 1;
+      var lineWithEol = raw.slice(pos, end);
+      var line = lineWithEol.replace(/\r?\n$/, "");
+      pos = end;
+      if (fence) {
+        cur += lineWithEol;
+        var fm2 = /^\s{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+        if (fm2 && fm2[1][0] === fence.ch && fm2[1].length >= fence.len) {
+          fence = null;
+        }
+        continue;
+      }
+      if (inMath) {
+        cur += lineWithEol;
+        if (/^\s*\$\$\s*$/.test(line)) inMath = false;
+        continue;
+      }
+      if (/^\s*$/.test(line)) {
+        if (cur !== null) {
+          blocks.push({ text: cur, sep: curSep });
+          cur = null;
+        }
+        sep += lineWithEol;
+        continue;
+      }
+      if (cur === null) {
+        cur = "";
+        curSep = sep;
+        sep = "";
+      }
+      cur += lineWithEol;
+      var fo = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fo && !(fo[1][0] === "`" && fo[2].indexOf("`") >= 0)) {
+        fence = { ch: fo[1][0], len: fo[1].length };
+      } else if (/^\s*\$\$\s*$/.test(line)) {
+        inMath = true;
+      }
+    }
+    if (cur !== null) blocks.push({ text: cur, sep: curSep });
+    return { blocks: blocks, trailing: sep };
+  }
+
+  function normalizeBlockKey(text) {
+    var raw = String(text || "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    var lines = raw.split("\n");
+    var fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(lines[0]);
+    if (fenceOpen && lines.length >= 2) {
+      // Code content is exact; only the fence spelling is normalized.
+      var out = ["```" + trimStr(fenceOpen[2])];
+      for (var i = 1; i < lines.length; i++) {
+        if (i === lines.length - 1 &&
+            /^\s{0,3}(`{3,}|~{3,})[ \t]*$/.test(lines[i])) {
+          out.push("```");
+        } else {
+          out.push(lines[i]);
+        }
+      }
+      return out.join("\n");
+    }
+    if (lines.length === 2 && /^=+[ \t]*$/.test(lines[1])) {
+      return "# " + trimStr(lines[0]);
+    }
+    if (lines.length === 2 && /^-+[ \t]*$/.test(lines[1]) &&
+        trimStr(lines[0]) && !/^\s*([-*+]|\d+[.)])\s/.test(lines[0])) {
+      return "## " + trimStr(lines[0]);
+    }
+    if (lines.length === 1 &&
+        /^([-*_])(\s*\1){2,}$/.test(trimStr(lines[0]))) {
+      return "---";
+    }
+    return lines.map(function (line) {
+      var s = line.replace(/[ \t]+$/, "");
+      // Cheap guards first: most lines in a large note are plain text
+      // and should not pay for every normalization regex.
+      var first = s.replace(/^\s+/, "").charAt(0);
+      if (first === "#") {
+        var h = /^(#{1,6})[ \t]+(.*?)[ \t]*$/.exec(s);
+        if (h) return h[1] + " " + trimStr(h[2].replace(/\s+#+$/, ""));
+      }
+      if (first === "|" && s.indexOf("-") >= 0 &&
+          /^[\s|:\-]+$/.test(s)) {
+        return s.replace(/\s/g, "").replace(/-+/g, "---");
+      }
+      if (first === ">") {
+        var q = /^(\s*(?:>[ \t]?)+)(.*)$/.exec(s);
+        if (q) s = q[1].replace(/[ \t]/g, "") + q[2];
+        first = s.replace(/^[\s>]+/, "").charAt(0);
+      }
+      if (first === "*" || first === "+" || first === "-") {
+        s = s.replace(/^(\s*)[*+-][ \t]+(\[[ xX]\][ \t]+)?/,
+          function (_m, indent, task) {
+            if (!task) return indent + "- ";
+            return indent + "- " +
+              (/\[[xX]\]/.test(task) ? "[x] " : "[ ] ");
+          });
+      } else if (first >= "0" && first <= "9") {
+        s = s.replace(/^(\s*)\d+[.)][ \t]+/, "$11. ");
+      }
+      if (s.indexOf("_") >= 0) {
+        s = s.replace(/(^|[^\w])__([^_]+)__(?=[^\w]|$)/g, "$1**$2**");
+        s = s.replace(/(^|[^\w])_([^_\s][^_]*?)_(?=[^\w]|$)/g, "$1*$2*");
+      }
+      return s;
+    }).join("\n");
+  }
+
+  function spliceReserializedBody(origBody, nextBody) {
+    if (!origBody || !nextBody || origBody === nextBody) return nextBody;
+    var segO = segmentBlocks(origBody);
+    var segN = segmentBlocks(nextBody);
+    var oBlocks = segO.blocks;
+    var nBlocks = segN.blocks;
+    if (!oBlocks.length || !nBlocks.length) return nextBody;
+    var oKeys = oBlocks.map(function (b) { return normalizeBlockKey(b.text); });
+    var nKeys = nBlocks.map(function (b) { return normalizeBlockKey(b.text); });
+    var matchedNew = {};  // new index -> orig index
+    var prefix = 0;
+    while (prefix < oBlocks.length && prefix < nBlocks.length &&
+           oKeys[prefix] === nKeys[prefix]) {
+      matchedNew[prefix] = prefix;
+      prefix++;
+    }
+    var oEnd = oBlocks.length;
+    var nEnd = nBlocks.length;
+    while (oEnd > prefix && nEnd > prefix &&
+           oKeys[oEnd - 1] === nKeys[nEnd - 1]) {
+      oEnd--;
+      nEnd--;
+      matchedNew[nEnd] = oEnd;
+    }
+    var oMid = oEnd - prefix;
+    var nMid = nEnd - prefix;
+    if (oMid > 0 && nMid > 0) {
+      if (oMid * nMid <= 200000) {
+        // LCS over the changed middle (usually a handful of blocks).
+        var dp = [];
+        for (var a = 0; a <= oMid; a++) dp.push(new Uint32Array(nMid + 1));
+        for (var i2 = oMid - 1; i2 >= 0; i2--) {
+          for (var j2 = nMid - 1; j2 >= 0; j2--) {
+            dp[i2][j2] = oKeys[prefix + i2] === nKeys[prefix + j2]
+              ? dp[i2 + 1][j2 + 1] + 1
+              : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
+          }
+        }
+        var x = 0;
+        var y = 0;
+        while (x < oMid && y < nMid) {
+          if (oKeys[prefix + x] === nKeys[prefix + y]) {
+            matchedNew[prefix + y] = prefix + x;
+            x++;
+            y++;
+          } else if (dp[x + 1][y] >= dp[x][y + 1]) {
+            x++;
+          } else {
+            y++;
+          }
+        }
+      } else {
+        // Large changed middle: greedy monotone hash anchoring, O(n).
+        var byKey = {};
+        for (var oi = prefix; oi < oEnd; oi++) {
+          var k = oKeys[oi];
+          if (!byKey[k]) byKey[k] = [];
+          byKey[k].push(oi);
+        }
+        var last = prefix - 1;
+        for (var ni = prefix; ni < nEnd; ni++) {
+          var queue = byKey[nKeys[ni]];
+          if (!queue) continue;
+          while (queue.length && queue[0] <= last) queue.shift();
+          if (queue.length) {
+            last = queue.shift();
+            matchedNew[ni] = last;
+          }
+        }
+      }
+    }
+    var out = "";
+    var prevOrig = -2;
+    var prevMatched = false;
+    for (var n2 = 0; n2 < nBlocks.length; n2++) {
+      var oIdx = matchedNew[n2];
+      if (oIdx !== undefined) {
+        var sepUse;
+        if (n2 === 0) {
+          sepUse = oIdx === 0 ? oBlocks[oIdx].sep : nBlocks[n2].sep;
+        } else if (prevMatched && oIdx === prevOrig + 1) {
+          sepUse = oBlocks[oIdx].sep;
+        } else {
+          sepUse = nBlocks[n2].sep;
+        }
+        out += sepUse + oBlocks[oIdx].text;
+        prevOrig = oIdx;
+        prevMatched = true;
+      } else {
+        out += nBlocks[n2].sep + nBlocks[n2].text;
+        prevOrig = -2;
+        prevMatched = false;
+      }
+    }
+    var lastMatched = matchedNew[nBlocks.length - 1];
+    out += lastMatched === oBlocks.length - 1
+      ? segO.trailing : segN.trailing;
+    // Safety net: the spliced body must segment back to exactly the
+    // reserialized block sequence; anything odd falls back wholesale.
+    // Full key verification up to 200K chars; past that a block-count
+    // check only, so a huge note's save pull does not pay a second
+    // full normalization pass.
+    var segR = segmentBlocks(out);
+    if (segR.blocks.length !== nBlocks.length) return nextBody;
+    if (out.length < 200000) {
+      for (var r = 0; r < segR.blocks.length; r++) {
+        if (normalizeBlockKey(segR.blocks[r].text) !== nKeys[r]) {
+          return nextBody;
+        }
+      }
+    }
+    return out;
+  }
+
+  // Changed-post throttle tiers by document size: sliding debounce with a
+  // max-wait cap, so continuous typing in a large note does not serialize
+  // + IPC the whole document on every keystroke burst, while the host
+  // cache still converges promptly after input stops (Save pulls fresh
+  // regardless of the cache).
+  function changePostTiming(size) {
+    if (size > 1000000) return { debounce: 1000, maxWait: 5000 };
+    if (size > 200000) return { debounce: 600, maxWait: 3000 };
+    if (size > 50000) return { debounce: 300, maxWait: 1500 };
+    return { debounce: 150, maxWait: 800 };
+  }
+  // [desknote-pure:end]
+
   // Host owns the visible title; keep a shadow string for compose/save.
+  // The source view shows the FULL document (frontmatter + title line +
+  // body, byte-identical to latestMd / disk); the visual view edits the
+  // body only, with the title in the native strip. docTitle/docHasTitle
+  // describe latestMd's own heading; origBody is the body baseline the
+  // visual reserialization splice diffs against.
   var hostTitle = "";
+  var docTitle = "";
+  var docHasTitle = false;
+  var docBodyStart = 0;
+  var origBody = "";
+  var lastComposedBody = null;
+  var sourceEntryText = null;
+  var sourceEditStart = null;
+  var lastPostedSourceTitle = null;
+  var changePostDeadline = 0;
+  var lastDirtyPostAt = 0;
+  var lastDirtyPostReal = false;
 
   function currentTitle() { return hostTitle; }
 
@@ -1793,50 +2340,151 @@
     hostTitle = t || "";
   }
 
+  // Re-derive doc state from latestMd after it changes. `bodyOverride`
+  // is the already-known body (spliced visual body) to avoid re-slicing.
+  function syncDocStateFromLatest(bodyOverride) {
+    var head = parseDocHead(latestMd);
+    docTitle = head.title;
+    docHasTitle = head.hasTitle;
+    docBodyStart = head.bodyStart;
+    frontMatterPrefix = head.fm;
+    emitTitleLine = head.hasTitle;
+    titleHashes = head.hasTitle ? head.hashes : "#";
+    origBody = bodyOverride != null
+      ? bodyOverride : latestMd.slice(head.bodyStart);
+  }
+
+  // Compose a full document from an edited visual body, preserving the
+  // original head (frontmatter / blank lines / title line spelling)
+  // unless the native title itself changed.
+  function composeFromBody(body) {
+    var withTitle = replaceTitleInDoc(latestMd, hostTitle, titleHashes);
+    var head = parseDocHead(withTitle);
+    return withTitle.slice(0, head.bodyStart) + body;
+  }
+
   function composedMarkdown() {
-    var body = "";
+    lastComposedBody = null;
     if (sourceMode) {
       var srcEl = document.getElementById("dsk-source");
-      body = srcEl ? srcEl.value : "";
-    } else if (editorApi) {
+      // Full document verbatim: frontmatter/title edits in the source
+      // view are the document, not a body to re-join under a shadow title.
+      return srcEl ? srcEl.value : latestMd;
+    }
+    if (editorApi && mdDirty) {
+      var body;
       try {
         body = editorApi.getMarkdown() || "";
       } catch (e) {
-        body = splitTitleBody(latestMd).body;
+        body = origBody;
       }
-    } else {
-      // 编辑器尚未加载完时保留原正文，绝不用空串清空整篇笔记
-      var src = (pendingBoot && typeof pendingBoot.md === "string") ? pendingBoot.md : latestMd;
-      body = splitTitleBody(src).body;
+      // Minimal-diff splice: unchanged blocks keep original formatting.
+      var spliced = spliceReserializedBody(origBody, body);
+      lastComposedBody = spliced;
+      return composeFromBody(spliced);
     }
-    return joinTitleBody(currentTitle(), body);
+    // Unedited visual body (or bundle not loaded yet): the original
+    // document, with only a possible native-title change applied to its
+    // title line. Never reserialize, never normalize the head.
+    var src = latestMd;
+    if (!src && pendingBoot && typeof pendingBoot.md === "string") {
+      src = pendingBoot.md;
+    }
+    lastComposedBody = origBody;
+    return replaceTitleInDoc(src, hostTitle, titleHashes);
+  }
+
+  // Apply a native-title edit to the source textarea's title line in
+  // place (range edit, so undo stack and body caret survive), keeping
+  // the full-document source view and the title strip in agreement.
+  function applyHostTitleToSource(t) {
+    var ta = sourceEl();
+    if (!ta) return;
+    var head = parseDocHead(ta.value);
+    var want = trimStr(t);
+    if (head.hasTitle && head.title === want) return;
+    if (!head.hasTitle && !want) return;
+    var from;
+    var to;
+    var insert;
+    if (head.hasTitle && want) {
+      var line = ta.value.slice(head.titleStart, head.titleLineEnd);
+      var eol = /\r\n$/.test(line) ? "\r\n" : (/\n$/.test(line) ? "\n" : "");
+      from = head.titleStart;
+      to = head.titleLineEnd;
+      insert = head.hashes + " " + want + eol;
+    } else if (head.hasTitle) {
+      from = head.titleStart;
+      to = head.bodyStart;
+      insert = "";
+    } else {
+      from = head.bodyStart;
+      to = head.bodyStart;
+      insert = (titleHashes || "#") + " " + want + "\n\n";
+    }
+    var selStart = ta.selectionStart || 0;
+    var selEnd = ta.selectionEnd || 0;
+    var delta = insert.length - (to - from);
+    try {
+      if (typeof ta.setRangeText === "function") {
+        ta.setRangeText(insert, from, to, "preserve");
+      } else {
+        ta.value = ta.value.slice(0, from) + insert + ta.value.slice(to);
+      }
+    } catch (e) {
+      ta.value = ta.value.slice(0, from) + insert + ta.value.slice(to);
+    }
+    var adjust = function (p) {
+      if (p <= from) return p;
+      if (p >= to) return p + delta;
+      return from + insert.length;
+    };
+    try { ta.setSelectionRange(adjust(selStart), adjust(selEnd)); } catch (e) {}
+    latestMd = ta.value;
+    syncDocStateFromLatest(origBody);
+    if (!editorApi && pendingBoot) pendingBoot.md = latestMd;
   }
 
   // Native title EN_CHANGE → keep the composed markdown in sync.
   window.__desknoteSetHostTitle = function (t) {
     hostTitle = String(t || "").replace(/[\r\n]+/g, " ");
-    if (hostTitle) emitTitleLine = true;
-    if (!editorApi && !sourceMode) {
+    if (trimStr(hostTitle)) {
+      emitTitleLine = true;
+    } else {
+      // Title cleared: the heading line is deleted, and a title typed
+      // next is a fresh H1 (not the cleared heading's level).
+      emitTitleLine = false;
+      titleHashes = "#";
+    }
+    lastPostedSourceTitle = trimStr(hostTitle);
+    if (sourceMode) {
+      applyHostTitleToSource(hostTitle);
+      if (suppress || sourceSyncSuppressCount > 0) return;
+      // Host cache was already composed before this push; the changed
+      // post only needs to converge, so throttle it like any other edit
+      // instead of IPC-ing the whole document per title burst.
+      scheduleChangePost();
+      return;
+    }
+    if (!editorApi) {
       latestMd = composedMarkdown();
+      syncDocStateFromLatest(lastComposedBody);
       if (pendingBoot) pendingBoot.md = latestMd;
       return;
     }
     if (suppress || sourceSyncSuppressCount > 0) {
       latestMd = composedMarkdown();
+      syncDocStateFromLatest(lastComposedBody);
       return;
     }
-    mdDirty = true;
     refreshLatestMd();
-    if (Date.now() < ignoreDirtyPostsUntil) {
-      scheduleChangePost();
-      return;
-    }
-    post({ type: "changed", md: latestMd, token: latestSetToken });
+    scheduleChangePost();
   };
 
   function refreshLatestMd() {
     latestMd = composedMarkdown();
     mdDirty = false;
+    syncDocStateFromLatest(lastComposedBody);
     // Before the bundle finishes loading the page edits live in the source
     // textarea; keep pendingBoot in sync so boot() does not reset them with
     // the document as it was when the set message arrived.
@@ -1845,14 +2493,36 @@
     }
   }
 
+  function cancelChangePost() {
+    if (changePostTimer) {
+      clearTimeout(changePostTimer);
+      changePostTimer = null;
+    }
+    changePostDeadline = 0;
+  }
+
+  // Sliding debounce + max-wait (changePostTiming tiers): continuous
+  // typing coalesces into one serialization + full-document IPC instead
+  // of one per burst; the deadline bounds host-cache staleness.
   function scheduleChangePost() {
-    if (changePostTimer) return;
-    var scheduledToken = latestSetToken;
+    var now = Date.now();
     var size = latestMd ? latestMd.length : 0;
-    var base = size > 200000 ? 800 : (size > 50000 ? 400 : CHANGE_POST_MS);
-    var wait = Math.max(base, ignoreDirtyPostsUntil - Date.now() + 20);
+    if (sourceMode) {
+      var ta = sourceEl();
+      if (ta) size = Math.max(size, ta.value.length);
+    }
+    var timing = changePostTiming(size);
+    if (!changePostDeadline) {
+      changePostDeadline = now + timing.maxWait;
+    }
+    var wait = Math.min(timing.debounce, changePostDeadline - now);
+    wait = Math.max(wait, ignoreDirtyPostsUntil - now + 20);
+    if (wait < 0) wait = 0;
+    if (changePostTimer) clearTimeout(changePostTimer);
+    var scheduledToken = latestSetToken;
     changePostTimer = setTimeout(function () {
       changePostTimer = null;
+      changePostDeadline = 0;
       if (scheduledToken !== latestSetToken) return;
       if (mdDirty) refreshLatestMd();
       post({ type: "changed", md: latestMd, token: latestSetToken });
@@ -1860,8 +2530,9 @@
   }
 
   // Real user input (keydown/beforeinput/paste/drop/cut) bumps this; the
-  // post-Save quiet window only suppresses echoes, never real edits — typing
-  // right after Ctrl+S must set the tab dirty so closing cannot lose it.
+  // post-Save quiet window only suppresses echoes, never real edits —
+  // typing right after Ctrl+S must set the tab dirty so closing cannot
+  // lose it.
   var lastUserInputAt = 0;
   function noteUserInput() { lastUserInputAt = Date.now(); }
   function hasRecentUserInput() {
@@ -1870,17 +2541,27 @@
   var caretTimer = null;
   function postCaret() {
     if (caretTimer) return;
+    // Large documents: caret line/col walks the text up to the caret, so
+    // coalesce harder instead of paying it on every selectionchange.
+    var delay = (latestMd && latestMd.length > 200000) ? 600 : 200;
     caretTimer = setTimeout(function () {
       caretTimer = null;
       try {
-        var line = 1, col = 1;
+        var line = 1;
+        var col = 1;
         if (sourceMode) {
           var ta = sourceEl();
           if (!ta) return;
-          var upto = ta.value.slice(0, ta.selectionStart || 0);
-          var parts = upto.split("\n");
-          line = parts.length;
-          col = parts[parts.length - 1].length + 1;
+          var upto = ta.selectionStart || 0;
+          var v = ta.value;
+          var lastNl = -1;
+          var idx = v.indexOf("\n");
+          while (idx >= 0 && idx < upto) {
+            line++;
+            lastNl = idx;
+            idx = v.indexOf("\n", idx + 1);
+          }
+          col = upto - lastNl;
         } else {
           var sel = window.getSelection();
           if (!sel || !sel.anchorNode) return;
@@ -1890,14 +2571,18 @@
           range.selectNodeContents(pm);
           range.setEnd(sel.anchorNode, sel.anchorOffset);
           var text = range.toString();
-          if (text.length > 200000) text = text.slice(-200000);
-          var segs = text.split("\n");
-          line = segs.length;
-          col = segs[segs.length - 1].length + 1;
+          var lastNl2 = -1;
+          var idx2 = text.indexOf("\n");
+          while (idx2 >= 0) {
+            line++;
+            lastNl2 = idx2;
+            idx2 = text.indexOf("\n", idx2 + 1);
+          }
+          col = text.length - lastNl2;
         }
         post({ type: "caret", line: line, col: col });
       } catch (e) {}
-    }, 200);
+    }, delay);
   }
   document.addEventListener("selectionchange", postCaret);
   // Lazy-decode images so multi-image notes don't block first paint.
@@ -1921,6 +2606,14 @@
   function signalDirty(realInput) {
     var real = !!realInput || hasRecentUserInput();
     if (!real && Date.now() < ignoreDirtyPostsUntil) return;
+    // Throttle repeats: the first dirty post marks the tab; re-posting on
+    // every editor update is pure IPC churn. A real input always posts
+    // if the previous post was a non-real echo (which the host may have
+    // swallowed in its post-Save quiet window).
+    var now = Date.now();
+    if (now - lastDirtyPostAt < 350 && (lastDirtyPostReal || !real)) return;
+    lastDirtyPostAt = now;
+    lastDirtyPostReal = real;
     if (real) {
       post({ type: "dirty", token: latestSetToken, real: true });
     } else {
@@ -1931,11 +2624,10 @@
   function clearPendingDirtyPosts() {
     mdDirty = false;
     lastUserInputAt = 0;
+    lastDirtyPostAt = 0;
+    lastDirtyPostReal = false;
     ignoreDirtyPostsUntil = Date.now() + 600;
-    if (changePostTimer) {
-      clearTimeout(changePostTimer);
-      changePostTimer = null;
-    }
+    cancelChangePost();
   }
 
   function focusBody() {
@@ -2010,21 +2702,13 @@
   ensureBundleLoaded();
 
   // Toolbar tooltip: ordered labels matching the 14 .top-bar-item buttons in desknote-editor.js
-  var TOP_BAR_ITEM_TIPS = [
-    '加粗',
-    '斜体',
-    '删除线',
-    '行内代码',
-    '无序列表',
-    '有序列表',
-    '任务列表',
-    '插入链接',
-    '插入图片',
-    '插入表格',
-    '代码块',
-    '数学公式',
-    '引用',
-    '分割线'
+  // Tip keys, in toolbar order; labels resolve via tx() and the key is
+  // kept on dataset.tipKey so host commands can match zh/en/key alike.
+  var TOP_BAR_ITEM_TIP_KEYS = [
+    'tip_bold', 'tip_italic', 'tip_strike', 'tip_code',
+    'tip_bullet_list', 'tip_ordered_list', 'tip_task_list', 'tip_link',
+    'tip_image', 'tip_table', 'tip_code_block', 'tip_math',
+    'tip_quote', 'tip_divider'
   ];
 
   function installToolbarTooltips() {
@@ -2035,14 +2719,16 @@
     }
     function applyTips() {
       var headingBtn = bar.querySelector('.top-bar-heading-button');
-      if (headingBtn && !headingBtn.dataset.tip) {
-        headingBtn.dataset.tip = '段落与标题';
+      if (headingBtn && !headingBtn.dataset.tipKey) {
+        headingBtn.dataset.tipKey = 'tip_heading';
+        headingBtn.dataset.tip = tx('tip_heading');
       }
       var items = bar.querySelectorAll('.top-bar-item');
       items.forEach(function (btn, idx) {
-        if (btn.dataset.tip) return;
-        if (idx < TOP_BAR_ITEM_TIPS.length) {
-          btn.dataset.tip = TOP_BAR_ITEM_TIPS[idx];
+        if (btn.dataset.tipKey) return;
+        if (idx < TOP_BAR_ITEM_TIP_KEYS.length) {
+          btn.dataset.tipKey = TOP_BAR_ITEM_TIP_KEYS[idx];
+          btn.dataset.tip = tx(TOP_BAR_ITEM_TIP_KEYS[idx]);
         }
       });
     }
@@ -2085,17 +2771,17 @@
       var defs = [
         {
           align: 'left',
-          tip: '靠左对齐',
+          tipKey: 'tip_align_left',
           svg: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/></svg>'
         },
         {
           align: 'center',
-          tip: '居中对齐',
+          tipKey: 'tip_align_center',
           svg: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="5" y1="18" x2="19" y2="18"/></svg>'
         },
         {
           align: 'right',
-          tip: '靠右对齐',
+          tipKey: 'tip_align_right',
           svg: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="6" y1="18" x2="20" y2="18"/></svg>'
         }
       ];
@@ -2104,7 +2790,8 @@
         btn.type = 'button';
         btn.className = 'top-bar-item';
         btn.dataset.dskAlign = d.align;
-        btn.dataset.tip = d.tip;
+        btn.dataset.tipKey = d.tipKey;
+        btn.dataset.tip = tx(d.tipKey);
         btn.innerHTML = d.svg;
         btn.addEventListener('mousedown', function (e) {
           e.preventDefault();
@@ -2152,9 +2839,19 @@
   }
 
   function applyDoc(md, theme) {
-    var parts = splitTitleBody(md || "");
+    var raw = String(md || "");
+    var parts = splitTitleBody(raw);
     setTitleValue(parts.title);
-    latestMd = joinTitleBody(parts.title, parts.body);
+    // latestMd is the document verbatim (BOM aside, which the host
+    // encoding layer owns): source view, visual view and disk all agree
+    // byte-for-byte until a real edit. The old joinTitleBody rebuild
+    // normalized the head (blank lines, closing hashes) on every load.
+    latestMd = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    docTitle = parts.title;
+    docHasTitle = emitTitleLine;
+    origBody = parts.body;
+    docBodyStart = parseDocHead(latestMd).bodyStart;
+    lastPostedSourceTitle = trimStr(parts.title);
     var dark = String(theme || "").toLowerCase().indexOf("dark") >= 0;
     document.body.classList.toggle("theme-dark", dark);
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
@@ -2169,7 +2866,13 @@
     }
     assetBaseUrl = String(baseUrl || "");
     var parts = applyDoc(md || "", theme);
-    loadSourceText(latestMd);
+    // Defer the source textarea copy until source view is entered:
+    // holding a second full copy of a large document (plus its undo
+    // stack) for a hidden surface is pure memory/layout cost.
+    if (sourceMode) {
+      loadSourceText(latestMd);
+      sourceEntryText = latestMd;
+    }
     var el = document.getElementById("editor");
     if (el) {
       el.classList.remove("desknote-body-pending");
@@ -2194,7 +2897,7 @@
               suppress = false;
               applyDefaultFont();
               healEditorImages();
-              setTimeout(healEditorImages, 60);
+              scheduleHealImages(60);
               setTimeout(restoreAllTableSizes, 40);
               post({ type: "contentReady", token: latestSetToken });
               try { focusBody(); } catch (e) {}
@@ -2237,13 +2940,16 @@
         hideImgCtxMenu();
       }
     }
-    if (changePostTimer) {
-      clearTimeout(changePostTimer);
-      changePostTimer = null;
-    }
+    cancelChangePost();
+    lastDirtyPostAt = 0;
+    lastDirtyPostReal = false;
+    sourceEntryText = null;
     assetBaseUrl = String(baseUrl || "");
     var parts = applyDoc(md || "", theme || "");
-    loadSourceText(latestMd);
+    if (sourceMode) {
+      loadSourceText(latestMd);
+      sourceEntryText = latestMd;
+    }
     // Body surface ready to cover the RichEdit staging buffer.
     post({ type: "chromeReady", token: myToken });
     if (!editorApi) {
@@ -2264,7 +2970,7 @@
       if (myToken !== latestSetToken) return;
       suppress = false;
       healEditorImages();
-      setTimeout(healEditorImages, 60);
+      scheduleHealImages(60);
       setTimeout(restoreAllTableSizes, 40);
       post({ type: "contentReady", token: myToken });
       suppressTimer = setTimeout(function () {
@@ -2312,17 +3018,61 @@
     el.scrollTop = Math.max(0, Math.min(1, Number(ratio) || 0)) * max;
   }
 
+  // Source-view title edits sync back to the native title strip: the
+  // host title field is authoritative at save-compose time, so without
+  // this a title typed in the source view would be reverted on save.
+  function syncTitleFromSource(ta) {
+    var head = parseDocHead(ta.value);
+    docBodyStart = head.bodyStart;
+    frontMatterPrefix = head.fm;
+    emitTitleLine = head.hasTitle;
+    titleHashes = head.hasTitle ? head.hashes : "#";
+    docTitle = head.title;
+    docHasTitle = head.hasTitle;
+    if (trimStr(hostTitle) !== head.title) {
+      hostTitle = head.title;
+    }
+    if (lastPostedSourceTitle !== head.title) {
+      lastPostedSourceTitle = head.title;
+      post({
+        type: "titleFromSource",
+        title: head.title,
+        level: head.hasTitle ? head.hashes.length : 1,
+        token: latestSetToken
+      });
+    }
+  }
+
   function bindSourceInput() {
     var ta = sourceEl();
     if (!ta || ta.__dskSourceInputBound) return;
     ta.__dskSourceInputBound = true;
+    ta.addEventListener("beforeinput", function (e) {
+      try {
+        if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
+          sourceEditStart = 0;
+          return;
+        }
+        var ranges = e.getTargetRanges ? e.getTargetRanges() : null;
+        sourceEditStart = (ranges && ranges.length)
+          ? ranges[0].startOffset : (ta.selectionStart || 0);
+      } catch (err) {
+        sourceEditStart = null;
+      }
+    });
     ta.addEventListener("input", function () {
       if (suppress || sourceSyncSuppressCount > 0) return;
       mdDirty = true;
+      // Only edits touching the head can change the title/frontmatter;
+      // body typing in a large note skips the head parse entirely.
+      if (sourceEditStart == null || sourceEditStart <= docBodyStart) {
+        syncTitleFromSource(ta);
+      }
+      sourceEditStart = null;
       if (!editorApi && pendingBoot && typeof pendingBoot.md === "string") {
         pendingBoot.md = composedMarkdown();
       }
-      post({ type: "dirty", token: latestSetToken, real: true });
+      signalDirty(true);
       scheduleChangePost();
     });
     ta.addEventListener("keydown", function (e) {
@@ -2335,6 +3085,7 @@
           ta.value = ta.value.slice(0, a) + "  " + ta.value.slice(b);
           try { ta.setSelectionRange(a + 2, a + 2); } catch (_) {}
         }
+        sourceEditStart = a;
         ta.dispatchEvent(new Event("input", { bubbles: true }));
         return;
       }
@@ -2355,7 +3106,15 @@
   function loadSourceText(md) {
     var ta = sourceEl();
     if (!ta) return;
-    ta.value = splitTitleBody(md || "").body || "";
+    var full = String(md || "");
+    // Full document, byte-identical to latestMd (frontmatter + title
+    // line included). Skip the assignment when the textarea already
+    // holds it: re-setting value wipes undo/caret and re-layouts a
+    // large document on every view switch.
+    if (ta.value !== full) ta.value = full;
+    // Soft-wrap layout of a huge document (especially long lines) is the
+    // source view's main cost; past the threshold switch to no-wrap.
+    ta.classList.toggle("dsk-source-nowrap", full.length > 300000);
   }
 
   function syncSourceToVisual(body) {
@@ -2368,7 +3127,7 @@
       sourceSyncSuppressCount = Math.max(0, sourceSyncSuppressCount - 1);
     }, 0);
     healEditorImages();
-    setTimeout(healEditorImages, 60);
+    scheduleHealImages(60);
     setTimeout(restoreAllTableSizes, 40);
   }
 
@@ -2376,10 +3135,15 @@
     on = !!on;
     if (on === sourceMode) return false;
     if (on) {
-      refreshLatestMd();
+      // Unedited: latestMd already holds the original markdown — entering
+      // source view must not reserialize it through Crepe getMarkdown()
+      // (that rewrote list markers/blank lines/HTML blocks on a mere
+      // view switch). Only a real visual edit (mdDirty) re-reads the model.
+      if (mdDirty) refreshLatestMd();
       var visEl = document.getElementById("editor");
       savedVisualScroll = readScrollRatio(visEl);
       loadSourceText(latestMd);
+      sourceEntryText = latestMd;
       sourceMode = true;
       hideImgChrome();
       hideTableActionBar();
@@ -2399,24 +3163,40 @@
       }
     } else {
       var ta2 = sourceEl();
-      var body = ta2 ? (ta2.value || "") : "";
+      var full = ta2 ? (ta2.value || "") : "";
       savedSourceScroll = readScrollRatio(ta2);
       sourceMode = false;
       document.body.classList.remove("dsk-source-mode");
       setTimeout(function () {
         writeScrollRatio(document.getElementById("editor"), savedVisualScroll);
       }, 0);
-      if (!editorApi) {
-        latestMd = joinTitleBody(currentTitle(), body);
-        mdDirty = false;
-        if (pendingBoot) pendingBoot.md = latestMd;
+      if (full === sourceEntryText && full === latestMd) {
+        // Unedited round-trip: the visual model already shows this exact
+        // document. Skip the Crepe re-parse (setMarkdown) and image/table
+        // rescans entirely — bytes and editor state stay untouched.
       } else {
-        syncSourceToVisual(body);
-        // Keep the host cache coherent immediately: visual re-render is async
-        // and the next Save may pull before Crepe's markdown walk settles.
-        latestMd = joinTitleBody(currentTitle(), body);
+        latestMd = full;
         mdDirty = false;
+        syncDocStateFromLatest(null);
+        hostTitle = docTitle;
+        if (lastPostedSourceTitle !== docTitle) {
+          lastPostedSourceTitle = docTitle;
+          post({
+            type: "titleFromSource",
+            title: docTitle,
+            level: docHasTitle ? titleHashes.length : 1,
+            token: latestSetToken
+          });
+        }
+        if (!editorApi) {
+          if (pendingBoot) pendingBoot.md = latestMd;
+        } else {
+          syncSourceToVisual(origBody);
+        }
+        // Converge the host cache with the edited source text.
+        scheduleChangePost();
       }
+      sourceEntryText = null;
       try { if (window.__desknoteFocusEditor) window.__desknoteFocusEditor(); } catch (e) {}
     }
     post({ type: "sourceMode", on: sourceMode, token: latestSetToken });
@@ -2431,7 +3211,10 @@
     try {
       var items = document.querySelectorAll("#editor .milkdown-top-bar .top-bar-item");
       for (var i = 0; i < items.length; i++) {
-        if (items[i].dataset && items[i].dataset.tip === tip) {
+        var ds = items[i].dataset;
+        if (ds && (ds.tip === tip || ds.tipKey === tip ||
+            (ds.tipKey && (I18N.zh[ds.tipKey] === tip ||
+                           I18N.en[ds.tipKey] === tip)))) {
           items[i].click();
           return true;
         }
@@ -2440,10 +3223,10 @@
     return false;
   };
   window.__desknoteInsertMark = function (mark) {
-    var tip = mark === "strong" ? "加粗" :
-              mark === "emphasis" ? "斜体" :
-              mark === "strike" ? "删除线" :
-              mark === "code" ? "行内代码" : "";
+    var tip = mark === "strong" ? "tip_bold" :
+              mark === "emphasis" ? "tip_italic" :
+              mark === "strike" ? "tip_strike" :
+              mark === "code" ? "tip_code" : "";
     if (tip && window.__desknoteToolbarCommand(tip)) return true;
     if (!editorApi || sourceMode) return false;
     try {
@@ -2534,6 +3317,7 @@
     var s = (selStart == null) ? from + text.length : selStart;
     var e = (selEnd == null) ? s : selEnd;
     try { ta.setSelectionRange(s, e); } catch (_) {}
+    sourceEditStart = from;
     ta.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
@@ -2647,19 +3431,68 @@
     if (!ta || !sourceMode) return { ok: false, count: 0 };
     var what = String(opts.what || "");
     if (!what) return { ok: false, count: 0 };
+    var v = ta.value;
+    if (opts.regex) {
+      // Mirror of the host findguard (notes_find_guard.h): RegExp here has
+      // no timeout and a catastrophic pattern hangs the page. Host dialog
+      // pre-checks too; this covers any other caller.
+      if (what.length > 512) return { ok: false, count: 0, status: tx("find_regex_too_long") };
+      if (v.length > 2000000) return { ok: false, count: 0, status: tx("find_doc_too_big") };
+      var stack = [], inClass = false, catastrophic = false;
+      for (var i = 0; i < what.length && !catastrophic; i++) {
+        var c = what[i];
+        if (c === "\\") { i++; continue; }
+        if (inClass) { if (c === "]") inClass = false; continue; }
+        if (c === "[") { inClass = true; continue; }
+        if (c === "(") {
+          if (stack.length >= 64) { catastrophic = true; break; }
+          stack.push({ q: false, alt: false });
+          if (what[i + 1] === "?") i++;
+          continue;
+        }
+        if (c === "|") { if (stack.length) stack[stack.length - 1].alt = true; continue; }
+        if (c === ")") {
+          if (!stack.length) continue;
+          var g = stack.pop(), open = false, nx = what[i + 1];
+          if (nx === "+" || nx === "*") open = true;
+          else if (nx === "{") {
+            var close = what.indexOf("}", i + 2);
+            if (close > 0 && what[close - 1] === ",") open = true;
+          }
+          if (open && (g.q || g.alt)) catastrophic = true;
+          else if ((open || g.q) && stack.length) stack[stack.length - 1].q = true;
+          continue;
+        }
+        if (c === "+" || c === "*" || c === "?") {
+          if (stack.length) stack[stack.length - 1].q = true;
+          continue;
+        }
+        if (c === "{") {
+          var close2 = what.indexOf("}", i + 1);
+          if (close2 > i + 1 && /^[\d,]+$/.test(what.slice(i + 1, close2))) {
+            if (what[close2 - 1] === "," && stack.length) stack[stack.length - 1].q = true;
+            i = close2;
+          }
+        }
+      }
+      if (catastrophic) return { ok: false, count: 0, status: tx("find_regex_backtrack") };
+    }
     var flags = "g" + (opts.match_case ? "" : "i");
     var re;
     try {
       var pat = what;
-      if (opts.regex) {
-        if (opts.whole) pat = "\\b(?:" + pat + ")\\b";
-      } else {
+      if (!opts.regex) {
         pat = pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        if (opts.whole) pat = "\\b(?:" + pat + ")\\b";
+      }
+      if (opts.whole) {
+        // \b only knows ASCII word chars, so Chinese whole-word search
+        // never matched. Use lookarounds with CJK ideographs as word
+        // chars, matching the host definition (notes_find_guard.h).
+        var wc = "[0-9A-Za-z_\\u3400-\\u9fff\\uf900-\\ufaff]";
+        pat = "(?<!" + wc + ")(?:" + pat + ")(?!" + wc + ")";
       }
       re = new RegExp(pat, flags);
-    } catch (e) { return { ok: false, error: "正则表达式无效", count: 0 }; }
-    var v = ta.value;
+    } catch (e) { return { ok: false, error: tx("find_regex_invalid"), count: 0 }; }
     var matches = [];
     var m;
     while ((m = re.exec(v)) !== null) {
@@ -2668,7 +3501,7 @@
       if (matches.length > 100000) break;
     }
     if (!matches.length) {
-      if (opts.alert_on_miss !== false) return { ok: false, count: 0, status: "未找到" };
+      if (opts.alert_on_miss !== false) return { ok: false, count: 0, status: tx("find_not_found") };
       return { ok: false, count: 0 };
     }
     var from = ta.selectionStart, to = ta.selectionEnd;
@@ -2697,6 +3530,7 @@
           ta.value = out;
         }
       } catch (_) { ta.value = out; }
+      sourceEditStart = 0;
       ta.dispatchEvent(new Event("input", { bubbles: true }));
       return { ok: true, count: matches.length };
     }
@@ -2729,7 +3563,7 @@
       }
       if (!pick && opts.wrap) pick = matches[0];
     }
-    if (!pick) return { ok: false, count: matches.length, status: "未找到" };
+    if (!pick) return { ok: false, count: matches.length, status: tx("find_not_found") };
     ta.focus();
     try { ta.setSelectionRange(pick.start, pick.end); } catch (_) {}
     var lh = parseFloat(getComputedStyle(ta).lineHeight) || 22;
@@ -2745,13 +3579,18 @@
   };
 
   window.__desknoteWysiwygGet = function () {
-    if (mdDirty || editorApi || sourceMode) refreshLatestMd();
+    // Only a real edit (mdDirty) re-reads the editor model / source
+    // textarea. An unedited pull (open -> Ctrl+S, or source<->visual
+    // round-trip) returns latestMd byte-for-byte instead of a Crepe
+    // reserialization of the whole document.
+    if (sourceMode) {
+      var ta = sourceEl();
+      if (ta && ta.value !== latestMd) mdDirty = true;
+    }
+    if (mdDirty) refreshLatestMd();
     // Pull during Save — drop pending dirty timers so a late post cannot
     // re-arm the tab disc before the host's ackClean arrives.
-    if (changePostTimer) {
-      clearTimeout(changePostTimer);
-      changePostTimer = null;
-    }
+    cancelChangePost();
     mdDirty = false;
     return latestMd;
   };
@@ -2845,6 +3684,24 @@
     if (/^https?:\/\//i.test(s) || s.indexOf("://") >= 0) return s;
     if (!base) return s;
     return base + s.replace(/^\.?\//, "");
+  }
+
+  // Coalesced idle heal: the delayed re-scans (set/boot/source-sync all
+  // schedule one) walk every <img> in the document; on a large note that
+  // is a full DOM scan per view switch. One pending scan at a time, run
+  // in idle time. The immediate heal after a set stays synchronous.
+  var healTimer = null;
+  function scheduleHealImages(delay) {
+    if (healTimer) return;
+    healTimer = setTimeout(function () {
+      healTimer = null;
+      if (window.requestIdleCallback) {
+        window.requestIdleCallback(function () { healEditorImages(); },
+                                   { timeout: 800 });
+      } else {
+        healEditorImages();
+      }
+    }, delay || 0);
   }
 
   function healEditorImages() {
@@ -2943,7 +3800,7 @@
       copyToastEl.id = "dsk-copy-toast";
       document.body.appendChild(copyToastEl);
     }
-    copyToastEl.textContent = text || "✓ 已复制图片";
+    copyToastEl.textContent = text || tx("copied_image");
     copyToastEl.classList.add("on");
     clearTimeout(copyToastTimer);
     copyToastTimer = setTimeout(function () {
@@ -2955,11 +3812,11 @@
     var payload = extractImagePayload(imgEl, rotateDeg);
     if (!payload) return;
     post({ type: "copyImage", dataUrl: payload.dataUrl, src: payload.src });
-    showCopyToast("✓ 已复制图片");
+    showCopyToast(tx("copied_image"));
     if (feedbackBtn) {
       var span = feedbackBtn.querySelector("span") || feedbackBtn;
       var prev = span.textContent;
-      span.textContent = "✓ 已复制";
+      span.textContent = tx("copied");
       clearTimeout(feedbackBtn._copyTimer);
       feedbackBtn._copyTimer = setTimeout(function () {
         span.textContent = prev;
@@ -3038,8 +3895,10 @@
     var menu = document.createElement("div");
     menu.id = "dsk-img-ctxmenu";
     menu.innerHTML =
-      '<button type="button" data-act="copy">📋 复制图片</button>' +
-      '<button type="button" data-act="save">💾 图片另存为…</button>';
+      '<button type="button" data-act="copy" data-i18n="ctx_copy_image">' +
+        tx("ctx_copy_image") + '</button>' +
+      '<button type="button" data-act="save" data-i18n="ctx_save_image">' +
+        tx("ctx_save_image") + '</button>';
     menu.addEventListener("mousedown", function (e) {
       e.stopPropagation();
     });
@@ -3097,16 +3956,26 @@
     var el = document.createElement("div");
     el.id = "dsk-lightbox";
     el.innerHTML =
-      '<button id="dsk-lightbox-close" type="button" aria-label="关闭">×</button>' +
+      '<button id="dsk-lightbox-close" type="button" aria-label="' +
+        tx("lb_close") + '" data-i18n-aria="lb_close">×</button>' +
       '<img draggable="false" />' +
       '<div id="dsk-lightbox-bar">' +
-        '<button type="button" data-act="zoom-out" title="缩小">－</button>' +
+        '<button type="button" data-act="zoom-out" title="' + tx("lb_zoom_out") +
+          '" data-i18n-title="lb_zoom_out">－</button>' +
         '<span class="lb-scale">100%</span>' +
-        '<button type="button" data-act="zoom-in" title="放大">＋</button>' +
-        '<button type="button" data-act="reset" title="原始比例">1:1</button>' +
-        '<button type="button" data-act="rotate" title="顺时针旋转 90°">↻ 旋转</button>' +
-        '<button type="button" data-act="copy" title="复制图片 (Ctrl+C)">📋 复制</button>' +
-        '<button type="button" data-act="save" title="图片另存为">💾 另存为</button>' +
+        '<button type="button" data-act="zoom-in" title="' + tx("lb_zoom_in") +
+          '" data-i18n-title="lb_zoom_in">＋</button>' +
+        '<button type="button" data-act="reset" title="' + tx("lb_reset") +
+          '" data-i18n-title="lb_reset">1:1</button>' +
+        '<button type="button" data-act="rotate" title="' + tx("lb_rotate_title") +
+          '" data-i18n-title="lb_rotate_title" data-i18n="lb_rotate">' +
+          tx("lb_rotate") + '</button>' +
+        '<button type="button" data-act="copy" title="' + tx("lb_copy_title") +
+          '" data-i18n-title="lb_copy_title" data-i18n="lb_copy">' +
+          tx("lb_copy") + '</button>' +
+        '<button type="button" data-act="save" title="' + tx("lb_save_title") +
+          '" data-i18n-title="lb_save_title" data-i18n="lb_save">' +
+          tx("lb_save") + '</button>' +
       '</div>';
     var img = el.querySelector("img");
     el.addEventListener("click", function (e) {
@@ -3203,13 +4072,19 @@
     var el = document.createElement("div");
     el.id = "dsk-image-picker";
     el.innerHTML =
-      '<div class="dip-title">插入图片</div>' +
-      '<button type="button" class="dip-local-btn">选择本地图片…</button>' +
+      '<div class="dip-title" data-i18n="img_picker_title">' +
+        tx("img_picker_title") + '</div>' +
+      '<button type="button" class="dip-local-btn" data-i18n="img_picker_local">' +
+        tx("img_picker_local") + '</button>' +
       '<div class="dip-row">' +
-        '<input type="text" class="dip-input" placeholder="或粘贴图片链接 https://..." />' +
-        '<button type="button" class="dip-ok">插入</button>' +
+        '<input type="text" class="dip-input" placeholder="' +
+          tx("img_picker_url_ph") +
+          '" data-i18n-placeholder="img_picker_url_ph" />' +
+        '<button type="button" class="dip-ok" data-i18n="img_picker_insert">' +
+          tx("img_picker_insert") + '</button>' +
       '</div>' +
-      '<div class="dip-hint">支持多选导入，也可直接 Ctrl+V 粘贴或拖拽图片到文档</div>';
+      '<div class="dip-hint" data-i18n="img_picker_hint">' +
+        tx("img_picker_hint") + '</div>';
     el.addEventListener("mousedown", function (e) {
       e.stopPropagation();
     });
@@ -3226,7 +4101,7 @@
           mdDirty = true;
           signalDirty();
           scheduleChangePost();
-          setTimeout(healEditorImages, 30);
+          scheduleHealImages(30);
         } catch (err) {}
       }
     }
@@ -3300,7 +4175,9 @@
         var allItems = Array.prototype.slice.call(
           document.querySelectorAll("#editor .milkdown-top-bar .top-bar-item")
         );
-        if (tip === "插入图片" || allItems.indexOf(topBtn) === 8) {
+        if (tip === tx("tip_image") ||
+            (topBtn.dataset && topBtn.dataset.tipKey === "tip_image") ||
+            allItems.indexOf(topBtn) === 8) {
           e.preventDefault();
           e.stopPropagation();
           if (typeof e.stopImmediatePropagation === "function") {
@@ -3386,9 +4263,10 @@
             '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"/>' +
             '<circle cx="8" cy="8" r="2.2"/>' +
           '</svg>' +
-          '<span>预览</span>' +
+          '<span data-i18n="img_preview">' + tx("img_preview") + '</span>' +
         '</button>' +
-        '<button type="button" class="del" title="删除图片">' +
+        '<button type="button" class="del" title="' + tx("img_delete") +
+          '" data-i18n-title="img_delete">' +
           '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
           'stroke-width="1.5"><path d="M3 4.5h10M6.5 4.5V3h3v1.5" ' +
           'stroke-linecap="round"/><path d="M4.5 4.5l.6 8a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 ' +
@@ -3585,8 +4463,10 @@
     var btn = document.createElement("button");
     btn.id = "dsk-block-del";
     btn.type = "button";
-    btn.title = "删除此控件";
-    btn.setAttribute("aria-label", "删除此控件");
+    btn.title = tx("block_delete");
+    btn.setAttribute("aria-label", tx("block_delete"));
+    btn.setAttribute("data-i18n-title", "block_delete");
+    btn.setAttribute("data-i18n-aria", "block_delete");
     btn.innerHTML =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
       '<polyline points="3 6 5 6 21 6"/>' +
@@ -3774,11 +4654,13 @@
     wrap.id = "dsk-table-picker";
     wrap.innerHTML =
       '<div class="dtp-header">' +
-      '<span>插入表格</span>' +
-      '<span class="dtp-dim">3 × 3 表格</span>' +
+      '<span data-i18n="table_picker_title">' + tx("table_picker_title") +
+        '</span>' +
+      '<span class="dtp-dim">' + tx("table_dim", { r: 3, c: 3 }) + '</span>' +
       '</div>' +
       '<div class="dtp-grid"></div>' +
-      '<div class="dtp-hint">滑动或拖动选择行列数，点击完成插入</div>';
+      '<div class="dtp-hint" data-i18n="table_picker_hint">' +
+        tx("table_picker_hint") + '</div>';
     tablePickerDimEl = wrap.querySelector(".dtp-dim");
     tablePickerGridEl = wrap.querySelector(".dtp-grid");
 
@@ -3821,7 +4703,8 @@
       if (!tablePickerEl || tablePickerEl.style.display === "none") return;
       if (tablePickerEl.contains(e.target)) return;
       var topBarTableBtn = e.target && e.target.closest
-        ? e.target.closest('#editor .milkdown-top-bar .top-bar-item[data-tip="插入表格"]')
+        ? e.target.closest('#editor .milkdown-top-bar ' +
+            '.top-bar-item[data-tip-key="tip_table"]')
         : null;
       if (topBarTableBtn) return;
       hideTablePicker();
@@ -3858,7 +4741,8 @@
     }
     tablePickerGridEl.appendChild(frag);
     if (tablePickerDimEl) {
-      tablePickerDimEl.textContent = tableSelRows + " × " + tableSelCols + " 表格";
+      tablePickerDimEl.textContent =
+        tx("table_dim", { r: tableSelRows, c: tableSelCols });
     }
   }
 
@@ -3876,7 +4760,8 @@
       }
     }
     if (tablePickerDimEl) {
-      tablePickerDimEl.textContent = tableSelRows + " × " + tableSelCols + " 表格";
+      tablePickerDimEl.textContent =
+        tx("table_dim", { r: tableSelRows, c: tableSelCols });
     }
   }
 
@@ -3963,6 +4848,7 @@
         try { msg = JSON.parse(msg); } catch (err) { msg = {}; }
       }
       if (msg.type === "set") {
+        applyLang(msg.lang);
         window.__desknoteWysiwygSet(msg.md || "", msg.theme || "",
                                     msg.baseUrl || "", msg.token || 0,
                                     typeof msg.source === "boolean" ? msg.source : undefined);
@@ -3981,7 +4867,7 @@
         }
         var cb = msg.id && pendingUploads[msg.id];
         if (cb) cb(msg.url || "");
-        setTimeout(healEditorImages, 40);
+        scheduleHealImages(40);
       } else if (msg.type === "reloadBrokenImages") {
         var rootEl = document.getElementById("editor");
         if (rootEl) {
@@ -4029,7 +4915,7 @@
           mdDirty = true;
           signalDirty();
           scheduleChangePost();
-          setTimeout(healEditorImages, 40);
+          scheduleHealImages(40);
         } catch (err) {}
       } else if (msg.type === "insert") {
         if (sourceMode) {
@@ -4194,15 +5080,34 @@
     var bar = document.createElement("div");
     bar.id = "dsk-table-bar";
     bar.innerHTML =
-      '<button type="button" class="dtb-btn" data-act="addRowBefore" title="在当前行上方插入一行">↑ 插行</button>' +
-      '<button type="button" class="dtb-btn" data-act="addRowAfter" title="在当前行下方插入一行">↓ 插行</button>' +
-      '<button type="button" class="dtb-btn" data-act="addColBefore" title="在当前列左侧插入一列">← 插列</button>' +
-      '<button type="button" class="dtb-btn" data-act="addColAfter" title="在当前列右侧插入一列">→ 插列</button>' +
+      '<button type="button" class="dtb-btn" data-act="addRowBefore" title="' +
+        tx("tbl_add_row_before_title") + '" data-i18n="tbl_add_row_before">' +
+        tx("tbl_add_row_before") + '</button>' +
+      '<button type="button" class="dtb-btn" data-act="addRowAfter" title="' +
+        tx("tbl_add_row_after_title") +
+        '" data-i18n-title="tbl_add_row_after_title" ' +
+        'data-i18n="tbl_add_row_after">' + tx("tbl_add_row_after") + '</button>' +
+      '<button type="button" class="dtb-btn" data-act="addColBefore" title="' +
+        tx("tbl_add_col_before_title") +
+        '" data-i18n-title="tbl_add_col_before_title" ' +
+        'data-i18n="tbl_add_col_before">' + tx("tbl_add_col_before") + '</button>' +
+      '<button type="button" class="dtb-btn" data-act="addColAfter" title="' +
+        tx("tbl_add_col_after_title") +
+        '" data-i18n-title="tbl_add_col_after_title" ' +
+        'data-i18n="tbl_add_col_after">' + tx("tbl_add_col_after") + '</button>' +
       '<span class="dtb-sep"></span>' +
-      '<button type="button" class="dtb-btn danger" data-act="deleteRow" title="删除当前行">删行</button>' +
-      '<button type="button" class="dtb-btn danger" data-act="deleteCol" title="删除当前列">删列</button>' +
+      '<button type="button" class="dtb-btn danger" data-act="deleteRow" title="' +
+        tx("tbl_delete_row_title") + '" data-i18n="tbl_delete_row">' +
+        tx("tbl_delete_row") + '</button>' +
+      '<button type="button" class="dtb-btn danger" data-act="deleteCol" title="' +
+        tx("tbl_delete_col_title") +
+        '" data-i18n-title="tbl_delete_col_title" ' +
+        'data-i18n="tbl_delete_col">' + tx("tbl_delete_col") + '</button>' +
       '<span class="dtb-sep"></span>' +
-      '<button type="button" class="dtb-btn danger" data-act="deleteTable" title="删除整个表格">删表</button>';
+      '<button type="button" class="dtb-btn danger" data-act="deleteTable" title="' +
+        tx("tbl_delete_table_title") +
+        '" data-i18n-title="tbl_delete_table_title" ' +
+        'data-i18n="tbl_delete_table">' + tx("tbl_delete_table") + '</button>';
     bar.addEventListener("mousedown", function (e) {
       e.preventDefault();
       e.stopPropagation();
@@ -4277,12 +5182,14 @@
     var btnDelRow = bar.querySelector('[data-act="deleteRow"]');
     if (btnUp) {
       btnUp.disabled = !!state.isHeaderRow;
-      btnUp.title = state.isHeaderRow ? "表头行上方不可插行" : "在当前行上方插入一行";
+      btnUp.title = tx(state.isHeaderRow ? "tbl_header_no_row_above"
+                                       : "tbl_add_row_before_title");
     }
     if (btnDelRow) {
       var lockHeader = !!state.isHeaderRow && state.rowCount > 1;
       btnDelRow.disabled = lockHeader;
-      btnDelRow.title = lockHeader ? "表头行不可直接删除" : "删除当前行";
+      btnDelRow.title = tx(lockHeader ? "tbl_header_no_delete"
+                                        : "tbl_delete_row_title");
     }
     bar.style.display = "flex";
     var bw = bar.offsetWidth || 360;
@@ -4328,7 +5235,7 @@
       document.body.appendChild(tip);
       cellCopyTipEl = tip;
     }
-    cellCopyTipEl.textContent = text || "已复制";
+    cellCopyTipEl.textContent = text || tx("cell_copied");
     var cx = rect ? (rect.left + rect.width / 2) : (window.innerWidth / 2);
     var cy = rect ? Math.max(10, rect.top - 28) : 48;
     cellCopyTipEl.style.left = Math.round(cx) + "px";
@@ -4638,7 +5545,7 @@
       if (!txt) return;
       var rect = cell.getBoundingClientRect();
       copyPlainTextToClipboard(txt, function (ok) {
-        if (ok) showCellCopyTip(rect, "已复制单元格文字");
+        if (ok) showCellCopyTip(rect, tx("cell_text_copied"));
       });
     }, true);
     document.addEventListener("mousedown", function (e) {
@@ -4682,7 +5589,8 @@
     var btn = document.createElement("button");
     btn.id = "dsk-gutter-heading";
     btn.type = "button";
-    btn.title = "点击切换正文或标题级别";
+    btn.title = tx("gutter_title");
+    btn.setAttribute("data-i18n-title", "gutter_title");
     btn.addEventListener("mouseenter", function () {
       if (gutterHideTimer) { clearTimeout(gutterHideTimer); gutterHideTimer = null; }
     });
@@ -4704,17 +5612,13 @@
 
     var menu = document.createElement("div");
     menu.id = "dsk-gutter-menu";
-    var labels = [
-      { lv: 0, text: "正文" },
-      { lv: 1, text: "标题 1" },
-      { lv: 2, text: "标题 2" },
-      { lv: 3, text: "标题 3" },
-      { lv: 4, text: "标题 4" },
-      { lv: 5, text: "标题 5" },
-      { lv: 6, text: "标题 6" }
-    ];
+    var labels = [0, 1, 2, 3, 4, 5, 6].map(function (lv) {
+      return { lv: lv,
+               text: lv === 0 ? tx("body_text") : tx("heading_n", { n: lv }) };
+    });
     menu.innerHTML = labels.map(function (it) {
-      return '<button type="button" class="gm-opt" data-level="' + it.lv + '">' + it.text + "</button>";
+      return '<button type="button" class="gm-opt" data-level="' + it.lv +
+        '">' + it.text + "</button>";
     }).join("");
     menu.addEventListener("mousedown", function (e) {
       e.preventDefault();
@@ -4784,7 +5688,8 @@
       return;
     }
     btn.classList.toggle("is-heading", lv > 0);
-    btn.innerHTML = '<span>' + (lv > 0 ? ("H" + lv) : "正文") + '</span><span class="gh-arrow">▾</span>';
+    btn.innerHTML = '<span>' + (lv > 0 ? ("H" + lv) : tx("body_text")) +
+      '</span><span class="gh-arrow">▾</span>';
     btn.style.display = "inline-flex";
     var bw = btn.offsetWidth || 38;
     var bh = btn.offsetHeight || 22;

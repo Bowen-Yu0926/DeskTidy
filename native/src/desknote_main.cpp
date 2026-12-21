@@ -1,6 +1,7 @@
 #include "desknote_launch.h"
 #include "elevated_save.h"
 #include "file_assoc.h"
+#include "ipc_guard.h"
 #include "i18n.h"
 #include "log.h"
 #include "mist_msg.h"
@@ -24,9 +25,34 @@ HWND g_msg = nullptr;
 struct CmdParse {
   std::vector<std::wstring> paths;
   std::wstring elev_save_target;
-  unsigned elev_request_id = 0;
+  ElevatedPendingTicket elev_ticket;
   bool elev_reopen = false;
+  // --elevated-save[-reopen] 出现过（哪怕参数畸形）即助手模式：
+  // 绝不能因参数不全就落回普通窗口打开 target。
+  bool elev_save_flag = false;
+  bool elev_parse_ok = false;
 };
+
+bool ParseElevRequestId(const std::wstring& token, unsigned* value) {
+  if (!value || token.empty() || token.size() > 10) {
+    return false;
+  }
+  unsigned long long v = 0;
+  for (wchar_t c : token) {
+    if (c < L'0' || c > L'9') {
+      return false;
+    }
+    v = v * 10ULL + static_cast<unsigned>(c - L'0');
+    if (v > 0xFFFFFFFFULL) {
+      return false;
+    }
+  }
+  if (v == 0) {
+    return false;
+  }
+  *value = static_cast<unsigned>(v);
+  return true;
+}
 
 CmdParse ParseCmd() {
   // Prefer GetCommandLineW (full line) over wWinMain's lpCmdLine: some
@@ -41,12 +67,24 @@ CmdParse ParseCmd() {
   for (int i = 1; i < argc; ++i) {
     const std::wstring a = argv[i] ? argv[i] : L"";
     if (a == L"--elevated-save" || a == L"--elevated-save-reopen") {
-      out.elev_reopen = (a == L"--elevated-save-reopen");
-      if (i + 1 < argc && argv[i + 1]) {
-        out.elev_save_target = argv[++i];
+      if (out.elev_save_flag) {
+        // 重复出现：整条命令不可信，助手模式下直接判失败。
+        out.elev_parse_ok = false;
+        continue;
       }
-      if (i + 1 < argc && argv[i + 1]) {
-        out.elev_request_id = wcstoul(argv[++i], nullptr, 10);
+      out.elev_save_flag = true;
+      out.elev_reopen = (a == L"--elevated-save-reopen");
+      // 严格四参数：<target> <request_id> <nonce> <digest>。
+      // nonce/digest 的格式与绑定校验在 ConsumeElevatedPending 内做。
+      if (i + 4 < argc && argv[i + 1] && argv[i + 2] && argv[i + 3] &&
+          argv[i + 4]) {
+        out.elev_save_target = argv[i + 1];
+        out.elev_ticket.nonce = argv[i + 3];
+        out.elev_ticket.digest = argv[i + 4];
+        out.elev_parse_ok =
+            !out.elev_save_target.empty() &&
+            ParseElevRequestId(argv[i + 2], &out.elev_ticket.request_id);
+        i += 4;
       }
       continue;
     }
@@ -54,6 +92,9 @@ CmdParse ParseCmd() {
       continue;
     }
     out.paths.push_back(a);
+  }
+  if (out.elev_save_flag && !out.paths.empty()) {
+    out.elev_parse_ok = false;
   }
   LocalFree(argv);
   return out;
@@ -107,16 +148,17 @@ void HandleDeskNoteAction(const std::wstring& action) {
 LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   if (msg == WM_COPYDATA) {
     const auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lparam);
-    if (cds && cds->dwData == kDeskNoteCliMsg && cds->lpData &&
-        cds->cbData >= sizeof(wchar_t)) {
-      const size_t n = cds->cbData / sizeof(wchar_t);
-      std::wstring action(static_cast<const wchar_t*>(cds->lpData), n);
-      while (!action.empty() && action.back() == L'\0') {
-        action.pop_back();
+    if (cds && cds->dwData == kDeskNoteCliMsg && cds->lpData) {
+      std::wstring action;
+      if (ipcguard::DecodeAuthenticatedAction(
+              L"desknote", cds->lpData, cds->cbData,
+              secguard::IsAllowedDeskNoteAction, &action)) {
+        HandleDeskNoteAction(action);
+        return TRUE;
       }
-      HandleDeskNoteAction(action);
+      LogLineA("[ipc] rejected unauthenticated/invalid DeskNote payload");
     }
-    return TRUE;
+    return FALSE;
   }
   if (msg == WM_DESTROY) {
     PostQuitMessage(0);
@@ -126,6 +168,9 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 }
 
 bool CreateMsgWindow(HINSTANCE instance) {
+  if (!ipcguard::PublishToken(L"desknote")) {
+    LogLineA("[ipc] failed to publish DeskNote IPC token; forwarding disabled");
+  }
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = MsgWndProc;
@@ -162,13 +207,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   // Elevated handoff must run before the single-instance check so a busy
   // forward path cannot silently drop the save the user just confirmed.
   bool elev_save_ok = false;
-  const bool elev_save = !cmd.elev_save_target.empty();
+  const bool elev_save = cmd.elev_save_flag;
   if (elev_save) {
-    elev_save_ok = ConsumeElevatedPending(cmd.elev_save_target);
-    WriteElevatedResult(cmd.elev_save_target, cmd.elev_request_id,
-                        elev_save_ok);
+    // 参数畸形/缺票据/非提权都在 Consume 内 fail-closed（畸形时根本
+    // 不调用，避免乱调烧掉合法 pending）。
+    elev_save_ok = cmd.elev_parse_ok &&
+                   ConsumeElevatedPending(cmd.elev_save_target,
+                                          cmd.elev_ticket);
+    if (!cmd.elev_save_target.empty()) {
+      WriteElevatedResult(cmd.elev_save_target, cmd.elev_ticket.request_id,
+                          elev_save_ok);
+    }
     LogLine(L"[elevated] consume target=%s req=%u ok=%s",
-            cmd.elev_save_target.c_str(), cmd.elev_request_id,
+            cmd.elev_save_target.c_str(), cmd.elev_ticket.request_id,
             elev_save_ok ? L"yes" : L"no");
   } else {
     PurgeOrphanElevatedPending();

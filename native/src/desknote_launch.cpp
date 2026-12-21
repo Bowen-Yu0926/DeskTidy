@@ -1,5 +1,6 @@
 #include "desknote_launch.h"
 
+#include "ipc_guard.h"
 #include "mist_msg.h"
 #include "paths_util.h"
 
@@ -158,10 +159,14 @@ bool ForwardToDeskNote(const std::wstring& action) {
   if (!hwnd || action.empty()) {
     return false;
   }
+  const std::wstring wrapped = ipcguard::Wrap(L"desknote", action);
+  if (wrapped.empty()) {
+    return false;
+  }
   COPYDATASTRUCT cds{};
   cds.dwData = kDeskNoteCliMsg;
-  cds.cbData = static_cast<DWORD>((action.size() + 1) * sizeof(wchar_t));
-  cds.lpData = const_cast<wchar_t*>(action.c_str());
+  cds.cbData = static_cast<DWORD>((wrapped.size() + 1) * sizeof(wchar_t));
+  cds.lpData = const_cast<wchar_t*>(wrapped.c_str());
   DWORD_PTR res = 0;
   return SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
                              reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG,

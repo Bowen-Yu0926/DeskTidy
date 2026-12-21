@@ -8,12 +8,16 @@
 #include "docx_export.h"
 #include "elevated_save.h"
 #include "i18n.h"
+#include "ipc_guard.h"
 #include "log.h"
 #include "markdown_preview.h"
 #include "mist_msg.h"
 #include "mist_webview.h"
 #include "notes_cloud_sync.h"
+#include "notes_find_guard.h"
 #include "notes_library.h"
+#include "notes_text_model.h"
+#include "notes_title_model.h"
 #include "paths_util.h"
 #include "prompt_text.h"
 #include "tool_paths.h"
@@ -166,23 +170,10 @@ constexpr int kMenuNewOnlineNote = 2173;
 constexpr int kMenuDeleteFile = 2177;
 constexpr int kMenuRestoreDeleted = 2178;
 
-bool PathLooksCloudNotes(const std::wstring& path) {
-  // Local files landed by「转本地」live under …\云笔记\…
-  std::wstring lower = path;
-  for (auto& c : lower) {
-    if (c >= L'A' && c <= L'Z') {
-      c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    if (c == L'/') {
-      c = L'\\';
-    }
-  }
-  return lower.find(L"\\云笔记\\") != std::wstring::npos;
-}
-
-bool IsOnlineNotePath(const std::wstring& path) {
-  return path.rfind(L"online://", 0) == 0;
-}
+// PathLooksCloudNotes / IsOnlineNotePath moved to notes_text_model.h
+// (split step 1).
+using notestext::IsOnlineNotePath;
+using notestext::PathLooksCloudNotes;
 
 int OnlineNoteIdFromPath(const std::wstring& path) {
   if (!IsOnlineNotePath(path)) {
@@ -517,58 +508,11 @@ bool SystemAppsUseLightTheme() {
   return val != 0;
 }
 
-// "# \n\n" / whitespace only — WW boot seed, not real note content.
-bool LooksLikeEmptyMarkdownSeed(const std::wstring& md) {
-  size_t i = 0;
-  while (i < md.size() &&
-         (md[i] == L' ' || md[i] == L'\t' || md[i] == L'\r' || md[i] == L'\n' ||
-          md[i] == L'\xFEFF')) {
-    ++i;
-  }
-  if (i < md.size() && md[i] == L'#') {
-    ++i;
-    while (i < md.size() && (md[i] == L' ' || md[i] == L'\t')) {
-      ++i;
-    }
-  }
-  while (i < md.size() &&
-         (md[i] == L' ' || md[i] == L'\t' || md[i] == L'\r' || md[i] == L'\n')) {
-    ++i;
-  }
-  return i >= md.size();
-}
-
-void CountTextStats(const std::wstring& text, int* chars, int* words) {
-  int c = 0;
-  int w = 0;
-  bool in_word = false;
-  for (wchar_t ch : text) {
-    if (ch == L'\r') {
-      continue;
-    }
-    ++c;
-    const bool space = ch == L' ' || ch == L'\t' || ch == L'\n' ||
-                       ch == 0x3000 || ch == L'\u2029';
-    if (space) {
-      in_word = false;
-    } else if (!in_word) {
-      in_word = true;
-      ++w;
-    }
-  }
-  if (chars) {
-    *chars = c;
-  }
-  if (words) {
-    *words = w;
-  }
-}
-
-bool IsImageDropSuffix(const std::wstring& lower) {
-  return lower == L".png" || lower == L".jpg" || lower == L".jpeg" ||
-         lower == L".gif" || lower == L".bmp" || lower == L".webp" ||
-         lower == L".tif" || lower == L".tiff";
-}
+// LooksLikeEmptyMarkdownSeed / CountTextStats / IsImageDropSuffix moved to
+// notes_text_model.h (split step 1; unit-tested headless).
+using notestext::CountTextStats;
+using notestext::IsImageDropSuffix;
+using notestext::LooksLikeEmptyMarkdownSeed;
 
 // Sidebar context-menu command ids (kept distinct from window menu ids).
 constexpr int kSideRename = 3002;
@@ -581,110 +525,17 @@ constexpr int kSideExportPdf = 3009;
 constexpr int kSideExportHtml = 3010;
 constexpr int kSideExportMd = 3011;
 
-// Suffixes the editor can open (mirrors Python notepad.py NOTE_OPEN_SUFFIXES).
-bool IsOpenableSuffix(const std::wstring& lower) {
-  static const wchar_t* kSfx[] = {
-      L".txt",    L".text",  L".md",     L".markdown", L".log",   L".csv",
-      L".tsv",    L".json",  L".xml",    L".yml",      L".yaml",  L".toml",
-      L".ini",    L".cfg",   L".conf",   L".config",   L".env",   L".properties",
-      L".py",     L".pyw",   L".pyi",    L".js",       L".mjs",   L".cjs",
-      L".ts",     L".tsx",   L".jsx",    L".css",      L".scss",  L".less",
-      L".html",   L".htm",   L".xhtml",  L".vue",      L".java",  L".c",
-      L".h",      L".cpp",   L".hpp",    L".cc",       L".cs",    L".go",
-      L".rs",     L".rb",    L".php",    L".sql",      L".sh",    L".bash",
-      L".zsh",    L".ps1",   L".psm1",   L".bat",      L".cmd",   L".vbs",
-      L".gitignore", L".gitattributes", L".editorconfig", L".dockerfile",
-      L".makefile", L".cmake", L".gradle", L".r",        L".lua",   L".pl",
-      L".swift",  L".kt",    L".kts",    L".dart",     L".jsonc", L".json5",
-      L".svg",    L".tex",   L".rst",    L".adoc",     L".nfo",   L".diz",
-      L".reg",    L".inf",   L".url",    L".eml",      L".ics",   L".rtf",
-  };
-  for (const wchar_t* sfx : kSfx) {
-    if (lower == sfx) {
-      return true;
-    }
-  }
-  return false;
-}
-
-std::wstring LowerSuffix(const std::wstring& path) {
-  const size_t slash = path.find_last_of(L"\\/");
-  const size_t base = (slash == std::wstring::npos) ? 0 : slash + 1;
-  const size_t dot = path.find_last_of(L'.');
-  if (dot == std::wstring::npos || dot < base) {
-    return {};
-  }
-  std::wstring sfx = path.substr(dot);
-  for (auto& c : sfx) {
-    if (c >= L'A' && c <= L'Z') {
-      c += (L'a' - L'A');
-    }
-  }
-  return sfx;
-}
-
-std::wstring FileBaseName(const std::wstring& path) {
-  const size_t slash = path.find_last_of(L"\\/");
-  return (slash == std::wstring::npos) ? path : path.substr(slash + 1);
-}
-
-bool IsHostsPath(const std::wstring& path) {
-  return _wcsicmp(FileBaseName(path).c_str(), L"hosts") == 0;
-}
-
-// RichEdit 会把 CRLF 规范成 LF（有时只留 CR）；比较内容时统一当作 \n，
-// 真正写回时仍用 CRLF，保持系统 hosts 的单字节/双字节文本语义。
-std::wstring NormalizeNewlinesForCompare(const std::wstring& s) {
-  std::wstring out;
-  out.reserve(s.size());
-  for (wchar_t c : s) {
-    if (c != L'\r') {
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-
-std::wstring HostsTextForWrite(const std::wstring& text) {
-  std::wstring out;
-  out.reserve(text.size() + 16);
-  for (wchar_t c : text) {
-    if (c == L'\r') {
-      continue;
-    }
-    if (c == L'\n') {
-      out.push_back(L'\r');
-    }
-    out.push_back(c);
-  }
-  return out;
-}
-
-// Typora-class chrome (title strip / WW / title→filename) — .md only.
-bool PathIsMarkdownFile(const std::wstring& path) {
-  if (IsOnlineNotePath(path)) {
-    return true;
-  }
-  if (path.size() >= 3 &&
-      _wcsicmp(path.c_str() + path.size() - 3, L".md") == 0) {
-    return true;
-  }
-  if (path.size() >= 9 &&
-      _wcsicmp(path.c_str() + path.size() - 9, L".markdown") == 0) {
-    return true;
-  }
-  return false;
-}
-
-bool IsOpenablePath(const std::wstring& path) {
-  if (IsOnlineNotePath(path)) {
-    return true;
-  }
-  if (IsHostsPath(path)) {
-    return true;
-  }
-  return IsOpenableSuffix(LowerSuffix(path));
-}
+// IsOpenableSuffix / LowerSuffix / FileBaseName / IsHostsPath /
+// NormalizeNewlinesForCompare / HostsTextForWrite / PathIsMarkdownFile /
+// IsOpenablePath moved to notes_text_model.h (split step 1).
+using notestext::FileBaseName;
+using notestext::HostsTextForWrite;
+using notestext::IsHostsPath;
+using notestext::IsOpenablePath;
+using notestext::IsOpenableSuffix;
+using notestext::LowerSuffix;
+using notestext::NormalizeNewlinesForCompare;
+using notestext::PathIsMarkdownFile;
 
 std::wstring SystemHostsPath() {
   wchar_t windir[MAX_PATH] = {};
@@ -1000,24 +851,6 @@ std::wstring SaveDataUrlToAssets(const std::wstring& assets_dir,
   const std::wstring leaf =
       slash == std::wstring::npos ? dest : dest.substr(slash + 1);
   return L"assets/" + leaf;
-}
-
-void ReplaceAllW(std::wstring& str, const std::wstring& from, const std::wstring& to) {
-  if (from.empty()) return;
-  size_t start_pos = 0;
-  while ((start_pos = str.find(from, start_pos)) != std::wstring::npos) {
-    str.replace(start_pos, from.length(), to);
-    start_pos += to.length();
-  }
-}
-
-void ReplaceAllA(std::string& str, const std::string& from, const std::string& to) {
-  if (from.empty()) return;
-  size_t start_pos = 0;
-  while ((start_pos = str.find(from, start_pos)) != std::string::npos) {
-    str.replace(start_pos, from.length(), to);
-    start_pos += to.length();
-  }
 }
 
 bool ReadBinaryFile(const std::wstring& path, std::string* out) {
@@ -1839,6 +1672,37 @@ bool NotesWindow::Create(HINSTANCE instance) {
     }
     UpdateModeStrip();
     RefreshTitle();
+  };
+  web_.on_title_from_source = [this](const std::wstring& title, int level) {
+    // Title line edited in the full-document source view. Mirror it into
+    // the native title field (SetNativeTitleText suppresses EN_CHANGE,
+    // so no PushNativeTitleToWeb echo back into the textarea) and run
+    // the same label/filename sync a title-strip edit would. Without
+    // this, save-compose would revert the source title edit.
+    if (loading_ || !wysiwyg_) {
+      return;
+    }
+    if (NativeTitleText() == title) {
+      return;
+    }
+    SetNativeTitleText(title);
+    MarkDirty();
+    EnsureTabStates();
+    if (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_states_.size())) {
+      auto& st = tab_states_[static_cast<size_t>(tab_index_)];
+      st.title_hint = title;
+      st.title_level =
+          title.find_first_not_of(L" \t\r\n") == std::wstring::npos ? 1
+                                                                     : level;
+    }
+    RefreshCurrentTabLabel();
+    RefreshTitle();
+    RefreshSidebarLabelForPath(path_);
+    if (library_web_.Host() && IsWindowVisible(library_web_.Host())) {
+      UpdateLibraryRailTitleOnly(path_);
+    }
+    SchedulePersistTabs();
+    ScheduleSyncFilenameToTitle();
   };
   web_.on_find = [this](bool replace) { ShowFind(replace); };
   web_.on_find_again = [this](bool down) { FindAgain(down); };
@@ -3664,6 +3528,18 @@ std::wstring TrimWsLocal(std::wstring s) {
   return s;
 }
 
+// Pull timeout scaled by document size: a visual edit in a large note
+// pays Crepe getMarkdown + the block splice + full-document IPC, which
+// a flat 250ms cannot cover past ~1MB — the save then aborts (safe,
+// dirty retained) and autosave retries into the same wall. Small notes
+// keep the snappy base timeout.
+DWORD PullTimeoutMsForDoc(size_t doc_chars, DWORD base_ms) {
+  if (doc_chars > 4000000) return 3000;
+  if (doc_chars > 1000000) return 1500;
+  if (doc_chars > 200000) return 600;
+  return base_ms;
+}
+
 // English drafts (untitled.md / Untitled-1.md) → 未命名… (Typora CN / product).
 std::wstring LocalizeUntitledStem(const std::wstring& stem) {
   if (stem.size() < 8 || _wcsnicmp(stem.c_str(), L"untitled", 8) != 0) {
@@ -3690,130 +3566,14 @@ bool PathIsEnglishUntitledNote(const std::wstring& path) {
   return LocalizeUntitledStem(base) != base;
 }
 
-// Split leading ATX heading ↔ title / body (mirrors wysiwyg_native.html).
-struct MdTitleBody {
-  std::wstring title;
-  std::wstring body;
-  bool emit_title_line = false;
-};
-
-MdTitleBody SplitMarkdownTitleBody(const std::wstring& md_in) {
-  MdTitleBody out;
-  std::wstring raw = md_in;
-  if (!raw.empty() && raw[0] == L'\xFEFF') {
-    raw.erase(raw.begin());
-  }
-  std::wstring prefix;
-  if (raw.size() >= 4 && raw.compare(0, 4, L"---\n") == 0) {
-    const size_t fm_end = raw.find(L"\n---", 4);
-    if (fm_end != std::wstring::npos) {
-      const size_t after = raw.find(L'\n', fm_end + 4);
-      if (after != std::wstring::npos) {
-        prefix = raw.substr(0, after + 1);
-        raw = raw.substr(after + 1);
-        while (!raw.empty() && (raw[0] == L'\n' || raw[0] == L'\r')) {
-          raw.erase(raw.begin());
-        }
-      }
-    }
-  } else if (raw.size() >= 5 && raw.compare(0, 5, L"---\r\n") == 0) {
-    const size_t fm_end = raw.find(L"\n---", 5);
-    if (fm_end != std::wstring::npos) {
-      const size_t after = raw.find(L'\n', fm_end + 4);
-      if (after != std::wstring::npos) {
-        prefix = raw.substr(0, after + 1);
-        raw = raw.substr(after + 1);
-        while (!raw.empty() && (raw[0] == L'\n' || raw[0] == L'\r')) {
-          raw.erase(raw.begin());
-        }
-      }
-    }
-  }
-  // # title\nbody… (RichEdit often uses \r or \r\n — accept both.)
-  size_t i = 0;
-  while (i < raw.size() && raw[i] == L'#') {
-    ++i;
-  }
-  if (i >= 1 && i <= 6 && i < raw.size() &&
-      (raw[i] == L' ' || raw[i] == L'\t')) {
-    size_t line_end = raw.find_first_of(L"\r\n", i);
-    std::wstring title_line;
-    std::wstring rest;
-    if (line_end == std::wstring::npos) {
-      title_line = raw.substr(i + 1);
-      rest.clear();
-    } else {
-      title_line = raw.substr(i + 1, line_end - (i + 1));
-      rest = raw.substr(line_end);
-      while (!rest.empty() && (rest[0] == L'\n' || rest[0] == L'\r')) {
-        rest.erase(rest.begin());
-      }
-    }
-    while (!title_line.empty() &&
-           (title_line.back() == L' ' || title_line.back() == L'\t' ||
-            title_line.back() == L'#')) {
-      if (title_line.back() == L'#') {
-        // trim trailing " ###"
-        title_line.pop_back();
-        while (!title_line.empty() &&
-               (title_line.back() == L' ' || title_line.back() == L'\t')) {
-          title_line.pop_back();
-        }
-        break;
-      }
-      title_line.pop_back();
-    }
-    out.emit_title_line = true;
-    out.title = TrimWsLocal(title_line);
-    out.body = prefix + rest;
-    return out;
-  }
-  out.emit_title_line = false;
-  out.title.clear();
-  out.body = prefix + raw;
-  return out;
-}
-
-std::wstring JoinMarkdownTitleBody(const std::wstring& title,
-                                   const std::wstring& body,
-                                   bool emit_title_line) {
-  std::wstring t = TrimWsLocal(title);
-  for (auto& ch : t) {
-    if (ch == L'\r' || ch == L'\n') {
-      ch = L' ';
-    }
-  }
-  std::wstring b = body;
-  while (!b.empty() && (b[0] == L'\n' || b[0] == L'\r')) {
-    b.erase(b.begin());
-  }
-  if (t.empty() && !emit_title_line) {
-    return b;
-  }
-  // Keep YAML frontmatter at the very top (never place "# Title" above "---").
-  if (b.rfind(L"---\n", 0) == 0 || b.rfind(L"---\r\n", 0) == 0) {
-    size_t nl = b.find(L'\n');
-    while (nl != std::wstring::npos) {
-      size_t ls = nl + 1;
-      size_t le = b.find(L'\n', ls);
-      std::wstring ln =
-          (le == std::wstring::npos) ? b.substr(ls) : b.substr(ls, le - ls);
-      if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
-      if (ln == L"---" || ln == L"...") {
-        const size_t fm_end = (le == std::wstring::npos) ? b.size() : (le + 1);
-        std::wstring fm = b.substr(0, fm_end);
-        if (!fm.empty() && fm.back() != L'\n') fm.push_back(L'\n');
-        std::wstring rest = b.substr(fm_end);
-        while (!rest.empty() && (rest[0] == L'\n' || rest[0] == L'\r')) {
-          rest.erase(rest.begin());
-        }
-        return fm + L"# " + t + L"\n\n" + rest;
-      }
-      nl = le;
-    }
-  }
-  return L"# " + t + L"\n\n" + b;
-}
+// Split leading ATX heading <-> title / body: pure logic in
+// notes_title_model.h (mirrors wysiwyg_native.html; unit-tested headless).
+// The title field holds only the document's real heading — display
+// fallbacks (filename/session hint) must never be composed back into the
+// document (AUDIT2/3 标题强插/清空复活).
+using MdTitleBody = titlemodel::Parts;
+using titlemodel::JoinMarkdownTitleBody;
+using titlemodel::SplitMarkdownTitleBody;
 
 bool IsGenericUntitledTitle(const std::wstring& s) {
   const std::wstring t = TrimWsLocal(s);
@@ -5315,6 +5075,23 @@ void NotesWindow::SwitchToTab(int index, bool save_current) {
       // switching tabs never reached the server once the user stopped editing
       // that note. Enqueue is async, so this stays off the UI thread's back.
       Save(wysiwyg_, /*push_cloud=*/true);
+      if (dirty_) {
+        // Save did not complete (pull timeout, encode/write failure):
+        // switching would Load() over the unsaved edits and lose them.
+        // Stay unless the user explicitly discards (AUDIT2/3).
+        if (!MistConfirm(hwnd_, L"未保存的修改",
+                         L"当前笔记未能保存（见状态栏/提示）。\n"
+                         L"仍要切换页签并丢弃未保存的修改吗？",
+                         MistMsgTone::Warn)) {
+          if (hwnd_) {
+            SetTimer(hwnd_, kAutoSaveTimer, kAutoSaveIdleMs, nullptr);
+          }
+          SyncCurrentTabTitleHint();
+          return;
+        }
+        dirty_ = false;
+        dirty_since_ = 0;
+      }
     }
     SyncCurrentTabTitleHint();
   } else if (!same_path) {
@@ -7615,9 +7392,8 @@ void NotesWindow::Load() {
       return;
     }
     text_enc_ = enc;
-    if (wide.empty() && PathLooksMarkdown()) {
-      wide = L"# \n\n";
-    }
+    // Empty markdown file loads as empty (no "# \n\n" seed): the title
+    // field placeholder shows instead of an invented empty heading.
     SetWindowTextW(edit_, wide.c_str());
     ApplyNativeTitleFromMarkdown(wide);
   }
@@ -7638,12 +7414,25 @@ bool NotesWindow::OfferElevatedSave(const std::wstring& path,
   static std::atomic<unsigned> s_request_id{0};
   // 混入 PID 低位，避免重启后 request_id 从 1 重新计数误读前次残留的结果文件。
   const unsigned seq = ++s_request_id;
-  const unsigned request_id =
+  unsigned request_id =
       ((GetCurrentProcessId() & 0xFFFFu) << 16) | (seq & 0xFFFFu);
+  if (request_id == 0) {
+    request_id = 1;  // pending 绑定要求 request_id 非零
+  }
   if (IsCurrentProcessElevated()) {
     MistAlert(hwnd_, L"保存",
               (L"当前已处于管理员权限，但仍无法写入文件：\n" + path +
                L"\n\n请检查文件是否被其它程序独占或安全软件拦截。")
+                  .c_str(),
+              MistMsgTone::Warn);
+    return true;
+  }
+  if (IsDangerousElevatedTarget(path)) {
+    MistAlert(hwnd_, L"保存",
+              (L"出于安全原因，提权保存不允许覆盖可执行文件、脚本等"
+               L"高危类型文件：\n" +
+               path +
+               L"\n\n如确需修改，请手动以管理员身份运行 DeskNote 后保存。")
                   .c_str(),
               MistMsgTone::Warn);
     return true;
@@ -7653,7 +7442,9 @@ bool NotesWindow::OfferElevatedSave(const std::wstring& path,
   ClearElevatedResult();
   // UAC 授权框本身就是明确确认，不再额外弹应用内确认框，避免保存时出现两次提示。
   // 用户在 UAC 里点“否”时，RelaunchDeskNoteElevated 会返回 false 并走取消分支。
-  if (!WriteElevatedPending(path, text)) {
+  // ticket 的 nonce/digest 绑定本次 pending 内容，助手校验不一致即拒绝。
+  ElevatedPendingTicket ticket;
+  if (!WriteElevatedPending(path, text, request_id, &ticket)) {
     in_elevated_save_ = false;
     MistAlert(hwnd_, L"笔记", L"无法准备提权保存的暂存内容。",
               MistMsgTone::Warn);
@@ -7669,7 +7460,7 @@ bool NotesWindow::OfferElevatedSave(const std::wstring& path,
   // 写 pending 后启动提权助手；原普通权限窗口保持存活，由下面的监听线程
   // 等待结果文件出现后再自行恢复。不让提权进程启动新的 DeskNote，
   // 避免子进程继承管理员令牌并抢占单实例。
-  if (!RelaunchDeskNoteElevated(path, request_id, /*reopen=*/false)) {
+  if (!RelaunchDeskNoteElevated(path, ticket, /*reopen=*/false)) {
     ClearElevatedPending();
     ClearElevatedResult();
     tab_paths_ = saved_tab_paths;
@@ -7782,6 +7573,27 @@ void NotesWindow::ShowEditMode() {
   LayoutClient();
 }
 
+void NotesWindow::ReportPullSaveFailure() {
+  // The page did not answer the save pull (AUDIT2/3): the host cache may
+  // be missing the last input, so the save was aborted and dirty_ stays
+  // set — the tab must not flip to ✓. Undo the post-save quiet window so
+  // the next `changed` post is honoured, and re-arm autosave to retry.
+  ignore_dirty_until_ = 0;
+  if (status_) {
+    SetWindowTextW(status_,
+                   L"保存未完成：编辑器未响应，未标记已保存，将自动重试");
+  }
+  if (dirty_ && hwnd_) {
+    SetTimer(hwnd_, kAutoSaveTimer, kAutoSaveIdleMs, nullptr);
+    const ULONGLONG now = GetTickCount64();
+    if (pull_fail_toast_at_ == 0 || now - pull_fail_toast_at_ > 30000) {
+      pull_fail_toast_at_ = now;
+      ShowToast(L"保存未完成：编辑器未响应，修改尚未保存");
+    }
+  }
+  RefreshCurrentTabLabel();
+}
+
 void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
   if (in_elevated_save_) {
     return;
@@ -7795,6 +7607,7 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
   // Arm before Pull/SetWindowText — EN_CHANGE + Toast posts during Save must
   // not keep the tab disc after a successful write (Typora / VS Code).
   ignore_dirty_until_ = GetTickCount64() + 600;
+  bool intentional_empty = false;
   if (wysiwyg_) {
     std::wstring from_toast;
     const bool cache_warm = !web_.CachedMarkdown().empty();
@@ -7809,25 +7622,57 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
       // Pass the host cache as the expected body: if the WebView is still
       // rendering a different (previous) note, the pull is rejected instead
       // of cross-writing that note's body under this tab's cloud id.
-      from_toast = web_.PullMarkdown(cache_warm ? 250 : 500,
-                                     web_.CachedMarkdown());
+      const NotesWebView::PullResult pulled = web_.PullMarkdownChecked(
+          PullTimeoutMsForDoc(web_.CachedMarkdown().size(),
+                              cache_warm ? 250 : 500),
+          web_.CachedMarkdown());
+      if (!pulled.ok) {
+        // Timeout/failure: writing the old cache would lose the last
+        // input and mark the note saved. Abort, keep dirty_, retry via
+        // autosave (AUDIT2/3 pull 超时丢输入).
+        ReportPullSaveFailure();
+        return;
+      }
+      from_toast = pulled.md;
+      // Intentional clear vs boot-seed race: a content-ready page that
+      // answers the (token-checked) pull with an empty document while the
+      // tab is dirty and the title field is empty means the user cleared
+      // title+body. That empty result is authoritative — falling back to
+      // the host cache or the staging buffer would resurrect the old
+      // content, and the empty-seed guard in SaveWithToastBody would
+      // refuse the write (AUDIT2/3 清空无法清空).
+      intentional_empty = LooksLikeEmptyMarkdownSeed(from_toast) && dirty_ &&
+                          web_.ContentReady() &&
+                          TrimWsLocal(NativeTitleText()).empty();
     }
-    if (from_toast.empty()) {
-      from_toast = web_.CachedMarkdown();
-    }
-    if (from_toast.empty()) {
-      SyncFromWysiwyg();
-    } else if (edit_) {
-      const std::wstring full = ComposeMarkdownWithNativeTitle(from_toast);
-      web_.SetCachedMarkdown(full);
-      loading_ = true;
-      SetWindowTextW(edit_, full.c_str());
-      loading_ = false;
+    if (intentional_empty) {
+      web_.SetCachedMarkdown(L"");
+      if (edit_) {
+        loading_ = true;
+        SetWindowTextW(edit_, L"");
+        loading_ = false;
+      }
+    } else {
+      if (from_toast.empty()) {
+        from_toast = web_.CachedMarkdown();
+      }
+      if (from_toast.empty()) {
+        if (!SyncFromWysiwyg()) {
+          ReportPullSaveFailure();
+          return;
+        }
+      } else if (edit_) {
+        const std::wstring full = ComposeMarkdownWithNativeTitle(from_toast);
+        web_.SetCachedMarkdown(full);
+        loading_ = true;
+        SetWindowTextW(edit_, full.c_str());
+        loading_ = false;
+      }
     }
   } else {
     SyncFromWysiwyg();
   }
-  SaveWithToastBody(authoritative_pull, push_cloud);
+  SaveWithToastBody(authoritative_pull, push_cloud, intentional_empty);
 }
 
 void NotesWindow::SaveAsync(bool authoritative_pull, bool push_cloud) {
@@ -7865,9 +7710,11 @@ void NotesWindow::SaveAsync(bool authoritative_pull, bool push_cloud) {
   // rendering a different (previous) note, the pull is rejected instead of
   // cross-writing that note's body under this tab's cloud id.
   web_.PullMarkdownAsync(
-      cache_warm ? 250 : 500, web_.CachedMarkdown(),
+      PullTimeoutMsForDoc(web_.CachedMarkdown().size(),
+                          cache_warm ? 250 : 500),
+      web_.CachedMarkdown(),
       [this, hw, gen, path_at_start, tab_at_start, authoritative_pull,
-       push_cloud](const std::wstring& pulled) {
+       push_cloud](bool pull_ok, const std::wstring& pulled) {
         if (gen != save_async_gen_ || !hw || !IsWindow(hw) || hw != hwnd_) {
           return;
         }
@@ -7879,25 +7726,50 @@ void NotesWindow::SaveAsync(bool authoritative_pull, bool push_cloud) {
         if (tab_now != tab_at_start || path_ != path_at_start) {
           return;  // tab switched while Toast was answering
         }
+        if (!pull_ok) {
+          // Pull timed out: abort instead of saving the old cache and
+          // marking the note clean (AUDIT2/3). dirty_ stays, autosave
+          // retries.
+          ReportPullSaveFailure();
+          return;
+        }
         ignore_dirty_until_ = GetTickCount64() + 600;
         std::wstring from_toast = pulled;
-        if (from_toast.empty()) {
-          from_toast = web_.CachedMarkdown();
+        // Same intentional-clear detection as Save() (see there).
+        const bool intentional_empty =
+            LooksLikeEmptyMarkdownSeed(from_toast) && dirty_ &&
+            web_.ContentReady() && TrimWsLocal(NativeTitleText()).empty();
+        if (intentional_empty) {
+          web_.SetCachedMarkdown(L"");
+          if (edit_) {
+            loading_ = true;
+            SetWindowTextW(edit_, L"");
+            loading_ = false;
+          }
+        } else {
+          if (from_toast.empty()) {
+            from_toast = web_.CachedMarkdown();
+          }
+          if (from_toast.empty()) {
+            if (!SyncFromWysiwyg()) {
+              ReportPullSaveFailure();
+              return;
+            }
+          } else if (edit_) {
+            const std::wstring full =
+                ComposeMarkdownWithNativeTitle(from_toast);
+            web_.SetCachedMarkdown(full);
+            loading_ = true;
+            SetWindowTextW(edit_, full.c_str());
+            loading_ = false;
+          }
         }
-        if (from_toast.empty()) {
-          SyncFromWysiwyg();
-        } else if (edit_) {
-          const std::wstring full = ComposeMarkdownWithNativeTitle(from_toast);
-          web_.SetCachedMarkdown(full);
-          loading_ = true;
-          SetWindowTextW(edit_, full.c_str());
-          loading_ = false;
-        }
-        SaveWithToastBody(authoritative_pull, push_cloud);
+        SaveWithToastBody(authoritative_pull, push_cloud, intentional_empty);
       });
 }
 
-void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud) {
+void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud,
+                                    bool intentional_empty) {
   if (!edit_) {
     return;
   }
@@ -7992,7 +7864,9 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud) {
   if (PathLooksTextish()) {
     // Never clobber a real note with the empty WW boot seed ("# \n\n") or "".
     // (A soft-save race used to wipe 12131.md / similar files this way.)
-    if (LooksLikeEmptyMarkdownSeed(plain)) {
+    // intentional_empty is the proven user clear from Save()/SaveAsync():
+    // writing the empty document is exactly what was asked for.
+    if (!intentional_empty && LooksLikeEmptyMarkdownSeed(plain)) {
       WIN32_FILE_ATTRIBUTE_DATA fad{};
       if (GetFileAttributesExW(path_.c_str(), GetFileExInfoStandard, &fad)) {
         const ULONGLONG sz =
@@ -8034,8 +7908,13 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud) {
     }
     if (content_changed && bytes.empty() &&
         !EncodeTextFileBytes(plain, text_enc_, &bytes)) {
+      // Encode now fails instead of substituting '?' (AUDIT2/3 ACP 变 ?):
+      // the file is untouched and dirty_ stays set. Tell the user the way
+      // out — switch the save encoding to UTF-8 or Save As.
       MistAlert(hwnd_, L"保存失败",
-                L"无法按原编码写回文件（字符无法映射到 ANSI/GBK）。",
+                L"当前内容含有原编码（ANSI/GBK）无法表示的字符，已拒绝保存，"
+                L"文件未被修改。\n请通过菜单切换保存编码为 UTF-8 后再保存，"
+                L"或使用「另存为」。",
                 MistMsgTone::Warn);
       return;
     }
@@ -9201,7 +9080,10 @@ std::wstring NotesWindow::CurrentPlainText() const {
     std::wstring composed =
         ComposeMarkdownWithNativeTitle(web_.CachedMarkdown());
     // Prefer RichEdit when Toast cache is still the empty boot seed.
-    if (LooksLikeEmptyMarkdownSeed(composed) && edit_) {
+    // Only before any user edit: once dirty, an empty composed document
+    // is the user's intentional clear and the stale staging buffer must
+    // not resurrect the old content (export/word-count paths read here).
+    if (!dirty_ && LooksLikeEmptyMarkdownSeed(composed) && edit_) {
       const int len = GetWindowTextLengthW(edit_);
       if (len > 0) {
         std::wstring wide(static_cast<size_t>(len) + 1, L'\0');
@@ -9305,19 +9187,21 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
   const bool is_current = (!path_.empty() && _wcsicmp(NormalizePathKey(path_).c_str(),
                                                       NormalizePathKey(note_path).c_str()) == 0);
   if (is_current) {
-    if (wysiwyg_ && web_.Ready()) {
-      SyncFromWysiwyg();
+    if (wysiwyg_ && web_.Ready() && !SyncFromWysiwyg()) {
+      // Pull timed out: exporting the staging/cache copy would silently
+      // export an older version than the page shows (AUDIT2/3).
+      MistAlert(hwnd_, L"导出",
+                L"编辑器未响应，导出已取消，以免导出旧版内容。\n"
+                L"请稍候重试，或先保存笔记再导出。",
+                MistMsgTone::Warn);
+      return false;
     }
     md_text = CurrentPlainText();
   } else {
-    int tidx = -1;
-    for (size_t i = 0; i < tab_paths_.size(); ++i) {
-      if (_wcsicmp(NormalizePathKey(tab_paths_[i]).c_str(),
-                   NormalizePathKey(note_path).c_str()) == 0) {
-        tidx = static_cast<int>(i);
-        break;
-      }
-    }
+    // Non-current tab / library file: the disk copy is the saved version
+    // (tab switch saves the outgoing tab, and a failed save now blocks
+    // the switch unless the user discards). A read/decode failure must
+    // abort instead of exporting a blank document as success.
     if (IsOnlineNotePath(note_path)) {
       const int id = OnlineNoteIdFromPath(note_path);
       auto it = online_body_cache_.find(id);
@@ -9334,14 +9218,17 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
                   MistMsgTone::Info);
         return false;
       }
-    } else if (GetFileAttributesW(note_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    } else {
       std::string bytes;
-      if (ReadBinaryFile(note_path, &bytes)) {
-        TextFileEncoding enc = TextFileEncoding::Utf8;
-        DecodeTextFileBytes(bytes, &md_text, &enc);
+      TextFileEncoding enc = TextFileEncoding::Utf8;
+      if (!ReadBinaryFile(note_path, &bytes) ||
+          !DecodeTextFileBytes(bytes, &md_text, &enc)) {
+        MistAlert(hwnd_, L"导出失败",
+                  (L"无法读取笔记文件，导出已取消：\n" + note_path).c_str(),
+                  MistMsgTone::Danger);
+        return false;
       }
     }
-
   }
 
   std::wstring safe_name = title;
@@ -9427,23 +9314,34 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
     std::wstring norm = s;
     for (auto& c : norm) if (c == L'/') c = L'\\';
 
+    // Containment (AUDIT3 P1-4): only images inside the note's directory
+    // or the library assets dir may be embedded/copied into an export.
+    // Absolute paths, ../ escapes and file:/// references elsewhere are
+    // dropped, so an untrusted note cannot exfiltrate local files through
+    // a shared export.
+    const std::wstring lib_assets =
+        JoinPath(NotesLibraryDir(false), L"assets");
+    const std::vector<std::wstring> allowed_dirs = {base_dir, lib_assets};
+    auto accept = [&](const std::wstring& cand) {
+      return ipcguard::ExistingImageWithinDirs(cand, allowed_dirs);
+    };
     if (norm.size() >= 2 && norm[1] == L':') {
-      if (GetFileAttributesW(norm.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      if (accept(norm)) {
         return norm;
       }
     }
     std::wstring p1 = JoinPath(base_dir, norm);
-    if (GetFileAttributesW(p1.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (accept(p1)) {
       return p1;
     }
     size_t sl = norm.find_last_of(L"\\/");
     std::wstring leaf = (sl == std::wstring::npos) ? norm : norm.substr(sl + 1);
     std::wstring p2 = JoinPath(JoinPath(base_dir, L"assets"), leaf);
-    if (GetFileAttributesW(p2.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (accept(p2)) {
       return p2;
     }
-    std::wstring p3 = JoinPath(JoinPath(NotesLibraryDir(true), L"assets"), leaf);
-    if (GetFileAttributesW(p3.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    std::wstring p3 = JoinPath(lib_assets, leaf);
+    if (accept(p3)) {
       return p3;
     }
     return L"";
@@ -9531,19 +9429,53 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
                        (dst_file.size() >= 4 && _wcsicmp(dst_file.c_str() + dst_file.size() - 4, L".htm") == 0);
 
   int images_copied = 0;
+  // Export honesty (AUDIT2/3 导出谎报): every local image reference ends
+  // up either counted in images_copied or listed here with a reason; the
+  // completion report is a warning naming them, never a bare 导出成功.
+  // Remote/data: references stay valid as-is in md/html/pdf exports, so
+  // they are neither copied nor failures there.
+  std::vector<std::wstring> image_failures;
+  auto note_image_failure = [&](const std::wstring& src,
+                                const wchar_t* reason) {
+    image_failures.push_back(src + L"（" + reason + L"）");
+  };
+  auto is_remote_or_data = [](const std::wstring& src) {
+    return src.rfind(L"http://", 0) == 0 || src.rfind(L"https://", 0) == 0 ||
+           src.rfind(L"data:", 0) == 0;
+  };
+  auto failures_text = [&]() {
+    std::wstring out;
+    const size_t cap = 10;
+    for (size_t i = 0; i < image_failures.size() && i < cap; ++i) {
+      out += L"\n· " + image_failures[i];
+    }
+    if (image_failures.size() > cap) {
+      out += L"\n· 等共 " + std::to_wstring(image_failures.size()) + L" 张";
+    }
+    return out;
+  };
 
   if (is_docx) {
     std::wstring err;
-    if (!ExportMarkdownToDocx(md_text, safe_name, base_dir, dst_file, &err)) {
+    int docx_embedded = 0;
+    int docx_missing = 0;
+    if (!ExportMarkdownToDocx(md_text, safe_name, base_dir, dst_file, &err,
+                              &docx_embedded, &docx_missing)) {
       MistAlert(hwnd_, L"导出失败", (L"导出 Word 文档失败：" + (err.empty() ? L"未知错误" : err)).c_str(), MistMsgTone::Danger);
       return false;
     }
-    std::wstring tip = L"已成功导出「" + safe_name + L"」为 Word 文档";
-    if (!images.empty()) {
-      tip += L"\n已完整内嵌 " + std::to_wstring(images.size()) + L" 张图片资源";
+    if (docx_missing > 0) {
+      MistAlert(hwnd_, L"导出完成（有图片缺失）",
+                (L"已导出「" + safe_name + L"」为 Word 文档，内嵌 " +
+                 std::to_wstring(docx_embedded) + L" 张图片；另有 " +
+                 std::to_wstring(docx_missing) +
+                 L" 张图片未能内嵌（文件缺失、远程图片或不在笔记目录内），"
+                 L"文档中保留为原文引用。\n\n保存位置：\n" + dst_file)
+                    .c_str(),
+                MistMsgTone::Warn);
+    } else {
+      ShowToast(L"导出成功");
     }
-    tip += L"\n\n保存位置：\n" + dst_file;
-    ShowToast(L"导出成功");
     ShellExecuteW(nullptr, L"open", dst_file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     return true;
   } else if (is_pdf) {
@@ -9590,7 +9522,10 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
     }
     preview_web_.SetPreview(md_text, base_dir);
     // 等预览真正渲染完成（mermaid 图表与图片都是异步的），超时再退回固定延时。
+    // 超时仍打印，但完成报告必须明说可能缺图（AUDIT2/3 PDF 超时仍打印缺图）。
+    bool render_timed_out = false;
     if (!preview_web_.WaitRendered(5000)) {
+      render_timed_out = true;
       const DWORD wait_start = GetTickCount();
       MSG msg{};
       while (GetTickCount() - wait_start < 450) {
@@ -9616,33 +9551,86 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
       MistAlert(hwnd_, L"导出失败", (L"PDF 导出失败：" + (err.empty() ? L"未知错误" : err)).c_str(), MistMsgTone::Danger);
       return false;
     }
-    std::wstring tip = L"已成功导出「" + title + L"」为 PDF 文档\n\n保存位置：\n" + dst_file;
-    ShowToast(L"导出成功");
+    for (const auto& im : images) {
+      if (!im.exists && !is_remote_or_data(im.original_src)) {
+        note_image_failure(im.original_src, L"未找到或不在笔记目录内");
+      }
+    }
+    if (render_timed_out || !image_failures.empty()) {
+      std::wstring msg = L"已导出「" + title + L"」为 PDF 文档。";
+      if (render_timed_out) {
+        msg += L"\n预览渲染超时，PDF 可能缺图或图表未渲染完成。";
+      }
+      if (!image_failures.empty()) {
+        msg += L"\n以下图片未能加载：" + failures_text();
+      }
+      msg += L"\n\n保存位置：\n" + dst_file;
+      MistAlert(hwnd_, L"导出完成（请检查）", msg.c_str(), MistMsgTone::Warn);
+    } else {
+      ShowToast(L"导出成功");
+    }
     ShellExecuteW(nullptr, L"open", dst_file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     return true;
   } else if (is_html) {
     std::wstring html_content = MarkdownToHtmlDocument(md_text, title, base_dir);
+    // Replace only inside src="…" attributes: a global replace also
+    // rewrote the same string appearing as ordinary body text, and
+    // counted the image embedded even when nothing matched (AUDIT2/3).
+    auto replace_src_attr = [](std::string& html, const std::string& uri,
+                               const std::string& data_uri) -> int {
+      if (uri.empty()) return 0;
+      int n = 0;
+      for (const char quote : {'"', '\''}) {
+        const std::string from =
+            std::string("src=") + quote + uri + quote;
+        const std::string to =
+            std::string("src=") + quote + data_uri + quote;
+        size_t p = 0;
+        while ((p = html.find(from, p)) != std::string::npos) {
+          html.replace(p, from.size(), to);
+          p += to.size();
+          ++n;
+        }
+      }
+      return n;
+    };
     for (const auto& im : images) {
+      if (is_remote_or_data(im.original_src)) {
+        continue;  // stays a remote/data reference in the HTML
+      }
       if (!im.exists || im.disk_path.empty()) {
+        note_image_failure(im.original_src, L"未找到或不在笔记目录内");
         continue;
       }
       std::string bytes;
-      if (ReadBinaryFile(im.disk_path, &bytes) && !bytes.empty()) {
-        std::wstring b64 = EncodeBase64(bytes);
-        std::wstring mime = GetImageMimeType(im.leaf_name);
-        std::wstring data_uri = L"data:" + mime + L";base64," + b64;
-
-        std::string raw_u8 = NarrowUtf8(im.original_src);
-        std::string data_u8 = NarrowUtf8(data_uri);
-        std::string html_u8 = NarrowUtf8(html_content);
-        std::string file_uri = ResolveImageSrc(raw_u8, base_dir);
-
-        ReplaceAllA(html_u8, file_uri, data_u8);
-        ReplaceAllA(html_u8, raw_u8, data_u8);
-
-        html_content = WidenUtf8(html_u8);
-        images_copied++;
+      if (!ReadBinaryFile(im.disk_path, &bytes) || bytes.empty()) {
+        note_image_failure(im.original_src, L"读取失败");
+        continue;
       }
+      const std::wstring data_uri = L"data:" + GetImageMimeType(im.leaf_name) +
+                                    L";base64," + EncodeBase64(bytes);
+      const std::string raw_u8 = NarrowUtf8(im.original_src);
+      const std::string data_u8 = NarrowUtf8(data_uri);
+      std::string html_u8 = NarrowUtf8(html_content);
+      const std::string file_uri = ResolveImageSrc(raw_u8, base_dir);
+      int replaced = replace_src_attr(html_u8, file_uri, data_u8);
+      replaced += replace_src_attr(html_u8, raw_u8, data_u8);
+      if (replaced == 0) {
+        // Converter escaped the attribute (& → &amp;): try that form too
+        // before declaring the image unembedded.
+        std::string esc = file_uri;
+        for (size_t p = 0; (p = esc.find('&', p)) != std::string::npos;
+             p += 5) {
+          esc.replace(p, 1, "&amp;");
+        }
+        replaced = replace_src_attr(html_u8, esc, data_u8);
+      }
+      if (replaced == 0) {
+        note_image_failure(im.original_src, L"未能内嵌到 HTML");
+        continue;
+      }
+      html_content = WidenUtf8(html_u8);
+      images_copied++;
     }
 
     std::ofstream out(dst_file, std::ios::binary);
@@ -9651,28 +9639,116 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
       return false;
     }
     out << NarrowUtf8(html_content);
+    out.flush();
+    if (!out.good()) {
+      MistAlert(hwnd_, L"导出失败", (L"写入文件失败（磁盘满或被占用）：\n" + dst_file).c_str(), MistMsgTone::Danger);
+      return false;
+    }
   } else {
     std::wstring target_assets_dir = JoinPath(dst_dir, L"assets");
-    if (!images.empty()) {
+    const bool has_local_images = [&] {
+      for (const auto& im : images) {
+        if (im.exists && !is_remote_or_data(im.original_src)) return true;
+      }
+      return false;
+    }();
+    if (has_local_images) {
       CreateDirectoryW(target_assets_dir.c_str(), nullptr);
     }
 
     std::wstring final_md = md_text;
+    // leaf name → source path already placed there, so two different
+    // images sharing a leaf name no longer overwrite each other.
+    std::vector<std::pair<std::wstring, std::wstring>> placed;
+    auto file_bytes_equal = [](const std::wstring& a,
+                               const std::wstring& b) {
+      std::string ba, bb;
+      return ReadBinaryFile(a, &ba) && ReadBinaryFile(b, &bb) && ba == bb;
+    };
     for (const auto& im : images) {
+      if (is_remote_or_data(im.original_src)) {
+        continue;  // remote/data reference stays valid in exported md
+      }
       if (!im.exists || im.disk_path.empty()) {
+        note_image_failure(im.original_src, L"未找到或不在笔记目录内");
         continue;
       }
-      std::wstring target_img = JoinPath(target_assets_dir, im.leaf_name);
-      if (!SameFileOnDisk(target_img, note_path) &&
-          _wcsicmp(NormalizePathKey(im.disk_path).c_str(), NormalizePathKey(target_img).c_str()) != 0) {
-        CopyFileW(im.disk_path.c_str(), target_img.c_str(), FALSE);
+      // Pick a target leaf that does not clobber a different image
+      // (from this export or a previous one in the same folder).
+      std::wstring leaf = im.leaf_name;
+      std::wstring target_img = JoinPath(target_assets_dir, leaf);
+      for (int n = 2;; ++n) {
+        bool clash = false;
+        for (const auto& [used_leaf, used_src] : placed) {
+          if (_wcsicmp(used_leaf.c_str(), leaf.c_str()) == 0 &&
+              _wcsicmp(NormalizePathKey(used_src).c_str(),
+                       NormalizePathKey(im.disk_path).c_str()) != 0) {
+            clash = true;
+            break;
+          }
+        }
+        if (!clash && GetFileAttributesW(target_img.c_str()) !=
+                           INVALID_FILE_ATTRIBUTES &&
+            _wcsicmp(NormalizePathKey(im.disk_path).c_str(),
+                     NormalizePathKey(target_img).c_str()) != 0 &&
+            !file_bytes_equal(im.disk_path, target_img)) {
+          clash = true;  // existing different file with this name
+        }
+        if (!clash) break;
+        const size_t dot = im.leaf_name.find_last_of(L'.');
+        leaf = (dot == std::wstring::npos)
+                   ? im.leaf_name + L"-" + std::to_wstring(n)
+                   : im.leaf_name.substr(0, dot) + L"-" +
+                         std::to_wstring(n) + im.leaf_name.substr(dot);
+        target_img = JoinPath(target_assets_dir, leaf);
+      }
+      bool copied = false;
+      if (SameFileOnDisk(target_img, note_path)) {
+        note_image_failure(im.original_src, L"目标与源笔记同名，未复制");
+        continue;
+      }
+      if (_wcsicmp(NormalizePathKey(im.disk_path).c_str(),
+                   NormalizePathKey(target_img).c_str()) == 0 ||
+          file_bytes_equal(im.disk_path, target_img)) {
+        copied = true;  // already in place with identical bytes
+      } else if (CopyFileW(im.disk_path.c_str(), target_img.c_str(),
+                           FALSE)) {
+        copied = true;
+      }
+      if (!copied) {
+        note_image_failure(im.original_src, L"复制到 assets 失败");
+        continue;
+      }
+      placed.emplace_back(leaf, im.disk_path);
+
+      // Rewrite only image-reference occurrences, not every occurrence of
+      // the same string in body text (AUDIT2/3 全局替换改正文).
+      const std::wstring norm_ref = L"assets/" + leaf;
+      int replaced = 0;
+      if (im.original_src != norm_ref) {
+        const std::pair<std::wstring, std::wstring> forms[] = {
+            {L"](" + im.original_src + L")", L"](" + norm_ref + L")"},
+            {L"](" + im.original_src + L" ", L"](" + norm_ref + L" "},
+            {L"](<" + im.original_src + L">", L"](<" + norm_ref + L">"},
+            {L"src=\"" + im.original_src + L"\"",
+             L"src=\"" + norm_ref + L"\""},
+            {L"src='" + im.original_src + L"'",
+             L"src='" + norm_ref + L"'"},
+        };
+        for (const auto& [from, to] : forms) {
+          size_t p = 0;
+          while ((p = final_md.find(from, p)) != std::wstring::npos) {
+            final_md.replace(p, from.size(), to);
+            p += to.size();
+            ++replaced;
+          }
+        }
+        if (replaced == 0) {
+          note_image_failure(im.original_src, L"引用未能改写到打包路径");
+          continue;
+        }
       }
       images_copied++;
-
-      std::wstring norm_ref = L"assets/" + im.leaf_name;
-      if (im.original_src != norm_ref) {
-        ReplaceAllW(final_md, im.original_src, norm_ref);
-      }
     }
 
     std::ofstream out(dst_file, std::ios::binary);
@@ -9681,14 +9757,25 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
       return false;
     }
     out << NarrowUtf8(final_md);
+    out.flush();
+    if (!out.good()) {
+      MistAlert(hwnd_, L"导出失败", (L"写入文件失败（磁盘满或被占用）：\n" + dst_file).c_str(), MistMsgTone::Danger);
+      return false;
+    }
   }
 
-  std::wstring tip = L"已成功导出「" + title + L"」";
-  if (images_copied > 0) {
-    tip += L"\n已完整打包 " + std::to_wstring(images_copied) + L" 张图片资源";
+  if (!image_failures.empty()) {
+    MistAlert(hwnd_, L"导出完成（有图片缺失）",
+              (L"已导出「" + title + L"」，打包/内嵌 " +
+               std::to_wstring(images_copied) + L" 张图片；以下 " +
+               std::to_wstring(image_failures.size()) +
+               L" 张未能打包，导出物中仍指向原引用：" + failures_text() +
+               L"\n\n保存位置：\n" + dst_file)
+                  .c_str(),
+              MistMsgTone::Warn);
+  } else {
+    ShowToast(L"导出成功");
   }
-  tip += L"\n\n保存位置：\n" + dst_file;
-  ShowToast(L"导出成功");
   return true;
 }
 
@@ -9931,9 +10018,9 @@ void NotesWindow::ToggleToast() {
   RefreshTitle();
 }
 
-void NotesWindow::SyncFromWysiwyg() {
+bool NotesWindow::SyncFromWysiwyg() {
   if (!wysiwyg_) {
-    return;
+    return true;
   }
   std::wstring md = web_.CachedMarkdown();
   // Prefer cache (updated by debounced changed / PullMarkdown). Pull from the
@@ -9947,10 +10034,28 @@ void NotesWindow::SyncFromWysiwyg() {
   if ((md.empty() || dirty_ || web_.IsSourceMode()) && web_.Ready()) {
     const std::wstring expected =
         md.empty() ? std::wstring() : ComposeMarkdownWithNativeTitle(md);
-    md = web_.PullMarkdown(250, expected);
+    const NotesWebView::PullResult pulled =
+        web_.PullMarkdownChecked(PullTimeoutMsForDoc(md.size(), 250), expected);
+    if (!pulled.ok) {
+      // Page did not answer: staging must not be overwritten with the old
+      // cache, and save/export callers must abort (AUDIT2/3). The adopted
+      // stash (if any) already refreshed the cache for the retry.
+      return false;
+    }
+    md = pulled.md;
   }
   if (md.empty()) {
-    return;
+    // Proven intentional clear (dirty + content-ready + empty title):
+    // staging must not keep resurrecting the old document for
+    // export/replace paths that read it. Otherwise an empty cache may
+    // just be the boot race — leave staging alone.
+    if (dirty_ && web_.ContentReady() &&
+        TrimWsLocal(NativeTitleText()).empty() && edit_) {
+      loading_ = true;
+      SetWindowTextW(edit_, L"");
+      loading_ = false;
+    }
+    return true;
   }
   // Mirror full document into RichEdit staging (used as fallback / for
   // non-Markdown views). Do not re-derive the native title here: in WYSIWYG
@@ -9958,7 +10063,7 @@ void NotesWindow::SyncFromWysiwyg() {
   // user deliberately cleared would otherwise get the filename stem back.
   const std::wstring full = ComposeMarkdownWithNativeTitle(md);
   if (!edit_) {
-    return;
+    return true;
   }
   const int len = GetWindowTextLengthW(edit_);
   std::wstring edit_text(static_cast<size_t>(len) + 1, L'\0');
@@ -9969,6 +10074,7 @@ void NotesWindow::SyncFromWysiwyg() {
     SetWindowTextW(edit_, full.c_str());
     loading_ = false;
   }
+  return true;
 }
 
 
@@ -10074,9 +10180,9 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
       (edit_ && !md.empty() && md[0] != L'#')) {
     md = ComposeMarkdownWithNativeTitle(md);
   }
-  if (md.empty()) {
-    md = L"# \n\n";
-  }
+  // An empty document stays empty — no "# \n\n" seed is invented here
+  // (it made a cleared note save back as an empty heading). Apply below
+  // also owns the title field: no session-hint refill for local files.
   {
     const MdTitleBody parts = SplitMarkdownTitleBody(md);
     ApplyNativeTitleFromMarkdown(md);
@@ -10084,13 +10190,6 @@ void NotesWindow::EnsureMarkdownEditor(bool force_reload) {
       loading_ = true;
       SetWindowTextW(edit_, parts.body.c_str());
       loading_ = false;
-    }
-    // Prefer session title_hint when the file has no leading "# …".
-    if (NativeTitleText().empty() && tab_index_ >= 0 &&
-        tab_index_ < static_cast<int>(tab_states_.size()) &&
-        !tab_states_[static_cast<size_t>(tab_index_)].title_hint.empty()) {
-      SetNativeTitleText(
-          tab_states_[static_cast<size_t>(tab_index_)].title_hint);
     }
   }
   if (entering || force_reload) {
@@ -10380,53 +10479,62 @@ void NotesWindow::SetNativeTitleText(const std::wstring& title) {
 void NotesWindow::ApplyNativeTitleFromMarkdown(const std::wstring& md) {
   const MdTitleBody parts = SplitMarkdownTitleBody(md);
   EnsureTabStates();
-  if (!parts.title.empty() || parts.emit_title_line) {
-    // Real ATX title (including empty "# \n\n" draft seed).
+  const bool have_tab = tab_index_ >= 0 &&
+                        tab_index_ < static_cast<int>(tab_states_.size());
+  if (parts.emit_title_line) {
+    // Real ATX heading line (title text may be empty: "# \n\n" draft seed).
     SetNativeTitleText(parts.title);
-    if (tab_index_ >= 0 &&
-        tab_index_ < static_cast<int>(tab_states_.size())) {
-      tab_states_[static_cast<size_t>(tab_index_)].title_hint = parts.title;
+    if (have_tab) {
+      auto& st = tab_states_[static_cast<size_t>(tab_index_)];
+      st.title_hint = parts.title;
+      st.title_level = parts.title_level;
     }
     return;
   }
-  // Body-only file: never wipe session title_hint / filename with "". The
-  // fallback below prefers this tab's title_hint, then the filename; it must
-  // not short-circuit on a non-empty title field, which may still hold the
-  // previously opened tab's title (Load() resets it, but online refreshes and
-  // in-place setMarkdown paths call this without going through Load()).
-  std::wstring fallback;
-  if (tab_index_ >= 0 &&
-      tab_index_ < static_cast<int>(tab_states_.size())) {
-    fallback = tab_states_[static_cast<size_t>(tab_index_)].title_hint;
-  }
-  if (fallback.empty() && !path_.empty()) {
-    const size_t slash = path_.find_last_of(L"\\/");
-    fallback =
-        slash == std::wstring::npos ? path_ : path_.substr(slash + 1);
-    const size_t dot = fallback.find_last_of(L'.');
-    if (dot != std::wstring::npos && dot > 0) {
-      fallback = fallback.substr(0, dot);
+  if (IsOnlineNotePath(path_)) {
+    // Online notes: the cloud title is a separate authoritative field and
+    // the save path reads it from the title field, so keep the session
+    // hint as the field value when the body carries no heading (the
+    // ReconcileOnlineMarkdownTitle alignment policy is unchanged).
+    // Local files must NOT do this — see below.
+    std::wstring hint;
+    if (have_tab) {
+      hint = tab_states_[static_cast<size_t>(tab_index_)].title_hint;
     }
-    fallback = LocalizeUntitledStem(fallback);
+    SetNativeTitleText(hint);  // empty clears any previous tab's title
+    return;
   }
-  if (!fallback.empty()) {
-    SetNativeTitleText(fallback);
-    if (tab_index_ >= 0 &&
-        tab_index_ < static_cast<int>(tab_states_.size())) {
-      tab_states_[static_cast<size_t>(tab_index_)].title_hint = fallback;
-    }
+  // Body-only local file: the title field stays empty (placeholder
+  // "标题") and the hint is cleared. The tab/sidebar label falls back to
+  // the filename in NoteDisplayName — display only, never composed back
+  // into the document. Filling the field with the filename stem here was
+  // the AUDIT2/3 forced "# filename" insertion, and refilling it on
+  // reopen is what resurrected a deliberately cleared title.
+  SetNativeTitleText(L"");
+  if (have_tab) {
+    auto& st = tab_states_[static_cast<size_t>(tab_index_)];
+    st.title_hint.clear();
+    st.title_level = 1;
   }
 }
 
 std::wstring NotesWindow::ComposeMarkdownWithNativeTitle(
     const std::wstring& body_or_full) const {
-  // If body_or_full still has a leading heading, strip it — native title wins.
-  const MdTitleBody parts = SplitMarkdownTitleBody(body_or_full);
-  const std::wstring title = NativeTitleText();
-  // Do NOT force emit solely because wysiwyg_ is on — that invented
-  // "# \n\n" on empty Toast cache and soft-save wiped real notes on disk.
-  const bool emit = !title.empty() || parts.emit_title_line;
-  return JoinMarkdownTitleBody(title, parts.body, emit);
+  if (!title_edit_) {
+    // Title field not created yet (load race): the document text is the
+    // only authority — never strip its heading against an empty field.
+    return body_or_full;
+  }
+  // Native title field wins over any heading still in body_or_full; an
+  // empty field means "no title line" (cleared or never had one), so
+  // nothing is emitted. Level comes from the document's own heading when
+  // present, else this tab's recorded level (body-only staging).
+  int fallback_level = 1;
+  if (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_states_.size())) {
+    fallback_level = tab_states_[static_cast<size_t>(tab_index_)].title_level;
+  }
+  return titlemodel::ComposeWithNativeTitle(body_or_full, NativeTitleText(),
+                                            fallback_level);
 }
 
 void NotesWindow::PushNativeTitleToWeb() {
@@ -10441,10 +10549,15 @@ void NotesWindow::PushNativeTitleToWeb() {
     const std::wstring cached = web_.CachedMarkdown();
     const std::wstring expected =
         cached.empty() ? std::wstring() : ComposeMarkdownWithNativeTitle(cached);
-    const std::wstring pulled = web_.PullMarkdown(250, expected);
-    if (!pulled.empty()) {
-      web_.SetCachedMarkdown(ComposeMarkdownWithNativeTitle(pulled));
+    const NotesWebView::PullResult pulled =
+        web_.PullMarkdownChecked(
+        PullTimeoutMsForDoc(cached.size(), 250), expected);
+    if (pulled.ok && !pulled.md.empty()) {
+      web_.SetCachedMarkdown(ComposeMarkdownWithNativeTitle(pulled.md));
     }
+    // Pull failed: leave the cache alone — rebuilding it from the stale
+    // copy would overwrite newer input (AUDIT2/3). The title still goes
+    // to the page below; the next successful pull/save reconciles.
   } else {
     web_.SetCachedMarkdown(
         ComposeMarkdownWithNativeTitle(web_.CachedMarkdown()));
@@ -10631,8 +10744,13 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
   const bool is_current = (!path_.empty() && _wcsicmp(NormalizePathKey(path_).c_str(),
                                                       NormalizePathKey(note_path).c_str()) == 0);
   if (is_current) {
-    if (wysiwyg_ && web_.Ready()) {
-      SyncFromWysiwyg();
+    if (wysiwyg_ && web_.Ready() && !SyncFromWysiwyg()) {
+      // Pull timed out: do not export the stale staging copy (AUDIT2/3).
+      MistAlert(hwnd_, L"导出",
+                L"编辑器未响应，导出已取消，以免导出旧版内容。\n"
+                L"请稍候重试，或先保存笔记再导出。",
+                MistMsgTone::Warn);
+      return;
     }
     md_text = CurrentPlainText();
   } else {
@@ -10652,11 +10770,15 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
                   MistMsgTone::Info);
         return;
       }
-    } else if (GetFileAttributesW(note_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    } else {
       std::string bytes;
-      if (ReadBinaryFile(note_path, &bytes)) {
-        TextFileEncoding enc = TextFileEncoding::Utf8;
-        DecodeTextFileBytes(bytes, &md_text, &enc);
+      TextFileEncoding enc = TextFileEncoding::Utf8;
+      if (!ReadBinaryFile(note_path, &bytes) ||
+          !DecodeTextFileBytes(bytes, &md_text, &enc)) {
+        MistAlert(hwnd_, L"导出失败",
+                  (L"无法读取笔记文件，导出已取消：\n" + note_path).c_str(),
+                  MistMsgTone::Danger);
+        return;
       }
     }
   }
@@ -10671,14 +10793,28 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
   }
 
   std::wstring err;
-  if (!ExportMarkdownToDocx(md_text, title, base_dir, file, &err)) {
+  int docx_embedded = 0;
+  int docx_missing = 0;
+  if (!ExportMarkdownToDocx(md_text, title, base_dir, file, &err,
+                            &docx_embedded, &docx_missing)) {
     MistAlert(hwnd_, L"导出 Word 失败",
               (L"导出 Word 文档失败：" + (err.empty() ? L"未知错误" : err)).c_str(),
               MistMsgTone::Danger);
     return;
   }
 
-  ShowToast(L"导出成功");
+  if (docx_missing > 0) {
+    MistAlert(hwnd_, L"导出完成（有图片缺失）",
+              (L"已导出 Word 文档，内嵌 " + std::to_wstring(docx_embedded) +
+               L" 张图片；另有 " + std::to_wstring(docx_missing) +
+               L" 张图片未能内嵌（文件缺失、远程图片或不在笔记目录内），"
+               L"文档中保留为原文引用。\n\n保存位置：\n" +
+               std::wstring(file))
+                  .c_str(),
+              MistMsgTone::Warn);
+  } else {
+    ShowToast(L"导出成功");
+  }
   ShellExecuteW(nullptr, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
@@ -10791,8 +10927,14 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
   const bool is_current = (!path_.empty() && _wcsicmp(NormalizePathKey(path_).c_str(),
                                                       NormalizePathKey(note_path).c_str()) == 0);
   if (is_current) {
-    if (wysiwyg_ && web_.Ready()) {
-      SyncFromWysiwyg();
+    if (wysiwyg_ && web_.Ready() && !SyncFromWysiwyg()) {
+      // Pull timed out: do not export the stale staging copy (AUDIT2/3).
+      hide_temp_preview();
+      MistAlert(hwnd_, L"导出",
+                L"编辑器未响应，导出已取消，以免导出旧版内容。\n"
+                L"请稍候重试，或先保存笔记再导出。",
+                MistMsgTone::Warn);
+      return;
     }
     md_text = CurrentPlainText();
   } else {
@@ -10807,11 +10949,16 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
                   MistMsgTone::Info);
         return;
       }
-    } else if (GetFileAttributesW(note_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    } else {
       std::string bytes;
-      if (ReadBinaryFile(note_path, &bytes)) {
-        TextFileEncoding enc = TextFileEncoding::Utf8;
-        DecodeTextFileBytes(bytes, &md_text, &enc);
+      TextFileEncoding enc = TextFileEncoding::Utf8;
+      if (!ReadBinaryFile(note_path, &bytes) ||
+          !DecodeTextFileBytes(bytes, &md_text, &enc)) {
+        hide_temp_preview();
+        MistAlert(hwnd_, L"导出失败",
+                  (L"无法读取笔记文件，导出已取消：\n" + note_path).c_str(),
+                  MistMsgTone::Danger);
+        return;
       }
     }
   }
@@ -10829,9 +10976,12 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
   // Wait for the preview to actually finish painting (mermaid diagrams are
   // rendered async, images load async). A fixed delay made large notes export
   // blank / missing images.
+  bool render_timed_out = false;
   if (!preview_web_.WaitRendered(5000)) {
+    render_timed_out = true;
     // Timed out — keep the old fixed delay as a fallback so the export still
-    // goes through with whatever the page managed to paint.
+    // goes through with whatever the page managed to paint, but the
+    // completion report must say it may be missing images (AUDIT2/3).
     const DWORD wait_start = GetTickCount();
     MSG msg{};
     while (GetTickCount() - wait_start < 450) {
@@ -10861,7 +11011,16 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
     return;
   }
 
-  ShowToast(L"导出成功");
+  if (render_timed_out) {
+    MistAlert(hwnd_, L"导出完成（请检查）",
+              (L"已导出 PDF，但预览渲染超时，PDF 可能缺图或图表未渲染完成。\n\n"
+               L"保存位置：\n" +
+               std::wstring(file))
+                  .c_str(),
+              MistMsgTone::Warn);
+  } else {
+    ShowToast(L"导出成功");
+  }
   ShellExecuteW(nullptr, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
 }
 
@@ -11957,6 +12116,127 @@ void NotesWindow::CenterCaret() {
   }
 }
 
+namespace {
+
+// Compile a user find regex under the AUDIT2/3 guards: pattern/haystack
+// size caps and the catastrophic-backtracking heuristic (std::wregex has
+// no timeout and runs on the UI thread). Whole-word is NOT baked into the
+// pattern as \b — that only knows ASCII word chars, so Chinese whole-word
+// search never matched; callers post-filter with
+// findguard::WholeWordBoundariesOk instead.
+bool CompileFindRegex(const std::wstring& pat, bool match_case,
+                      size_t haystack_chars, std::wregex* out,
+                      std::wstring* status_out) {
+  if (const wchar_t* reason =
+          findguard::RegexGuardReason(pat, haystack_chars)) {
+    if (status_out) {
+      *status_out = reason;
+    }
+    return false;
+  }
+  std::wregex::flag_type flags = std::regex_constants::ECMAScript;
+  if (!match_case) {
+    flags |= std::regex_constants::icase;
+  }
+  try {
+    *out = std::wregex(pat, flags);
+  } catch (const std::regex_error&) {
+    if (status_out) {
+      *status_out = L"正则表达式无效";
+    }
+    return false;
+  }
+  return true;
+}
+
+// Count regex matches honouring whole-word boundaries (dialog 共 N 处 must
+// agree with what find/replace actually do). Caps at 10000 like the
+// literal counter.
+int CountRegexMatches(const std::wstring& hay, const std::wregex& re,
+                      bool whole) {
+  int n = 0;
+  size_t pos = 0;
+  while (pos <= hay.size()) {
+    std::wsmatch m;
+    if (!std::regex_search(hay.cbegin() + static_cast<ptrdiff_t>(pos),
+                           hay.cend(), m, re)) {
+      break;
+    }
+    const size_t start = pos + static_cast<size_t>(m.position(0));
+    const size_t len = static_cast<size_t>(m.length(0));
+    if (!whole || findguard::WholeWordBoundariesOk(hay, start, start + len)) {
+      ++n;
+      if (n >= 10000) break;
+    }
+    pos = start + (len == 0 ? 1 : len);
+  }
+  return n;
+}
+
+// Replace all regex matches in *text honouring whole-word boundaries.
+// Returns the number actually replaced, or -1 when the guard/compile
+// refused the pattern (status_out explains). Count and effect agree by
+// construction — the old count-then-regex_replace could report a capped
+// or whole-word-blind number.
+int ReplaceRegexMatches(std::wstring* text, const std::wstring& pat,
+                        const std::wstring& repl, bool match_case,
+                        bool whole, std::wstring* status_out) {
+  if (!text) {
+    return -1;
+  }
+  std::wregex re;
+  if (!CompileFindRegex(pat, match_case, text->size(), &re, status_out)) {
+    return -1;
+  }
+  const std::wstring hay = *text;
+  std::wstring out;
+  out.reserve(hay.size());
+  int n = 0;
+  size_t pos = 0;
+  while (pos <= hay.size()) {
+    std::wsmatch m;
+    if (!std::regex_search(hay.cbegin() + static_cast<ptrdiff_t>(pos),
+                           hay.cend(), m, re)) {
+      break;
+    }
+    const size_t start = pos + static_cast<size_t>(m.position(0));
+    const size_t len = static_cast<size_t>(m.length(0));
+    if (whole && !findguard::WholeWordBoundariesOk(hay, start, start + len)) {
+      // Not a whole-word match: copy through the first char and retry
+      // from the next position so an overlapping candidate can still hit.
+      out.append(hay, pos, start - pos + 1);
+      pos = start + 1;
+      continue;
+    }
+    out.append(hay, pos, start - pos);
+    out += m.format(repl);
+    ++n;
+    if (n >= 100000) {
+      pos = start + len;
+      break;
+    }
+    if (len == 0) {
+      if (start < hay.size()) {
+        out.push_back(hay[start]);
+        pos = start + 1;
+      } else {
+        pos = start + 1;
+      }
+    } else {
+      pos = start + len;
+    }
+  }
+  if (pos < hay.size()) {
+    out.append(hay, pos, std::wstring::npos);
+  }
+  if (n > 0) {
+    *text = std::move(out);
+  }
+  return n;
+}
+
+}  // namespace
+
 bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
                               std::wstring* status_out, bool sync_wysiwyg) {
   if (!edit_ || find_what_[0] == 0) {
@@ -11964,6 +12244,21 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
       *status_out = L"请输入查找内容";
     }
     return false;
+  }
+  if (find_regex_) {
+    // Guard before dispatching to any engine (native std::wregex or the
+    // source-view JS RegExp): neither has a timeout (AUDIT2/3 正则无超时).
+    const size_t hay_chars =
+        wysiwyg_ ? web_.CachedMarkdown().size()
+                 : static_cast<size_t>((std::max)(
+                       0, GetWindowTextLengthW(edit_)));
+    if (const wchar_t* reason =
+            findguard::RegexGuardReason(find_what_, hay_chars)) {
+      if (status_out) {
+        *status_out = reason;
+      }
+      return false;
+    }
   }
   if (wysiwyg_ && PathLooksMarkdown() && !web_.IsSourceMode() &&
       sync_wysiwyg && (find_regex_ || whole)) {
@@ -12005,30 +12300,19 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
 
   if (find_regex_) {
     const std::wstring hay = EditTextCpAligned();
-    std::wstring pat = find_what_;
-    if (whole) {
-      pat = L"\\b(?:" + pat + L")\\b";
-    }
-    std::wregex::flag_type flags = std::regex_constants::ECMAScript;
-    if (!match_case) {
-      flags |= std::regex_constants::icase;
-    }
     std::wregex re;
-    try {
-      re = std::wregex(pat, flags);
-    } catch (const std::regex_error&) {
-      if (status_out) {
-        *status_out = L"正则表达式无效";
-      }
+    if (!CompileFindRegex(find_what_, match_case, hay.size(), &re,
+                          status_out)) {
       return false;
     }
     CHARRANGE sel{};
     SendMessageW(edit_, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&sel));
     auto try_forward = [&](size_t from) -> bool {
-      if (from > hay.size()) {
-        return false;
-      }
-      for (int attempt = 0; attempt < 2; ++attempt) {
+      // Loop (not a single search) so whole-word post-filtering and
+      // zero-width matches can skip ahead to the next candidate.
+      const size_t initial_from = from;
+      bool first_candidate = true;
+      while (from <= hay.size()) {
         std::wsmatch m;
         // Search a sub-range instead of copying hay.substr(from): the copy
         // is O(n) and the backward loop below runs it once per match.
@@ -12040,8 +12324,17 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
         const size_t abs_start = from + static_cast<size_t>(m.position(0));
         const size_t len = static_cast<size_t>(m.length(0));
         // 零宽匹配原地命中时前进 1 字符，防止重复查找死锁。
-        if (len == 0 && abs_start == from && attempt == 0 && from < hay.size()) {
+        if (first_candidate && len == 0 && abs_start == initial_from &&
+            from < hay.size()) {
+          first_candidate = false;
           ++from;
+          continue;
+        }
+        first_candidate = false;
+        if (whole &&
+            !findguard::WholeWordBoundariesOk(hay, abs_start,
+                                              abs_start + len)) {
+          from = abs_start + (len == 0 ? 1 : len);
           continue;
         }
         const LONG start = static_cast<LONG>(abs_start);
@@ -12069,6 +12362,10 @@ bool NotesWindow::RunFindOnce(bool down, bool wrap, bool match_case, bool whole,
         const size_t abs_end = abs + static_cast<size_t>(m.length(0));
         if (abs_end > until) {
           break;
+        }
+        if (whole && !findguard::WholeWordBoundariesOk(hay, abs, abs_end)) {
+          pos = abs + (m.length(0) == 0 ? 1 : static_cast<size_t>(m.length(0)));
+          continue;
         }
         found = true;
         best_s = static_cast<LONG>(abs);
@@ -12199,26 +12496,23 @@ bool NotesWindow::RunReplaceOnce(bool match_case, bool whole, bool wrap,
         const std::wstring matched =
             hay.substr(static_cast<size_t>(sel.cpMin),
                        static_cast<size_t>(sel.cpMax - sel.cpMin));
-        std::wstring pat = find_what_;
-        if (whole) {
-          pat = L"\\b(?:" + pat + L")\\b";
+        std::wregex re;
+        if (!CompileFindRegex(find_what_, match_case, hay.size(), &re,
+                              status_out)) {
+          return false;
         }
-        std::wregex::flag_type flags = std::regex_constants::ECMAScript;
-        if (!match_case) {
-          flags |= std::regex_constants::icase;
-        }
-        try {
-          const std::wregex re(pat, flags);
+        // Only replace when the selection is exactly a match (and, for
+        // whole-word, sits on word boundaries incl. CJK neighbours).
+        if ((!whole ||
+             findguard::WholeWordBoundariesOk(
+                 hay, static_cast<size_t>(sel.cpMin),
+                 static_cast<size_t>(sel.cpMax))) &&
+            std::regex_match(matched, re)) {
           const std::wstring repl =
               std::regex_replace(matched, re, std::wstring(replace_with_));
           SendMessageW(edit_, EM_REPLACESEL, TRUE,
                        reinterpret_cast<LPARAM>(repl.c_str()));
           replaced = true;
-        } catch (const std::regex_error&) {
-          if (status_out) {
-            *status_out = L"正则表达式无效";
-          }
-          return false;
         }
       }
     } else {
@@ -12282,33 +12576,13 @@ int NotesWindow::RunReplaceAll(bool match_case, bool whole) {
     SyncFromWysiwyg();
   }
   if (find_regex_) {
-    std::wstring hay = EditTextCpAligned();
-    std::wstring pat = find_what_;
-    if (whole) {
-      pat = L"\\b(?:" + pat + L")\\b";
+    std::wstring out = EditTextCpAligned();
+    const int n = ReplaceRegexMatches(&out, find_what_, replace_with_,
+                                      match_case, whole, nullptr);
+    if (n <= 0) {
+      return 0;  // no match, or guard refused (dialog pre-check reports)
     }
-    std::wregex::flag_type flags = std::regex_constants::ECMAScript;
-    if (!match_case) {
-      flags |= std::regex_constants::icase;
-    }
-    try {
-      const std::wregex re(pat, flags);
-      int n = 0;
-      {
-        std::wsregex_iterator it(hay.begin(), hay.end(), re);
-        std::wsregex_iterator end;
-        for (; it != end; ++it) {
-          ++n;
-          if (n > 100000) {
-            break;
-          }
-        }
-      }
-      if (n <= 0) {
-        return 0;
-      }
-      const std::wstring out =
-          std::regex_replace(hay, re, std::wstring(replace_with_));
+    {
       SETTEXTEX st{};
       st.flags = ST_DEFAULT;
       st.codepage = 1200;
@@ -12324,8 +12598,6 @@ int NotesWindow::RunReplaceAll(bool match_case, bool whole) {
       MarkDirty();
       RefreshGutter();
       return n;
-    } catch (const std::regex_error&) {
-      return 0;
     }
   }
   int n = 0;
@@ -12388,15 +12660,9 @@ bool TextEqualsMatch(const std::wstring& hay, size_t pos, const std::wstring& ne
     }
   }
   if (whole) {
-    auto is_word = [](wchar_t c) {
-      return (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'Z') ||
-             (c >= L'a' && c <= L'z') || c == L'_' || c > 127;
-    };
-    if (pos > 0 && is_word(hay[pos - 1])) {
-      return false;
-    }
-    if (pos + needle.size() < hay.size() &&
-        is_word(hay[pos + needle.size()])) {
+    // Same word-char definition as the regex/source-view paths (ASCII +
+    // CJK ideographs), so whole-word means one thing everywhere.
+    if (!findguard::WholeWordBoundariesOk(hay, pos, pos + needle.size())) {
       return false;
     }
   }
@@ -12432,35 +12698,8 @@ int ReplaceAllRegexInWideString(std::wstring* text, const std::wstring& find,
   if (!text || find.empty()) {
     return 0;
   }
-  std::wstring pat = find;
-  if (whole) {
-    pat = L"\\b(?:" + pat + L")\\b";
-  }
-  std::wregex::flag_type flags = std::regex_constants::ECMAScript;
-  if (!match_case) {
-    flags |= std::regex_constants::icase;
-  }
-  try {
-    const std::wregex re(pat, flags);
-    int n = 0;
-    {
-      std::wsregex_iterator it(text->begin(), text->end(), re);
-      std::wsregex_iterator end;
-      for (; it != end; ++it) {
-        ++n;
-        if (n > 100000) {
-          break;
-        }
-      }
-    }
-    if (n <= 0) {
-      return 0;
-    }
-    *text = std::regex_replace(*text, re, repl);
-    return n;
-  } catch (const std::regex_error&) {
-    return 0;
-  }
+  // -1 = guard/compile refused; caller reports the tab as skipped.
+  return ReplaceRegexMatches(text, find, repl, match_case, whole, nullptr);
 }
 }  // namespace
 
@@ -12582,7 +12821,11 @@ int NotesWindow::RunReplaceAllTabs(bool match_case, bool whole) {
         use_regex
             ? ReplaceAllRegexInWideString(&wide, find, repl, match_case, whole)
             : ReplaceAllInWideString(&wide, find, repl, match_case, whole);
-    if (n <= 0) {
+    if (n < 0) {
+      skip(path, L"正则被守卫拒绝（过长/文档过大/可能灾难性回溯）", true);
+      continue;
+    }
+    if (n == 0) {
       continue;
     }
     std::string bytes;
@@ -12772,16 +13015,26 @@ void NotesWindow::ShowFind(bool replace) {
     json += L"\"}";
     return json;
   };
-  auto sync_from_json = [&](const std::wstring& json) {
-    wcsncpy_s(find_what_, MistJsonStringField(json, L"find").c_str(),
-              _TRUNCATE);
-    wcsncpy_s(replace_with_, MistJsonStringField(json, L"replace").c_str(),
-              _TRUNCATE);
+  // Returns an error status when input exceeds the buffer cap: the old
+  // _TRUNCATE silently searched/replaced for a 255-char prefix of what
+  // the user typed (AUDIT2/3 查找串静默截断扩大误伤).
+  auto sync_from_json = [&](const std::wstring& json) -> std::wstring {
+    const std::wstring find_in = MistJsonStringField(json, L"find");
+    const std::wstring repl_in = MistJsonStringField(json, L"replace");
+    if (find_in.size() > findguard::kMaxFindChars ||
+        repl_in.size() > findguard::kMaxFindChars) {
+      return L"查找/替换内容过长（上限 " +
+             std::to_wstring(findguard::kMaxFindChars) +
+             L" 字符），未执行";
+    }
+    wcsncpy_s(find_what_, find_in.c_str(), _TRUNCATE);
+    wcsncpy_s(replace_with_, repl_in.c_str(), _TRUNCATE);
     find_match_case_ = json.find(L"\"match_case\":true") != std::wstring::npos;
     find_whole_word_ = json.find(L"\"whole_word\":true") != std::wstring::npos;
     find_regex_ = json.find(L"\"regex\":true") != std::wstring::npos;
     find_wrap_ = json.find(L"\"wrap\":false") == std::wstring::npos;
     find_all_tabs_ = json.find(L"\"all_tabs\":true") != std::wstring::npos;
+    return std::wstring();
   };
   dlg.on_message = [&](const std::wstring& json) -> bool {
     const std::wstring type = MistJsonStringField(json, L"type");
@@ -12796,13 +13049,40 @@ void NotesWindow::ShowFind(bool replace) {
     if (id == L"close") {
       return true;
     }
-    sync_from_json(json);
+    if (const std::wstring sync_err = sync_from_json(json);
+        !sync_err.empty()) {
+      status = sync_err;
+      MistWebDialogPushState(&dlg);
+      return false;
+    }
+    if (find_regex_) {
+      // Pre-check so replace/replace-all/source-view paths report the
+      // guard refusal instead of a bare "已替换 0 处".
+      const size_t hay_chars =
+          wysiwyg_ ? web_.CachedMarkdown().size() : CurrentPlainText().size();
+      if (const wchar_t* reason =
+              findguard::RegexGuardReason(find_what_, hay_chars)) {
+        status = reason;
+        MistWebDialogPushState(&dlg);
+        return false;
+      }
+    }
     auto match_count = [&]() -> int {
       // Count in the current document so the dialog can show 共 N 处
       // instead of a bare found/not-found (audit #18).
       if (find_what_[0] == 0) return 0;
       std::wstring hay = wysiwyg_ ? web_.CachedMarkdown()
                                   : CurrentPlainText();
+      if (find_regex_) {
+        // Count with the same semantics find/replace use (regex +
+        // whole-word boundaries), not a literal substring count.
+        std::wregex re;
+        if (!CompileFindRegex(find_what_, find_match_case_, hay.size(),
+                              &re, nullptr)) {
+          return 0;
+        }
+        return CountRegexMatches(hay, re, find_whole_word_);
+      }
       std::wstring needle = find_what_;
       if (!find_match_case_) {
         for (auto& ch : hay) ch = towlower(ch);
@@ -12811,9 +13091,12 @@ void NotesWindow::ShowFind(bool replace) {
       int n = 0;
       size_t pos = 0;
       while ((pos = hay.find(needle, pos)) != std::wstring::npos) {
-        ++n;
+        if (!find_whole_word_ ||
+            findguard::WholeWordBoundariesOk(hay, pos, pos + needle.size())) {
+          ++n;
+          if (n >= 10000) break;
+        }
         pos += needle.size() ? needle.size() : 1;
-        if (n >= 10000) break;
       }
       return n;
     };
@@ -12869,7 +13152,9 @@ bool NotesWindow::ShowAccountLoginDialog() {
   dlg.user_data_subdir = L"webview2-mist-account-login";
   dlg.html_path = html;
   dlg.build_state = []() -> std::wstring {
-    return L"{\"type\":\"state\",\"mode\":\"login\"}";
+    return std::wstring(
+               L"{\"type\":\"state\",\"mode\":\"login\",\"lang\":\"") +
+           MistJsonEscape(WidenUtf8(CurrentLang())) + L"\"}";
   };
   // Login/register do blocking network I/O (up to ~60 s with a dead server).
   // Running them inside on_message froze the dialog: WebView2 delivers that
@@ -12911,8 +13196,8 @@ bool NotesWindow::ShowAccountLoginDialog() {
       // 保留明确答复，避免越界调用得到模糊的失败提示。
       MistWebDialogPostJson(
           &dlg,
-          L"{\"type\":\"result\",\"ok\":false,"
-          L"\"error\":\"注册已关闭，请联系站长开通账号。\"}");
+          std::wstring(L"{\"type\":\"result\",\"ok\":false,\"error\":\"") +
+              MistJsonEscape(Tr("login_register_closed")) + L"\"}");
       return false;
     }
     if (id == L"login") {
@@ -12951,11 +13236,12 @@ bool NotesWindow::ShowAccountLoginDialog() {
             // 顺手派生并 DPAPI 缓存加密主密钥，使 DeskTidy 验证器自动免密解锁。
             VaultHttpUnlock(pass);
           } else {
-            const wchar_t* reason =
+            const std::wstring reason = Tr(
                 lerr == VaultLoginError::Network
-                    ? L"无法连接服务器，请检查网络后重试。"
-                    : (lerr == VaultLoginError::Empty ? L"请填写用户名和密码。"
-                                                      : L"用户名或密码错误。");
+                    ? "login_err_network"
+                    : (lerr == VaultLoginError::Empty
+                           ? "login_err_empty"
+                           : "login_err_credentials"));
             reply = std::wstring(L"{\"type\":\"result\",\"ok\":false,"
                                  L"\"error\":\"") +
                     MistJsonEscape(reason) + L"\"}";
@@ -13013,7 +13299,7 @@ bool NotesWindow::ShowAccountLoginDialog() {
           reply = L"{\"type\":\"result\",\"ok\":true}";
         } else {
           const std::wstring msg =
-              err.empty() ? L"浏览器一键登录失败或已取消，请重试。" : err;
+              err.empty() ? Tr("login_browser_failed_cancel") : err;
           reply = std::wstring(L"{\"type\":\"result\",\"ok\":false,"
                                L"\"error\":\"") +
                   MistJsonEscape(msg) + L"\"}";
@@ -13060,7 +13346,8 @@ bool NotesWindow::ShowAccountLoginDialog() {
     std::lock_guard<std::mutex> lk(auth->mu);
     return !auth->busy;  // busy login: veto close until it settles
   };
-  MistWebDialogRun(&dlg, L"在线笔记", 400, 425);
+  const std::wstring login_title = Tr("login_title_online_notes");
+  MistWebDialogRun(&dlg, login_title.c_str(), 400, 425);
   return logged_in;
 }
 
@@ -14117,6 +14404,29 @@ void NotesWindow::PushLibraryRailState(bool refresh_online) {
 
 void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   const std::wstring id = LibJsonString(json, L"id");
+  // Bridge path whitelist (AUDIT3 P1-3): the page may only act on paths the
+  // host itself put on the rail — open tabs plus the library listing —
+  // never on an arbitrary local path it invents. Mirrors the search
+  // window's ResolveClickedResult回查范式.
+  auto is_known_rail_path = [this](const std::wstring& path) {
+    if (path.empty() || IsVaultAccountsNotePath(path)) return false;
+    if (IsOnlineNotePath(path)) return true;
+    const std::wstring key = NormalizePathKey(path);
+    for (const auto& tp : tab_paths_) {
+      if (_wcsicmp(NormalizePathKey(tp).c_str(), key.c_str()) == 0) {
+        return true;
+      }
+    }
+    for (const auto& full : ListNoteFiles(NotesLibraryDir(false))) {
+      if (_wcsicmp(NormalizePathKey(full).c_str(), key.c_str()) == 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto reject_unknown = [](const wchar_t* what) {
+    LogLine(L"[library] rejected %s for path not on rail", what);
+  };
   if (id == L"login") {
     EnsureLibraryCloudLogin();
     if (VaultHttpLoggedIn()) {
@@ -14152,6 +14462,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"open_local") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path) || IsOnlineNotePath(path)) {
+      reject_unknown(L"open_local");
+      return;
+    }
     if (!path.empty()) {
       OpenPaths({path});
       // Search hits carry the match line — jump there once the tab loads.
@@ -14177,12 +14491,21 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
     return;
   }
   if (id == L"to_cloud") {
-    ConvertPathToCloud(LibJsonString(json, L"path"));
+    const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path) || IsOnlineNotePath(path)) {
+      reject_unknown(L"to_cloud");
+      return;
+    }
+    ConvertPathToCloud(path);
     return;
   }
   if (id == L"to_local") {
-    ConvertPathToLocal(LibJsonString(json, L"path"),
-                       LibJsonInt(json, L"note_id"));
+    const std::wstring path = LibJsonString(json, L"path");
+    if (!path.empty() && !is_known_rail_path(path)) {
+      reject_unknown(L"to_local");
+      return;
+    }
+    ConvertPathToLocal(path, LibJsonInt(json, L"note_id"));
     return;
   }
   if (id == L"reorder") {
@@ -14192,9 +14515,17 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
     // like the Win32 fallback. `section` is "online" or "local"; the ordered
     // keys are the same normalized row keys the page uses.
     const std::wstring section = LibJsonString(json, L"section");
-    const std::vector<std::wstring> order =
-        LibJsonStringArray(json, L"order");
-    if (!section.empty() && !order.empty()) {
+    std::vector<std::wstring> order = LibJsonStringArray(json, L"order");
+    if (order.size() > 4096) order.resize(4096);
+    bool order_sane = (section == L"online" || section == L"local");
+    for (const auto& k : order) {
+      if (k.empty() || k.size() > 4096 ||
+          secguard::HasControlChars(k, false)) {
+        order_sane = false;
+        break;
+      }
+    }
+    if (order_sane && !order.empty()) {
       // Key by a synthetic dir under the section so it cannot collide with a
       // real library directory, and so online/local stay separate.
       const std::wstring key =
@@ -14269,6 +14600,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"pin") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path)) {
+      reject_unknown(L"pin");
+      return;
+    }
     if (!path.empty()) {
       TogglePinPath(path);
       PushLibraryRailState(false);
@@ -14277,6 +14612,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"lock") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path)) {
+      reject_unknown(L"lock");
+      return;
+    }
     if (!path.empty()) {
       ToggleLockPath(path);
       PushLibraryRailState(false);
@@ -14290,7 +14629,9 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
       RenameOnlineNote(note_id, LibJsonString(json, L"title"));
       return;
     }
-    if (path.empty() || IsVaultAccountsNotePath(path)) {
+    if (path.empty() || IsVaultAccountsNotePath(path) ||
+        !is_known_rail_path(path) || IsOnlineNotePath(path)) {
+      reject_unknown(L"rename");
       return;
     }
     std::wstring name = path;
@@ -14316,7 +14657,9 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
       DeleteOnlineNote(note_id, LibJsonString(json, L"title"));
       return;
     }
-    if (path.empty()) {
+    if (path.empty() || !is_known_rail_path(path) ||
+        IsOnlineNotePath(path)) {
+      reject_unknown(L"delete");
       return;
     }
     sidebar_multi_.clear();
@@ -14330,8 +14673,15 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
     // Rail multi-select (Ctrl/Shift). Local paths go through the existing
     // DeleteSidebarSelected (recycle bin + locked/vault guards + confirm);
     // pure-cloud ids get one confirm, then delete without per-note prompts.
-    const std::vector<std::wstring> paths =
-        LibJsonStringArray(json, L"paths");
+    std::vector<std::wstring> paths;
+    for (const auto& candidate : LibJsonStringArray(json, L"paths")) {
+      if (paths.size() >= 512) break;
+      if (is_known_rail_path(candidate) && !IsOnlineNotePath(candidate)) {
+        paths.push_back(candidate);
+      } else {
+        reject_unknown(L"batch_delete");
+      }
+    }
     std::vector<int> online_ids;
     {
       const size_t at = json.find(L"\"online_ids\"");
@@ -14352,6 +14702,7 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
         }
       }
     }
+    if (online_ids.size() > 512) online_ids.resize(512);
     if (!online_ids.empty() &&
         !MistConfirm(hwnd_, L"批量删除",
                      (L"确定从云端删除所选 " +
@@ -14374,6 +14725,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"reveal") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path)) {
+      reject_unknown(L"reveal");
+      return;
+    }
     if (!path.empty()) {
       RevealPathInExplorer(path);
     }
@@ -14381,6 +14736,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"export_docx") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path)) {
+      reject_unknown(L"export_docx");
+      return;
+    }
     if (!path.empty()) {
       ExportWord(path);
     }
@@ -14388,6 +14747,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"export_pdf") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path)) {
+      reject_unknown(L"export_pdf");
+      return;
+    }
     if (!path.empty()) {
       ExportPdf(path);
     }
@@ -14395,6 +14758,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"export_md") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path)) {
+      reject_unknown(L"export_md");
+      return;
+    }
     if (!path.empty()) {
       ExportMarkdown(path);
     }
@@ -14402,6 +14769,10 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
   }
   if (id == L"export_html") {
     const std::wstring path = LibJsonString(json, L"path");
+    if (!is_known_rail_path(path)) {
+      reject_unknown(L"export_html");
+      return;
+    }
     if (!path.empty()) {
       ExportHtml(path);
     }
@@ -14412,6 +14783,35 @@ void NotesWindow::HandleLibraryRailAction(const std::wstring& json) {
 void NotesWindow::ConvertPathToCloud(const std::wstring& path) {
   if (path.empty() || IsVaultAccountsNotePath(path) || IsOnlineNotePath(path)) {
     return;
+  }
+  // 转云 reads the file and uploads it: only library notes, note-like
+  // extensions, bounded size — never an arbitrary local file (AUDIT3 P1-3).
+  {
+    const std::wstring lib_root = NotesLibraryDir(false);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    const bool stat_ok =
+        GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+        !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    const unsigned long long size =
+        stat_ok ? (static_cast<unsigned long long>(fad.nFileSizeHigh) << 32) |
+                      fad.nFileSizeLow
+                : 0;
+    static const wchar_t* kNoteExts[] = {L".md",   L".markdown", L".txt",
+                                         L".text", L".rtf",      L".log",
+                                         L".csv",  L".json",     L".xml",
+                                         L".yml",  L".yaml",     L".toml",
+                                         L".ini",  L".rst",      L".tex"};
+    bool ext_ok = false;
+    for (const wchar_t* e : kNoteExts) {
+      if (secguard::PathExtensionLower(path) == e) ext_ok = true;
+    }
+    if (!stat_ok || !ext_ok || size > 16ull * 1024 * 1024 ||
+        !ipcguard::ExistingPathWithinDir(path, lib_root)) {
+      MistAlert(hwnd_, L"转云",
+                L"只能把笔记库内的笔记文件转到云端（库外文件请先移入笔记库）。",
+                MistMsgTone::Warn);
+      return;
+    }
   }
   if (!VaultHttpLoggedIn()) {
     EnsureLibraryCloudLogin();
@@ -17990,6 +18390,14 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           // Push current local note to cloud online notes (reuse ConvertPathToCloud
           // for saved local files so cloud_sync_ link dedupes instead of duplicating).
           Save(true);
+          if (dirty_) {
+            // Save aborted (e.g. pull timeout): converting now would
+            // upload the stale on-disk/cache version (AUDIT2/3).
+            MistAlert(hwnd_, L"转在线",
+                      L"当前笔记未能保存，已取消转在线，以免上传旧版内容。",
+                      MistMsgTone::Warn);
+            break;
+          }
           if (!path_.empty() && !IsOnlineNotePath(path_)) {
             ConvertPathToCloud(path_);
             break;
@@ -18004,7 +18412,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           // WYSIWYG 之外 web_ 里可能留着上一篇笔记的缓存；只有当前确实处于
           // WYSIWYG 模式时才用它，否则一律读 RichEdit 正文。
           std::wstring body = wysiwyg_ && web_.Ready()
-                                  ? web_.PullMarkdown(300, web_.CachedMarkdown())
+                                  ? web_.PullMarkdown(
+                                      PullTimeoutMsForDoc(
+                                          web_.CachedMarkdown().size(), 300),
+                                      web_.CachedMarkdown())
                                   : std::wstring();
           if (body.empty() && edit_) {
             const int len = GetWindowTextLengthW(edit_);
@@ -18354,8 +18765,13 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         EnsureTabStates();
         if (tab_index_ >= 0 &&
             tab_index_ < static_cast<int>(tab_states_.size())) {
-          tab_states_[static_cast<size_t>(tab_index_)].title_hint =
-              NativeTitleText();
+          auto& st = tab_states_[static_cast<size_t>(tab_index_)];
+          st.title_hint = NativeTitleText();
+          if (TrimWsLocal(st.title_hint).empty()) {
+            // Title line deleted: a title typed next is a fresh H1, not
+            // a resurrected "##" from the cleared heading.
+            st.title_level = 1;
+          }
         }
         RefreshCurrentTabLabel();
         RefreshTitle();
@@ -19230,7 +19646,9 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     case WM_CLOSE:
-      ConfirmCloseAll();
+      if (!ConfirmCloseAll()) {
+        return 0;  // unsaved edits kept; window stays open
+      }
       if (hwnd_ && IsWindowVisible(hwnd_)) {
         ShowWindow(hwnd_, SW_HIDE);
       }
@@ -19313,6 +19731,21 @@ bool NotesWindow::ConfirmCloseAll() {
       }
       Save(true);
     }
+  }
+  if (dirty_) {
+    // Save did not complete (pull timeout, encode/write failure): closing
+    // would discard the edits. Only proceed on explicit discard; the
+    // caller keeps the window open when this returns false (AUDIT2/3).
+    if (!MistConfirm(hwnd_, L"未保存的修改",
+                     L"当前笔记未能保存（见状态栏/提示）。\n"
+                     L"仍要关闭并丢弃未保存的修改吗？",
+                     MistMsgTone::Warn)) {
+      PersistTabs();
+      PersistViewSettings();
+      return false;
+    }
+    dirty_ = false;
+    dirty_since_ = 0;
   }
   PersistTabs();
   PersistViewSettings();

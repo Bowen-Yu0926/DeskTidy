@@ -1,5 +1,6 @@
 #include "markdown_preview.h"
 
+#include "ipc_guard.h"
 #include "mist_msg.h"
 #include "paths_util.h"
 
@@ -284,29 +285,39 @@ std::string ConvertMarkdown(const std::string& md,
 
 std::string ResolveImageSrc(const std::string& src,
                             const std::wstring& base_dir) {
-  if (src.empty() || src.rfind("http://", 0) == 0 ||
-      src.rfind("https://", 0) == 0 || src.rfind("data:", 0) == 0 ||
-      src.rfind("file:", 0) == 0 || src[0] == '#') {
+  if (src.empty() || src[0] == '#') {
+    return src;
+  }
+  // Remote/data images stay references (nothing local is read). Local
+  // references — relative, absolute, or file:/// — must resolve to an
+  // image inside the note's directory, otherwise they are dropped so a
+  // shared HTML export/preview cannot leak arbitrary local files
+  // (AUDIT3 P1-4).
+  if (src.rfind("http://", 0) == 0 || src.rfind("https://", 0) == 0 ||
+      src.rfind("data:image/", 0) == 0) {
     return src;
   }
   if (base_dir.empty()) {
-    return src;
+    return "";
   }
   std::wstring rel = WidenUtf8(src);
+  if (rel.rfind(L"file:///", 0) == 0) {
+    rel = rel.substr(8);
+  } else if (rel.rfind(L"file:", 0) == 0) {
+    return "";
+  }
   for (wchar_t& c : rel) {
     if (c == L'/') {
       c = L'\\';
     }
   }
-  const std::wstring full = JoinPath(base_dir, rel);
-  wchar_t canon[MAX_PATH * 4] = {};
-  const DWORD n =
-      GetFullPathNameW(full.c_str(), static_cast<DWORD>(MAX_PATH * 4), canon,
-                       nullptr);
-  if (n == 0 || n >= MAX_PATH * 4) {
-    return src;
+  const std::wstring full =
+      (rel.size() >= 2 && rel[1] == L':') ? rel : JoinPath(base_dir, rel);
+  if (!ipcguard::ExistingImageWithinDirs(full, {base_dir})) {
+    return "";
   }
-  return PathToFileUri(canon);
+  const std::wstring final_path = ipcguard::FinalPathOf(full);
+  return PathToFileUri(final_path.empty() ? full : final_path);
 }
 
 std::wstring MarkdownToHtmlDocument(const std::wstring& md,
@@ -358,26 +369,40 @@ bool PreviewMarkdownText(HWND owner, const std::wstring& md,
   }
   // One fixed file meant previewing note B reused note A's URL, so the browser
   // just re-focused the existing tab and kept showing A. A fresh name per
-  // preview makes the navigation a real load.
-  static std::atomic<unsigned long> s_preview_seq{0};
-  const std::wstring path =
-      JoinPath(NativeDataDir(), L"preview_note_" +
-                                    std::to_wstring(GetCurrentProcessId()) +
-                                    L"_" +
-                                    std::to_wstring(s_preview_seq.fetch_add(
-                                        1, std::memory_order_relaxed)) +
-                                    L".html");
-  {
-    std::ofstream out(path, std::ios::binary);
-    if (!out) {
-      MistAlert(owner, L"预览", L"无法写入预览文件。", MistMsgTone::Warn);
-      return false;
+  // preview makes the navigation a real load. The name is unpredictable and
+  // created with CREATE_NEW so a pre-planted symlink at a guessed
+  // preview_note_<pid>_<seq>.html can never redirect the write.
+  const std::string bytes = NarrowUtf8(html);
+  std::wstring path;
+  for (int attempt = 0; attempt < 16 && path.empty(); ++attempt) {
+    const std::wstring token = ipcguard::RandomTokenHex().substr(0, 32);
+    if (token.empty()) break;
+    const std::wstring cand =
+        JoinPath(NativeDataDir(), L"preview_note_" + token + L".html");
+    HANDLE h = CreateFileW(cand.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+      if (GetLastError() != ERROR_FILE_EXISTS &&
+          GetLastError() != ERROR_ALREADY_EXISTS) {
+        break;
+      }
+      continue;
     }
-    out << NarrowUtf8(html);
-    if (!out) {
-      MistAlert(owner, L"预览", L"写入预览文件失败。", MistMsgTone::Warn);
-      return false;
+    DWORD written = 0;
+    const bool ok =
+        WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()),
+                  &written, nullptr) &&
+        written == bytes.size() && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) {
+      DeleteFileW(cand.c_str());
+      break;
     }
+    path = cand;
+  }
+  if (path.empty()) {
+    MistAlert(owner, L"预览", L"无法写入预览文件。", MistMsgTone::Warn);
+    return false;
   }
   const HINSTANCE r =
       ShellExecuteW(owner, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);

@@ -2,6 +2,8 @@
 
 #include <Windows.h>
 
+#include "security_guards.h"
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -53,22 +55,34 @@ class NotesWebView {
   // shell folder and 404 — the page prefixes relative srcs with this dir.
   void SetMarkdown(const std::wstring& md,
                    const std::wstring& base_dir = std::wstring());
+  // Result of a checked pull. ok=false means the page did not answer for
+  // the current document in time (timeout, script failure, stale-token
+  // reply, stale-document guard rejection): md then holds the host cache,
+  // which may be missing the user's last input. Callers that would mark
+  // the note saved MUST abort on ok=false instead of writing the cache
+  // (AUDIT2/3 pull 超时旧缓存标已保存丢输入).
+  struct PullResult {
+    bool ok = false;
+    std::wstring md;
+  };
   // Non-blocking pull: ask Toast for its current markdown and deliver the
   // result (validated against a stale previous-tab document) via `done` on
-  // the UI thread. If the WebView is busy/not ready `done` is called
-  // synchronously with the host cache. Used by the Save path so Ctrl+S does
-  // not stall the message pump on Sleep() polling.
-  void PullMarkdownAsync(DWORD timeout_ms,
-                         const std::wstring& expected_first_line,
-                         std::function<void(const std::wstring&)> done);
+  // the UI thread. If the WebView is not ready / still applying a new
+  // document, `done` is called synchronously with ok=true and the host
+  // cache (authoritative in those states). A timeout delivers ok=false.
+  // Used by the Save path so Ctrl+S does not stall the message pump on
+  // Sleep() polling.
+  void PullMarkdownAsync(
+      DWORD timeout_ms, const std::wstring& expected_first_line,
+      std::function<void(bool ok, const std::wstring&)> done);
   // Invalidate an in-flight PullMarkdownAsync without invoking its callback
   // (a synchronous save or teardown is taking over).
   void CancelAsyncPull();
   // Last known markdown (updated by SetMarkdown / Toast `changed`) — no IPC.
   const std::wstring& CachedMarkdown() const { return pending_md_; }
   // Internal: synchronous pull without the async-callback hand-off.
-  std::wstring PullMarkdownSync(DWORD timeout_ms,
-                                const std::wstring& expected_first_line);
+  PullResult PullMarkdownSync(DWORD timeout_ms,
+                              const std::wstring& expected_first_line);
   // Monotonic counter bumped on every pending_md_ change. Lets periodic
   // consumers (e.g. the 800ms note status bar) skip re-hashing the whole
   // document when nothing changed since the last read.
@@ -88,6 +102,12 @@ class NotesWebView {
   // is from a stale document still rendered in the WebView; it is discarded.
   // If an async pull (e.g. SaveAsync) was in flight, its callback is still
   // delivered — with this pull's result — instead of being dropped.
+  // PullMarkdownChecked reports timeout/failure via PullResult::ok; the
+  // plain PullMarkdown wrapper keeps the old cache-on-failure behaviour
+  // for read-only callers that cannot act on the distinction.
+  PullResult PullMarkdownChecked(
+      DWORD timeout_ms = 1500,
+      const std::wstring& expected_first_line = std::wstring());
   std::wstring PullMarkdown(DWORD timeout_ms = 1500,
                             const std::wstring& expected_first_line = std::wstring());
   // After a successful Save: clear Toast mdDirty + cancel debounced `changed`
@@ -155,6 +175,11 @@ class NotesWebView {
   std::function<void()> on_content_ready;
   // Fires when the in-page Markdown source/visual view toggles (keeps C++ in sync).
   std::function<void(bool on)> on_source_mode_changed;
+  // Title line edited in the full-document source view: the native title
+  // field must follow, or save-compose (native title authoritative)
+  // would revert the source edit. Level is the ATX level (1-6).
+  std::function<void(const std::wstring& title, int level)>
+      on_title_from_source;
   // Ctrl+F / F3 from WebView (replace Chromium find bar — market note find).
   std::function<void(bool replace)> on_find;
   std::function<void(bool down)> on_find_again;
@@ -180,12 +205,19 @@ class NotesWebView {
 
  private:
   void NavigateHome();
+  // Resume a hide-suspended page before talking to it (ExecuteScript /
+  // PostWebMessage / sync pulls stall on a suspended page).
+  void ResumeForHostCall();
   void OnReady();
   void OnWebMessage(const std::wstring& json);
   // True only while a SetMarkdown handshake is legitimately in flight.
   // Falls back to false after 5s so a page that never posts contentReady
   // cannot suppress dirty/changed posts forever.
   bool SetHandshakeActive() const;
+  // Pull failed/timed out: adopt any `changed` body stashed during the
+  // pull (newer than the pre-pull cache) into pending_md_. No-op when the
+  // stash is empty. Always clears the stash.
+  void AdoptPullStash();
   static LRESULT CALLBACK HostProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleHost(UINT msg, WPARAM wparam, LPARAM lparam);
 
@@ -203,7 +235,13 @@ class NotesWebView {
   bool async_pull_pending_ = false;
   std::wstring async_pull_cache_before_;
   std::wstring async_pull_expected_head_;
-  std::function<void(const std::wstring&)> async_pull_done_;
+  std::function<void(bool ok, const std::wstring&)> async_pull_done_;
+  // Newest `changed` body that arrived while a pull owned pending_md_.
+  // Those posts used to be dropped, so a pull timeout fell back to a cache
+  // older than the user's last input. On pull failure the stash (which is
+  // newer than the pre-pull cache) is adopted into pending_md_ instead.
+  std::wstring pull_stash_md_;
+  bool pull_stash_valid_ = false;
   // After SetMarkdown, ignore in-flight `changed` bodies from the previous
   // document until Toast posts contentReady for the new set.
   bool applying_set_ = false;
@@ -249,6 +287,10 @@ class NotesWebView {
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   int last_ww_height_ = -1;     // Skip redundant Toast setHeight scripts.
   int visible_state_ = -1;      // -1 未知，0 隐藏，1 可见（跳过冗余 put_IsVisible）。
+  // Hide TrySuspend state (webview_guard.h); shared so the async
+  // suspend completion can outlive this object.
+  std::shared_ptr<secguard::WebSuspendState> suspend_state_ =
+      std::make_shared<secguard::WebSuspendState>();
   bool has_last_bounds_ = false;
   RECT last_bounds_{};          // 跳过冗余 put_Bounds COM IPC。
 };
