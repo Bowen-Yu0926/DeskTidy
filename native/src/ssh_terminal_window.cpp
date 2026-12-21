@@ -8,6 +8,7 @@
 #include "mist_webview.h"
 #include "paths_util.h"
 #include "ssh_core.h"
+#include "ssh_output_queue.h"
 #include "ssh_store.h"
 #include "ssh_sync.h"  // 私钥同步 UI 挂点（开关/口令/状态 UI 另做）
 #include "theme_surface.h"
@@ -111,19 +112,37 @@ const ConPtyApi& ConPty() {
 }
 
 std::wstring FindOpenSshExe(const wchar_t* leaf) {
-  wchar_t system_dir[MAX_PATH] = {};
-  if (GetSystemDirectoryW(system_dir, MAX_PATH) > 0) {
-    const std::wstring candidate =
-        JoinPath(JoinPath(system_dir, L"OpenSSH"), leaf);
-    if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
-      return candidate;
+  // Dynamic buffers: a fixed MAX_PATH silently truncated a deep system /
+  // PATH location and ssh.exe then "did not exist" (AUDIT4 P1-6).
+  std::wstring system_dir(MAX_PATH, L'\0');
+  for (;;) {
+    const UINT n = GetSystemDirectoryW(
+        system_dir.data(), static_cast<UINT>(system_dir.size()));
+    if (n == 0) break;
+    if (n < system_dir.size()) {
+      system_dir.resize(n);
+      const std::wstring candidate =
+          JoinPath(JoinPath(system_dir, L"OpenSSH"), leaf);
+      if (GetFileAttributesW(LongPathForWin32(candidate).c_str()) !=
+          INVALID_FILE_ATTRIBUTES) {
+        return candidate;
+      }
+      break;
     }
+    system_dir.resize(n + 1);
   }
-  wchar_t found[MAX_PATH] = {};
-  if (SearchPathW(nullptr, leaf, L".exe", MAX_PATH, found, nullptr) > 0) {
-    return found;
+  std::wstring found(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = SearchPathW(nullptr, leaf, L".exe",
+                                static_cast<DWORD>(found.size()), found.data(),
+                                nullptr);
+    if (n == 0) return {};
+    if (n < found.size()) {
+      found.resize(n);
+      return found;
+    }
+    found.resize(n + 1);  // n = required size incl. NUL when truncated
   }
-  return {};
 }
 
 std::wstring JsonStr(const std::string& utf8) {
@@ -256,9 +275,12 @@ struct SshTerminalWindow::Impl {
     HANDLE pipe_out_read = nullptr;   // 子进程 stdout → 读线程
     std::thread reader;
     std::thread writer;
-    std::mutex out_mu;
-    std::string out_queue;
+    // Bounded output queue with backpressure (ssh_output_queue.h):
+    // a flooding remote blocks the reader (pipe flow control) instead
+    // of growing memory without bound; no output is dropped.
+    sshout::BoundedOutputQueue out_queue;
     std::atomic<bool> out_posted{false};
+    long long last_backpressure_notice_ms = 0;  // UI thread only
     std::mutex in_mu;
     std::condition_variable in_cv;
     std::string in_queue;
@@ -1018,14 +1040,28 @@ struct SshTerminalWindow::Impl {
     session->rows = rows;
 
     // Job 对象：KILL_ON_JOB_CLOSE，deskTerm 崩溃/被杀时 ssh 子进程
-    // 随 Job 关闭被系统清理，不留孤儿。
+    // 随 Job 关闭被系统清理，不留孤儿。绑定链任一步失败都拒绝启动
+    // 会话并明示（AUDIT4 P1-7）：静默降级会留下一个已认证的孤儿
+    // ssh 进程，用户无从知晓也无从清理——宁可这次连不上。
     session->job = CreateJobObjectW(nullptr, nullptr);
-    if (session->job) {
+    bool job_ok = session->job != nullptr;
+    DWORD job_error = job_ok ? 0 : GetLastError();
+    if (job_ok) {
       JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
       limits.BasicLimitInformation.LimitFlags =
           JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-      SetInformationJobObject(session->job, JobObjectExtendedLimitInformation,
-                              &limits, sizeof(limits));
+      job_ok = SetInformationJobObject(
+                   session->job, JobObjectExtendedLimitInformation, &limits,
+                   sizeof(limits)) != FALSE;
+      if (!job_ok) job_error = GetLastError();
+    }
+    if (!job_ok) {
+      LogLineA("[ssh] job setup failed error=%lu, refusing session",
+               static_cast<unsigned long>(job_error));
+      *error = TrFmt("ssh_job_create_failed",
+                     std::to_wstring(job_error));
+      TeardownSession(session, false);
+      return nullptr;
     }
 
     std::vector<std::wstring> argv_w;
@@ -1064,8 +1100,19 @@ struct SshTerminalWindow::Impl {
       return nullptr;
     }
     session->process = pi.hProcess;
-    if (session->job) {
-      AssignProcessToJobObject(session->job, pi.hProcess);
+    // 子进程仍挂起（CREATE_SUSPENDED）：绑定失败就在恢复运行前
+    // 终止它，绝不放行一个不受 Job 约束的已认证会话。
+    if (!AssignProcessToJobObject(session->job, pi.hProcess)) {
+      const DWORD assign_error = GetLastError();
+      LogLineA("[ssh] AssignProcessToJobObject failed error=%lu, "
+               "terminating session",
+               static_cast<unsigned long>(assign_error));
+      *error = TrFmt("ssh_job_assign_failed",
+                     std::to_wstring(assign_error));
+      TerminateProcess(pi.hProcess, 1);
+      CloseHandle(pi.hThread);
+      TeardownSession(session, false);
+      return nullptr;
     }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
@@ -1075,13 +1122,15 @@ struct SshTerminalWindow::Impl {
     session->reader = std::thread([session, notify, session_id] {
       char buf[16384];
       DWORD read = 0;
+      auto post_output = [&] {
+        if (!session->out_posted.exchange(true)) {
+          PostMessageW(notify, kMsgOutput,
+                       static_cast<WPARAM>(session_id), 0);
+        }
+      };
       while (ReadFile(session->pipe_out_read, buf, sizeof(buf), &read,
                       nullptr) &&
              read > 0) {
-        {
-          std::lock_guard<std::mutex> lk(session->out_mu);
-          session->out_queue.append(buf, read);
-        }
         session->last_output_ms.store(NowMs());
         session->saw_output.store(true);
         {
@@ -1092,10 +1141,15 @@ struct SshTerminalWindow::Impl {
                 0, session->output_tail.size() - 4096);
           }
         }
-        if (!session->out_posted.exchange(true)) {
-          PostMessageW(notify, kMsgOutput,
-                       static_cast<WPARAM>(session_id), 0);
+        // 先通知 UI 来排空，再入队：队列满时 Push 阻塞读线程形成
+        // 背压（远端被管道流控暂停，输出不丢，见
+        // ssh_output_queue.h）；入队后再通知一次，覆盖 UI 恰在
+        // 阻塞期间排空并清掉 posted 标志、余量无人唤醒的竞态。
+        post_output();
+        if (!session->out_queue.Push(buf, read)) {
+          break;  // teardown Stop()：会话销毁中，余量无处可去
         }
+        post_output();
       }
       // 管道 EOF = 子进程退出或 ConPTY 关闭。等退出码（上限 3 秒，
       // 避免 ssh 挂死时读线程永久阻塞；超时按断开处理）。
@@ -1166,6 +1220,8 @@ struct SshTerminalWindow::Impl {
       session->in_stop = true;
     }
     session->in_cv.notify_all();
+    // 唤醒可能因输出队列满而阻塞的读线程，否则下面 join 死锁。
+    session->out_queue.Stop();
     if (session->job) {
       TerminateJobObject(session->job, 1);
     } else if (session->process) {
@@ -1347,26 +1403,26 @@ struct SshTerminalWindow::Impl {
     std::shared_ptr<Session> session = FindSession(session_id);
     if (!session) return;
     session->out_posted.store(false);
+    // 背压提示：队列曾满、读线程被暂停过。恢复排空时明示用户
+    // 输出是暂停接收而非丢弃。持续刷屏时背压会反复触发，提示
+    // 节流到每会话 15 秒至多一次，避免 toast/日志被刷爆。
+    if (session->out_queue.TakeBackpressureNotice() &&
+        NowMs() - session->last_backpressure_notice_ms >= 15000) {
+      session->last_backpressure_notice_ms = NowMs();
+      LogLineA("[ssh] session %d output backpressure engaged "
+               "(queue cap %zu bytes, nothing dropped)",
+               session_id, session->out_queue.cap());
+      PushToast(Tr("toast_ssh_output_backpressure"));
+    }
     for (int chunk_no = 0; chunk_no < 4; ++chunk_no) {
-      std::string chunk;
-      {
-        std::lock_guard<std::mutex> lk(session->out_mu);
-        if (session->out_queue.empty()) return;
-        const size_t take =
-            std::min<size_t>(session->out_queue.size(), 192 * 1024);
-        chunk.assign(session->out_queue.data(), take);
-        session->out_queue.erase(0, take);
-      }
+      std::string chunk = session->out_queue.Take(192 * 1024);
+      if (chunk.empty()) return;
       PushJson(L"{\"type\":\"output\",\"session\":" +
                std::to_wstring(session_id) + L",\"data_b64\":" +
                JsonStr(sshcore::Base64Encode(chunk)) + L"}");
     }
-    bool more = false;
-    {
-      std::lock_guard<std::mutex> lk(session->out_mu);
-      more = !session->out_queue.empty();
-    }
-    if (more && !session->out_posted.exchange(true)) {
+    if (!session->out_queue.empty() &&
+        !session->out_posted.exchange(true)) {
       PostMessageW(owner->hwnd_, kMsgOutput,
                    static_cast<WPARAM>(session_id), 0);
     }

@@ -6,12 +6,17 @@
 #include <Windows.h>
 #include <string>
 
-bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
+lifeguard::IpcOutcome ForwardCliToRunningInstanceEx(
+    const std::wstring& action, DWORD* out_pid) {
+  using lifeguard::IpcOutcome;
   if (out_pid) {
     *out_pid = 0;
   }
   if (action.empty()) {
-    return false;
+    return IpcOutcome::Rejected;
+  }
+  if (!lifeguard::IpcActionFits(action.size())) {
+    return IpcOutcome::Oversize;  // receiver would reject it; don't send
   }
   HDESK orig_desk = nullptr;
   HDESK input_desk = nullptr;
@@ -29,7 +34,7 @@ bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
       }
     }
   }
-  bool ok = false;
+  IpcOutcome outcome = IpcOutcome::NoReceiver;
   const std::wstring wrapped = ipcguard::Wrap(L"main", action);
   if (hwnd && !wrapped.empty()) {
     if (out_pid) {
@@ -42,9 +47,14 @@ bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
     cds.cbData = static_cast<DWORD>((wrapped.size() + 1) * sizeof(wchar_t));
     cds.lpData = const_cast<wchar_t*>(wrapped.c_str());
     DWORD_PTR res = 0;
-    ok = SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
-                             reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG,
-                             3000, &res) != 0;
+    // The receiver only authenticates + queues now, so this returns
+    // quickly; 3s bounds a wedged UI thread. Non-zero alone is NOT
+    // success — the receiver's TRUE/FALSE verdict is in `res`.
+    const LRESULT sent = SendMessageTimeoutW(
+        hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
+        SMTO_ABORTIFHUNG, 3000, &res);
+    const DWORD err = sent != 0 ? ERROR_SUCCESS : GetLastError();
+    outcome = lifeguard::ClassifyIpcSend(sent != 0, res, err);
   }
   if (switched && orig_desk) {
     SetThreadDesktop(orig_desk);
@@ -52,7 +62,12 @@ bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
   if (input_desk) {
     CloseDesktop(input_desk);
   }
-  return ok;
+  return outcome;
+}
+
+bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
+  return lifeguard::IpcDelivered(
+      ForwardCliToRunningInstanceEx(action, out_pid));
 }
 
 bool IsNativeInstanceRunning() {

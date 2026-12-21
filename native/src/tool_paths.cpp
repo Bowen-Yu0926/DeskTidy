@@ -6,21 +6,29 @@
 
 #include <string>
 
-std::wstring ExeDir() {
-  wchar_t module[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, module, MAX_PATH);
-  std::wstring dir = module;
-  const size_t slash = dir.find_last_of(L'\\');
-  if (slash != std::wstring::npos) {
-    dir.resize(slash);
+std::wstring ExeDir() { return NativeExeDir(); }
+
+// SearchPathW with a growing buffer: a fixed MAX_PATH silently dropped
+// tools installed under a deep PATH entry.
+std::wstring SearchPathDynamic(const wchar_t* leaf) {
+  std::wstring found(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = SearchPathW(nullptr, leaf, nullptr,
+                                static_cast<DWORD>(found.size()), found.data(),
+                                nullptr);
+    if (n == 0) return {};
+    if (n < found.size()) {
+      found.resize(n);
+      return found;
+    }
+    found.resize(n + 1);
   }
-  return dir;
 }
 
 namespace {
 
 bool FileExists(const std::wstring& path) {
-  const DWORD a = GetFileAttributesW(path.c_str());
+  const DWORD a = GetFileAttributesW(LongPathForWin32(path).c_str());
   return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
@@ -88,8 +96,8 @@ std::wstring FindFfmpegExe() {
          L"\\Microsoft\\WinGet\\Links\\ffmpeg.exe"));
   }
   // PATH lookup via SearchPath
-  wchar_t found[MAX_PATH] = {};
-  if (SearchPathW(nullptr, L"ffmpeg.exe", nullptr, MAX_PATH, found, nullptr)) {
+  const std::wstring found = SearchPathDynamic(L"ffmpeg.exe");
+  if (!found.empty()) {
     add(found);
   }
   return SearchCandidates(candidates_storage, n);
@@ -117,8 +125,8 @@ std::wstring FindFdExe() {
       add(up + L"\\assets\\fd\\fd.exe");
     }
   }
-  wchar_t found[MAX_PATH] = {};
-  if (SearchPathW(nullptr, L"fd.exe", nullptr, MAX_PATH, found, nullptr)) {
+  const std::wstring found = SearchPathDynamic(L"fd.exe");
+  if (!found.empty()) {
     add(found);
   }
   return SearchCandidates(candidates_storage, n);

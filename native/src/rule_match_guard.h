@@ -111,6 +111,43 @@ inline bool HasGlobMeta(const std::wstring& pat) {
   return pat.find_first_of(L"*?[") != std::wstring::npos;
 }
 
+// Legacy plain patterns whose meaning changed when word boundaries were
+// introduced (AUDIT4 R6): "setup" used to substring-match setup64.exe,
+// now it does not; "*setup*" restores the old behaviour. Detection for
+// the one-time migration prompt — a pattern is affected when it is
+// plain (no glob meta), is not an extension rule (".pdf") or attribute
+// rule (size:/age:/dir:), and has an ASCII letter/digit at either edge
+// (only those edges gained a boundary requirement; CJK/punctuation
+// edges match exactly as before). Caller passes the pattern as stored
+// (any case); prefix checks are ASCII case-insensitive.
+inline bool IsLegacyBoundaryPattern(const std::wstring& pat) {
+  if (pat.empty() || HasGlobMeta(pat)) return false;
+  if (pat.front() == L'.') return false;  // extension rule
+  auto starts_with_ci = [&pat](const wchar_t* prefix) {
+    size_t i = 0;
+    for (; prefix[i]; ++i) {
+      if (i >= pat.size()) return false;
+      wchar_t c = pat[i];
+      if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+      if (c != prefix[i]) return false;
+    }
+    return true;
+  };
+  if (starts_with_ci(L"size:") || starts_with_ci(L"age:") ||
+      starts_with_ci(L"dir:")) {
+    return false;
+  }
+  return IsAsciiAlnum(pat.front()) || IsAsciiAlnum(pat.back());
+}
+
+// The glob that restores pre-boundary substring semantics for a legacy
+// plain pattern. Only valid when IsLegacyBoundaryPattern(pat): the
+// pattern contains no glob meta, so wrapping in '*' is a pure substring
+// match (fnmatch treats every other char literally).
+inline std::wstring LegacySubstringGlob(const std::wstring& pat) {
+  return L"*" + pat + L"*";
+}
+
 // lower_name / pat must already be case-folded by the caller.
 inline bool NameMatches(const std::wstring& lower_name,
                         const std::wstring& pat) {

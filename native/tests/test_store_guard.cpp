@@ -213,6 +213,28 @@ int main() {
     Expect(NameMatches(L"db_backup.sql", L"_backup"), "underscore pattern");
     Expect(!NameMatches(L"", L"a"), "empty name no match");
     Expect(!NameMatches(L"a.txt", L""), "empty pattern no match");
+    // Legacy plain patterns affected by word boundaries (AUDIT4 R6):
+    // detection drives the one-time *setup* migration prompt.
+    using rule_match::IsLegacyBoundaryPattern;
+    using rule_match::LegacySubstringGlob;
+    Expect(IsLegacyBoundaryPattern(L"setup"), "legacy setup detected");
+    Expect(IsLegacyBoundaryPattern(L"QQ"), "legacy QQ detected");
+    Expect(IsLegacyBoundaryPattern(L"2024"), "legacy year detected");
+    Expect(IsLegacyBoundaryPattern(L"v2"), "legacy v2 detected");
+    Expect(!IsLegacyBoundaryPattern(L"*setup*"), "glob not legacy");
+    Expect(!IsLegacyBoundaryPattern(L".pdf"), "extension rule not legacy");
+    Expect(!IsLegacyBoundaryPattern(L"size:>10mb"), "size rule not legacy");
+    Expect(!IsLegacyBoundaryPattern(L"AGE:>30d"), "age rule not legacy (ci)");
+    Expect(!IsLegacyBoundaryPattern(L"dir:下载"), "dir rule not legacy");
+    Expect(!IsLegacyBoundaryPattern(L"报告"), "CJK substring unchanged");
+    Expect(IsLegacyBoundaryPattern(L"_backup"),
+           "right alnum edge affected (_backup2 no longer hits)");
+    Expect(!IsLegacyBoundaryPattern(L"_backup_"), "punct both edges unchanged");
+    Expect(!IsLegacyBoundaryPattern(L""), "empty not legacy");
+    Expect(LegacySubstringGlob(L"setup") == L"*setup*",
+          "migration glob restores substring");
+    Expect(NameMatches(L"setup64.exe", LegacySubstringGlob(L"setup")),
+           "migrated glob matches setup64 again");
   }
 
   if (g_fails) {

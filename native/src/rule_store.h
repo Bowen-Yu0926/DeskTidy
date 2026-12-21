@@ -12,10 +12,12 @@
 // semantics). A rule maps a pattern to a fence id. Two pattern classes:
 //   .ext            extension rule — exact, case-insensitive (Python
 //                   match_extension). Evaluated FIRST (extension priority).
-//   <other>         filename rule — fnmatch(name, pat) OR pat substring of
-//                   name, case-insensitive (Python match_filename). Includes
-//                   "*" catch-all and globs like "*.pdf" / "Invoice*" / "?" /
-//                   "[ab]".
+//   <other>         filename rule — case-insensitive. A pattern with glob
+//                   metacharacters (* ? [) matches as fnmatch only ("*",
+//                   "*.pdf", "Invoice*", "*setup*"); a plain pattern matches
+//                   as a substring on ASCII word boundaries ("setup" hits
+//                   setup.exe / my-setup_v2.exe but NOT setup64.exe — write
+//                   "*setup*" for true substring). See rule_match_guard.h.
 // Deprecated first-class syntax (name:/name:=/kind:image|doc|video|audio|
 // archive|other) is NOT a rule key anymore; LoadRules maps legacy keys to the
 // equivalent extension/filename rules for old-config compatibility.
@@ -115,8 +117,8 @@ std::string ValidateRule(const std::wstring& pattern, const std::string& fence_i
 
 // Resolve target fence for a desktop path using pins first, then rules.
 // Priority (matches Python rule_engine.match_category): pins → extension exact
-// → filename (fnmatch or substring) → fallback (software for links, common
-// otherwise).
+// → filename (glob fnmatch / plain word-boundary substring) → fallback
+// (software for links, common otherwise).
 std::string ResolveFenceId(const std::wstring& path, bool is_link,
                            const std::unordered_map<std::wstring, std::string>& pins,
                            const RuleMap& rules,

@@ -47,6 +47,18 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
                        const std::wstring& display_name,
                        std::wstring* error_msg);
 bool VaultHttpLogout();
+// Session-token refresh (AUDIT4 R7): star-nav sessions cap at 30 days;
+// inside the last 7 days the desktop rotates via POST auth/refresh in
+// the background (old token keeps a 10-minute server grace), so an
+// actively used install is never hard-kicked at day 30. Cheap and
+// throttled internally; safe to call on boot / periodic ticks / before
+// cloud use. Network failure keeps the session and retries later; a
+// 401 (truly expired/revoked) clears it and fires the expired callback
+// so the UI can guide re-login instead of silently dropping sync.
+void VaultHttpMaybeRefreshSession();
+// Fired only when a 401 proved the stored session dead (not on manual
+// logout). Register once; invoked on the requesting thread.
+void VaultHttpSetOnSessionExpired(std::function<void()> cb);
 // 方案 A 跨端一键登录（网页 → 桌面）：在 127.0.0.1 开临时回环回调端口，
 // 拉起系统浏览器访问星航导航授权页，换取独立桌面 token 并写入共享会话。
 bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg = nullptr);

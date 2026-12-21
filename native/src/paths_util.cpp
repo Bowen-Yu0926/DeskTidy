@@ -7,15 +7,17 @@
 #include <Shellapi.h>
 #include <aclapi.h>   // SetNamedSecurityInfoW
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
 
-std::wstring ComputeExeDir() {
+std::wstring ComputeExePath() {
   std::wstring p(MAX_PATH, L'\0');
   for (;;) {
     const DWORD n = GetModuleFileNameW(nullptr, p.data(),
@@ -25,14 +27,20 @@ std::wstring ComputeExeDir() {
     }
     if (n < p.size()) {
       p.resize(n);
-      break;
+      return p;
     }
     if (p.size() >= 32768) {
-      p.resize(n);
-      break;
+      // GetModuleFileNameW truncates without an error at the cap; a
+      // truncated exe path would silently break sibling/asset lookup,
+      // so report empty (callers already handle it) instead.
+      return {};
     }
     p.resize(p.size() * 2);
   }
+}
+
+std::wstring ComputeExeDir() {
+  std::wstring p = ComputeExePath();
   const size_t slash = p.find_last_of(L"\\/");
   if (slash != std::wstring::npos) {
     p.resize(slash);
@@ -46,7 +54,8 @@ const std::wstring& ExeDir() {
 }
 
 bool PortableFileExists() {
-  return GetFileAttributesW((ExeDir() + L"\\portable.txt").c_str()) !=
+  return GetFileAttributesW(
+             LongPathForWin32(ExeDir() + L"\\portable.txt").c_str()) !=
          INVALID_FILE_ATTRIBUTES;
 }
 
@@ -68,7 +77,7 @@ bool PortableFlagOnCommandLine() {
 }
 
 bool FileExistsSimple(const std::wstring& path) {
-  const DWORD attr = GetFileAttributesW(path.c_str());
+  const DWORD attr = GetFileAttributesW(LongPathForWin32(path).c_str());
   return attr != INVALID_FILE_ATTRIBUTES &&
          !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
@@ -112,11 +121,12 @@ bool DetectDevRuntime() {
 }
 
 bool IsDirWritable(const std::wstring& dir) {
-  CreateDirectoryW(dir.c_str(), nullptr);
+  EnsureDirectoryTree(dir);
   const std::wstring probe =
       JoinPath(dir, L".desktidy_write_probe_" +
                         std::to_wstring(GetCurrentProcessId()) + L".tmp");
-  HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+  HANDLE h = CreateFileW(LongPathForWin32(probe).c_str(), GENERIC_WRITE, 0,
+                         nullptr, CREATE_ALWAYS,
                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
                          nullptr);
   if (h == INVALID_HANDLE_VALUE) {
@@ -145,7 +155,7 @@ std::wstring ComputeNativeDataDir() {
     CoTaskMemFree(appdata);
     dir += L"\\DeskTidyNative";
   }
-  CreateDirectoryW(dir.c_str(), nullptr);
+  EnsureDirectoryTree(dir);
   return dir;
 }
 
@@ -157,6 +167,54 @@ std::atomic<int> g_root_call_state{0};
 }  // namespace
 
 std::wstring NativeExeDir() { return ExeDir(); }
+
+std::wstring NativeExePath() {
+  static const std::wstring s_exe_path = ComputeExePath();
+  return s_exe_path;
+}
+
+bool EnsureDirectoryTree(const std::wstring& dir) {
+  if (dir.empty()) {
+    return false;
+  }
+  auto is_dir = [](const std::wstring& p) {
+    const DWORD a = GetFileAttributesW(LongPathForWin32(p).c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+  };
+  if (is_dir(dir)) {
+    return true;
+  }
+  // Find where the root ends so we never try to "create" C:\ or a UNC
+  // share. Everything after the root is created component by component
+  // (CreateDirectoryW creates one level, and \\?\ paths get no implicit
+  // parent creation either).
+  size_t root_end = 0;
+  auto component_end = [&dir](size_t from) {
+    size_t i = from;
+    while (i < dir.size() && dir[i] != L'\\' && dir[i] != L'/') ++i;
+    return i;
+  };
+  if (dir.compare(0, 8, L"\\\\?\\UNC\\") == 0) {
+    root_end = component_end(component_end(8) + 1);  // server + share
+  } else if (dir.compare(0, 4, L"\\\\?\\") == 0) {
+    root_end = 7;  // \\?\C:\
+  } else if (dir.size() >= 2 && dir[1] == L':') {
+    root_end = (dir.size() >= 3 && (dir[2] == L'\\' || dir[2] == L'/'))
+                   ? 3
+                   : 2;
+  } else if (dir.compare(0, 2, L"\\\\") == 0) {
+    root_end = component_end(component_end(2) + 1);  // server + share
+  }
+  for (size_t i = root_end; i < dir.size();) {
+    const size_t end = component_end(i + 1);
+    const std::wstring part = dir.substr(0, end);
+    if (!part.empty() && !is_dir(part)) {
+      CreateDirectoryW(LongPathForWin32(part).c_str(), nullptr);
+    }
+    i = end;
+  }
+  return is_dir(dir);
+}
 
 bool IsPortableMode() {
   static const bool s_portable =
@@ -433,6 +491,104 @@ std::wstring AtomicTempPathFor(const std::wstring& path) {
   return path + suffix;
 }
 
+namespace {
+
+// Pending save failures for the UI toast drain (see paths_util.h).
+// Queued, not single-slot: distinct files failing together each get
+// reported (one per throttle window), and a throttled failure stays
+// pending for re-report instead of being consumed and dropped.
+std::mutex g_write_failure_mu;
+lifeguard::SaveFailureNoticeQueue g_write_failures{
+    lifeguard::kSaveFailureNoticeIntervalMs};
+
+bool PathInsideDataDir(const std::wstring& path) {
+  const std::wstring dir = NativeDataDir();
+  if (dir.empty() || path.size() <= dir.size()) return false;
+  if (_wcsnicmp(path.c_str(), dir.c_str(), dir.size()) != 0) return false;
+  const wchar_t sep = path[dir.size()];
+  return sep == L'\\' || sep == L'/';
+}
+
+void RecordWriteFailure(
+    const std::wstring& path, DWORD error,
+    lifeguard::SaveFailureKind kind = lifeguard::SaveFailureKind::WriteFailed) {
+  LogLine(L"[paths] atomic write %s err=%lu path=%s",
+          kind == lifeguard::SaveFailureKind::BackupDegraded
+              ? L"backup degraded"
+              : L"failed",
+          static_cast<unsigned long>(error), path.c_str());
+  if (!PathInsideDataDir(path)) return;
+  std::lock_guard<std::mutex> lk(g_write_failure_mu);
+  g_write_failures.Record(path, error, kind);
+}
+
+// Write all bytes + flush + close, checking every result. A FlushFileBuffers
+// failure (disk full / media error / network drop) means the bytes are
+// NOT durable even though WriteFile succeeded — publishing then would
+// replace the good file with a possibly-empty one (AUDIT4 P1-4).
+bool WriteFlushClose(HANDLE h, const std::string& data, DWORD* error_out) {
+  size_t offset = 0;
+  while (offset < data.size()) {
+    const DWORD chunk = static_cast<DWORD>(
+        (std::min)(data.size() - offset, size_t{1} << 30));
+    DWORD written = 0;
+    if (!WriteFile(h, data.data() + offset, chunk, &written, nullptr) ||
+        written == 0) {
+      *error_out = GetLastError();
+      CloseHandle(h);
+      return false;
+    }
+    offset += written;
+  }
+  if (!FlushFileBuffers(h)) {
+    *error_out = GetLastError();
+    CloseHandle(h);
+    return false;
+  }
+  if (!CloseHandle(h)) {
+    *error_out = GetLastError();
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool PollAtomicWriteFailureNotice(AtomicWriteFailure* out) {
+  std::lock_guard<std::mutex> lk(g_write_failure_mu);
+  return g_write_failures.Poll(GetTickCount64(), out);
+}
+
+void RecordSaveFailureNotice(const std::wstring& path, unsigned long error,
+                             lifeguard::SaveFailureKind kind) {
+  RecordWriteFailure(path, static_cast<DWORD>(error), kind);
+}
+
+bool NativeDataDirWritable() {
+  const std::wstring dir = NativeDataDir();
+  EnsureDirectoryTree(dir);
+  const std::wstring probe = AtomicTempPathFor(
+      JoinPath(dir, L".desktidy_write_probe"));
+  HANDLE h = CreateFileW(LongPathForWin32(probe).c_str(), GENERIC_WRITE, 0,
+                         nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_TEMPORARY |
+                             FILE_FLAG_DELETE_ON_CLOSE |
+                             FILE_FLAG_WRITE_THROUGH,
+                         nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    LogLine(L"[paths] data dir not writable err=%lu dir=%s",
+            static_cast<unsigned long>(GetLastError()), dir.c_str());
+    return false;
+  }
+  DWORD error = ERROR_SUCCESS;
+  const bool ok = WriteFlushClose(h, "probe\n", &error);
+  if (!ok) {
+    LogLine(L"[paths] data dir probe write failed err=%lu dir=%s",
+            static_cast<unsigned long>(error), dir.c_str());
+  }
+  return ok;
+}
+
 bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
                          bool keep_bak, bool restrict_owner,
                          bool bak_requires_valid_json) {
@@ -440,20 +596,18 @@ bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
     return false;
   }
   const std::wstring tmp = AtomicTempPathFor(path);
-  HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+  HANDLE h = CreateFileW(LongPathForWin32(tmp).c_str(), GENERIC_WRITE, 0,
+                         nullptr, CREATE_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
                          nullptr);
   if (h == INVALID_HANDLE_VALUE) {
+    RecordWriteFailure(path, GetLastError());
     return false;
   }
-  DWORD written = 0;
-  const BOOL ok =
-      WriteFile(h, utf8.data(), static_cast<DWORD>(utf8.size()), &written,
-                nullptr);
-  FlushFileBuffers(h);
-  CloseHandle(h);
-  if (!ok || written != utf8.size()) {
-    DeleteFileW(tmp.c_str());
+  DWORD error = ERROR_SUCCESS;
+  if (!WriteFlushClose(h, utf8, &error)) {
+    DeleteFileW(LongPathForWin32(tmp).c_str());
+    RecordWriteFailure(path, error);
     return false;
   }
   if (restrict_owner && !RestrictFileToCurrentUser(tmp)) {
@@ -461,12 +615,14 @@ bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
     // token, DPAPI bundles): never publish them with a default ACL.
     LogLine(L"[paths] restrict-owner failed, refusing write: %s",
             path.c_str());
-    DeleteFileW(tmp.c_str());
+    DeleteFileW(LongPathForWin32(tmp).c_str());
+    RecordWriteFailure(path, ERROR_ACCESS_DENIED);
     return false;
   }
   if (keep_bak) {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+    if (GetFileAttributesExW(LongPathForWin32(path).c_str(),
+                             GetFileExInfoStandard, &fad) &&
         !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
         (fad.nFileSizeHigh != 0 || fad.nFileSizeLow != 0)) {
       bool promote = true;
@@ -482,18 +638,80 @@ bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
         }
       }
       if (promote) {
-        CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE);
-        if (restrict_owner) {
-          // CopyFile creates the .bak with the directory's default ACL;
-          // a secret's backup must be as tight as the main file.
-          RestrictFileToCurrentUser(path + L".bak");
+        // Copy to a unique temp, flush it, then rename over .bak: a
+        // failed/torn copy (disk full, second writer racing the same
+        // .bak, power loss) must not destroy the previous good .bak.
+        // But a promotion failure must not block publishing the new
+        // main file either (AUDIT5 P1-3): when the disk has room for
+        // the new file but not a second copy of the old one, refusing
+        // to publish makes every save fail forever. Degrade to
+        // publish-without-fresh-backup, keep the old .bak, and record
+        // a BackupDegraded notice so the user hears about it distinctly
+        // from a save failure.
+        const std::wstring bak = path + L".bak";
+        const std::wstring bak_tmp = AtomicTempPathFor(bak);
+        DWORD bak_error = ERROR_SUCCESS;
+        bool bak_ok = CopyFileW(LongPathForWin32(path).c_str(),
+                                LongPathForWin32(bak_tmp).c_str(), FALSE) !=
+                      FALSE;
+        if (!bak_ok) {
+          bak_error = GetLastError();
+        }
+        if (bak_ok) {
+          // CopyFile does not flush: without FlushFileBuffers the
+          // renamed .bak can be torn by a crash/power loss even though
+          // the main file's temp was flushed (AUDIT5 P1-3). Reopen for
+          // write access (FlushFileBuffers requires it) and flush.
+          HANDLE bh = CreateFileW(LongPathForWin32(bak_tmp).c_str(),
+                                  GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                      FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+          if (bh == INVALID_HANDLE_VALUE) {
+            bak_ok = false;
+            bak_error = GetLastError();
+          } else {
+            if (!FlushFileBuffers(bh)) {
+              bak_ok = false;
+              bak_error = GetLastError();
+            }
+            CloseHandle(bh);
+          }
+        }
+        if (bak_ok && restrict_owner &&
+            !RestrictFileToCurrentUser(bak_tmp)) {
+          // A secret's backup must be as tight as the main file. The
+          // loose-ACL temp is deleted below; the old tight .bak stays.
+          bak_ok = false;
+          bak_error = ERROR_ACCESS_DENIED;
+        }
+        if (bak_ok &&
+            !MoveFileExW(LongPathForWin32(bak_tmp).c_str(),
+                         LongPathForWin32(bak).c_str(),
+                         MOVEFILE_REPLACE_EXISTING |
+                             MOVEFILE_WRITE_THROUGH)) {
+          bak_ok = false;
+          bak_error = GetLastError();
+        }
+        if (!bak_ok) {
+          DeleteFileW(LongPathForWin32(bak_tmp).c_str());
+          LogLine(L"[paths] .bak promotion failed err=%lu, publishing "
+                  L"without fresh backup: %s",
+                  static_cast<unsigned long>(bak_error), path.c_str());
+          RecordWriteFailure(path, bak_error,
+                             lifeguard::SaveFailureKind::BackupDegraded);
+          // Fall through: publish the new main file.
         }
       }
     }
   }
-  if (!MoveFileExW(tmp.c_str(), path.c_str(),
+  if (!MoveFileExW(LongPathForWin32(tmp).c_str(),
+                   LongPathForWin32(path).c_str(),
                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    DeleteFileW(tmp.c_str());
+    const DWORD move_error = GetLastError();
+    DeleteFileW(LongPathForWin32(tmp).c_str());
+    RecordWriteFailure(path, move_error);
     return false;
   }
   return true;
@@ -682,7 +900,8 @@ std::string UnescapeJsonUtf8(const std::string& body) {
 
 bool FileMissingOrTiny(const std::wstring& path, std::uint32_t min_bytes) {
   WIN32_FILE_ATTRIBUTE_DATA fad{};
-  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) ||
+  if (!GetFileAttributesExW(LongPathForWin32(path).c_str(),
+                            GetFileExInfoStandard, &fad) ||
       (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
     return true;
   }
@@ -702,7 +921,8 @@ bool ReadUtf8FileStrict(const std::wstring& path, std::string* out,
   }
   out->clear();
   WIN32_FILE_ATTRIBUTE_DATA fad{};
-  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) ||
+  if (!GetFileAttributesExW(LongPathForWin32(path).c_str(),
+                            GetFileExInfoStandard, &fad) ||
       (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
     return false;  // 不存在（或不是文件）
   }
@@ -710,7 +930,7 @@ bool ReadUtf8FileStrict(const std::wstring& path, std::string* out,
     *exists = true;
   }
   HANDLE h = CreateFileW(
-      path.c_str(), GENERIC_READ,
+      LongPathForWin32(path).c_str(), GENERIC_READ,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) {
@@ -753,7 +973,7 @@ bool StoreDiskMainLooksCorrupt(const std::wstring& path) {
 namespace {
 
 bool DirExistsW(const std::wstring& path) {
-  const DWORD a = GetFileAttributesW(path.c_str());
+  const DWORD a = GetFileAttributesW(LongPathForWin32(path).c_str());
   return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
@@ -805,7 +1025,8 @@ bool CopyIfDestSparse(const std::wstring& src_file, const std::wstring& dst_file
   if (!FileMissingOrTiny(dst_file, min_bytes)) {
     return false;
   }
-  if (!CopyFileW(src_file.c_str(), dst_file.c_str(), FALSE)) {
+  if (!CopyFileW(LongPathForWin32(src_file).c_str(),
+                 LongPathForWin32(dst_file).c_str(), FALSE)) {
     return false;
   }
   LogLine(L"[paths] adopted orphan %s -> %s", src_file.c_str(),
@@ -856,7 +1077,8 @@ bool AdoptOrphanPortableSidecarOnce() {
     }
   }
 
-  HANDLE h = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr,
+  HANDLE h = CreateFileW(LongPathForWin32(marker).c_str(), GENERIC_WRITE, 0,
+                         nullptr,
                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h != INVALID_HANDLE_VALUE) {
     const char ok[] = "1\n";
@@ -917,7 +1139,8 @@ bool RestrictFileToCurrentUser(const std::wstring& path) {
   if (SetEntriesInAclW(1, &ea, nullptr, &acl) != ERROR_SUCCESS || !acl) {
     return false;
   }
-  LPWSTR p = const_cast<LPWSTR>(path.c_str());
+  const std::wstring lp_path = LongPathForWin32(path);
+  LPWSTR p = const_cast<LPWSTR>(lp_path.c_str());
   // PROTECTED_DACL_SECURITY_INFORMATION stops inheritance from the parent.
   const DWORD rc = SetNamedSecurityInfoW(
       p, SE_FILE_OBJECT,

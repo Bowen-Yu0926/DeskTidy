@@ -55,6 +55,11 @@ class TotpWidget {
   // handler ignore the tail of the very click that opened the card.
   bool RecentlyShown(ULONGLONG within_ms) const;
   void SetVisible(bool on);
+  // Keyboard entry (AUDIT5 A2): hotkey-opened card takes focus, selects
+  // the first visible row, Up/Down move the selection (search typing
+  // still filters), Enter copies the selected code, Esc closes.
+  // Mouse-opened cards keep the NOACTIVATE behaviour untouched.
+  void FocusKeyboard();
   bool IsVisible() const {
     return want_visible_ || (hwnd_ && IsWindowVisible(hwnd_) != FALSE);
   }
@@ -192,6 +197,10 @@ class TotpWidget {
   void ReleaseLayerBuffer();
   void Tick();
   void CopyCodeAt(size_t index);
+  // Keyboard selection over the filtered display rows (entry indices,
+  // group headers skipped). delta 0 = clamp/reselect first visible.
+  void MoveKeyboardSelection(int delta);
+  void EnsureKeyboardRowVisible();
   void ConfirmAndRemoveAt(size_t index);
   void ShowContextMenu(POINT screen, int hit_row);
   RECT HostWorkArea() const;
@@ -275,6 +284,7 @@ class TotpWidget {
   bool has_saved_pos_ = false;
   int dpi_ = 96;
   int hover_row_ = -1;
+  int keyboard_row_ = -1;  // entry index selected by keyboard, -1 = none
   int hover_delete_row_ = -1;
   int hover_copy_row_ = -1;
   bool hover_add_ = false;

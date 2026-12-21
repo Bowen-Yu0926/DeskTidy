@@ -1,5 +1,6 @@
 #include "desknote_launch.h"
 
+#include "i18n.h"
 #include "ipc_guard.h"
 #include "mist_msg.h"
 #include "paths_util.h"
@@ -57,16 +58,9 @@ bool WriteShellLink(const std::wstring& link, const std::wstring& target,
   return ok;
 }
 
-std::wstring ModuleDir() {
-  wchar_t exe[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  std::wstring p = exe;
-  const size_t slash = p.find_last_of(L'\\');
-  if (slash != std::wstring::npos) {
-    p.resize(slash);
-  }
-  return p;
-}
+// Dynamic-buffer exe dir (paths_util): a fixed MAX_PATH buffer silently
+// truncated deep portable installs and sibling lookup then failed.
+std::wstring ModuleDir() { return NativeExeDir(); }
 
 bool FileExists(const std::wstring& path) {
   return !path.empty() &&
@@ -110,9 +104,7 @@ std::wstring DeskNoteIconPath() {
   if (DeskNoteExeExists()) {
     return DeskNoteExePath();
   }
-  wchar_t host[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, host, MAX_PATH);
-  return host;
+  return NativeExePath();
 }
 
 std::wstring DeskNoteExePath() {
@@ -120,7 +112,7 @@ std::wstring DeskNoteExePath() {
 }
 
 bool DeskNoteExeExists() {
-  return GetFileAttributesW(DeskNoteExePath().c_str()) !=
+  return GetFileAttributesW(LongPathForWin32(DeskNoteExePath()).c_str()) !=
          INVALID_FILE_ATTRIBUTES;
 }
 
@@ -154,23 +146,40 @@ bool IsDeskNoteRunning() {
   return true;
 }
 
-bool ForwardToDeskNote(const std::wstring& action) {
+lifeguard::IpcOutcome ForwardToDeskNoteEx(const std::wstring& action) {
+  using lifeguard::IpcOutcome;
+  if (action.empty()) {
+    return IpcOutcome::Rejected;
+  }
+  if (!lifeguard::IpcActionFits(action.size())) {
+    return IpcOutcome::Oversize;  // receiver cap; never silently dropped
+  }
   HWND hwnd = FindWindowW(kDeskNoteMsgClass, kDeskNoteMsgTitle);
-  if (!hwnd || action.empty()) {
-    return false;
+  if (!hwnd) {
+    return IpcOutcome::NoReceiver;
   }
   const std::wstring wrapped = ipcguard::Wrap(L"desknote", action);
   if (wrapped.empty()) {
-    return false;
+    return IpcOutcome::NoReceiver;  // token not published yet
   }
   COPYDATASTRUCT cds{};
   cds.dwData = kDeskNoteCliMsg;
   cds.cbData = static_cast<DWORD>((wrapped.size() + 1) * sizeof(wchar_t));
   cds.lpData = const_cast<wchar_t*>(wrapped.c_str());
   DWORD_PTR res = 0;
-  return SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
-                             reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG,
-                             4000, &res) != 0;
+  // Receiver authenticates + queues asynchronously; 2s bounds a wedged
+  // UI thread (this is also called from the main app's UI thread).
+  // Success requires the receiver's TRUE verdict in `res`, not merely a
+  // non-zero SendMessageTimeout return (AUDIT4 P1-1).
+  const LRESULT sent = SendMessageTimeoutW(
+      hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
+      SMTO_ABORTIFHUNG, 2000, &res);
+  const DWORD err = sent != 0 ? ERROR_SUCCESS : GetLastError();
+  return lifeguard::ClassifyIpcSend(sent != 0, res, err);
+}
+
+bool ForwardToDeskNote(const std::wstring& action) {
+  return lifeguard::IpcDelivered(ForwardToDeskNoteEx(action));
 }
 
 bool LaunchOrFocusDeskNote(const std::vector<std::wstring>& paths) {
@@ -183,8 +192,33 @@ bool LaunchOrFocusDeskNote(const std::vector<std::wstring>& paths) {
     }
   }
 
-  if (IsDeskNoteRunning() && ForwardToDeskNote(action)) {
-    return true;
+  if (IsDeskNoteRunning()) {
+    lifeguard::IpcOutcome outcome = ForwardToDeskNoteEx(action);
+    if (outcome == lifeguard::IpcOutcome::Rejected) {
+      // Token-rotation window (DeskNote just restarted and republished
+      // its token): one retry with a fresh envelope. Rejected provably
+      // did not execute, so this cannot double-open.
+      Sleep(120);
+      outcome = ForwardToDeskNoteEx(action);
+    }
+    if (lifeguard::IpcDelivered(outcome)) {
+      return true;
+    }
+    if (outcome != lifeguard::IpcOutcome::NoReceiver) {
+      // A live instance refused / timed out: launching a second exe
+      // would just bounce off the instance lock and re-forward (the
+      // duplicate-delivery path), so report the real failure instead.
+      MistAlert(nullptr, L"DeskNote",
+                (outcome == lifeguard::IpcOutcome::Oversize
+                     ? Tr("toast_desknote_forward_oversize")
+                     : Tr("toast_desknote_forward_failed"))
+                    .c_str(),
+                MistMsgTone::Warn);
+      return false;
+    }
+    // NoReceiver: mutex held but IPC window not up yet (starting) or
+    // just exited — fall through to launch, whose second-instance path
+    // forwards with a bounded retry budget.
   }
 
   const std::wstring exe = DeskNoteExePath();
@@ -273,7 +307,7 @@ void SyncDeskNoteShortcuts(bool enabled) {
           SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &programs)) &&
       programs) {
     const std::wstring folder = JoinPath(programs, L"DeskTidy");
-    CreateDirectoryW(folder.c_str(), nullptr);
+    EnsureDirectoryTree(folder);
     start_link = JoinPath(folder, L"DeskNote.lnk");
     DeleteFileW(JoinPath(programs, L"DeskNote.lnk").c_str());
     CoTaskMemFree(programs);
@@ -297,13 +331,8 @@ void SyncDeskNoteShortcuts(bool enabled) {
   const std::wstring target = DeskNoteExePath();
   if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
     // Fall back to host exe --notes only if deskNote.exe not built yet.
-    wchar_t host[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, host, MAX_PATH);
-    std::wstring work = host;
-    const size_t slash = work.find_last_of(L'\\');
-    if (slash != std::wstring::npos) {
-      work.resize(slash);
-    }
+    const std::wstring host = NativeExePath();
+    const std::wstring work = ModuleDir();
     const std::wstring icon = DeskNoteIconPath();
     if (!desk_link.empty()) {
       WriteShellLink(desk_link, host, L"--notes", work, L"DeskNote 记事本",

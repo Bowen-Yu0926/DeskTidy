@@ -23,6 +23,7 @@
 #include "log.h"
 #include "paths_util.h"
 #include "ssh_store.h"
+#include "update_release_guard.h"
 
 #include <cstdio>
 #include <ctime>
@@ -365,10 +366,16 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
   parts.dwStructSize = sizeof(parts);
   wchar_t host[256] = {};
   wchar_t url_path[2048] = {};
+  wchar_t extra[8192] = {};
   parts.lpszHostName = host;
   parts.dwHostNameLength = 256;
   parts.lpszUrlPath = url_path;
   parts.dwUrlPathLength = 2048;
+  // "?query#fragment" lives in lpszExtraInfo, not lpszUrlPath — reading
+  // only the path would silently drop any query (same fix as
+  // update_check).
+  parts.lpszExtraInfo = extra;
+  parts.dwExtraInfoLength = 8192;
   if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) {
     result.error = SyncError::NotConfigured;
     return result;
@@ -384,7 +391,10 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
   if (connect) {
     const DWORD flags =
         parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-    request = WinHttpOpenRequest(connect, method, url_path, nullptr,
+    const std::wstring target = updguard::JoinRequestTarget(
+        std::wstring(url_path, parts.dwUrlPathLength),
+        std::wstring(extra, parts.dwExtraInfoLength));
+    request = WinHttpOpenRequest(connect, method, target.c_str(), nullptr,
                                  WINHTTP_NO_REFERER,
                                  WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
   }

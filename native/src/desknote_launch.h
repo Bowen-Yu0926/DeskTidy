@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "lifecycle_guard.h"
+
 // Sibling deskNote.exe next to the calling module (DeskTidy or DeskNote).
 std::wstring DeskNoteExePath();
 bool DeskNoteExeExists();
@@ -22,6 +24,7 @@ bool IsDeskNoteRunning();
 
 // Forward open/focus to a running DeskNote (WM_COPYDATA).
 // action examples: L"--focus", L"--open", L"--open\0path1\0path2" via OpenPaths payload.
+lifeguard::IpcOutcome ForwardToDeskNoteEx(const std::wstring& action);
 bool ForwardToDeskNote(const std::wstring& action);
 
 // Launch deskNote.exe if needed, then open optional paths (empty = just present).

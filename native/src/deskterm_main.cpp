@@ -5,6 +5,7 @@
 #include "ipc_guard.h"
 #include "log.h"
 #include "paths_util.h"
+#include "save_failure_notice.h"
 #include "ssh_terminal_window.h"
 #include "ui_theme.h"
 
@@ -23,6 +24,17 @@ namespace {
 
 SshTerminalWindow* g_window = nullptr;
 HWND g_msg = nullptr;
+// Authenticated actions queue to these messages instead of executing
+// inside WM_COPYDATA (sender timeout + retry used to double-deliver;
+// AUDIT4 P1-2). TRUE = authenticated, whitelisted and queued. The
+// session-count query stays synchronous: its return value is the data.
+constexpr UINT kMsgDeskTermActionQueued = WM_APP + 96;
+constexpr UINT kMsgDeskTermQuitQueued = WM_APP + 97;
+// Save-failure toast drain (AUDIT5 part1): ssh store/sync AtomicWrite
+// failures recorded in this process used to have no drain. 2s tick on
+// the message window; the queue throttles and re-reports.
+constexpr UINT_PTR kTimerSaveFailureDrain = 1;
+bool g_end_session_quit = false;
 
 struct CmdParse {
   std::string theme_id;
@@ -84,8 +96,13 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           ipcguard::DecodeAuthenticatedAction(
               L"deskterm", cds->lpData, cds->cbData,
               secguard::IsAllowedDeskTermCliAction, &action)) {
-        HandleAction(action);
-        return TRUE;
+        auto* queued = new std::wstring(std::move(action));
+        if (PostMessageW(hwnd, kMsgDeskTermActionQueued, 0,
+                         reinterpret_cast<LPARAM>(queued))) {
+          return TRUE;
+        }
+        delete queued;
+        return FALSE;
       }
       if (cds->dwData == kDeskTermQueryMsg &&
           ipcguard::DecodeAuthenticatedAction(
@@ -100,8 +117,12 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam,
               L"deskterm", cds->lpData, cds->cbData,
               [](const std::wstring& a) { return a == L"--quit-force"; },
               &action)) {
-        if (g_window) g_window->ForceQuit();
-        return TRUE;
+        // Queued: ForceQuit waits on sync teardown, which must not run
+        // inside the sender's SendMessageTimeout.
+        if (PostMessageW(hwnd, kMsgDeskTermQuitQueued, 0, 0)) {
+          return TRUE;
+        }
+        return FALSE;
       }
       LogLineA("[ipc] rejected unauthenticated/invalid DeskTerm payload");
       // Query channel: -1 = no trustworthy answer (never fake "0 sessions",
@@ -109,6 +130,36 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (cds->dwData == kDeskTermQueryMsg) return -1;
     }
     return FALSE;
+  }
+  if (msg == kMsgDeskTermActionQueued) {
+    auto* action = reinterpret_cast<std::wstring*>(lparam);
+    if (action) {
+      HandleAction(*action);
+      delete action;
+    }
+    return 0;
+  }
+  if (msg == kMsgDeskTermQuitQueued) {
+    if (g_window) g_window->ForceQuit();
+    return 0;
+  }
+  if (msg == WM_TIMER && wparam == kTimerSaveFailureDrain) {
+    DrainSaveFailureNoticeToast();
+    return 0;
+  }
+  if (msg == WM_QUERYENDSESSION) {
+    return TRUE;
+  }
+  if (msg == WM_ENDSESSION) {
+    // Logoff/shutdown: save window placement + stop sync via the same
+    // force-quit path (once only; Destroy() after the loop is then a
+    // no-op teardown). Sync teardown wait remains bounded by the
+    // network timeouts inside StopSync.
+    if (wparam != 0 && g_window && !g_end_session_quit) {
+      g_end_session_quit = true;
+      g_window->ForceQuit();
+    }
+    return 0;
   }
   if (msg == WM_DESTROY) {
     PostQuitMessage(0);
@@ -131,6 +182,7 @@ bool CreateMsgWindow(HINSTANCE instance) {
                           0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
   if (g_msg) {
     ChangeWindowMessageFilterEx(g_msg, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+    SetTimer(g_msg, kTimerSaveFailureDrain, 2000, nullptr);
   }
   return g_msg != nullptr;
 }
@@ -157,9 +209,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   if (!lock_acquired) {
     // 已有实例：转发聚焦（含主题）后退出，不开第二个终端进程。
     bool forwarded = false;
-    for (int i = 0; i < 40; ++i) {
-      if (ForwardToDeskTerm(L"--focus")) {
+    const ULONGLONG retry_start = GetTickCount64();
+    for (;;) {
+      const lifeguard::IpcOutcome outcome = ForwardToDeskTermEx(L"--focus");
+      if (lifeguard::IpcDelivered(outcome)) {
         forwarded = true;
+        break;
+      }
+      // Only provably-not-executed outcomes retry, within 3s total;
+      // a timeout may already be queued and must not re-deliver.
+      if (!lifeguard::IpcShouldRetry(outcome) ||
+          !lifeguard::IpcRetryBudgetLeft(GetTickCount64() - retry_start)) {
+        LogLine(L"[ipc] DeskTerm forward failed outcome=%d",
+                static_cast<int>(outcome));
         break;
       }
       if (AcquireDeskTermInstanceLock()) {

@@ -14,37 +14,45 @@ namespace {
 HANDLE g_deskterm_mutex = nullptr;
 constexpr wchar_t kDeskTermMutex[] = L"Local\\DeskTidyDeskTermInstance";
 
-std::wstring ModuleDir() {
-  wchar_t exe[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  std::wstring p = exe;
-  const size_t slash = p.find_last_of(L'\\');
-  if (slash != std::wstring::npos) {
-    p.resize(slash);
-  }
-  return p;
-}
+// Dynamic-buffer exe dir (paths_util): a fixed MAX_PATH buffer silently
+// truncated deep portable installs and sibling lookup then failed.
+std::wstring ModuleDir() { return NativeExeDir(); }
 
-bool SendToDeskTerm(UINT dw_data, const std::wstring& payload,
-                    DWORD_PTR* result) {
+// expect_bool: action channels answer TRUE/FALSE and only TRUE counts
+// as delivered. The query channel answers a session count (0 is a real
+// answer, -1 = rejected), so for it any processed message is a reply.
+lifeguard::IpcOutcome SendToDeskTerm(UINT dw_data,
+                                     const std::wstring& payload,
+                                     DWORD_PTR* result, bool expect_bool) {
+  using lifeguard::IpcOutcome;
+  if (!lifeguard::IpcActionFits(payload.size())) {
+    return IpcOutcome::Oversize;
+  }
   HWND hwnd = FindWindowW(kDeskTermMsgClass, kDeskTermMsgTitle);
   if (!hwnd) {
-    return false;
+    return IpcOutcome::NoReceiver;
   }
   const std::wstring wrapped = ipcguard::Wrap(L"deskterm", payload);
   if (wrapped.empty()) {
-    return false;
+    return IpcOutcome::NoReceiver;
   }
   COPYDATASTRUCT cds{};
   cds.dwData = dw_data;
   cds.cbData = static_cast<DWORD>((wrapped.size() + 1) * sizeof(wchar_t));
   cds.lpData = const_cast<wchar_t*>(wrapped.c_str());
   DWORD_PTR res = 0;
-  const LRESULT ok = SendMessageTimeoutW(
+  // Receiver queues actions asynchronously; 2s bounds a wedged UI
+  // thread. Success requires the receiver's TRUE verdict in `res`
+  // (AUDIT4 P1-1: --quit-force used to report success when rejected).
+  const LRESULT sent = SendMessageTimeoutW(
       hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
-      SMTO_ABORTIFHUNG, 4000, &res);
+      SMTO_ABORTIFHUNG, 2000, &res);
   if (result) *result = res;
-  return ok != 0;
+  if (!expect_bool && sent != 0) {
+    return IpcOutcome::Accepted;  // a count reply (may be -1 = rejected)
+  }
+  const DWORD err = sent != 0 ? ERROR_SUCCESS : GetLastError();
+  return lifeguard::ClassifyIpcSend(sent != 0, res, err);
 }
 
 }  // namespace
@@ -54,7 +62,7 @@ std::wstring DeskTermExePath() {
 }
 
 bool DeskTermExeExists() {
-  return GetFileAttributesW(DeskTermExePath().c_str()) !=
+  return GetFileAttributesW(LongPathForWin32(DeskTermExePath()).c_str()) !=
          INVALID_FILE_ATTRIBUTES;
 }
 
@@ -88,11 +96,16 @@ bool IsDeskTermRunning() {
   return true;
 }
 
-bool ForwardToDeskTerm(const std::wstring& action) {
+lifeguard::IpcOutcome ForwardToDeskTermEx(const std::wstring& action) {
   if (action.empty()) {
-    return false;
+    return lifeguard::IpcOutcome::Rejected;
   }
-  return SendToDeskTerm(kDeskTermCliMsg, action, nullptr);
+  return SendToDeskTerm(kDeskTermCliMsg, action, nullptr,
+                        /*expect_bool=*/true);
+}
+
+bool ForwardToDeskTerm(const std::wstring& action) {
+  return lifeguard::IpcDelivered(ForwardToDeskTermEx(action));
 }
 
 int QueryDeskTermSessionCount() {
@@ -100,26 +113,46 @@ int QueryDeskTermSessionCount() {
     return 0;
   }
   DWORD_PTR result = 0;
-  if (!SendToDeskTerm(kDeskTermQueryMsg, L"--query-sessions", &result)) {
+  if (!lifeguard::IpcDelivered(SendToDeskTerm(
+          kDeskTermQueryMsg, L"--query-sessions", &result,
+          /*expect_bool=*/false))) {
     return -1;
   }
   return static_cast<int>(result);
 }
 
-bool RequestDeskTermQuit() {
+lifeguard::IpcOutcome RequestDeskTermQuitEx() {
   if (!IsDeskTermRunning()) {
-    return true;
+    return lifeguard::IpcOutcome::Accepted;  // already gone
   }
-  return SendToDeskTerm(kDeskTermQuitMsg, L"--quit-force", nullptr);
+  return SendToDeskTerm(kDeskTermQuitMsg, L"--quit-force", nullptr,
+                        /*expect_bool=*/true);
+}
+
+bool RequestDeskTermQuit() {
+  return lifeguard::IpcDelivered(RequestDeskTermQuitEx());
 }
 
 bool LaunchOrFocusDeskTerm(const std::string& theme_id,
                            const std::string& ui_theme) {
   const std::wstring theme_action = L"--theme\n" + WidenUtf8(theme_id) +
                                     L"\n" + WidenUtf8(ui_theme);
-  if (IsDeskTermRunning() && ForwardToDeskTerm(L"--focus")) {
-    ForwardToDeskTerm(theme_action);
-    return true;
+  if (IsDeskTermRunning()) {
+    lifeguard::IpcOutcome outcome = ForwardToDeskTermEx(L"--focus");
+    if (outcome == lifeguard::IpcOutcome::Rejected) {
+      Sleep(120);  // token-rotation window; rejected = not executed
+      outcome = ForwardToDeskTermEx(L"--focus");
+    }
+    if (lifeguard::IpcDelivered(outcome)) {
+      ForwardToDeskTerm(theme_action);
+      return true;
+    }
+    if (outcome != lifeguard::IpcOutcome::NoReceiver) {
+      // Live instance refused/timed out: a second exe would bounce off
+      // the instance lock and re-forward; report failure instead.
+      return false;
+    }
+    // NoReceiver: still starting or just exited — launch below.
   }
 
   const std::wstring exe = DeskTermExePath();

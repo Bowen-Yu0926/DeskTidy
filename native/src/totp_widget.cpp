@@ -23,6 +23,7 @@
 #include "paths_util.h"
 #include "toast.h"
 #include "fence_style.h"
+#include "i18n.h"
 #include "theme_surface.h"
 #include "vault_crypto.h"
 #include "vault_http.h"
@@ -432,6 +433,7 @@ void TotpWidget::SetVisible(bool on) {
     dragging_ = false;
     tracking_leave_ = false;
     hover_row_ = -1;
+    keyboard_row_ = -1;
     hover_delete_row_ = -1;
     hover_copy_row_ = -1;
     hover_add_ = false;
@@ -2264,6 +2266,17 @@ void TotpWidget::Present() {
       Gdiplus::SolidBrush hb(plate(70));
       g.FillPath(&hb, &hover);
     }
+    if (static_cast<int>(i) == keyboard_row_) {
+      // Keyboard selection ring: accent outline, distinct from hover
+      // wash so mouse and keyboard positions never read as one state.
+      Gdiplus::GraphicsPath ring;
+      AddRoundRectPath(&ring, static_cast<float>(S(8)) + 1.f, top + S(2) + 1.f,
+                       static_cast<float>(w - S(16) - scroll_pad_r) - 2.f,
+                       static_cast<float>(row_h - S(4)) - 2.f,
+                       static_cast<float>(S(themed ? pal.plate_radius : 12)));
+      Gdiplus::Pen ring_pen(accent, 2.f);
+      g.DrawPath(&ring_pen, &ring);
+    }
 
     // 头像：哈希色低 alpha 底 + 同色首字（浅色主题下压暗保对比）。
     const float av_size = static_cast<float>(S(40));
@@ -2452,7 +2465,9 @@ void TotpWidget::Present() {
     g.FillPath(&tb, &thumb);
   }
 
-  draw_footer(L"点击任意一行复制验证码 · 悬停出现复制/删除");
+  draw_footer(keyboard_row_ >= 0
+                  ? Tr("totp_footer_keys").c_str()
+                  : L"点击任意一行复制验证码 · 悬停出现复制/删除");
   submit();
 }
 
@@ -2548,6 +2563,74 @@ int TotpWidget::HitTest(POINT client) const {
     }
   }
   return -1;
+}
+
+void TotpWidget::FocusKeyboard() {
+  if (!hwnd_ || !want_visible_) {
+    return;
+  }
+  // Search box owns typing (filter as you type); arrows/Enter are
+  // handled in WM_KEYDOWN before the search-edit keys.
+  search_focused_ = true;
+  caret_visible_ = true;
+  SetForegroundWindow(hwnd_);
+  SetFocus(hwnd_);
+  SetTimer(hwnd_, kTimerCaret, 530, nullptr);
+  PositionImeWindow();
+  MoveKeyboardSelection(0);
+  Present();
+}
+
+void TotpWidget::MoveKeyboardSelection(int delta) {
+  std::vector<DisplayRow> rows;
+  BuildDisplayRows(&rows, nullptr);
+  std::vector<int> entries;
+  for (const auto& dr : rows) {
+    if (!dr.is_group) {
+      entries.push_back(static_cast<int>(dr.entry_index));
+    }
+  }
+  if (entries.empty()) {
+    keyboard_row_ = -1;
+    return;
+  }
+  int pos = -1;
+  for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+    if (entries[static_cast<size_t>(i)] == keyboard_row_) {
+      pos = i;
+      break;
+    }
+  }
+  if (pos < 0) {
+    pos = delta < 0 ? static_cast<int>(entries.size()) - 1 : 0;
+  } else {
+    pos = (std::max)(0, (std::min)(static_cast<int>(entries.size()) - 1,
+                                   pos + delta));
+  }
+  keyboard_row_ = entries[static_cast<size_t>(pos)];
+  EnsureKeyboardRowVisible();
+}
+
+void TotpWidget::EnsureKeyboardRowVisible() {
+  if (keyboard_row_ < 0) {
+    return;
+  }
+  std::vector<DisplayRow> rows;
+  BuildDisplayRows(&rows, nullptr);
+  for (const auto& dr : rows) {
+    if (dr.is_group ||
+        static_cast<int>(dr.entry_index) != keyboard_row_) {
+      continue;
+    }
+    const int body_h = MaxBodyHeight();
+    if (dr.y < scroll_offset_) {
+      scroll_offset_ = dr.y;
+    } else if (dr.y + dr.h > scroll_offset_ + body_h) {
+      scroll_offset_ = dr.y + dr.h - body_h;
+    }
+    ClampScrollOffset();
+    return;
+  }
 }
 
 void TotpWidget::CopyCodeAt(size_t index) {
@@ -2788,6 +2871,28 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
       }
+      // Keyboard selection (AUDIT5 A2): Up/Down walk the filtered rows,
+      // Enter copies the selected code — the card's core action without
+      // a mouse. Works while the search box has typing focus.
+      if (wparam == VK_DOWN || wparam == VK_UP || wparam == VK_NEXT ||
+          wparam == VK_PRIOR) {
+        const int step = (wparam == VK_NEXT || wparam == VK_PRIOR) ? 5 : 1;
+        MoveKeyboardSelection((wparam == VK_DOWN || wparam == VK_NEXT)
+                                  ? step
+                                  : -step);
+        Present();
+        return 0;
+      }
+      if (wparam == VK_RETURN) {
+        if (keyboard_row_ < 0) {
+          MoveKeyboardSelection(0);
+        }
+        if (keyboard_row_ >= 0 &&
+            keyboard_row_ < static_cast<int>(entries_.size())) {
+          CopyCodeAt(static_cast<size_t>(keyboard_row_));
+        }
+        return 0;
+      }
       if (!search_focused_) return 0;
       search_caret_ = (std::min)(search_caret_, search_query_.size());
       if (wparam == VK_LEFT) {
@@ -2882,6 +2987,7 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         caret_visible_ = true;
         scroll_offset_ = 0;
         hover_row_ = -1;
+        MoveKeyboardSelection(0);  // keep selection inside the filter
         UpdateSizeForContent();
         Present();
       }

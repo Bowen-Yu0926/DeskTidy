@@ -539,7 +539,7 @@ std::vector<DesktopItem> ScanPortalItems(
   const std::wstring prefix = trailing_sep ? portal_dir : (portal_dir + L"\\");
   WIN32_FIND_DATAW fd{};
   const std::wstring pattern = prefix + L"*";
-  HANDLE find = FindFirstFileW(pattern.c_str(), &fd);
+  HANDLE find = FindFirstFileW(LongPathForWin32(pattern).c_str(), &fd);
   if (find == INVALID_HANDLE_VALUE) {
     // Remember the empty result briefly so a missing/locked portal does not
     // trigger a fresh walk on every refresh.
@@ -568,6 +568,16 @@ std::vector<DesktopItem> ScanPortalItems(
         item.name.size() >= 4 &&
         (_wcsicmp(item.name.c_str() + item.name.size() - 4, L".lnk") == 0 ||
          _wcsicmp(item.name.c_str() + item.name.size() - 4, L".url") == 0);
+    {
+      ULARGE_INTEGER mtime{};
+      mtime.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+      mtime.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+      ULARGE_INTEGER size{};
+      size.LowPart = fd.nFileSizeLow;
+      size.HighPart = fd.nFileSizeHigh;
+      item.icon_fingerprint = DesktopIconFingerprintFromStat(
+          item.path, mtime.QuadPart, size.QuadPart, fd.dwFileAttributes);
+    }
     out.push_back(std::move(item));
     // Soft safety only — Fences/Explorer portals show full folder membership.
     if (out.size() >= 10000) {

@@ -6,6 +6,7 @@
 #include "paths_util.h"
 #include "theme_surface.h"
 #include "tool_paths.h"
+#include "update_release_guard.h"
 
 #include <ShlObj.h>
 #include <bcrypt.h>
@@ -296,11 +297,16 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
   URL_COMPONENTS uc{};
   wchar_t host[256] = {};
   wchar_t path[2048] = {};
+  wchar_t extra[8192] = {};
   uc.dwStructSize = sizeof(uc);
   uc.lpszHostName = host;
   uc.dwHostNameLength = 256;
   uc.lpszUrlPath = path;
   uc.dwUrlPathLength = 2048;
+  // "?query#fragment" lives in lpszExtraInfo, not lpszUrlPath — reading
+  // only the path would drop a signed query (same fix as update_check).
+  uc.lpszExtraInfo = extra;
+  uc.dwExtraInfoLength = 8192;
   if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
     if (error) {
       *error = L"无法解析下载地址";
@@ -323,9 +329,13 @@ bool DownloadToFile(const std::wstring& url, const std::wstring& dest,
     return false;
   }
   WinHttpSetTimeouts(session, 8000, 8000, 60000, 60000);
+  const std::wstring target = updguard::JoinRequestTarget(
+      std::wstring(path, uc.dwUrlPathLength),
+      std::wstring(extra, uc.dwExtraInfoLength));
   HINTERNET conn = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
   HINTERNET req =
-      conn ? WinHttpOpenRequest(conn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+      conn ? WinHttpOpenRequest(conn, L"GET", target.c_str(), nullptr,
+                                WINHTTP_NO_REFERER,
                                 WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
            : nullptr;
   DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;

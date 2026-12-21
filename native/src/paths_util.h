@@ -1,10 +1,70 @@
 #pragma once
 
+#include "lifecycle_guard.h"
+
 #include <cstdint>
 #include <string>
 
 std::wstring NativeDataDir();
 std::wstring JoinPath(const std::wstring& a, const std::wstring& b);
+
+// Long-path form for Win32 file APIs (AUDIT4 part2 P1-6). The executables
+// carry a longPathAware manifest (src/app.manifest), but that only lifts
+// MAX_PATH when the system LongPathsEnabled policy is also on — the
+// verbatim prefix lifts it unconditionally, so high-risk surfaces (data
+// dir, notes, exports, private-key store: everything funnelling through
+// AtomicWriteUtf8File / ReadUtf8FileStrict) pass paths through here at the
+// API call site. Rules, deliberately conservative because \\?\ disables
+// all path normalisation:
+//   * already \\?\ or \\.\            -> unchanged
+//   * shorter than 240 chars          -> unchanged (MAX_PATH headroom for
+//                                        .bak / .tmp suffixes added later)
+//   * drive-absolute C:\... / C:/...  -> \\?\C:\... (slashes normalised)
+//   * UNC \\server\share\...          -> \\?\UNC\server\share\...
+//   * relative, drive-relative, or containing "." / ".." components ->
+//     unchanged: \\?\ cannot express them, and rewriting them wrong would
+//     be worse than the longPathAware manifest path. Callers that must not
+//     silently truncate check length themselves and report.
+// Pure logic (no Win32), unit-tested headless: tests/test_long_path.cpp.
+inline std::wstring LongPathForWin32(const std::wstring& path) {
+  if (path.size() < 240) {
+    return path;
+  }
+  if (path.compare(0, 4, L"\\\\?\\") == 0 ||
+      path.compare(0, 4, L"\\\\.\\") == 0) {
+    return path;
+  }
+  // Reject "." / ".." components: verbatim paths do not resolve them.
+  for (size_t i = 0; i < path.size();) {
+    size_t j = i;
+    while (j < path.size() && path[j] != L'\\' && path[j] != L'/') ++j;
+    const size_t len = j - i;
+    if ((len == 1 && path[i] == L'.') ||
+        (len == 2 && path[i] == L'.' && path[i + 1] == L'.')) {
+      return path;
+    }
+    i = j + 1;
+  }
+  auto verbatim = [](const std::wstring& prefix, const std::wstring& rest) {
+    std::wstring out = prefix;
+    out.reserve(prefix.size() + rest.size());
+    for (wchar_t c : rest) {
+      out.push_back(c == L'/' ? L'\\' : c);
+    }
+    return out;
+  };
+  const bool drive_letter =
+      (path[0] >= L'A' && path[0] <= L'Z') ||
+      (path[0] >= L'a' && path[0] <= L'z');
+  if (drive_letter && path[1] == L':' &&
+      (path[2] == L'\\' || path[2] == L'/')) {
+    return verbatim(L"\\\\?\\", path);
+  }
+  if (path[0] == L'\\' && path[1] == L'\\') {
+    return verbatim(L"\\\\?\\UNC\\", path.substr(2));
+  }
+  return path;
+}
 std::string NarrowUtf8(const std::wstring& ws);
 std::wstring WidenUtf8(const std::string& s);
 
@@ -118,6 +178,13 @@ bool IsPortableMode();
 bool IsDevRuntime();
 // Directory of the running exe (no trailing slash), resolved once.
 std::wstring NativeExeDir();
+// Full path of the running exe, resolved once with a dynamically grown
+// buffer (a fixed MAX_PATH buffer silently truncated deep portable
+// installs, and sibling exe / asset lookup then failed).
+std::wstring NativeExePath();
+// Create dir and any missing parents, long-path safe. True when the
+// directory exists afterwards.
+bool EnsureDirectoryTree(const std::wstring& dir);
 
 // Atomic UTF-8 write: unique temp + flush + MoveFileEx replace (optional .bak).
 // 当 restrict_owner 为 true 时，在落盘替换前先对临时文件收紧 DACL 仅允许当前用户访问。
@@ -125,9 +192,40 @@ std::wstring NativeExeDir();
 // 现有主文件结构完整（JsonTextLooksComplete）：主文件已损坏/截断时不提升，
 // 避免把损坏内容覆盖掉上一份好 .bak。非 JSON 载荷（笔记正文、DPAPI 包）
 // 不传此参，行为不变。
+// .bak 提升失败（磁盘将满装不下第二份副本等）只降级为「无新备份发布」并
+// 记录 BackupDegraded 通知，绝不拒绝发布新主文件（AUDIT5 P1-3：拒绝发布
+// 会把磁盘将满变成永远存不了）；旧 .bak 保持不动。
 bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
                          bool keep_bak = true, bool restrict_owner = false,
                          bool bak_requires_valid_json = false);
+
+// Data-directory writability probe (AUDIT4 P1-5): creates, writes,
+// flushes and deletes a unique probe file inside NativeDataDir().
+// Portable mode already fell back when its dir was unwritable, but the
+// LocalAppData dir was only CreateDirectory'd — a read-only/full data
+// dir made every save silently vanish on restart. Callers toast once
+// at startup when this returns false. Not cached: disk state changes.
+bool NativeDataDirWritable();
+
+// Save-failure notices for paths inside NativeDataDir() (config/state
+// stores). Save* callers mostly ignore the bool, so failures are queued
+// here (lifeguard::SaveFailureNoticeQueue) and each process drains them
+// on a timer for a throttled toast (disk full / read-only). A failure
+// inside the throttle window stays pending and is re-reported by a later
+// drain instead of being consumed and dropped (AUDIT5 part1). Exports
+// and note bodies outside the data dir are not recorded — their callers
+// already report.
+using AtomicWriteFailure = lifeguard::SaveFailureNotice;
+// True when a notice may be shown now (throttle window elapsed); it is
+// removed from the queue. False = nothing pending, or throttled with the
+// notice retained for re-report.
+bool PollAtomicWriteFailureNotice(AtomicWriteFailure* out);
+// Record a save failure that did not go through AtomicWriteUtf8File
+// (e.g. the prefs degraded-store guard refusing the write) into the same
+// queue/throttle, so it shares the re-report behaviour instead of a
+// second inconsistent throttle. No-op outside NativeDataDir().
+void RecordSaveFailureNotice(const std::wstring& path, unsigned long error,
+                             lifeguard::SaveFailureKind kind);
 
 // ---------------------------------------------------------------------------
 // Store loaded_ok 守卫（审计 #2，仿验证器 local_loaded_ 口径）

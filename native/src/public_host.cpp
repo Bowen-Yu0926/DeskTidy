@@ -5,6 +5,7 @@
 #include "fence_keys.h"
 #include "i18n.h"
 #include "icon_actions.h"
+#include "icon_reuse_guard.h"
 #include "log.h"
 #include "namespace_icons.h"
 #include "ole_drag.h"
@@ -321,6 +322,10 @@ void PublicHost::DrawIconCached(Gdiplus::Graphics& g, HICON icon, int x, int y,
   auto it = icon_cache_.find(key);
   Gdiplus::Bitmap* bmp = nullptr;
   if (it == icon_cache_.end()) {
+    // Bounded layer cache (AUDIT5 P2): evict a batch before inserting
+    // past the cap instead of growing for the process lifetime.
+    iconreuse::TrimLayerIconCache(
+        &icon_cache_, [](Gdiplus::Bitmap* b) { delete b; });
     bmp = BuildPremultipliedIcon(icon, dest);
     if (!bmp) {
       return;
@@ -827,11 +832,14 @@ void PublicHost::SetItems(std::vector<DesktopItem> items) {
       return;
     }
   }
-  std::unordered_map<std::wstring, HICON> reuse;
-  reuse.reserve(slots_.size());
+  // Reuse pool keyed by path, carrying each icon's fingerprint (AUDIT5
+  // P1: path-only reuse kept the stale HICON after an icon-body change)
+  // and queuing duplicates instead of leaking the second handle (P2).
+  iconreuse::Pool<std::wstring, HICON> reuse;
   for (auto& s : slots_) {
     if (s.icon) {
-      reuse.emplace(NormalizePinKey(s.item.path), s.icon);
+      reuse.Add(NormalizePinKey(s.item.path), s.item.icon_fingerprint,
+                s.icon);
       s.icon = nullptr;
     }
   }
@@ -849,10 +857,8 @@ void PublicHost::SetItems(std::vector<DesktopItem> items) {
     Slot s;
     s.item = std::move(item);
     const std::wstring key = NormalizePinKey(s.item.path);
-    auto hit = reuse.find(key);
-    if (hit != reuse.end()) {
-      s.icon = hit->second;
-      reuse.erase(hit);
+    if (HICON reused = reuse.Take(key, s.item.icon_fingerprint)) {
+      s.icon = reused;
     } else if (ItemIconCached(s.item.path, icon_sz)) {
       // Warm: master-cache hit is a cheap CopyIcon, never shell extraction.
       s.icon = LoadItemIcon(s.item.path, icon_sz);
@@ -880,10 +886,11 @@ void PublicHost::SetItems(std::vector<DesktopItem> items) {
     // now-warm cache and repaints when the STA batch lands.
     PreloadIconsAsync(cold, hwnd_, kDeskTidyMsgIconsPreloaded);
   }
-  const bool destroyed_unused = !reuse.empty();
-  for (auto& kv : reuse) {
-    if (kv.second) {
-      DestroyIcon(kv.second);
+  const std::vector<HICON> destroyed_icons = reuse.Remaining();
+  const bool destroyed_unused = !destroyed_icons.empty();
+  for (HICON stale : destroyed_icons) {
+    if (stale) {
+      DestroyIcon(stale);
     }
   }
   std::vector<DesktopItem> after;
@@ -897,12 +904,12 @@ void PublicHost::SetItems(std::vector<DesktopItem> items) {
   // Same-seat desktop watches keep their warm premultiplied bitmaps instead of
   // a full cache flush on every unrelated item change.
   if (destroyed_unused) {
-    for (auto& kv : reuse) {
-      if (!kv.second) {
+    for (HICON stale : destroyed_icons) {
+      if (!stale) {
         continue;
       }
       for (auto it = icon_cache_.begin(); it != icon_cache_.end();) {
-        if (it->first.icon == kv.second) {
+        if (it->first.icon == stale) {
           delete it->second;
           it = icon_cache_.erase(it);
         } else {
@@ -2605,6 +2612,12 @@ void PublicHost::ShowSelectionContextMenu() {
 void PublicHost::HandlePublicHotkey(int vk, bool ctrl, bool shift) {
   if (rename_edit_) {
     return;
+  }
+  if (vk == VK_TAB) {
+    // Keyboard activation landing (Tab/F6 rotation in fence_keys.cpp):
+    // select the first float exactly like Home.
+    vk = VK_HOME;
+    shift = false;
   }
   if (vk == VK_ESCAPE) {
     // Explorer: Esc first clears typeahead; then cancels drag/rubber; then selection.

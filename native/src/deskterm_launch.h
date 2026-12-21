@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "lifecycle_guard.h"
+
 // deskTerm.exe（SSH 终端）独立进程的拉起/聚焦/单实例口径，仿
 // DeskNote（desknote_launch）。主程序只链接本文件：设置开关 + 气泡/
 // 灵动岛入口 + 拉起聚焦；xterm.js / ConPTY / ssh.exe / 主机存储全在
@@ -38,11 +40,17 @@ void ReleaseDeskTermInstanceLock();
 // （点入口/关开关/切主题）时调用，绝不轮询。
 bool IsDeskTermRunning();
 
-// Forward a text action to a running deskTerm. False when not running.
+// Forward a text action to a running deskTerm. The Ex form reports the
+// receiver's real verdict (accepted/rejected/oversize/timeout), the bool
+// form is Accepted-only.
+lifeguard::IpcOutcome ForwardToDeskTermEx(const std::wstring& action);
 bool ForwardToDeskTerm(const std::wstring& action);
 // 活跃会话数；deskTerm 未运行返回 0，无响应返回 -1。
 int QueryDeskTermSessionCount();
 // 已确认断开后强制退出 deskTerm（清理 ssh 子进程树后进程退出）。
+// 未运行时视为已退出（Accepted）；被拒/超时如实返回，调用方不得
+// 据此假定终端已停。
+lifeguard::IpcOutcome RequestDeskTermQuitEx();
 bool RequestDeskTermQuit();
 
 // Launch deskTerm.exe if needed, else focus its window. theme_id /

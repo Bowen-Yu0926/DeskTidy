@@ -1,7 +1,10 @@
 #include "vault_http.h"
 
+#include "lifecycle_guard.h"
 #include "paths_util.h"
+#include "update_release_guard.h"
 #include "vault_crypto.h"
+#include "vault_refresh_guard.h"
 
 #include "log.h"
 
@@ -15,6 +18,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <ctime>
 #include <cstring>
 #include <cwctype>
 #include <fstream>
@@ -23,6 +27,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -405,7 +410,7 @@ struct UrlParts {
   bool https = true;
   std::wstring host;
   INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
-  std::wstring path;  // begins with /
+  std::wstring path;  // request target: path + query, begins with /
 };
 
 bool CrackUrl(const std::wstring& url, UrlParts* out) {
@@ -416,20 +421,25 @@ bool CrackUrl(const std::wstring& url, UrlParts* out) {
   uc.dwStructSize = sizeof(uc);
   wchar_t host[256]{};
   wchar_t path[2048]{};
+  wchar_t extra[8192]{};
   uc.lpszHostName = host;
   uc.dwHostNameLength = 256;
   uc.lpszUrlPath = path;
   uc.dwUrlPathLength = 2048;
+  // "?query#fragment" lives in lpszExtraInfo, not lpszUrlPath — reading
+  // only the path would silently drop any query (same fix as
+  // update_check).
+  uc.lpszExtraInfo = extra;
+  uc.dwExtraInfoLength = 8192;
   if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
     return false;
   }
   out->https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
   out->host.assign(host, uc.dwHostNameLength);
   out->port = uc.nPort;
-  out->path.assign(path, uc.dwUrlPathLength);
-  if (out->path.empty()) {
-    out->path = L"/";
-  }
+  out->path = updguard::JoinRequestTarget(
+      std::wstring(path, uc.dwUrlPathLength),
+      std::wstring(extra, uc.dwExtraInfoLength));
   return !out->host.empty();
 }
 
@@ -457,12 +467,81 @@ struct Session {
   std::wstring kdf_algo;      // "pbkdf2" | "argon2id"
   bool is_admin = false;      // 登录响应里的权限标记，仅用于 UI 显隐
   std::string master_key_dpapi;  // 本机 DPAPI 加密后的 32 字节主密钥（dpapi:...）
+  // Server session lifetime metadata (ISO-8601 UTC) for refresh
+  // scheduling; empty for sessions saved before refresh support.
+  std::string token_expires_at;
+  std::string token_refresh_after;
 };
 
 std::mutex g_session_mutex;
+
+// Cross-process session-file lock (AUDIT5 P1-1). g_session_mutex only
+// serialises threads of THIS process; main / DeskNote / DeskTerm share
+// the session file, so every read-compare-write (token refresh, 401
+// cleanup, same-login field write-back, logout, login save, api-base
+// rewrite, legacy migration) must also hold a named mutex, or a refresh
+// in flight in one process can write back a session another process
+// just logged out / replaced. Lock order is always g_session_mutex
+// first, then this — the cross-process holder never waits on another
+// process's in-process mutex, so no cycle. The name is keyed by the
+// session path (lifeguard::SessionMutexNameForPath) so portable and
+// installed copies do not serialise against each other.
+//
+// Timeout policy: the section is DPAPI + one flushed atomic write
+// (normally well under a second; WAIT_ABANDONED from a crashed holder
+// counts as acquired). Conditional saves abort on timeout/failure —
+// skipping a refresh/write-back is always safe. Explicit login/logout
+// proceed unlocked after the wait rather than hang the UI on a wedged
+// sibling; that residual race needs a sibling stuck >10s inside the
+// section, and the conditional side still re-reads under the lock.
+class SessionFileLock {
+ public:
+  explicit SessionFileLock(bool required) {
+    const std::wstring name =
+        lifeguard::SessionMutexNameForPath(SessionPath());
+    handle_ = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (!handle_) {
+      LogLine(L"[vault] session mutex create failed err=%lu",
+              static_cast<unsigned long>(GetLastError()));
+      ok_ = !required;
+      return;
+    }
+    const DWORD wait = WaitForSingleObject(handle_, kWaitMs);
+    if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
+      locked_ = true;
+      ok_ = true;
+      return;
+    }
+    LogLine(L"[vault] session mutex wait failed result=%lu err=%lu",
+            static_cast<unsigned long>(wait),
+            static_cast<unsigned long>(GetLastError()));
+    ok_ = !required;
+  }
+  ~SessionFileLock() {
+    if (locked_) {
+      ReleaseMutex(handle_);
+    }
+    if (handle_) {
+      CloseHandle(handle_);
+    }
+  }
+  SessionFileLock(const SessionFileLock&) = delete;
+  SessionFileLock& operator=(const SessionFileLock&) = delete;
+  // False only for a required (conditional) section that could not get
+  // the lock: the caller must abort without touching the file.
+  bool ok() const { return ok_; }
+
+ private:
+  static constexpr DWORD kWaitMs = 10000;
+  HANDLE handle_ = nullptr;
+  bool locked_ = false;
+  bool ok_ = false;
+};
+
 std::atomic<uint64_t> g_session_gen{1};
 std::mutex g_session_clear_cb_mu;
 std::function<void()> g_session_clear_cb;
+std::function<void()> g_session_expired_cb;
 
 constexpr char kTokenDpapiPrefix[] = "dpapi:";
 
@@ -608,10 +687,13 @@ Session ParseSessionFromFile(const std::wstring& path, bool* exists_out = nullpt
       mk_dpapi.rfind(kTokenDpapiPrefix, 0) == 0) {
     s.master_key_dpapi = std::move(mk_dpapi);
   }
+  FindStringField(json, "token_expires_at", &s.token_expires_at);
+  FindStringField(json, "token_refresh_after", &s.token_refresh_after);
   return s;
 }
 
 bool SaveSession(const Session& s);
+bool SaveMigratedSessionIfStillAbsent(const Session& migrated);
 
 // Session cache (guarded by g_session_mutex). LoadSession() is called from
 // hot UI paths — tab-bar paint (per tab), library-rail push (per file via
@@ -705,6 +787,9 @@ Session LoadSessionLocked(bool* should_migrate, Session* migrated_out) {
   return Session{};
 }
 
+// Defined after VaultClient/RequestRetry below.
+void MaybeRefreshSessionAsync(const Session& snapshot);
+
 Session LoadSession() {
   Session migrated;
   bool should_migrate = false;
@@ -714,7 +799,7 @@ Session LoadSession() {
     s = LoadSessionLocked(&should_migrate, &migrated);
   }
   if (should_migrate) {
-    SaveSession(migrated);
+    SaveMigratedSessionIfStillAbsent(migrated);
     return migrated;
   }
   return s;
@@ -752,7 +837,7 @@ bool AcquireAuthedSession(const VaultExpectedSession* expected, Session* out,
     }
     if (should_migrate && !migrate_tried) {
       migrate_tried = true;
-      SaveSession(migrated);  // 落盘后重新快照再校验（失败也不死循环）
+      SaveMigratedSessionIfStillAbsent(migrated);  // 落盘后重新快照再校验（失败也不死循环）
       continue;
     }
     if (s.token.empty()) {
@@ -770,6 +855,7 @@ bool AcquireAuthedSession(const VaultExpectedSession* expected, Session* out,
         return false;
       }
     }
+    MaybeRefreshSessionAsync(s);
     *out = std::move(s);
     return true;
   }
@@ -822,8 +908,11 @@ void ClearOnlineNoteLocalFiles() {
   }
 }
 
-// 持锁版保存：调用方已持有 g_session_mutex。
-bool SaveSessionLocked(const Session& s) {
+// 持锁版保存：调用方已持有 g_session_mutex + SessionFileLock。
+// token_rotation=true 表示
+// 同账号 refresh 轮换：token 变了但身份没变，不递增代次（否则在途的
+// 笔记推送/导入批次会被误判会话已变化整批隔离）。
+bool SaveSessionLocked(const Session& s, bool token_rotation = false) {
   const std::string disk_token =
       s.token.empty() ? std::string() : ProtectTokenForDisk(s.token);
   if (!s.token.empty() && disk_token.empty()) {
@@ -852,6 +941,14 @@ bool SaveSessionLocked(const Session& s) {
   if (!s.master_key_dpapi.empty()) {
     out << ",\n  \"master_key\": \"" << EscapeJson(s.master_key_dpapi) << "\"";
   }
+  if (!s.token_expires_at.empty()) {
+    out << ",\n  \"token_expires_at\": \""
+        << EscapeJson(s.token_expires_at) << "\"";
+  }
+  if (!s.token_refresh_after.empty()) {
+    out << ",\n  \"token_refresh_after\": \""
+        << EscapeJson(s.token_refresh_after) << "\"";
+  }
   out << "\n}\n";
   const std::wstring path = SessionPath();
   // 禁用 .bak 并在替换落地前先对临时文件收紧仅当前用户可读 DACL，消除窗口期。
@@ -863,8 +960,8 @@ bool SaveSessionLocked(const Session& s) {
   // 与写入原子完成。
   const Session prev = ParseSessionFromFile(path);
   const bool identity_changed =
-      prev.token != s.token ||
-      VaultNormalizeAccount(prev.login) != VaultNormalizeAccount(s.login);
+      VaultNormalizeAccount(prev.login) != VaultNormalizeAccount(s.login) ||
+      (!token_rotation && prev.token != s.token);
   const bool ok = AtomicWriteUtf8File(path, out.str(), false, true);
   if (ok) {
     InvalidateSessionCacheLocked();
@@ -877,16 +974,52 @@ bool SaveSessionLocked(const Session& s) {
 }
 
 bool SaveSession(const Session& s) {
+  // Explicit login save: serialise against sibling conditional saves
+  // (their read-compare-write must not interleave with this write), but
+  // do not fail the login if a wedged sibling holds the lock past the
+  // wait — last explicit writer wins.
   std::lock_guard<std::mutex> lock(g_session_mutex);
+  SessionFileLock file_lock(/*required=*/false);
   return SaveSessionLocked(s);
+}
+
+// Legacy-session migration save: only when the shared file is still
+// absent AND the legacy file still holds the migrated token, all under
+// the cross-process lock. An unconditional SaveSession here could
+// resurrect a session a sibling process just logged out (logout
+// deletes both files; the migration snapshot predates it).
+bool SaveMigratedSessionIfStillAbsent(const Session& migrated) {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  SessionFileLock file_lock(/*required=*/true);
+  if (!file_lock.ok()) {
+    return false;
+  }
+  bool exists = false;
+  const Session cur = ParseSessionFromFile(SessionPath(), &exists);
+  if (exists && !cur.token.empty()) {
+    return false;  // a sibling already has a live session
+  }
+  const std::wstring legacy_path =
+      JoinPath(NativeDataDir(), L"desktidy_totp_session.json");
+  const Session legacy = ParseSessionFromFile(legacy_path);
+  if (legacy.token.empty() || legacy.token != migrated.token) {
+    return false;  // logged out / replaced since the snapshot
+  }
+  return SaveSessionLocked(migrated);
 }
 
 // 条件保存：仅当当前会话仍是 s 所属的那一次登录（login+token 都未
 // 变）时才写回。字段回写类路径（主密钥落盘、key_check 回写）先
 // LoadSession 再改字段再 Save，中间换号会把旧账号会话整体覆盖回
-// 文件、甚至把旧主密钥写进新账号会话；这里在同一把锁内复核+写入。
+// 文件、甚至把旧主密钥写进新账号会话；这里在进程内锁+跨进程文件锁
+// 内复核+写入（AUDIT5 P1-1：只持进程内锁时兄弟进程的登出/换号可被
+// 写回复活）。拿不到跨进程锁就放弃本次回写，绝不无锁写。
 bool SaveSessionIfSameLogin(const Session& s) {
   std::lock_guard<std::mutex> lock(g_session_mutex);
+  SessionFileLock file_lock(/*required=*/true);
+  if (!file_lock.ok()) {
+    return false;
+  }
   bool should_migrate = false;
   Session migrated;
   const Session cur = LoadSessionLocked(&should_migrate, &migrated);
@@ -897,9 +1030,56 @@ bool SaveSessionIfSameLogin(const Session& s) {
   return SaveSessionLocked(s);
 }
 
+// Refresh 落盘：仅当共享会话文件里仍是轮换前的旧 token 时才写入新
+// token（进程内锁+跨进程文件锁内读文件+写，AUDIT5 P1-1）。三进程
+// 共用会话文件：兄弟进程已轮换/换号/登出时放弃本次结果，绝不覆盖
+// 更新的会话、绝不复活已登出会话。其它字段取文件现值合并，避免
+// 快照里的旧 kdf/master_key 回写覆盖兄弟进程更新。拿不到跨进程锁
+// 就放弃本次轮换落盘（旧 token 在服务端宽限内仍可用，下轮重试）。
+bool SaveRefreshedToken(const std::wstring& old_token,
+                        const std::wstring& new_token,
+                        const std::string& expires_at,
+                        const std::string& refresh_after) {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  SessionFileLock file_lock(/*required=*/true);
+  if (!file_lock.ok()) {
+    return false;
+  }
+  Session cur = ParseSessionFromFile(SessionPath());
+  if (cur.token.empty() || cur.token != old_token) {
+    return false;
+  }
+  cur.token = new_token;
+  cur.token_expires_at = expires_at;
+  cur.token_refresh_after = refresh_after;
+  return SaveSessionLocked(cur, /*token_rotation=*/true);
+}
+
+// 同上，但只更新到期元数据（/auth/me 探针学到的），token 不变。
+bool SaveSessionExpiryMetadata(const std::wstring& token,
+                               const std::string& expires_at) {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  SessionFileLock file_lock(/*required=*/true);
+  if (!file_lock.ok()) {
+    return false;
+  }
+  Session cur = ParseSessionFromFile(SessionPath());
+  if (cur.token.empty() || cur.token != token) {
+    return false;
+  }
+  cur.token_expires_at = expires_at;
+  return SaveSessionLocked(cur, /*token_rotation=*/true);
+}
+
 void ClearSessionFile() {
   {
     std::lock_guard<std::mutex> lock(g_session_mutex);
+    // Same cross-process lock as the conditional saves: a refresh
+    // holding it finishes (and is then deleted) or starts after the
+    // delete and re-reads an absent file and aborts — either way the
+    // logged-out session cannot be written back. Explicit logout
+    // still proceeds if a wedged sibling holds the lock past the wait.
+    SessionFileLock file_lock(/*required=*/false);
     const std::wstring path = SessionPath();
     DeleteFileW(path.c_str());
     DeleteFileW((path + L".bak").c_str());
@@ -926,13 +1106,20 @@ void ClearSessionFile() {
   }
 }
 
-// 统一 401 自动登出（防 TOCTOU）：在同一把 g_session_mutex 锁内完成 token 比对与
-// 会话文件删除/缓存失效，避免并发慢请求把用户刚刚重新登录的新会话误删。
+// 统一 401 自动登出（防 TOCTOU）：在进程内锁+跨进程文件锁内完成 token
+// 比对与会话文件删除/缓存失效，避免并发慢请求（本进程或兄弟进程）
+// 把用户刚刚重新登录的新会话误删。拿不到跨进程锁就放弃本次清理：
+// 过期 token 留在文件里只会让下个请求再 401 一次，无锁删则可能误删
+// 兄弟进程刚写入的新会话。
 void ClearSessionIfTokenMatches(const std::wstring& expired_token) {
   if (expired_token.empty()) return;
   bool matched = false;
   {
     std::lock_guard<std::mutex> lock(g_session_mutex);
+    SessionFileLock file_lock(/*required=*/true);
+    if (!file_lock.ok()) {
+      return;
+    }
     const std::wstring path = SessionPath();
     Session cur = ParseSessionFromFile(path);
     if (!cur.token.empty() && cur.token == expired_token) {
@@ -961,6 +1148,14 @@ void ClearSessionIfTokenMatches(const std::wstring& expired_token) {
   }
   if (cb) {
     cb();
+  }
+  std::function<void()> expired_cb;
+  {
+    std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
+    expired_cb = g_session_expired_cb;
+  }
+  if (expired_cb) {
+    expired_cb();  // guide re-login; manual logout never reaches here
   }
 }
 
@@ -1247,8 +1442,14 @@ UINT VaultHttpSharedSessionMessage() {
 }
 
 void VaultHttpSetApiBase(const std::wstring& api_base) {
-  // 持锁内读-改-写：分开 Load/Save 时中间换号会把旧账号会话写回文件。
+  // 持锁内读-改-写（进程内+跨进程，AUDIT5 P1-1）：分开 Load/Save 时
+  // 中间换号/登出会把旧账号会话写回文件。拿不到跨进程锁就放弃本次
+  // 改写，绝不无锁把快照写回。
   std::lock_guard<std::mutex> lock(g_session_mutex);
+  SessionFileLock file_lock(/*required=*/true);
+  if (!file_lock.ok()) {
+    return;
+  }
   bool should_migrate = false;
   Session migrated;
   Session s = LoadSessionLocked(&should_migrate, &migrated);
@@ -1270,6 +1471,7 @@ std::wstring VaultHttpSessionLogin() {
 
 std::string VaultHttpBearerTokenUtf8() {
   Session s = LoadSession();
+  MaybeRefreshSessionAsync(s);  // DeskTerm sync path bypasses Acquire*
   std::string token = NarrowUtf8(s.token);
   if (!s.token.empty()) {
     SecureZeroMemory(s.token.data(), s.token.size() * sizeof(wchar_t));
@@ -1335,6 +1537,10 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   }
   s.login = next_login;
   s.token = WidenUtf8(token);
+  s.token_expires_at.clear();
+  s.token_refresh_after.clear();
+  FindStringField(resp.body, "tokenExpiresAt", &s.token_expires_at);
+  FindStringField(resp.body, "refreshAfter", &s.token_refresh_after);
   s.api_base = NormalizeBase(s.api_base);
   // 清空旧账号遗留的 KDF 参数，防止切换账号后继承上一账号的密钥配置。
   s.kdf_salt.clear();
@@ -1448,7 +1654,7 @@ VaultExpectedSession VaultHttpCaptureExpectedSession() {
     }
     if (should_migrate && !migrate_tried) {
       migrate_tried = true;
-      SaveSession(migrated);
+      SaveMigratedSessionIfStillAbsent(migrated);
       continue;
     }
     VaultExpectedSession expected;
@@ -1482,6 +1688,156 @@ bool RequestRetry(VaultClient* client, const wchar_t* method,
     }
   }
   return false;
+}
+
+// --- Session token refresh (AUDIT4 R7) ---
+namespace {
+std::atomic<bool> g_refresh_in_flight{false};
+std::atomic<int64_t> g_next_refresh_check{0};
+
+void RefreshSessionWorker(Session snapshot,
+                          vaultrefresh::RefreshDecision decision) {
+  struct InFlightGuard {
+    ~InFlightGuard() { g_refresh_in_flight.store(false); }
+  } guard;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  auto schedule_retry = [&](const std::string& expires_at) {
+    g_next_refresh_check.store(
+        now + vaultrefresh::RefreshRetryDelaySec(now, expires_at));
+  };
+  VaultClient client(snapshot.api_base);
+  client.SetToken(snapshot.token);
+
+  if (decision == vaultrefresh::RefreshDecision::ProbeMe) {
+    // Legacy session without stored metadata: learn expiry from /me.
+    // A 401 here already cleared the session + fired the expired
+    // callback inside VaultClient::Request.
+    HttpResponse me;
+    if (!RequestRetry(&client, L"GET", L"auth/me", nullptr, true, &me)) {
+      LogLineA("[vault] session probe failed (network); will retry");
+      schedule_retry(snapshot.token_expires_at);
+      return;
+    }
+    if (me.status == 401) {
+      LogLineA("[vault] session expired; re-login required");
+      g_next_refresh_check.store(now + 86400);
+      return;
+    }
+    if (me.status != 200) {
+      LogLine(L"[vault] session probe HTTP %lu; will retry",
+              static_cast<unsigned long>(me.status));
+      schedule_retry(snapshot.token_expires_at);
+      return;
+    }
+    std::string expires_at;
+    FindStringField(me.body, "expiresAt", &expires_at);
+    bool recommended = false;
+    FindBoolField(me.body, "refreshRecommended", &recommended);
+    if (!expires_at.empty()) {
+      SaveSessionExpiryMetadata(snapshot.token, expires_at);
+      snapshot.token_expires_at = expires_at;
+    }
+    if (!recommended &&
+        vaultrefresh::DecideRefresh(true, now, snapshot.token_expires_at,
+                                    snapshot.token_refresh_after) !=
+            vaultrefresh::RefreshDecision::Due) {
+      // Comfortably valid: re-probe in 6h (metadata now stored, so the
+      // next check is local until the refresh window approaches).
+      g_next_refresh_check.store(now + 6 * 3600);
+      return;
+    }
+  }
+
+  const std::string empty = "{}";
+  HttpResponse resp;
+  if (!RequestRetry(&client, L"POST", L"auth/refresh", &empty, true,
+                    &resp)) {
+    LogLineA("[vault] token refresh failed (network); session kept, will retry");
+    schedule_retry(snapshot.token_expires_at);
+    return;
+  }
+  if (resp.status == 401) {
+    // Truly expired/revoked: VaultClient already cleared the session
+    // and fired the re-login guidance callback.
+    LogLineA("[vault] token refresh rejected (401); re-login required");
+    g_next_refresh_check.store(now + 86400);
+    return;
+  }
+  std::string token;
+  if (resp.status != 200 || !JsonOkTrue(resp.body) ||
+      !FindStringField(resp.body, "token", &token) || token.empty()) {
+    LogLine(L"[vault] token refresh HTTP %lu; session kept, will retry",
+            static_cast<unsigned long>(resp.status));
+    schedule_retry(snapshot.token_expires_at);
+    return;
+  }
+  std::string expires_at;
+  std::string refresh_after;
+  FindStringField(resp.body, "tokenExpiresAt", &expires_at);
+  FindStringField(resp.body, "refreshAfter", &refresh_after);
+  const std::wstring new_token = WidenUtf8(token);
+  if (!SaveRefreshedToken(snapshot.token, new_token, expires_at,
+                          refresh_after)) {
+    // A sibling process already rotated / re-logged-in / logged out:
+    // its session wins; our freshly issued token is simply orphaned.
+    LogLineA("[vault] token refresh superseded by sibling session change");
+    g_next_refresh_check.store(now + 3600);
+    return;
+  }
+  const int64_t refresh_after_epoch =
+      vaultrefresh::ParseIso8601Utc(refresh_after);
+  g_next_refresh_check.store(refresh_after_epoch > now
+                                 ? refresh_after_epoch
+                                 : now + 23 * 24 * 3600);
+  LogLineA("[vault] session token refreshed");
+}
+
+void MaybeRefreshSessionAsync(const Session& snapshot) {
+  if (snapshot.token.empty() || g_refresh_in_flight.load()) {
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (now < g_next_refresh_check.load()) {
+    return;
+  }
+  const vaultrefresh::RefreshDecision decision = vaultrefresh::DecideRefresh(
+      true, now, snapshot.token_expires_at, snapshot.token_refresh_after);
+  if (decision == vaultrefresh::RefreshDecision::NotDue) {
+    // Wake up at refreshAfter, or when the 7-day window opens, but
+    // re-check at least every 6h (clock changes, sibling rotation).
+    int64_t wake = now + 6 * 3600;
+    const int64_t refresh_after =
+        vaultrefresh::ParseIso8601Utc(snapshot.token_refresh_after);
+    const int64_t expires =
+        vaultrefresh::ParseIso8601Utc(snapshot.token_expires_at);
+    if (refresh_after > now && refresh_after < wake) wake = refresh_after;
+    if (expires > now) {
+      const int64_t window_open = expires - vaultrefresh::kRefreshWindowSec;
+      if (window_open > now && window_open < wake) wake = window_open;
+    }
+    g_next_refresh_check.store(wake);
+    return;
+  }
+  bool expected = false;
+  if (!g_refresh_in_flight.compare_exchange_strong(expected, true)) {
+    return;
+  }
+  try {
+    std::thread(RefreshSessionWorker, snapshot, decision).detach();
+  } catch (...) {
+    g_refresh_in_flight.store(false);
+    g_next_refresh_check.store(now + 3600);
+  }
+}
+}  // namespace
+
+void VaultHttpMaybeRefreshSession() {
+  MaybeRefreshSessionAsync(LoadSession());
+}
+
+void VaultHttpSetOnSessionExpired(std::function<void()> cb) {
+  std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
+  g_session_expired_cb = std::move(cb);
 }
 
 // --- Master key (in process memory only) ---
@@ -2588,6 +2944,10 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
   }
   s.login = next_login;
   s.token = WidenUtf8(token);
+  s.token_expires_at.clear();
+  s.token_refresh_after.clear();
+  FindStringField(resp.body, "tokenExpiresAt", &s.token_expires_at);
+  FindStringField(resp.body, "refreshAfter", &s.token_refresh_after);
   std::string salt, check, algo;
   int iters = 0;
   if (FindStringField(resp.body, "kdf_salt", &salt)) s.kdf_salt = WidenUtf8(salt);
