@@ -289,7 +289,8 @@ std::vector<std::string> ExtractItems(const std::string& json) {
 // ── 公开接口 ──────────────────────────────────────────────────────────────
 
 bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
-                       const std::vector<BYTE>& master_key) {
+                       const std::vector<BYTE>& master_key, bool* complete) {
+  if (complete) *complete = false;
   if (!out) return false;
 
   std::string body;
@@ -337,14 +338,19 @@ bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
       t.secret = secret_enc;  // 兼容明文存储
       t.enc_ver = 0;
     } else {
+      ++decrypt_failed;
       continue;
     }
 
-    if (t.secret.empty()) continue;
+    if (t.secret.empty()) {
+      ++decrypt_failed;
+      continue;
+    }
     out->push_back(std::move(t));
   }
   LogLine(L"[totp] VaultHttpTotpList: raw=%zu decoded=%zu decrypt_failed=%d key_len=%zu",
           raw_items.size(), out->size(), decrypt_failed, master_key.size());
+  if (complete) *complete = decrypt_failed == 0;
   return true;
 }
 

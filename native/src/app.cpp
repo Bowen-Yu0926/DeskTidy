@@ -16,6 +16,7 @@
 #include "screen_record.h"
 #include "toast.h"
 #include "totp_add_dialog.h"
+#include "totp_qr_export.h"
 #include "vault_http.h"
 #include "minutes.h"
 #include "native_cleanup.h"
@@ -1404,6 +1405,9 @@ bool App::Init(HINSTANCE instance) {
             PostMessageW(message_hwnd_, kMsgTotpEnableFlow, 0, 0);
           }
         }
+      } else if (totp_export_in_progress_) {
+        ShowToast(L"正在导出验证器，完成后可关闭");
+        PushExtensionSettings();
       } else {
         prefs_.totp_widget_enabled = false;
         LogLineA("[totp] enabled=0 reason=settings_toggle");
@@ -1589,6 +1593,8 @@ bool App::Init(HINSTANCE instance) {
     if (!key.empty()) SecureZeroMemory(key.data(), key.size());
   });
   totp_widget_.SetOnAddRequested([this]() { OpenTotpAddDialog(); });
+  totp_widget_.SetOnExportRequested(
+      [this]() { ExportTotpQr(totp_widget_.Hwnd()); });
   clock_widget_.SetOnCountdownChanged(
       [this](const std::wstring& title, const std::wstring& date) {
         prefs_.countdown_title = title;
@@ -3414,6 +3420,8 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     OpenMinutesFolder(owner);
   } else if (id == L"totp_add") {
     OpenTotpAddDialog();
+  } else if (id == L"totp_export_qr") {
+    ExportTotpQr();
   } else if (id == L"totp_account") {
     OpenTotpAccountDialog(VaultHttpLoggedIn() && !VaultHttpHasMasterKey());
   } else if (id == L"totp_enable_flow") {
@@ -4660,8 +4668,9 @@ void App::OnDesktopBlankLeftDown(LPARAM screen_pt) {
     }
   }
   // 点击桌面空白处 → 自动收起验证器浮窗（与分区、时钟右键菜单同款习惯）。
-  // 只在浮窗可见时处理，避免无谓的重绘。
-  if (totp_widget_.IsVisible()) {
+  // 只在浮窗可见时处理，避免无谓的重绘。导出进行中不收起：
+  // 确认/保存对话框以面板为 owner，面板消失会让对话框失去层级。
+  if (totp_widget_.IsVisible() && !totp_export_in_progress_) {
     // 点击桌面空白只收起面板，关闭功能要走设置页开关。
     totp_widget_.Hide();
     prefs_.totp_panel_open = false;
@@ -9644,6 +9653,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     }
     case kMsgTotpHide: {
+      if (self->totp_export_in_progress_) return 0;
       if (self->totp_widget_.IsVisible()) {
         self->totp_widget_.Hide();
         self->prefs_.totp_panel_open = false;
@@ -9656,6 +9666,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       // 会话 401 过期或被清理时仅隐藏面板并刷新本地视图，不关闭持久功能开关
       // prefs_.totp_widget_enabled，防止重启/切网后验证器开关被永久重置为关闭。
       LogLineA("[totp] vault session cleared; keeping totp_widget_enabled preference");
+      if (self->totp_export_in_progress_) return 0;
       if (self->totp_widget_.Hwnd()) {
         self->totp_widget_.Hide();
         self->totp_widget_.Reload({});
@@ -10613,6 +10624,10 @@ std::vector<BYTE> App::EnsureTotpMasterKey() {
 }
 
 void App::OpenTotpAccountDialog(bool unlock_mode) {
+  if (totp_export_in_progress_) {
+    ShowToast(L"正在导出验证器，完成后可切换账号");
+    return;
+  }
   HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
   if (TotpAddDialog::ShowAccountDialog(owner, instance_, unlock_mode)) {
     std::vector<BYTE> key = VaultHttpGetMasterKey();
@@ -10628,6 +10643,10 @@ void App::OpenTotpAccountDialog(bool unlock_mode) {
 }
 
 void App::LogoutTotpAccount() {
+  if (totp_export_in_progress_) {
+    ShowToast(L"正在导出验证器，完成后可退出登录");
+    return;
+  }
   VaultHttpLogout();
   VaultHttpClearMasterKey();
   if (totp_widget_.Hwnd()) {
@@ -10660,6 +10679,10 @@ void App::ToggleTotpWidget() {
   }
 
   if (totp_widget_.IsVisible()) {
+    if (totp_export_in_progress_) {
+      ShowToast(L"正在导出验证器，完成后可收起面板");
+      return;
+    }
     totp_widget_.Hide();
     prefs_.totp_panel_open = false;
     SaveAppPrefs(prefs_);
@@ -10690,6 +10713,10 @@ void App::ToggleTotpWidget() {
 
 void App::OpenTotpAddDialog() {
   if (!totp_widget_.Hwnd()) {
+    return;
+  }
+  if (totp_export_in_progress_) {
+    ShowToast(L"正在导出验证器，稍后再添加");
     return;
   }
 
@@ -10761,6 +10788,182 @@ void App::OpenTotpAddDialog() {
       });
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
+  }
+}
+
+void App::ExportTotpQr(HWND owner_hint) {
+  if (totp_export_in_progress_) {
+    ShowToast(L"验证器导出正在进行中…");
+    return;
+  }
+  if (!totp_widget_.Hwnd()) return;
+  totp_export_in_progress_ = true;
+  totp_widget_.SetExporting(true);
+
+  // 顺序与添加一致：先登录/解锁，再导出。取消直接中止；明确选
+  // 「仅使用本机模式」才只导出本地，且确认文案会写明不含云端。
+  // 面板内入口传面板 hwnd 作 owner（对话框跟随面板层级）；
+  // 设置页入口用设置窗口。面板是桌面层 NOACTIVATE，确认框需
+  // topmost 才不会被桌面层压住（见下方 dlg_topmost）。
+  HWND owner = (owner_hint && IsWindow(owner_hint))
+                   ? owner_hint
+                   : (settings_.IsOpen() ? settings_.Hwnd() : nullptr);
+  const bool dlg_topmost = owner && owner == totp_widget_.Hwnd();
+  std::vector<BYTE> key = VaultHttpGetMasterKey();
+  bool local_only = false;
+  if (key.empty()) {
+    const bool ready = TotpAddDialog::ShowAccountDialog(
+        owner, instance_, VaultHttpLoggedIn(), &local_only);
+    if (!ready && !local_only) {
+      totp_export_in_progress_ = false;
+      totp_widget_.SetExporting(false);
+      return;
+    }
+    key = VaultHttpGetMasterKey();
+  }
+  const bool cloud = !local_only && !key.empty() && VaultHttpLoggedIn();
+  if (!cloud && !local_only && VaultHttpLoggedIn()) {
+    // 已登录却没拿到主密钥（解锁未完成）：不能静默只导本地冒充全部。
+    if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+    totp_export_in_progress_ = false;
+      totp_widget_.SetExporting(false);
+    MistAlert(owner, L"导出验证器二维码",
+              L"云端尚未解锁，已取消导出。解锁后再导出可包含云端账号。",
+              MistMsgTone::Warn, dlg_topmost);
+    return;
+  }
+  const std::wstring source_label =
+      cloud ? L"云端 + 本机"
+            : (VaultHttpLoggedIn() ? L"仅本机（不含云端）" : L"仅本机");
+  if (cloud) ShowToast(L"正在拉取最新验证器账号…");
+
+  // 每次导出都重新拉取合并，后续新增的账号自动包含在内；
+  // 云端拉取在后台线程，不冻 UI。
+  const bool started = totp_widget_.FetchExportSnapshot(
+      key, cloud,
+      [this, cloud, source_label, owner, dlg_topmost](
+          TotpWidget::ExportSnapshot snap) {
+        auto run = [&]() {
+          HWND dlg_owner = (owner && IsWindow(owner))
+                               ? owner
+                               : (settings_.IsOpen() ? settings_.Hwnd()
+                                                     : nullptr);
+          if (cloud && (!VaultHttpLoggedIn() || !VaultHttpHasMasterKey())) {
+            MistAlert(dlg_owner, L"导出验证器二维码",
+                      L"账号状态已变化（已退出或锁定），已取消导出。",
+                      MistMsgTone::Warn, dlg_topmost);
+            return;
+          }
+          // 来源标注按实际结果生成，云端失败改导本地时图片不能
+          // 仍印「云端 + 本机」。
+          const std::wstring actual_label =
+              (cloud && snap.cloud_ok)
+                  ? L"云端 + 本机"
+                  : (VaultHttpLoggedIn() ? L"仅本机（不含云端）"
+                                         : L"仅本机");
+          if (snap.entries.empty()) {
+            MistAlert(dlg_owner, L"导出验证器二维码",
+                      !snap.local_complete
+                          ? L"本机验证器条目读不出（文件损坏或解密失败），"
+                            L"没有可导出的条目。"
+                          : ((cloud && !snap.cloud_ok)
+                                 ? L"云端拉取失败，本机也没有可导出的验证器。"
+                                 : L"没有可导出的验证器。先添加账号后再导出。"),
+                      MistMsgTone::Info, dlg_topmost);
+            return;
+          }
+          std::wstring msg = L"将导出 " +
+                             std::to_wstring(snap.entries.size()) +
+                             L" 个账号的二维码（" + actual_label + L"）。\n";
+          if (cloud && !snap.cloud_ok) {
+            msg += L"注意：云端拉取失败，本次只能导出本机条目，"
+                   L"云端账号不在图片里。继续即表示仅导出本机。\n";
+          }
+          if (cloud && snap.cloud_ok && !snap.cloud_complete) {
+            msg += L"注意：云端有条目解密失败未能导出，"
+                   L"图片可能不完整。\n";
+          }
+          if (!snap.local_complete) {
+            msg += L"注意：本机有读不出的验证器条目，"
+                   L"导出可能不完整。\n";
+          }
+          msg += L"\n二维码含账号密钥：拿到图片的人就能生成验证码，"
+                 L"等同于密码。不要分享，不要上传网盘或聊天软件；"
+                 L"导入完成后请妥善保管或删除图片。\n\n是否继续？";
+          // Warn 而非 Danger：Danger 的确认按钮文案是「删除」。
+          if (!MistConfirm(dlg_owner, L"导出验证器二维码", msg.c_str(),
+                           MistMsgTone::Warn, dlg_topmost)) {
+            return;
+          }
+
+          SYSTEMTIME st{};
+          GetLocalTime(&st);
+          wchar_t path[MAX_PATH] = {};
+          swprintf_s(path, L"desktidy_totp_qr_%04d%02d%02d.png", st.wYear,
+                     st.wMonth, st.wDay);
+          OPENFILENAMEW ofn{};
+          ofn.lStructSize = sizeof(ofn);
+          ofn.hwndOwner = dlg_owner;
+          ofn.lpstrFilter = L"PNG 图片 (*.png)\0*.png\0";
+          ofn.lpstrFile = path;
+          ofn.nMaxFile = MAX_PATH;
+          ofn.lpstrTitle = L"导出验证器二维码";
+          ofn.Flags =
+              OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+          ofn.lpstrDefExt = L"png";
+          if (!GetSaveFileNameW(&ofn)) return;  // 取消保存不报错
+
+          TotpQrExportResult res;
+          const bool ok =
+              ExportTotpQrPng(snap.entries, path, actual_label, &res);
+          if (!ok) {
+            std::wstring err = res.error.empty() ? L"导出失败。" : res.error;
+            if (!res.files.empty()) {
+              err += L"\n已生成 " + std::to_wstring(res.files.size()) +
+                     L" 张图片，请检查后再决定是否保留。";
+            }
+            MistAlert(dlg_owner, L"导出验证器二维码", err.c_str(),
+                      MistMsgTone::Warn, dlg_topmost);
+            return;
+          }
+          if (!res.failed_names.empty()) {
+            std::wstring note = L"已导出 " + std::to_wstring(res.exported) +
+                                L" 个账号到：\n" + res.files.front() +
+                                L"\n\n以下 " +
+                                std::to_wstring(res.failed_names.size()) +
+                                L" 个账号生成二维码失败（名称或密钥过长），"
+                                L"不在图片里：";
+            for (const auto& name : res.failed_names) {
+              note += L"\n· " + name;
+            }
+            MistAlert(dlg_owner, L"导出验证器二维码", note.c_str(),
+                      MistMsgTone::Warn, dlg_topmost);
+            return;
+          }
+          if (res.files.size() > 1) {
+            ShowToast(L"已导出 " + std::to_wstring(res.exported) +
+                      L" 个验证器二维码（共 " +
+                      std::to_wstring(res.files.size()) + L" 张）到 " +
+                      res.files.front());
+          } else {
+            ShowToast(L"已导出 " + std::to_wstring(res.exported) +
+                      L" 个验证器二维码到 " + res.files.front());
+          }
+        };
+        run();
+        for (auto& e : snap.entries) {
+          if (!e.secret.empty()) {
+            SecureZeroMemory(e.secret.data(), e.secret.size());
+          }
+        }
+        totp_export_in_progress_ = false;
+      totp_widget_.SetExporting(false);
+      });
+  if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+  if (!started) {
+    totp_export_in_progress_ = false;
+      totp_widget_.SetExporting(false);
+    ShowToast(L"验证器正忙（导入或导出进行中），稍后再试");
   }
 }
 

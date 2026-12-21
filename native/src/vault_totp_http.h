@@ -26,9 +26,11 @@ struct VaultHttpTotp {
 };
 
 // 拉取云端全部验证器。传入主密钥时解密 secret_enc（enc_ver=1）。
-// 未登录或网络失败返回 false。
+// 未登录或网络失败返回 false。complete 非空时写入是否全部条目都
+// 成功解密/解析（有跳过条目时为 false，导出不得冒充完整）。
 bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
-                       const std::vector<BYTE>& master_key);
+                       const std::vector<BYTE>& master_key,
+                       bool* complete = nullptr);
 
 // 新增。secret 用主密钥加密后上传。
 // 成功时 *created_id 写入服务端分配的 id。

@@ -37,6 +37,7 @@ class TotpWidget {
   using HideFn = std::function<void()>;
   using ReloadFn = std::function<void()>;
   using AddFn = std::function<void()>;
+  using ExportFn = std::function<void()>;
 
   ~TotpWidget() { Destroy(); }
 
@@ -99,10 +100,33 @@ class TotpWidget {
   // 当前内存中的条目（供设置页展示/导出）。
   const std::vector<VaultHttpTotp>& Entries() const { return entries_; }
 
+  // 导出快照：导出这一刻的全部条目。cloud=true 时后台重新拉取云端
+  // 并与本地合并去重（之后新添加的账号也包含在内），完成后在 UI
+  // 线程回调；拉取失败 cloud_ok=false，entries 只含本地条目，调用方
+  // 必须让用户确认是否仅导出本地，绝不能静默冒充全部。cloud=false
+  // （本机模式）只读本地文件，同步回调。local_complete=false 表示
+  // 本地文件有读不出的条目，快照可能不完整，同样须经用户确认。
+  struct ExportSnapshot {
+    bool cloud_ok = false;
+    bool cloud_complete = true;
+    bool local_complete = true;
+    std::vector<VaultHttpTotp> entries;
+  };
+  using ExportSnapshotFn = std::function<void(ExportSnapshot)>;
+  // 已有导出拉取在途、正在导入或窗口未创建时返回 false（防重入）。
+  bool FetchExportSnapshot(const std::vector<BYTE>& master_key, bool cloud,
+                           ExportSnapshotFn done);
+  bool ExportPending() const { return export_pending_; }
+  // 导出全流程（账号→拉取→确认→保存）守卫：期间禁止删除/隐藏/
+  // 重新加载，避免快照与面板状态被中途改动。由 App 在流程起止设置。
+  void SetExporting(bool on) { exporting_ = on; }
+  bool Exporting() const { return exporting_; }
+
   void SetOnMoved(MovedFn fn) { on_moved_ = std::move(fn); }
   void SetOnHideRequested(HideFn fn) { on_hide_ = std::move(fn); }
   void SetOnReloadRequested(ReloadFn fn) { on_reload_ = std::move(fn); }
   void SetOnAddRequested(AddFn fn) { on_add_ = std::move(fn); }
+  void SetOnExportRequested(ExportFn fn) { on_export_ = std::move(fn); }
 
  private:
   struct AsyncLoadState {
@@ -128,6 +152,18 @@ class TotpWidget {
     std::vector<BYTE> key;                // 完成回 UI 后 Reload 用，用后清零
   };
 
+  // 导出拉取的后台共享状态（同 AsyncLoadState 口径：线程只捕获
+  // shared_ptr + HWND，Destroy 后 alive=false 只丢回调）。
+  struct AsyncExportState {
+    std::mutex mu;
+    bool alive = true;
+    uint64_t latest_gen = 0;
+    uint64_t completed_gen = 0;
+    bool ok = false;
+    bool complete = false;
+    std::vector<VaultHttpTotp> items;
+  };
+
   struct PendingAdd {
     std::vector<totp::OtpauthEntry> entries;
     std::vector<BYTE> key;
@@ -142,13 +178,13 @@ class TotpWidget {
   void EnsureFonts();
   void ReleaseFonts();
   Gdiplus::FontFamily* font_family_ = nullptr;
-  Gdiplus::Font* font_search_ = nullptr;    // 12 regular (also empty-state)
-  Gdiplus::Font* font_title_ = nullptr;     // 14 bold (also avatar initial)
-  Gdiplus::Font* font_cnt_ = nullptr;       // 11 regular (badge/group count/issuer)
-  Gdiplus::Font* font_grp_ = nullptr;       // 13 bold
-  Gdiplus::Font* font_name_ = nullptr;      // 13 regular
-  Gdiplus::Font* font_code_sm_ = nullptr;   // 18 bold (8-digit code)
-  Gdiplus::Font* font_code_lg_ = nullptr;   // 21 bold (6-digit code)
+  Gdiplus::Font* font_search_ = nullptr;    // 13 regular
+  Gdiplus::Font* font_title_ = nullptr;     // 17 bold (header title/badge)
+  Gdiplus::Font* font_cnt_ = nullptr;       // 11 regular (status/group count/issuer/footer)
+  Gdiplus::Font* font_grp_ = nullptr;       // 12 bold (group/buttons/ring seconds)
+  Gdiplus::Font* font_name_ = nullptr;      // 15 bold (name/avatar/empty main)
+  Gdiplus::Font* font_code_sm_ = nullptr;   // 20 bold (8-digit code)
+  Gdiplus::Font* font_code_lg_ = nullptr;   // 24 bold (6-digit code)
   Gdiplus::StringFormat* fmt_left_ = nullptr;
   Gdiplus::StringFormat* fmt_center_ = nullptr;
   Gdiplus::StringFormat* fmt_right_ = nullptr;
@@ -172,6 +208,8 @@ class TotpWidget {
   int MaxBodyHeight() const;
   int ContentHeight() const;
   RECT AddButtonRect(int w) const;
+  RECT ExportButtonRect(int w) const;
+  RECT RowCopyRect(int row_top, int w, int scroll_pad_r) const;
   RECT RowDeleteRect(int row_top, int w, int scroll_pad_r) const;
   RECT SearchBoxRect(int w) const;
   RECT SearchClearRect(int w) const;
@@ -182,6 +220,8 @@ class TotpWidget {
   void ClampScrollOffset();
   int HitTest(POINT client) const;
   int HitTestDeleteButton(POINT client) const;
+  int HitTestCopyButton(POINT client) const;
+  int HitTestHoverButton(POINT client, bool copy) const;
   struct DisplayRow {
     bool is_group = false;
     std::wstring group_name;
@@ -192,6 +232,12 @@ class TotpWidget {
   };
   void BuildDisplayRows(std::vector<DisplayRow>* out, int* total_h) const;
   void OnRemoteLoaded(uint64_t gen);
+  // 把云端列表与本地条目合并（去重、保留本地独有条目）并落盘，
+  // 更新 entries_；merged_out 非空时回填合并结果（导出快照用，
+  // 不受随后 Reload 覆盖 entries_ 的影响）。
+  void ApplyRemote(std::vector<VaultHttpTotp> remote,
+                   std::vector<VaultHttpTotp>* merged_out);
+  void OnExportLoaded(uint64_t gen);
   void StartNextAdd();
   void OnAddDone(uint64_t gen);
 
@@ -233,7 +279,12 @@ class TotpWidget {
   int dpi_ = 96;
   int hover_row_ = -1;
   int hover_delete_row_ = -1;
+  int hover_copy_row_ = -1;
   bool hover_add_ = false;
+  bool hover_export_ = false;
+  // 复制成功的行内反馈：该行复制图标短暂变对勾（不只靠 Toast）。
+  int copied_row_ = -1;
+  ULONGLONG copied_tick_ = 0;
   int scroll_offset_ = 0;
   std::wstring search_query_;
   size_t search_caret_ = 0;
@@ -243,6 +294,10 @@ class TotpWidget {
   // 已登录但主密钥未派生（重启后未解锁）：云端条目只是看不见，
   // 不是丢了。空状态据此提示解锁，而不是误报「还没有绑定」。
   bool cloud_locked_ = false;
+  // 头部状态副行用缓存（Reload/导出时刷新）：Present 每秒+悬停
+  // 都跑，不能每帧读会话文件判断登录态。
+  bool account_logged_in_ = false;
+  bool account_unlocked_ = false;
 
   std::vector<VaultHttpTotp> entries_;
   // entries_ 的本地部分是否已与磁盘对齐（LoadLocal 成功读盘，或
@@ -253,6 +308,11 @@ class TotpWidget {
   std::shared_ptr<AsyncAddState> add_state_ =
       std::make_shared<AsyncAddState>();
   bool importing_ = false;
+  std::shared_ptr<AsyncExportState> export_state_ =
+      std::make_shared<AsyncExportState>();
+  bool export_pending_ = false;
+  bool exporting_ = false;
+  ExportSnapshotFn export_done_;
   std::vector<PendingAdd> pending_adds_;
   AddDoneFn add_done_;
 
@@ -260,6 +320,7 @@ class TotpWidget {
   HideFn on_hide_;
   ReloadFn on_reload_;
   AddFn on_add_;
+  ExportFn on_export_;
 
   HDC layer_dc_ = nullptr;
   HBITMAP layer_dib_ = nullptr;

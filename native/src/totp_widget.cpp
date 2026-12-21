@@ -41,6 +41,7 @@ constexpr UINT_PTR kTimerTick = 0x7A01;
 constexpr UINT_PTR kTimerCaret = 0x7A02;
 constexpr UINT kMsgRemoteLoaded = WM_APP + 0x51;
 constexpr UINT kMsgAddDone = WM_APP + 0x52;
+constexpr UINT kMsgExportLoaded = WM_APP + 0x53;
 
 // 本地条目文件锁：后台导入线程的降级落盘（AppendLocal 读-合并-写）
 // 与 UI 线程的 SaveLocal/LoadLocal 必须串行，否则两边同时写
@@ -52,11 +53,12 @@ std::recursive_mutex& LocalFileMutex() {
 }
 
 constexpr int kBaseW = 480;
-constexpr int kRowH = 58;
-constexpr int kGroupH = 32;
-constexpr int kHeaderH = 44;
-constexpr int kSearchH = 40;
-constexpr int kFooterH = 10;
+constexpr int kRowH = 64;
+constexpr int kGroupH = 28;
+constexpr int kHeaderH = 64;
+constexpr int kSearchH = 48;
+constexpr int kFooterH = 34;
+constexpr int kEmptyBodyH = 150;
 constexpr int kMaxBodyH = 500;
 
 constexpr char kDpapiPrefix[] = "DPAPI:";
@@ -246,6 +248,19 @@ void TotpWidget::Destroy() {
   pending_adds_.clear();
   add_done_ = nullptr;
   importing_ = false;
+  {
+    std::lock_guard<std::mutex> lk(export_state_->mu);
+    export_state_->alive = false;
+    for (auto& item : export_state_->items) {
+      if (!item.secret.empty()) {
+        SecureZeroMemory(item.secret.data(), item.secret.size());
+      }
+    }
+    export_state_->items.clear();
+  }
+  export_done_ = nullptr;
+  export_pending_ = false;
+  exporting_ = false;
   if (hwnd_) {
     KillTimer(hwnd_, kTimerTick);
     DestroyWindow(hwnd_);
@@ -304,13 +319,13 @@ void TotpWidget::EnsureFonts() {
                              static_cast<Gdiplus::REAL>(MulDiv(base, dpi, 96)),
                              style, Gdiplus::UnitPixel);
   };
-  font_search_ = mk(12, Gdiplus::FontStyleRegular);
-  font_title_ = mk(14, Gdiplus::FontStyleBold);
+  font_search_ = mk(13, Gdiplus::FontStyleRegular);
+  font_title_ = mk(17, Gdiplus::FontStyleBold);
   font_cnt_ = mk(11, Gdiplus::FontStyleRegular);
-  font_grp_ = mk(13, Gdiplus::FontStyleBold);
-  font_name_ = mk(13, Gdiplus::FontStyleRegular);
-  font_code_sm_ = mk(18, Gdiplus::FontStyleBold);
-  font_code_lg_ = mk(21, Gdiplus::FontStyleBold);
+  font_grp_ = mk(12, Gdiplus::FontStyleBold);
+  font_name_ = mk(15, Gdiplus::FontStyleBold);
+  font_code_sm_ = mk(20, Gdiplus::FontStyleBold);
+  font_code_lg_ = mk(24, Gdiplus::FontStyleBold);
 
   fmt_left_ = new Gdiplus::StringFormat();
   fmt_left_->SetAlignment(Gdiplus::StringAlignmentNear);
@@ -395,7 +410,9 @@ void TotpWidget::SetVisible(bool on) {
     tracking_leave_ = false;
     hover_row_ = -1;
     hover_delete_row_ = -1;
+    hover_copy_row_ = -1;
     hover_add_ = false;
+    hover_export_ = false;
     search_focused_ = false;
     search_query_.clear();
     search_caret_ = 0;
@@ -492,8 +509,10 @@ void TotpWidget::SetFenceStyle(const FenceStylePreset* preset) {
 // ── 数据 ──────────────────────────────────────────────────────────────────
 
 void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
+  account_logged_in_ = VaultHttpLoggedIn();
+  account_unlocked_ = account_logged_in_ && !master_key.empty();
   LogLine(L"[totp] Reload: key_len=%zu logged_in=%d hwnd=%d",
-          master_key.size(), VaultHttpLoggedIn() ? 1 : 0, hwnd_ ? 1 : 0);
+          master_key.size(), account_logged_in_ ? 1 : 0, hwnd_ ? 1 : 0);
   // 已登录且有主密钥：在后台线程拉取云端，避免网络阻塞主 UI 线程。
   if (!master_key.empty() && VaultHttpLoggedIn() && hwnd_) {
     uint64_t req_gen = 0;
@@ -570,6 +589,19 @@ void TotpWidget::OnRemoteLoaded(uint64_t gen) {
   }
   loading_remote_ = false;
   if (ok) {
+    ApplyRemote(std::move(remote), nullptr);
+  } else {
+    LogLine(L"%s", L"TOTP: 云端拉取失败，回退本地");
+    LoadLocal();
+  }
+  ClampScrollOffset();
+  UpdateSizeForContent();
+  Present();
+}
+
+void TotpWidget::ApplyRemote(std::vector<VaultHttpTotp> remote,
+                             std::vector<VaultHttpTotp>* merged_out) {
+  {
     // 云端路径从未读过本地文件：先把磁盘上的本地条目并入 entries_，
     // 下面的合并与 SaveLocal 才不会丢掉离线保存的验证器。
     EnsureLocalLoaded();
@@ -610,24 +642,148 @@ void TotpWidget::OnRemoteLoaded(uint64_t gen) {
     }
     entries_ = std::move(dedup_remote);
     for (auto& it : local_only) {
-      // 云端已有同标题同服务方或同密钥的条目时不重复追加（避免重复导入同一账号）
+      // 只认完全相同（标题+服务方+密钥）为重复：同名不同密钥是
+      // 密钥轮换/同名双账号，丢弃会经 SaveLocal 把本地条目抹掉。
       const bool dup = std::any_of(
           entries_.begin(), entries_.end(), [&](const VaultHttpTotp& e) {
-            return IsExactDuplicateTotp(e, it) ||
-                   (_wcsicmp(e.title.c_str(), it.title.c_str()) == 0 &&
-                    _wcsicmp(e.issuer.c_str(), it.issuer.c_str()) == 0);
+            return IsExactDuplicateTotp(e, it);
           });
       if (!dup) entries_.push_back(std::move(it));
     }
     // 本地条目需重新落盘，否则下次 LoadLocal 会丢失
     SaveLocal();
+  }
+  if (merged_out) *merged_out = entries_;
+}
+
+bool TotpWidget::FetchExportSnapshot(const std::vector<BYTE>& master_key,
+                                     bool cloud, ExportSnapshotFn done) {
+  if (export_pending_ || importing_ || !done) return false;
+  if (!cloud) {
+    // 本机模式：只读本地文件做快照，不动面板现有列表/状态
+    // （已解锁用户选本机导出后，面板云端列表不应被冲掉）。
+    bool complete = false;
+    const auto disk = ReadLocalFile(&complete);
+    ExportSnapshot snap;
+    snap.cloud_ok = false;
+    snap.local_complete = complete;
+    for (const auto& e : disk) {
+      VaultHttpTotp item;
+      item.title = e.title;
+      item.issuer = e.issuer;
+      item.secret = e.secret;
+      item.params = e.params;
+      snap.entries.push_back(std::move(item));
+    }
+    done(std::move(snap));
+    return true;
+  }
+  if (master_key.empty() || !hwnd_) return false;
+  // 作废在途的面板 Reload 回填，避免它在导出拉取之后用较旧的
+  // 云端列表覆盖 entries_（导出快照本身取合并结果，不受影响）。
+  {
+    std::lock_guard<std::mutex> lk(async_state_->mu);
+    ++async_state_->latest_gen;
+  }
+  loading_remote_ = false;
+  account_logged_in_ = true;
+  account_unlocked_ = true;
+  cloud_locked_ = false;
+  export_pending_ = true;
+  export_done_ = std::move(done);
+  uint64_t req_gen = 0;
+  {
+    std::lock_guard<std::mutex> lk(export_state_->mu);
+    req_gen = ++export_state_->latest_gen;
+  }
+  auto state = export_state_;
+  HWND target = hwnd_;
+  std::vector<BYTE> key_copy = master_key;
+  try {
+  std::thread([state, target, req_gen, key = std::move(key_copy)]() mutable {
+    std::vector<VaultHttpTotp> remote;
+    bool complete = false;
+    const bool ok = VaultHttpTotpList(&remote, key, &complete);
+    if (!key.empty()) {
+      SecureZeroMemory(key.data(), key.size());
+    }
+    bool should_post = false;
+    {
+      std::lock_guard<std::mutex> lk(state->mu);
+      if (state->alive && req_gen == state->latest_gen) {
+        state->completed_gen = req_gen;
+        state->ok = ok;
+        state->complete = complete;
+        state->items = std::move(remote);
+        should_post = true;
+      }
+    }
+    if (should_post &&
+        !PostMessageW(target, kMsgExportLoaded,
+                      static_cast<WPARAM>(req_gen), 0)) {
+      // 投递失败则回调永不到达：清掉完成态，避免状态机卡死在
+      // pending（下次导出可重试，面板条目不受影响）。
+      std::lock_guard<std::mutex> lk(state->mu);
+      if (state->completed_gen == req_gen) {
+        state->completed_gen = 0;
+        state->items.clear();
+      }
+    }
+  }).detach();
+  } catch (...) {
+    if (!key_copy.empty()) {
+      SecureZeroMemory(key_copy.data(), key_copy.size());
+    }
+    export_pending_ = false;
+    export_done_ = nullptr;
+    return false;
+  }
+  return true;
+}
+
+void TotpWidget::OnExportLoaded(uint64_t gen) {
+  if (!export_pending_) return;  // 迟到/重复消息不得冲掉现有列表
+  bool ok = false;
+  bool complete = false;
+  std::vector<VaultHttpTotp> remote;
+  {
+    std::lock_guard<std::mutex> lk(export_state_->mu);
+    if (gen != export_state_->latest_gen ||
+        gen != export_state_->completed_gen) {
+      return;
+    }
+    ok = export_state_->ok;
+    complete = export_state_->complete;
+    remote = std::move(export_state_->items);
+  }
+  ExportSnapshot snap;
+  snap.cloud_ok = ok;
+  snap.cloud_complete = complete;
+  if (ok) {
+    ApplyRemote(std::move(remote), &snap.entries);
+    snap.local_complete = local_loaded_;
   } else {
-    LogLine(L"%s", L"TOTP: 云端拉取失败，回退本地");
-    LoadLocal();
+    LogLine(L"%s", L"TOTP: 导出前云端拉取失败，仅本地条目可用");
+    // 只读本地快照，保留面板现有列表（导出是只读操作）。
+    bool local_complete = false;
+    const auto disk = ReadLocalFile(&local_complete);
+    snap.local_complete = local_complete;
+    for (const auto& e : disk) {
+      VaultHttpTotp item;
+      item.title = e.title;
+      item.issuer = e.issuer;
+      item.secret = e.secret;
+      item.params = e.params;
+      snap.entries.push_back(std::move(item));
+    }
   }
   ClampScrollOffset();
   UpdateSizeForContent();
   Present();
+  ExportSnapshotFn done = std::move(export_done_);
+  export_done_ = nullptr;
+  export_pending_ = false;
+  if (done) done(std::move(snap));
 }
 
 bool TotpWidget::AddEntry(const totp::OtpauthEntry& entry,
@@ -921,6 +1077,8 @@ bool TotpWidget::RemoveAt(size_t index) {
   }
   hover_row_ = -1;
   hover_delete_row_ = -1;
+  hover_copy_row_ = -1;
+  copied_row_ = -1;
   ClampScrollOffset();
   UpdateSizeForContent();
   Present();
@@ -930,6 +1088,10 @@ bool TotpWidget::RemoveAt(size_t index) {
 
 void TotpWidget::ConfirmAndRemoveAt(size_t index) {
   if (index >= entries_.size()) return;
+  if (export_pending_ || exporting_) {
+    ShowToast(L"正在导出验证器，稍后再删除");
+    return;
+  }
   // 模态弹窗期间后台刷新/导入可能重建 entries_，提前快照稳定标识，确认后重新定位。
   const int target_id = entries_[index].id;
   const std::string target_secret = entries_[index].secret;
@@ -966,16 +1128,18 @@ void TotpWidget::LoadLocal() {
   std::lock_guard<std::recursive_mutex> file_lk(LocalFileMutex());
   entries_.clear();
   const std::wstring path = LocalDataPath();
-  if (path.empty()) return;
+  if (path.empty()) {
+    local_loaded_ = false;
+    return;
+  }
 
   FILE* f = nullptr;
   if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
     // 文件不存在 = 磁盘上没有本地条目，内存（空）与磁盘一致，可视为
     // 已加载；文件存在却打不开时不置标志，继续让 SaveLocal 的守卫
     // 挡住全量覆写，保护磁盘内容。
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      local_loaded_ = true;
-    }
+    local_loaded_ =
+        GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
     return;
   }
 
@@ -1285,9 +1449,9 @@ int TotpWidget::GroupHeight() const { return S(kGroupH); }
 int TotpWidget::FooterHeight() const { return S(kFooterH); }
 
 RECT TotpWidget::SearchBoxRect(int w) const {
-  const int top = HeaderHeight() + S(2);
-  const int h = SearchBarHeight() - S(8);
-  return RECT{S(14), top, w - S(14), top + h};
+  const int top = HeaderHeight() + S(4);
+  const int h = SearchBarHeight() - S(10);
+  return RECT{S(16), top, w - S(16), top + h};
 }
 
 RECT TotpWidget::SearchClearRect(int w) const {
@@ -1309,8 +1473,8 @@ void TotpWidget::ClearSearch() {
 size_t TotpWidget::HitTestSearchCaret(int client_x, int w) {
   if (search_query_.empty()) return 0;
   const RECT sb = SearchBoxRect(w);
-  const float ic_d = static_cast<float>(S(10));
-  const float ic_x = static_cast<float>(sb.left) + static_cast<float>(S(10));
+  const float ic_d = static_cast<float>(S(11));
+  const float ic_x = static_cast<float>(sb.left) + static_cast<float>(S(14));
   const float tx = ic_x + ic_d + static_cast<float>(S(10));
   const float rel_x = static_cast<float>(client_x) - tx;
   if (rel_x <= 0.f) return 0;
@@ -1352,7 +1516,7 @@ void TotpWidget::PositionImeWindow() const {
   const RECT box = SearchBoxRect(wr.right - wr.left);
   COMPOSITIONFORM cf{};
   cf.dwStyle = CFS_POINT;
-  cf.ptCurrentPos.x = box.left + S(28);
+  cf.ptCurrentPos.x = box.left + S(35);
   cf.ptCurrentPos.y = box.bottom + S(2);
   ImmSetCompositionWindow(imc, &cf);
   ImmReleaseContext(hwnd_, imc);
@@ -1488,10 +1652,13 @@ void TotpWidget::BuildDisplayRows(std::vector<DisplayRow>* out,
 
 int TotpWidget::ContentHeight() const {
   if (entries_.empty()) {
-    return HeaderHeight() + RowHeight() + FooterHeight();
+    return HeaderHeight() + S(kEmptyBodyH) + FooterHeight();
   }
   int total_h = 0;
   BuildDisplayRows(nullptr, &total_h);
+  if (total_h == 0) {  // 搜索无匹配：给居中空状态留足高度
+    return ListTop() + S(kEmptyBodyH) + FooterHeight();
+  }
   const int body_h = (std::min)(total_h, MaxBodyHeight());
   return ListTop() + (std::max)(RowHeight(), body_h) + FooterHeight();
 }
@@ -1603,6 +1770,7 @@ void TotpWidget::Present() {
   if (themed) {
     pal = theme_surface::Derive(*preset_);
   }
+  const bool light = themed ? pal.light : light_theme_;
   const float rad =
       static_cast<float>(S(themed ? pal.radius : 16));
   auto cr = [](COLORREF c, int a) {
@@ -1621,8 +1789,8 @@ void TotpWidget::Present() {
 
   const Gdiplus::Color border =
       themed ? argb(pal.plate_edge)
-             : (light_theme_ ? Gdiplus::Color(255, 220, 227, 233)
-                             : Gdiplus::Color(255, 38, 45, 55));
+             : (light ? Gdiplus::Color(255, 220, 227, 233)
+                      : Gdiplus::Color(255, 38, 45, 55));
   if (themed) {
     Gdiplus::LinearGradientBrush fill(
         Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, fh),
@@ -1638,7 +1806,7 @@ void TotpWidget::Present() {
     Gdiplus::Pen edge_pen(argb(pal.edge), 1.f);
     g.DrawPath(&edge_pen, &card);
   } else {
-    Gdiplus::SolidBrush bg_brush(light_theme_
+    Gdiplus::SolidBrush bg_brush(light
                                      ? Gdiplus::Color(255, 255, 255, 255)
                                      : Gdiplus::Color(255, 26, 31, 38));
     g.FillPath(&bg_brush, &card);
@@ -1646,123 +1814,34 @@ void TotpWidget::Present() {
     g.DrawPath(&border_pen, &card);
   }
 
-  // 标题 / 数字 = title，次级 = muted，进度环 = accent。
+  // 标题 / 数字 = ink，次级 = muted，强调 = accent（六主题派生）。
   const Gdiplus::Color text_main =
       themed ? cr(pal.ink, 255)
-             : (light_theme_ ? Gdiplus::Color(255, 34, 48, 62)
-                             : Gdiplus::Color(255, 238, 242, 247));
+             : (light ? Gdiplus::Color(255, 34, 48, 62)
+                      : Gdiplus::Color(255, 238, 242, 247));
   const Gdiplus::Color text_dim =
       themed ? cr(pal.muted, 255)
-             : (light_theme_ ? Gdiplus::Color(255, 92, 113, 133)
-                             : Gdiplus::Color(255, 154, 167, 181));
+             : (light ? Gdiplus::Color(255, 92, 113, 133)
+                      : Gdiplus::Color(255, 154, 167, 181));
   const Gdiplus::Color accent =
       themed ? cr(pal.accent, 255) : Gdiplus::Color(255, 79, 126, 196);
+  const Gdiplus::Color on_accent =
+      themed ? cr(pal.on_accent, 255) : Gdiplus::Color(255, 255, 255, 255);
+  const Gdiplus::Color danger(255, 217, 48, 37);
+  auto plate = [&](int min_alpha) {
+    return themed ? argb(pal.PlateArgb(min_alpha))
+                  : (light ? Gdiplus::Color(255, 237, 241, 244)
+                           : Gdiplus::Color(255, 36, 43, 54));
+  };
 
   const Gdiplus::Font& font_title = *font_title_;
   const Gdiplus::Font& font_cnt = *font_cnt_;
-  const Gdiplus::Font& font_empty = *font_search_;
   const Gdiplus::Font& font_search = *font_search_;
   const Gdiplus::StringFormat& sf_left = *fmt_left_;
   const Gdiplus::StringFormat& sf_center = *fmt_center_;
-  const Gdiplus::StringFormat& sf_right = *fmt_right_;
   const Gdiplus::StringFormat& sf_meas = *fmt_meas_;
-  Gdiplus::SolidBrush title_brush(text_main);
 
-  g.DrawString(L"验证器", -1, &font_title,
-               Gdiplus::RectF(static_cast<float>(S(18)),
-                              static_cast<float>(S(2)),
-                              static_cast<float>(w - S(100)),
-                              static_cast<float>(HeaderHeight())),
-               &sf_left, &title_brush);
-
-  // 预先构建分组行，供标题栏计数与列表绘制复用。
-  std::vector<DisplayRow> display_rows;
-  int total_content_h = 0;
-  BuildDisplayRows(&display_rows, &total_content_h);
-  int group_count = 0;
-  int matched_count = 0;
-  for (const auto& dr : display_rows) {
-    if (dr.is_group) {
-      ++group_count;
-    } else {
-      ++matched_count;
-    }
-  }
-
-  // 标题栏右上角「+ 新增」按钮
-  const RECT add_rc = AddButtonRect(w);
-  {
-    const float ax = static_cast<float>(add_rc.left);
-    const float ay = static_cast<float>(add_rc.top);
-    const float aw = static_cast<float>(add_rc.right - add_rc.left);
-    const float ah = static_cast<float>(add_rc.bottom - add_rc.top);
-    Gdiplus::GraphicsPath add_bg;
-    AddRoundRectPath(&add_bg, ax, ay, aw, ah, static_cast<float>(S(6)));
-    Gdiplus::SolidBrush ab(
-        hover_add_
-            ? accent
-            : (themed ? argb(pal.PlateArgb(64))
-                      : (light_theme_ ? Gdiplus::Color(255, 234, 240, 248)
-                                      : Gdiplus::Color(255, 42, 50, 62))));
-    g.FillPath(&ab, &add_bg);
-    const float cx = ax + aw * 0.5f;
-    const float cy = ay + ah * 0.5f;
-    const float arm = static_cast<float>(S(5));
-    Gdiplus::Pen plus_pen(
-        hover_add_ ? Gdiplus::Color(255, 255, 255, 255) : text_main,
-        static_cast<Gdiplus::REAL>(S(2)) > 1.5f ? 1.8f : 1.5f);
-    g.DrawLine(&plus_pen, cx - arm, cy, cx + arm, cy);
-    g.DrawLine(&plus_pen, cx, cy - arm, cx, cy + arm);
-  }
-
-  // 后台导入进行中：标题右侧显示忙碌态（导入不再冻 UI，
-  // 但要让用户知道还在同步，别以为没导进去）。
-  const int badge_right = add_rc.left - S(8);
-  if (importing_) {
-    Gdiplus::SolidBrush dim_brush(text_dim);
-    g.DrawString(L"导入中…", -1, &font_cnt,
-                 Gdiplus::RectF(static_cast<float>(badge_right - S(98)),
-                                static_cast<float>(S(2)),
-                                static_cast<float>(S(98)),
-                                static_cast<float>(HeaderHeight())),
-                 &sf_right, &dim_brush);
-  } else if (!entries_.empty()) {
-    Gdiplus::SolidBrush dim_brush(text_dim);
-    std::wstring badge;
-    if (!TrimGroupText(search_query_).empty()) {
-      badge = L"匹配 " + std::to_wstring(matched_count) + L"/" +
-              std::to_wstring(entries_.size());
-    } else if (group_count > 1) {
-      badge = std::to_wstring(group_count) + L" 组 · " +
-              std::to_wstring(entries_.size()) + L" 项";
-    } else {
-      badge = std::to_wstring(entries_.size()) + L" 项";
-    }
-    g.DrawString(badge.c_str(), -1, &font_cnt,
-                 Gdiplus::RectF(static_cast<float>(badge_right - S(130)),
-                                static_cast<float>(S(2)),
-                                static_cast<float>(S(130)),
-                                static_cast<float>(HeaderHeight())),
-                 &sf_right, &dim_brush);
-  }
-
-  // 空状态 / 加载中
-  if (entries_.empty()) {
-    Gdiplus::SolidBrush dim_brush(text_dim);
-    const wchar_t* msg =
-        importing_ ? L"正在导入验证器…"
-                   : (loading_remote_
-                          ? L"正在同步云端验证器…"
-                          : (cloud_locked_
-                                 ? L"云端验证器已锁定，点击此处解锁"
-                                 : L"还没有绑定验证器，点击此处或右上角 + 添加"));
-    g.DrawString(msg, -1, &font_empty,
-                 Gdiplus::RectF(static_cast<float>(S(16)),
-                                static_cast<float>(HeaderHeight()),
-                                static_cast<float>(w - S(32)),
-                                static_cast<float>(RowHeight())),
-                 &sf_center, &dim_brush);
-
+  auto submit = [&]() {
     PremultiplyLayer(layer_bits_, w, h);
     HDC screen = GetDC(nullptr);
     POINT origin{wr.left, wr.top};
@@ -1772,34 +1851,193 @@ void TotpWidget::Present() {
     blend.BlendOp = AC_SRC_OVER;
     blend.SourceConstantAlpha = 255;
     blend.AlphaFormat = AC_SRC_ALPHA;
-    UpdateOverlayLayered(hwnd_, screen, &origin, &sz, layer_dc_, &src, 0, &blend,
-                         ULW_ALPHA);
+    UpdateOverlayLayered(hwnd_, screen, &origin, &sz, layer_dc_, &src, 0,
+                         &blend, ULW_ALPHA);
     ReleaseDC(nullptr, screen);
+  };
+  auto draw_footer = [&](const wchar_t* hint) {
+    Gdiplus::SolidBrush dim_brush(text_dim);
+    g.DrawString(hint, -1, &font_cnt,
+                 Gdiplus::RectF(static_cast<float>(S(16)),
+                                static_cast<float>(h - FooterHeight()),
+                                static_cast<float>(w - S(32)),
+                                static_cast<float>(FooterHeight() - S(6))),
+                 &sf_center, &dim_brush);
+  };
+
+  // 预先构建分组行，供状态副行与列表绘制复用。
+  std::vector<DisplayRow> display_rows;
+  int total_content_h = 0;
+  BuildDisplayRows(&display_rows, &total_content_h);
+  int matched_count = 0;
+  for (const auto& dr : display_rows) {
+    if (!dr.is_group) ++matched_count;
+  }
+
+  // ── 头部：钥匙徽标 + 标题/状态副行 + 导出/新增胶囊 ──
+  {
+    const float badge = static_cast<float>(S(36));
+    const float bx = static_cast<float>(S(16));
+    const float by = (static_cast<float>(HeaderHeight()) - badge) / 2.f;
+    Gdiplus::GraphicsPath badge_path;
+    AddRoundRectPath(&badge_path, bx, by, badge, badge,
+                     static_cast<float>(S(10)));
+    Gdiplus::SolidBrush badge_brush(accent);
+    g.FillPath(&badge_brush, &badge_path);
+    Gdiplus::SolidBrush badge_text(on_accent);
+    g.DrawString(L"钥", -1, &font_title,
+                 Gdiplus::RectF(bx, by, badge, badge), &sf_center,
+                 &badge_text);
+
+    const float tx = bx + badge + static_cast<float>(S(10));
+    Gdiplus::SolidBrush title_brush(text_main);
+    g.DrawString(L"验证器", -1, &font_title,
+                 Gdiplus::RectF(tx, static_cast<float>(S(9)),
+                                static_cast<float>(S(110)),
+                                static_cast<float>(S(26))),
+                 &sf_left, &title_brush);
+
+    std::wstring status;
+    if (importing_) {
+      status = L"导入中…";
+    } else if (export_pending_) {
+      status = L"导出中…";
+    } else if (loading_remote_) {
+      status = L"云同步中…";
+    } else if (cloud_locked_ ||
+               (account_logged_in_ && !account_unlocked_)) {
+      status = L"已锁定";
+    } else if (account_logged_in_) {
+      status = L"云同步已解锁";
+    } else {
+      status = L"仅本机";
+    }
+    if (!TrimGroupText(search_query_).empty() && !entries_.empty()) {
+      status += L" · 匹配 " + std::to_wstring(matched_count) + L"/" +
+                std::to_wstring(entries_.size());
+    } else {
+      status += L" · " + std::to_wstring(entries_.size()) + L" 项";
+    }
+    Gdiplus::SolidBrush dim_brush(text_dim);
+    g.DrawString(status.c_str(), -1, &font_cnt,
+                 Gdiplus::RectF(tx, static_cast<float>(S(36)),
+                                static_cast<float>(S(150)),
+                                static_cast<float>(S(18))),
+                 &sf_left, &dim_brush);
+
+    // 导出二维码：描边胶囊；+ 新增：accent 胶囊。
+    const RECT exp_rc = ExportButtonRect(w);
+    {
+      Gdiplus::GraphicsPath p;
+      AddRoundRectPath(&p, static_cast<float>(exp_rc.left),
+                       static_cast<float>(exp_rc.top),
+                       static_cast<float>(exp_rc.right - exp_rc.left),
+                       static_cast<float>(exp_rc.bottom - exp_rc.top),
+                       static_cast<float>(S(16)));
+      Gdiplus::SolidBrush fill(plate(hover_export_ ? 96 : 56));
+      g.FillPath(&fill, &p);
+      Gdiplus::Pen pen(hover_export_ ? accent : border, 1.f);
+      g.DrawPath(&pen, &p);
+      Gdiplus::SolidBrush text_brush(text_main);
+      g.DrawString(L"导出二维码", -1, font_grp_,
+                   Gdiplus::RectF(static_cast<float>(exp_rc.left),
+                                  static_cast<float>(exp_rc.top),
+                                  static_cast<float>(exp_rc.right - exp_rc.left),
+                                  static_cast<float>(exp_rc.bottom - exp_rc.top)),
+                   &sf_center, &text_brush);
+    }
+    const RECT add_rc = AddButtonRect(w);
+    {
+      Gdiplus::GraphicsPath p;
+      AddRoundRectPath(&p, static_cast<float>(add_rc.left),
+                       static_cast<float>(add_rc.top),
+                       static_cast<float>(add_rc.right - add_rc.left),
+                       static_cast<float>(add_rc.bottom - add_rc.top),
+                       static_cast<float>(S(16)));
+      Gdiplus::SolidBrush fill(
+          Gdiplus::Color(hover_add_ ? 255 : 235, accent.GetR(), accent.GetG(),
+                         accent.GetB()));
+      g.FillPath(&fill, &p);
+      Gdiplus::SolidBrush text_brush(on_accent);
+      g.DrawString(L"+ 新增", -1, font_grp_,
+                   Gdiplus::RectF(static_cast<float>(add_rc.left),
+                                  static_cast<float>(add_rc.top),
+                                  static_cast<float>(add_rc.right - add_rc.left),
+                                  static_cast<float>(add_rc.bottom - add_rc.top)),
+                   &sf_center, &text_brush);
+    }
+  }
+
+  // 居中空状态：图标圆 + 主文案 + 次文案。
+  auto draw_empty_state = [&](const wchar_t* glyph, const wchar_t* main_text,
+                              const wchar_t* sub_text, int top, int height) {
+    const float icon = static_cast<float>(S(56));
+    const float ix = (static_cast<float>(w) - icon) / 2.f;
+    const float iy = static_cast<float>(top) +
+                     (std::max)(0.f, (static_cast<float>(height) -
+                                      static_cast<float>(S(128))) /
+                                         2.f);
+    Gdiplus::SolidBrush icon_bg(plate(64));
+    g.FillEllipse(&icon_bg, ix, iy, icon, icon);
+    Gdiplus::SolidBrush icon_text(accent);
+    g.DrawString(glyph, -1, &font_title, Gdiplus::RectF(ix, iy, icon, icon),
+                 &sf_center, &icon_text);
+    Gdiplus::SolidBrush main_brush(text_main);
+    g.DrawString(main_text, -1, font_name_,
+                 Gdiplus::RectF(static_cast<float>(S(24)), iy + icon + S(12),
+                                static_cast<float>(w - S(48)),
+                                static_cast<float>(S(24))),
+                 &sf_center, &main_brush);
+    Gdiplus::SolidBrush sub_brush(text_dim);
+    g.DrawString(sub_text, -1, &font_cnt,
+                 Gdiplus::RectF(static_cast<float>(S(24)),
+                                iy + icon + S(40),
+                                static_cast<float>(w - S(48)),
+                                static_cast<float>(S(20))),
+                 &sf_center, &sub_brush);
+  };
+
+  if (entries_.empty()) {
+    const int body_top = HeaderHeight();
+    const int body_h = h - body_top - FooterHeight();
+    if (importing_) {
+      draw_empty_state(L"…", L"正在导入验证器…",
+                       L"导入完成后会自动显示在这里", body_top, body_h);
+    } else if (loading_remote_) {
+      draw_empty_state(L"…", L"正在同步云端验证器…",
+                       L"账号较多时需要几秒", body_top, body_h);
+    } else if (cloud_locked_) {
+      draw_empty_state(L"锁", L"云端验证器已锁定",
+                       L"点击此处输入密码解锁，账号不会丢失", body_top,
+                       body_h);
+    } else {
+      draw_empty_state(L"钥", L"还没有验证器",
+                       L"点击此处添加，或用右上角「+ 新增」导入二维码",
+                       body_top, body_h);
+    }
+    draw_footer(cloud_locked_ ? L"解锁后可查看与导出云端账号"
+                              : L"添加后点击任意一行即可复制验证码");
+    submit();
     return;
   }
 
-  // 搜索栏（有条目时始终显示，支持按账号/应用名过滤）
+  // ── 搜索胶囊 ──
   {
     const RECT sb = SearchBoxRect(w);
     const float sx = static_cast<float>(sb.left);
     const float sy = static_cast<float>(sb.top);
     const float sw = static_cast<float>(sb.right - sb.left);
     const float sh = static_cast<float>(sb.bottom - sb.top);
-    const float srad = static_cast<float>(S(themed ? pal.plate_radius : 8));
     Gdiplus::GraphicsPath sbox;
-    AddRoundRectPath(&sbox, sx, sy, sw, sh, (std::min)(srad, sh * 0.5f));
-    Gdiplus::SolidBrush sbg(
-        themed ? argb(pal.PlateArgb(search_focused_ ? 88 : 56))
-               : (light_theme_ ? Gdiplus::Color(255, 243, 246, 249)
-                               : Gdiplus::Color(255, 34, 41, 51)));
+    AddRoundRectPath(&sbox, sx, sy, sw, sh, sh * 0.5f);
+    Gdiplus::SolidBrush sbg(plate(search_focused_ ? 88 : 56));
     g.FillPath(&sbg, &sbox);
     Gdiplus::Pen sborder(search_focused_ ? accent : border,
                          search_focused_ ? 1.4f : 1.f);
     g.DrawPath(&sborder, &sbox);
 
-    // 左侧放大镜图标
-    const float ic_d = static_cast<float>(S(10));
-    const float ic_x = sx + static_cast<float>(S(10));
+    const float ic_d = static_cast<float>(S(11));
+    const float ic_x = sx + static_cast<float>(S(14));
     const float ic_y = sy + (sh - ic_d) / 2.f - static_cast<float>(S(1));
     Gdiplus::Pen ic_pen(search_focused_ ? accent : text_dim, 1.4f);
     g.DrawEllipse(&ic_pen, ic_x, ic_y, ic_d, ic_d);
@@ -1807,15 +2045,17 @@ void TotpWidget::Present() {
                ic_x + ic_d + static_cast<float>(S(3)),
                ic_y + ic_d + static_cast<float>(S(3)));
 
-    // 文本/占位符区域
     const float tx = ic_x + ic_d + static_cast<float>(S(10));
     const float right_pad =
-        search_query_.empty() ? static_cast<float>(S(10)) : static_cast<float>(S(28));
-    const float tw = (std::max)(static_cast<float>(S(40)), sx + sw - tx - right_pad);
+        search_query_.empty() ? static_cast<float>(S(14))
+                              : static_cast<float>(S(30));
+    const float tw =
+        (std::max)(static_cast<float>(S(40)), sx + sw - tx - right_pad);
     const Gdiplus::RectF trect(tx, sy, tw, sh);
     if (search_query_.empty()) {
       Gdiplus::SolidBrush ph_brush(
-          Gdiplus::Color(170, text_dim.GetR(), text_dim.GetG(), text_dim.GetB()));
+          Gdiplus::Color(170, text_dim.GetR(), text_dim.GetG(),
+                         text_dim.GetB()));
       g.DrawString(L"搜索账号或应用…", -1, &font_search, trect, &sf_left,
                    &ph_brush);
     } else {
@@ -1824,7 +2064,6 @@ void TotpWidget::Present() {
                    &q_brush);
     }
 
-    // 聚焦光标
     if (search_focused_ && caret_visible_) {
       const size_t caret = (std::min)(search_caret_, search_query_.size());
       float cx = tx;
@@ -1836,11 +2075,10 @@ void TotpWidget::Present() {
         cx = (std::min)(tx + tw - 1.f, tx + bounds.Width + 1.f);
       }
       Gdiplus::Pen caret_pen(text_main, 1.5f);
-      g.DrawLine(&caret_pen, cx, sy + static_cast<float>(S(6)),
-                 cx, sy + sh - static_cast<float>(S(6)));
+      g.DrawLine(&caret_pen, cx, sy + static_cast<float>(S(8)), cx,
+                 sy + sh - static_cast<float>(S(8)));
     }
 
-    // 清除按钮 ×
     if (!search_query_.empty()) {
       const RECT cr_btn = SearchClearRect(w);
       const float bx = static_cast<float>(cr_btn.left + cr_btn.right) * 0.5f;
@@ -1852,7 +2090,7 @@ void TotpWidget::Present() {
     }
   }
 
-  // 分组 + 条目绘制（裁剪在主体视口内，支持滚轮平滑滚动）
+  // ── 分组 + 条目（裁剪在主体视口内，滚轮滚动）──
   const int64_t now = static_cast<int64_t>(time(nullptr));
   const int list_top = ListTop();
   const int footer_h = FooterHeight();
@@ -1861,25 +2099,10 @@ void TotpWidget::Present() {
   ClampScrollOffset();
 
   if (display_rows.empty()) {
-    Gdiplus::SolidBrush dim_brush(text_dim);
-    g.DrawString(L"未找到匹配的账号", -1, &font_empty,
-                 Gdiplus::RectF(static_cast<float>(S(16)),
-                                static_cast<float>(list_top),
-                                static_cast<float>(w - S(32)),
-                                static_cast<float>(body_h)),
-                 &sf_center, &dim_brush);
-    PremultiplyLayer(layer_bits_, w, h);
-    HDC screen = GetDC(nullptr);
-    POINT origin{wr.left, wr.top};
-    SIZE sz{w, h};
-    POINT src{0, 0};
-    BLENDFUNCTION blend{};
-    blend.BlendOp = AC_SRC_OVER;
-    blend.SourceConstantAlpha = 255;
-    blend.AlphaFormat = AC_SRC_ALPHA;
-    UpdateOverlayLayered(hwnd_, screen, &origin, &sz, layer_dc_, &src, 0, &blend,
-                         ULW_ALPHA);
-    ReleaseDC(nullptr, screen);
+    draw_empty_state(L"搜", L"未找到匹配的账号",
+                     L"换个关键词，或清除搜索再看", list_top, body_h);
+    draw_footer(L"点击任意一行复制验证码 · 悬停出现复制/删除");
+    submit();
     return;
   }
 
@@ -1890,13 +2113,11 @@ void TotpWidget::Present() {
   g.SetClip(Gdiplus::RectF(0.f, static_cast<float>(list_top),
                            static_cast<float>(w), static_cast<float>(body_h)));
 
-  const Gdiplus::Font& font_grp = *font_grp_;
-  const Gdiplus::Font& font_grp_cnt = *font_cnt_;
-  Gdiplus::SolidBrush grp_brush(text_main);
-  Gdiplus::SolidBrush grp_cnt_brush(text_dim);
-  const Gdiplus::StringFormat& sf_right_hdr = *fmt_right_;
+  const bool copied_fresh =
+      copied_row_ >= 0 && GetTickCount64() - copied_tick_ <= 1600;
 
-  for (const auto& dr : display_rows) {
+  for (size_t di = 0; di < display_rows.size(); ++di) {
+    const auto& dr = display_rows[di];
     const float top = static_cast<float>(list_top + dr.y - scroll_offset_);
     if (top + static_cast<float>(dr.h) < static_cast<float>(list_top) ||
         top > static_cast<float>(list_top + body_h)) {
@@ -1904,164 +2125,195 @@ void TotpWidget::Present() {
     }
 
     if (dr.is_group) {
-      // 分组标题栏：柔和圆角底条 + 醒目主色应用名 + 左侧高亮色条 + 右侧计数
-      Gdiplus::GraphicsPath gbg_path;
-      AddRoundRectPath(&gbg_path, static_cast<float>(S(12)),
-                       top + static_cast<float>(S(2)),
-                       static_cast<float>(w - S(24) - scroll_pad_r),
-                       static_cast<float>(dr.h - S(4)),
-                       static_cast<float>(S(6)));
-      Gdiplus::SolidBrush gbg(
-          themed ? argb(pal.PlateArgb(46))
-                 : (light_theme_ ? Gdiplus::Color(255, 240, 244, 248)
-                                 : Gdiplus::Color(255, 36, 43, 54)));
-      g.FillPath(&gbg, &gbg_path);
-
-      const float bar_x = static_cast<float>(S(18));
-      const float bar_w = static_cast<float>(S(4));
-      const float bar_h = static_cast<float>(S(14));
-      const float bar_y = top + (static_cast<float>(dr.h) - bar_h) / 2.f;
-      Gdiplus::GraphicsPath bar_path;
-      AddRoundRectPath(&bar_path, bar_x, bar_y, bar_w, bar_h,
-                       static_cast<float>(S(2)));
-      Gdiplus::SolidBrush bar_brush(accent);
-      g.FillPath(&bar_brush, &bar_path);
-
-      g.DrawString(dr.group_name.c_str(), -1, &font_grp,
-                   Gdiplus::RectF(bar_x + static_cast<float>(S(10)), top,
-                                  static_cast<float>(w - S(96) - scroll_pad_r),
+      // 分组标题：小号 muted 纯文字 + 右侧计数，无底条/色条。
+      Gdiplus::SolidBrush grp_brush(text_dim);
+      g.DrawString(dr.group_name.c_str(), -1, font_grp_,
+                   Gdiplus::RectF(static_cast<float>(S(18)), top,
+                                  static_cast<float>(w - S(110) - scroll_pad_r),
                                   static_cast<float>(dr.h)),
                    &sf_left, &grp_brush);
-
       const std::wstring cnt_str = std::to_wstring(dr.group_count) + L" 项";
-      g.DrawString(cnt_str.c_str(), -1, &font_grp_cnt,
-                   Gdiplus::RectF(static_cast<float>(w - S(72) - scroll_pad_r),
+      g.DrawString(cnt_str.c_str(), -1, &font_cnt,
+                   Gdiplus::RectF(static_cast<float>(w - S(70) - scroll_pad_r),
                                   top, static_cast<float>(S(52)),
                                   static_cast<float>(dr.h)),
-                   &sf_right_hdr, &grp_cnt_brush);
+                   fmt_right_, &grp_brush);
       continue;
     }
 
     const size_t i = dr.entry_index;
     const auto& item = entries_[i];
+    const bool row_hovered = (static_cast<int>(i) == hover_row_);
 
-    // 悬停高亮
-    if (static_cast<int>(i) == hover_row_) {
+    if (row_hovered) {
       Gdiplus::GraphicsPath hover;
       AddRoundRectPath(&hover, static_cast<float>(S(8)), top + S(2),
                        static_cast<float>(w - S(16) - scroll_pad_r),
                        static_cast<float>(row_h - S(4)),
-                       static_cast<float>(S(themed ? pal.plate_radius : 8)));
-      // 悬停槽位 = plate（α 下限 70）。
-      Gdiplus::SolidBrush hb(
-          themed ? argb(pal.PlateArgb(70))
-                 : (light_theme_ ? Gdiplus::Color(255, 237, 241, 244)
-                                 : Gdiplus::Color(255, 33, 40, 50)));
+                       static_cast<float>(S(themed ? pal.plate_radius : 12)));
+      Gdiplus::SolidBrush hb(plate(70));
       g.FillPath(&hb, &hover);
     }
 
-    // 头像圆
-    const float av_size = static_cast<float>(S(34));
-    const float av_x = static_cast<float>(S(16));
+    // 头像：哈希色低 alpha 底 + 同色首字（浅色主题下压暗保对比）。
+    const float av_size = static_cast<float>(S(40));
+    const float av_x = static_cast<float>(S(18));
     const float av_y = top + (static_cast<float>(row_h) - av_size) / 2.f;
-    Gdiplus::SolidBrush av_brush(AvatarColor(item.title));
+    const Gdiplus::Color av_color = AvatarColor(item.title);
+    Gdiplus::SolidBrush av_brush(Gdiplus::Color(
+        46, av_color.GetR(), av_color.GetG(), av_color.GetB()));
     g.FillEllipse(&av_brush, av_x, av_y, av_size, av_size);
-
-    // 头像首字母
-    const Gdiplus::Font& font_av = *font_title_;
-    Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 255, 255, 255));
-    std::wstring initial = item.title.empty() ? L"?" : item.title.substr(0, 1);
-    g.DrawString(initial.c_str(), -1, &font_av,
+    auto dim_channel = [light](BYTE v) {
+      return static_cast<BYTE>(light ? v * 3 / 4 : v);
+    };
+    Gdiplus::SolidBrush av_text(Gdiplus::Color(
+        255, dim_channel(av_color.GetR()), dim_channel(av_color.GetG()),
+        dim_channel(av_color.GetB())));
+    const std::wstring initial =
+        item.title.empty() ? L"?" : item.title.substr(0, 1);
+    g.DrawString(initial.c_str(), -1, font_name_,
                  Gdiplus::RectF(av_x, av_y, av_size, av_size), &sf_center,
-                 &white_brush);
+                 &av_text);
 
-    // 验证码区与倒计时环布局（为 6/8 位码留足宽度；悬停行最右侧让出删除按钮位）
-    const bool row_hovered = (static_cast<int>(i) == hover_row_);
-    const float del_shift = row_hovered ? static_cast<float>(S(24)) : 0.f;
-    const float ring_size = static_cast<float>(S(18));
-    const float ring_x = static_cast<float>(w - S(34) - scroll_pad_r) - del_shift;
-    const float code_w = static_cast<float>(S(120));
-    const float code_x = ring_x - static_cast<float>(S(10)) - code_w;
+    // 右侧固定布局：图标预留位 / 验证码 / 倒计时环，悬停不移位。
+    const float ring_size = static_cast<float>(S(34));
+    const float ring_x =
+        static_cast<float>(w - S(18) - scroll_pad_r) - ring_size;
+    const float code_w = static_cast<float>(S(132));
+    const float code_x = ring_x - static_cast<float>(S(12)) - code_w;
+    const float icons_x = code_x - static_cast<float>(S(8)) - S(48);
 
-    // 名称
-    const Gdiplus::Font& font_name = *font_name_;
+    const float text_x = av_x + av_size + static_cast<float>(S(12));
+    const float text_w =
+        (std::max)(static_cast<float>(S(50)), icons_x - text_x - S(8));
     Gdiplus::SolidBrush name_brush(text_main);
-    const float text_x = av_x + av_size + static_cast<float>(S(10));
-    const float text_w = (std::max)(static_cast<float>(S(60)),
-                                    code_x - text_x - static_cast<float>(S(8)));
-    const float name_y =
-        item.issuer.empty() ? (top + static_cast<float>(S(19)))
-                            : (top + static_cast<float>(S(11)));
-    g.DrawString(item.title.c_str(), -1, &font_name,
+    const float name_y = item.issuer.empty()
+                             ? top + static_cast<float>(S(20))
+                             : top + static_cast<float>(S(10));
+    g.DrawString(item.title.c_str(), -1, font_name_,
                  Gdiplus::RectF(text_x, name_y, text_w,
-                                static_cast<float>(S(18))),
+                                static_cast<float>(S(24))),
                  &sf_left, &name_brush);
-
-    // 服务方
     if (!item.issuer.empty()) {
       Gdiplus::SolidBrush iss_brush(text_dim);
       g.DrawString(item.issuer.c_str(), -1, &font_cnt,
-                   Gdiplus::RectF(text_x, top + static_cast<float>(S(30)),
-                                  text_w, static_cast<float>(S(16))),
+                   Gdiplus::RectF(text_x, top + static_cast<float>(S(36)),
+                                  text_w, static_cast<float>(S(18))),
                    &sf_left, &iss_brush);
     }
 
-    // 验证码
+    // 验证码：视觉主角，6 位 24px / 8 位 20px。
     const std::string code = totp::Generate(item.secret, item.params, now);
     const int remain = totp::SecondsRemaining(item.params, now);
     const bool expiring = remain <= 5;
     const Gdiplus::Font& font_code =
         (code.size() >= 8) ? *font_code_sm_ : *font_code_lg_;
-    // 验证码数字 = title（DESIGN）；过期警示保留语义红。
-    Gdiplus::SolidBrush code_brush(expiring ? Gdiplus::Color(255, 217, 48, 37)
-                                            : text_main);
-    const Gdiplus::StringFormat& sf_code = *fmt_right_nowrap_;
-
+    Gdiplus::SolidBrush code_brush(expiring ? danger : text_main);
     const std::wstring code_text =
         code.empty() ? L"密钥错误" : totp::FormatCode(code);
     g.DrawString(code_text.c_str(), -1, &font_code,
                  Gdiplus::RectF(code_x, top, code_w,
                                 static_cast<float>(row_h)),
-                 &sf_code, &code_brush);
+                 fmt_right_nowrap_, &code_brush);
 
-    // 倒计时环
+    // 倒计时环：加大，环内剩余秒数，≤5s 红。
     const float ring_y = top + (static_cast<float>(row_h) - ring_size) / 2.f;
     const float period_f =
         static_cast<float>(item.params.period > 0 ? item.params.period : 30);
     const float ratio = static_cast<float>(remain) / period_f;
-
-    Gdiplus::Pen ring_bg(border, static_cast<Gdiplus::REAL>(S(2)));
-    g.DrawEllipse(&ring_bg, ring_x, ring_y, ring_size, ring_size);
-
-    Gdiplus::Pen ring_fg(expiring ? Gdiplus::Color(255, 217, 48, 37) : accent,
-                         static_cast<Gdiplus::REAL>(S(2)));
-    g.DrawArc(&ring_fg, ring_x, ring_y, ring_size, ring_size, -90.f,
+    const float ring_pen_w = static_cast<float>((std::max)(2, S(3)));
+    Gdiplus::Pen ring_bg(
+        Gdiplus::Color(110, border.GetR(), border.GetG(), border.GetB()),
+        ring_pen_w);
+    g.DrawEllipse(&ring_bg, ring_x + ring_pen_w / 2.f,
+                  ring_y + ring_pen_w / 2.f, ring_size - ring_pen_w,
+                  ring_size - ring_pen_w);
+    Gdiplus::Pen ring_fg(expiring ? danger : accent, ring_pen_w);
+    ring_fg.SetStartCap(Gdiplus::LineCapRound);
+    ring_fg.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawArc(&ring_fg, ring_x + ring_pen_w / 2.f, ring_y + ring_pen_w / 2.f,
+              ring_size - ring_pen_w, ring_size - ring_pen_w, -90.f,
               360.f * ratio);
+    Gdiplus::SolidBrush remain_brush(expiring ? danger : accent);
+    g.DrawString(std::to_wstring(remain).c_str(), -1, font_grp_,
+                 Gdiplus::RectF(ring_x, ring_y, ring_size, ring_size),
+                 &sf_center, &remain_brush);
 
-    // 悬停行右侧绘制轻量删除按钮「×」
-    if (row_hovered) {
-      const RECT drc =
-          RowDeleteRect(static_cast<int>(top), w, scroll_pad_r);
-      const bool del_hot = (hover_delete_row_ == static_cast<int>(i));
-      const float dx = static_cast<float>(drc.left);
-      const float dy = static_cast<float>(drc.top);
-      const float dw = static_cast<float>(drc.right - drc.left);
-      const float dh = static_cast<float>(drc.bottom - drc.top);
-      Gdiplus::GraphicsPath dbg;
-      AddRoundRectPath(&dbg, dx, dy, dw, dh, static_cast<float>(S(5)));
-      Gdiplus::SolidBrush dbr(
-          del_hot ? Gdiplus::Color(255, 217, 48, 37)
-                  : (themed ? argb(pal.PlateArgb(72))
-                            : (light_theme_ ? Gdiplus::Color(255, 226, 232, 240)
-                                            : Gdiplus::Color(255, 52, 60, 74))));
-      g.FillPath(&dbr, &dbg);
-      const float cx = dx + dw * 0.5f;
-      const float cy = dy + dh * 0.5f;
-      const float hr = static_cast<float>(S(3));
-      Gdiplus::Pen x_pen(
-          del_hot ? Gdiplus::Color(255, 255, 255, 255) : text_dim, 1.5f);
-      g.DrawLine(&x_pen, cx - hr, cy - hr, cx + hr, cy + hr);
-      g.DrawLine(&x_pen, cx + hr, cy - hr, cx - hr, cy + hr);
+    // 悬停图标（复制/删除）在预留位显形；刚复制的行显示对勾。
+    const bool show_check = copied_fresh && copied_row_ == static_cast<int>(i);
+    if (row_hovered || show_check) {
+      const RECT crc = RowCopyRect(static_cast<int>(top), w, scroll_pad_r);
+      if (row_hovered || show_check) {
+        const bool copy_hot = hover_copy_row_ == static_cast<int>(i);
+        if (row_hovered) {
+          Gdiplus::GraphicsPath cbg;
+          AddRoundRectPath(&cbg, static_cast<float>(crc.left),
+                           static_cast<float>(crc.top),
+                           static_cast<float>(crc.right - crc.left),
+                           static_cast<float>(crc.bottom - crc.top),
+                           static_cast<float>(S(5)));
+          Gdiplus::SolidBrush cbr(plate(copy_hot ? 110 : 72));
+          g.FillPath(&cbr, &cbg);
+        }
+        const float cx = static_cast<float>(crc.left + crc.right) * 0.5f;
+        const float cy = static_cast<float>(crc.top + crc.bottom) * 0.5f;
+        if (show_check) {
+          Gdiplus::Pen check_pen(accent, 2.f);
+          check_pen.SetStartCap(Gdiplus::LineCapRound);
+          check_pen.SetEndCap(Gdiplus::LineCapRound);
+          const float u = static_cast<float>(S(4));
+          g.DrawLine(&check_pen, cx - u, cy, cx - u * 0.3f, cy + u * 0.8f);
+          g.DrawLine(&check_pen, cx - u * 0.3f, cy + u * 0.8f, cx + u,
+                     cy - u * 0.8f);
+        } else {
+          // 双页复制图标。
+          Gdiplus::Pen copy_pen(copy_hot ? text_main : text_dim, 1.4f);
+          const float pw = static_cast<float>(S(8));
+          const float ph = static_cast<float>(S(10));
+          const float off = static_cast<float>(S(3));
+          Gdiplus::GraphicsPath back;
+          AddRoundRectPath(&back, cx - pw / 2.f + off, cy - ph / 2.f - off,
+                           pw, ph, static_cast<float>(S(2)));
+          g.DrawPath(&copy_pen, &back);
+          Gdiplus::GraphicsPath front;
+          AddRoundRectPath(&front, cx - pw / 2.f - off, cy - ph / 2.f + off,
+                           pw, ph, static_cast<float>(S(2)));
+          Gdiplus::SolidBrush front_fill(plate(110));
+          g.FillPath(&front_fill, &front);
+          g.DrawPath(&copy_pen, &front);
+        }
+      }
+      if (row_hovered) {
+        const RECT drc = RowDeleteRect(static_cast<int>(top), w, scroll_pad_r);
+        const bool del_hot = (hover_delete_row_ == static_cast<int>(i));
+        Gdiplus::GraphicsPath dbg;
+        AddRoundRectPath(&dbg, static_cast<float>(drc.left),
+                         static_cast<float>(drc.top),
+                         static_cast<float>(drc.right - drc.left),
+                         static_cast<float>(drc.bottom - drc.top),
+                         static_cast<float>(S(5)));
+        Gdiplus::SolidBrush dbr(del_hot ? danger : plate(72));
+        g.FillPath(&dbr, &dbg);
+        const float cx = static_cast<float>(drc.left + drc.right) * 0.5f;
+        const float cy = static_cast<float>(drc.top + drc.bottom) * 0.5f;
+        const float hr = static_cast<float>(S(3));
+        Gdiplus::Pen x_pen(
+            del_hot ? Gdiplus::Color(255, 255, 255, 255) : text_dim, 1.5f);
+        g.DrawLine(&x_pen, cx - hr, cy - hr, cx + hr, cy + hr);
+        g.DrawLine(&x_pen, cx + hr, cy - hr, cx - hr, cy + hr);
+      }
+    }
+
+    // 行间发丝分隔线（内缩对齐文字区；下一行是分组或末行时不画）。
+    const bool next_is_entry =
+        di + 1 < display_rows.size() && !display_rows[di + 1].is_group;
+    if (next_is_entry && !row_hovered) {
+      Gdiplus::Pen hair(
+          Gdiplus::Color(90, border.GetR(), border.GetG(), border.GetB()),
+          1.f);
+      const float ly = top + static_cast<float>(row_h) - 0.5f;
+      g.DrawLine(&hair, text_x,
+                 ly, static_cast<float>(w - S(18) - scroll_pad_r), ly);
     }
   }
 
@@ -2072,34 +2324,26 @@ void TotpWidget::Present() {
     const float track_x = static_cast<float>(w - S(8));
     const float track_y = static_cast<float>(list_top + S(4));
     const float track_w = static_cast<float>(S(4));
-    const float track_h = static_cast<float>((std::max)(S(20), body_h - S(8)));
+    const float track_h =
+        static_cast<float>((std::max)(S(20), body_h - S(8)));
     const float thumb_h = (std::max)(
         static_cast<float>(S(24)),
-        track_h * (static_cast<float>(body_h) / static_cast<float>(total_content_h)));
+        track_h * (static_cast<float>(body_h) /
+                   static_cast<float>(total_content_h)));
     const int max_scroll = (std::max)(1, total_content_h - body_h);
     const float scroll_ratio =
         static_cast<float>(scroll_offset_) / static_cast<float>(max_scroll);
     const float thumb_y = track_y + (track_h - thumb_h) * scroll_ratio;
     Gdiplus::GraphicsPath thumb;
-    AddRoundRectPath(&thumb, track_x, thumb_y, track_w, thumb_h, track_w * 0.5f);
+    AddRoundRectPath(&thumb, track_x, thumb_y, track_w, thumb_h,
+                     track_w * 0.5f);
     Gdiplus::SolidBrush tb(Gdiplus::Color(110, text_dim.GetR(),
                                           text_dim.GetG(), text_dim.GetB()));
     g.FillPath(&tb, &thumb);
   }
 
-  // 提交
-  PremultiplyLayer(layer_bits_, w, h);
-  HDC screen = GetDC(nullptr);
-  POINT origin{wr.left, wr.top};
-  SIZE sz{w, h};
-  POINT src{0, 0};
-  BLENDFUNCTION blend{};
-  blend.BlendOp = AC_SRC_OVER;
-  blend.SourceConstantAlpha = 255;
-  blend.AlphaFormat = AC_SRC_ALPHA;
-  UpdateOverlayLayered(hwnd_, screen, &origin, &sz, layer_dc_, &src, 0, &blend,
-                       ULW_ALPHA);
-  ReleaseDC(nullptr, screen);
+  draw_footer(L"点击任意一行复制验证码 · 悬停出现复制/删除");
+  submit();
 }
 
 void TotpWidget::Tick() {
@@ -2109,20 +2353,47 @@ void TotpWidget::Tick() {
 }
 
 RECT TotpWidget::AddButtonRect(int w) const {
-  const int sz = S(24);
-  const int right = w - S(14);
-  const int top = S(2) + (HeaderHeight() - sz) / 2;
-  return {right - sz, top, right, top + sz};
+  const int bw = S(76);
+  const int bh = S(32);
+  const int right = w - S(16);
+  const int top = (HeaderHeight() - bh) / 2;
+  return {right - bw, top, right, top + bh};
+}
+
+RECT TotpWidget::ExportButtonRect(int w) const {
+  const RECT add = AddButtonRect(w);
+  const int bw = S(96);
+  return {add.left - S(8) - bw, add.top, add.left - S(8), add.bottom};
+}
+
+// 行右侧布局（绘制与命中共用同一口径）：环 34 + 间距 12 +
+// 验证码区 132 + 间距 8 + 复制/删除预留位 48。图标只在悬停时
+// 显形，位置恒定，验证码与环不随悬停移动。
+RECT TotpWidget::RowCopyRect(int row_top, int w, int scroll_pad_r) const {
+  const int sz = S(20);
+  const int ring_left = w - S(18) - scroll_pad_r - S(34);
+  const int icons_left = ring_left - S(12) - S(132) - S(8) - S(48);
+  const int top = row_top + (RowHeight() - sz) / 2;
+  return {icons_left, top, icons_left + sz, top + sz};
 }
 
 RECT TotpWidget::RowDeleteRect(int row_top, int w, int scroll_pad_r) const {
-  const int sz = S(20);
-  const int right = w - S(14) - scroll_pad_r;
-  const int top = row_top + (RowHeight() - sz) / 2;
-  return {right - sz, top, right, top + sz};
+  RECT rc = RowCopyRect(row_top, w, scroll_pad_r);
+  const int shift = S(28);
+  rc.left += shift;
+  rc.right += shift;
+  return rc;
 }
 
 int TotpWidget::HitTestDeleteButton(POINT client) const {
+  return HitTestHoverButton(client, false);
+}
+
+int TotpWidget::HitTestCopyButton(POINT client) const {
+  return HitTestHoverButton(client, true);
+}
+
+int TotpWidget::HitTestHoverButton(POINT client, bool copy) const {
   if (entries_.empty() || !hwnd_) return -1;
   const int list_top = ListTop();
   const int body_h =
@@ -2141,7 +2412,8 @@ int TotpWidget::HitTestDeleteButton(POINT client) const {
     const int row_top = list_top + dr.y - scroll_offset_;
     if (client.y < row_top || client.y >= row_top + dr.h) continue;
     if (static_cast<int>(dr.entry_index) != hover_row_) return -1;
-    const RECT drc = RowDeleteRect(row_top, w, scroll_pad_r);
+    const RECT drc = copy ? RowCopyRect(row_top, w, scroll_pad_r)
+                          : RowDeleteRect(row_top, w, scroll_pad_r);
     if (PtInRect(&drc, client)) {
       return static_cast<int>(dr.entry_index);
     }
@@ -2198,6 +2470,9 @@ void TotpWidget::CopyCodeAt(size_t index) {
     CloseClipboard();
   }
   if (copied) {
+    copied_row_ = static_cast<int>(index);
+    copied_tick_ = GetTickCount64();
+    Present();
     ShowToast(L"验证码已复制：" + totp::FormatCode(code));
   }
 }
@@ -2206,7 +2481,7 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
 
-  enum { kCmdCopy = 1, kCmdAdd = 2, kCmdReload = 3, kCmdHide = 4, kCmdDelete = 5 };
+  enum { kCmdCopy = 1, kCmdAdd = 2, kCmdReload = 3, kCmdHide = 4, kCmdDelete = 5, kCmdExport = 6 };
   const bool has_row =
       hit_row >= 0 && static_cast<size_t>(hit_row) < entries_.size();
   if (has_row) {
@@ -2214,6 +2489,7 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   }
   AppendMenuW(menu, MF_STRING, kCmdAdd, L"新增验证器…");
+  AppendMenuW(menu, MF_STRING, kCmdExport, L"导出二维码…");
   AppendMenuW(menu, MF_STRING, kCmdReload, L"重新加载");
   AppendMenuW(menu, MF_STRING, kCmdHide, L"隐藏");
   if (has_row) {
@@ -2238,7 +2514,14 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
     case kCmdAdd:
       if (on_add_) on_add_();
       break;
+    case kCmdExport:
+      if (on_export_) on_export_();
+      break;
     case kCmdReload:
+      if (exporting_) {
+        ShowToast(L"正在导出验证器，完成后可重新加载");
+        break;
+      }
       if (on_reload_) {
         on_reload_();
       } else {
@@ -2248,6 +2531,10 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
       }
       break;
     case kCmdHide:
+      if (exporting_) {
+        ShowToast(L"正在导出验证器，完成后可收起面板");
+        break;
+      }
       Hide();
       if (on_hide_) on_hide_();
       break;
@@ -2307,6 +2594,10 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     OnAddDone(static_cast<uint64_t>(wparam));
     return 0;
   }
+  if (msg == kMsgExportLoaded) {
+    OnExportLoaded(static_cast<uint64_t>(wparam));
+    return 0;
+  }
 
   switch (msg) {
     case WM_MOUSEACTIVATE: {
@@ -2325,18 +2616,27 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
 
     case WM_SETCURSOR: {
-      if (!entries_.empty() && LOWORD(lparam) == HTCLIENT) {
+      if (LOWORD(lparam) == HTCLIENT) {
         POINT cur{};
         GetCursorPos(&cur);
         ScreenToClient(hwnd_, &cur);
         RECT wr{};
         GetWindowRect(hwnd_, &wr);
         const int w = wr.right - wr.left;
-        const RECT sbox = SearchBoxRect(w);
-        const RECT cbtn = SearchClearRect(w);
-        if (PtInRect(&sbox, cur) &&
-            (search_query_.empty() || !PtInRect(&cbtn, cur))) {
-          SetCursor(LoadCursor(nullptr, IDC_IBEAM));
+        if (!entries_.empty()) {
+          const RECT sbox = SearchBoxRect(w);
+          const RECT cbtn = SearchClearRect(w);
+          if (PtInRect(&sbox, cur) &&
+              (search_query_.empty() || !PtInRect(&cbtn, cur))) {
+            SetCursor(LoadCursor(nullptr, IDC_IBEAM));
+            return TRUE;
+          }
+        }
+        const RECT add_rc = AddButtonRect(w);
+        const RECT exp_rc = ExportButtonRect(w);
+        if (PtInRect(&add_rc, cur) || PtInRect(&exp_rc, cur) ||
+            HitTest(cur) >= 0) {
+          SetCursor(LoadCursor(nullptr, IDC_HAND));
           return TRUE;
         }
       }
@@ -2370,6 +2670,8 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (wparam == VK_ESCAPE) {
         if (!search_query_.empty()) {
           ClearSearch();
+        } else if (exporting_) {
+          ShowToast(L"正在导出验证器，完成后可收起面板");
         } else {
           Hide();
           if (on_hide_) on_hide_();
@@ -2487,6 +2789,11 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         if (on_add_) on_add_();
         return 0;
       }
+      const RECT exp_rc = ExportButtonRect(w);
+      if (PtInRect(&exp_rc, pt)) {
+        if (on_export_) on_export_();
+        return 0;
+      }
       if (!entries_.empty()) {
         const RECT cbtn = SearchClearRect(w);
         const RECT sbox = SearchBoxRect(w);
@@ -2514,6 +2821,11 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       const int del_row = HitTestDeleteButton(pt);
       if (del_row >= 0) {
         ConfirmAndRemoveAt(static_cast<size_t>(del_row));
+        return 0;
+      }
+      const int copy_row = HitTestCopyButton(pt);
+      if (copy_row >= 0) {
+        CopyCodeAt(static_cast<size_t>(copy_row));
         return 0;
       }
       const int row = HitTest(pt);
@@ -2570,14 +2882,21 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         const int w = wr.right - wr.left;
         const RECT add_rc = AddButtonRect(w);
         const bool next_add = PtInRect(&add_rc, pt) != FALSE;
+        const RECT exp_rc = ExportButtonRect(w);
+        const bool next_export = PtInRect(&exp_rc, pt) != FALSE;
         const int row = HitTest(pt);
         const int prev_row = hover_row_;
         hover_row_ = row;
         const int next_del = HitTestDeleteButton(pt);
+        const int next_copy = HitTestCopyButton(pt);
         if (row != prev_row || next_add != hover_add_ ||
-            next_del != hover_delete_row_) {
+            next_export != hover_export_ ||
+            next_del != hover_delete_row_ ||
+            next_copy != hover_copy_row_) {
           hover_add_ = next_add;
+          hover_export_ = next_export;
           hover_delete_row_ = next_del;
+          hover_copy_row_ = next_copy;
           Present();
         }
       }
@@ -2644,10 +2963,13 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
 
     case WM_MOUSELEAVE:
       tracking_leave_ = false;
-      if (hover_row_ != -1 || hover_add_ || hover_delete_row_ != -1) {
+      if (hover_row_ != -1 || hover_add_ || hover_export_ ||
+          hover_delete_row_ != -1 || hover_copy_row_ != -1) {
         hover_row_ = -1;
         hover_delete_row_ = -1;
+        hover_copy_row_ = -1;
         hover_add_ = false;
+        hover_export_ = false;
         Present();
       }
       return 0;

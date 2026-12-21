@@ -147,6 +147,8 @@ class App {
   void ToggleTotpWidget();
   bool TotpPanelVisible() const { return totp_widget_.IsVisible(); }
   void OpenTotpAddDialog();
+  // 导出全部验证器为二维码图片（每次实时拉取，含后续新增账号）。
+  void ExportTotpQr(HWND owner_hint = nullptr);
   void OpenTotpAccountDialog(bool unlock_mode);
   void LogoutTotpAccount();
   std::vector<BYTE> EnsureTotpMasterKey();
@@ -390,6 +392,7 @@ class App {
   ClockWidget clock_widget_;
   DynamicIsland dynamic_island_;
   TotpWidget totp_widget_;
+  bool totp_export_in_progress_ = false;  // 导出全流程防重入
   PetWindow pet_;
   PublicHost public_host_;
   CaptureOverlay capture_;

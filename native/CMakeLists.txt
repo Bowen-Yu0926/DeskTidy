@@ -102,6 +102,8 @@ add_executable(desktidy_native WIN32
   src/totp.cpp
   src/totp_widget.cpp
   src/totp_add_dialog.cpp
+  src/totp_qr_export.cpp
+  third_party/qrcodegen/qrcodegen.cpp
   src/version.rc
   src/desktidy_icon.rc
   ${ARGON2_SOURCES}
