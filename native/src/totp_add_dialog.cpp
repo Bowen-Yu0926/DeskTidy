@@ -13,7 +13,9 @@
 #include <string>
 
 #include "log.h"
+#include "mist_msg.h"
 #include "mist_webview.h"
+#include "toast.h"
 #include "vault_http.h"
 
 #pragma comment(lib, "comctl32.lib")
@@ -804,7 +806,16 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
     dlg.owner = (owner && IsWindowVisible(owner)) ? owner : nullptr;
     dlg.frameless = true;
     dlg.topmost = false;
-    dlg.user_data_subdir = L"webview2-mist-msg";
+    // 与 DeskNote / DeskTerm 的 account_login.html 宿主共用同一
+    // WebView2 profile（notes_window.cpp / ssh_terminal_window.cpp
+    // 均为 webview2-mist-account-login），「记住账号」localStorage
+    // （同 key desktidy_remember_login）才能三处互通。此前本框用
+    // 通用 webview2-mist-msg（confirm/prompt/添加验证器共用），
+    // 记住的账号与登录框互不可见。只迁本账号框：添加验证器框与
+    // Mist 确认/输入框仍留 mist-msg，影响面最小；代价是旧 profile
+    // 里记住的账号不迁移，用户需重输一次。嵌套退出确认走 mist-msg
+    // profile，与本框 profile 分离，无同 profile 嵌套问题。
+    dlg.user_data_subdir = L"webview2-mist-account-login";
     dlg.html_path = html;
     dlg.build_state = [&]() {
       std::wstring json = L"{\"type\":\"state\",\"mode\":\"";
@@ -871,6 +882,22 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         std::lock_guard<std::mutex> lk(unlock->mu);
         if (unlock->busy) return false;
         return true;
+      }
+      if (id == L"logout") {
+        // 解锁态「退出登录」：统一确认是嵌套 Mist 对话框，不能在
+        // WebMessageReceived 栈里直接弹（mist_webview.h 明示会冻），
+        // 转 on_deferred op=4 处理。导入/导出守卫在调用方开窗前已
+        // 拦（OpenTotpAccountDialog / 启用流程查 Importing、导出
+        // 流程退出后按 ready=false 中止），本框内无在途导入/导出
+        // 需要再拦；busy（登录/解锁线程在途）时忽略。
+        {
+          std::lock_guard<std::mutex> lk(unlock->mu);
+          if (unlock->busy) return false;
+        }
+        if (dlg.hwnd) {
+          PostMessageW(dlg.hwnd, WM_APP + 81, 4, 0);
+        }
+        return false;
       }
 
       std::wstring login = MistJsonStringField(json, L"login");
@@ -984,6 +1011,16 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         return false;   // 保持对话框打开，等异步结果
       }
 
+      if (id == L"browser_cancel") {
+        clear_pass();
+        VaultHttpCancelBrowserHandoff();
+        return false;
+      }
+      if (id == L"browser_reopen") {
+        clear_pass();
+        VaultHttpReopenBrowserHandoff();
+        return false;
+      }
       if (id == L"browser_login") {
         if (!apply_api_base()) {
           clear_pass();
@@ -1036,7 +1073,46 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
     };
 
     // 后台解锁/登录线程完成后回到这里（主线程），把结果回填给 WebView。
+    // op=4 是解锁态退出登录（见 on_message 的 logout 分支）。
     dlg.on_deferred = [&, unlock](WPARAM op, LPARAM) {
+      if (op == 4) {
+        {
+          std::lock_guard<std::mutex> lk(unlock->mu);
+          if (unlock->busy) return;
+        }
+        const std::wstring login =
+            VaultHttpLoggedIn() ? VaultHttpSessionLogin() : std::wstring();
+        if (login.empty()) {
+          // 已被其他窗口退出：直接关窗，调用方按最新会话刷新三态。
+          MistWebDialogClose(&dlg);
+          return;
+        }
+        // 与主程序 LogoutTotpAccount 同文案统一确认；取消留在解锁态。
+        if (!MistConfirm(dlg.hwnd,
+                         Tr("account_logout_confirm_title").c_str(),
+                         TrFmt("account_logout_confirm_body", login).c_str(),
+                         MistMsgTone::Warn)) {
+          return;
+        }
+        // 确认模态期间其他窗口换号：绝不把新账号当旧账号退出。
+        const std::wstring now_login =
+            VaultHttpLoggedIn() ? VaultHttpSessionLogin() : std::wstring();
+        if (now_login != login) {
+          if (!now_login.empty()) {
+            ShowToast(TrFmt("toast_account_switched", now_login));
+          }
+          MistWebDialogClose(&dlg);
+          return;
+        }
+        VaultHttpLogout();
+        VaultHttpClearMasterKey();
+        ShowToast(Tr("toast_cloud_signed_out"));
+        // 关窗返回 false（succeeded 保持 false、local_only 不置位）：
+        // 调用方据此中止解锁依赖流程，并刷新设置页/TOTP 面板三态
+        // （OpenTotpAccountDialog 的 else 分支 Reload+Push）。
+        MistWebDialogClose(&dlg);
+        return;
+      }
       if (op != 1 && op != 2 && op != 3) return;
       bool ok = false;
       VaultLoginError login_err = VaultLoginError::None;

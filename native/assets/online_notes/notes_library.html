@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-zG7Ot6Gn7fwjakhozJa9AmEWjPuIkXvK/vin8CnUizQ=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-+bcQOvEUxz8p9Ze0yH7jVKyxdDupHWgO4VC1FKM6k0g='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-Ufz/Eo+LNqs/zUQngRQD5QRp+LkFH9gvmudKdlTo/jQ=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-+bcQOvEUxz8p9Ze0yH7jVKyxdDupHWgO4VC1FKM6k0g='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>笔记库</title>
 <style>
@@ -75,6 +75,11 @@
   .hint a {
     color: var(--accent-hover, #3D68AC); text-decoration: none; font-weight: 600; cursor: pointer;
   }
+  .hint.account-line {
+    padding: 2px 6px 6px; font-size: 11px; color: var(--accent-hover, #3D68AC);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .hint.account-line.locked { color: var(--muted); }
   #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
   .empty-state {
     color: var(--muted); text-align: center; padding: 18px 14px 14px;
@@ -361,10 +366,8 @@
           "sec_local": "本地笔记",
           "empty_local_no_match": "没有匹配的本地笔记（搜索覆盖文件名与正文）",
           "empty_local": "暂无本地笔记，点侧栏 + 新建",
-          "hint_login_cloud": "未登录云账号 — {link}",
-          "hint_login_cloud_link": "登录后可转云与同步",
-          "hint_login_refresh": "{link} 后可同步刷新",
-          "hint_login_refresh_link": "登录云账号"
+          "account_unlocked": "{login} · 已登录已解锁",
+          "account_locked": "{login} · 已登录待解锁"
       },
       "en": {
           "doc_title": "Notes library",
@@ -403,10 +406,8 @@
           "sec_local": "Local notes",
           "empty_local_no_match": "No matching local notes (search covers file names and body text)",
           "empty_local": "No local notes yet — click + in the sidebar to create one",
-          "hint_login_cloud": "Not signed in to the cloud account — {link}",
-          "hint_login_cloud_link": "Sign in to move notes to cloud and sync",
-          "hint_login_refresh": "{link} to sync and refresh",
-          "hint_login_refresh_link": "Sign in to the cloud account"
+          "account_unlocked": "{login} · Signed in, unlocked",
+          "account_locked": "{login} · Signed in, awaiting unlock"
       }
   };
   let lang = 'zh';
@@ -438,6 +439,8 @@
     query: '',
     active: '',
     logged_in: false,
+    login: '',
+    unlocked: false,
     local_matched: false,
     online: [],
     local: [],
@@ -596,7 +599,10 @@
       html += '<div class="sep"></div>';
     }
     let syncHtml = '';
-    if (kind === 'local') {
+    // 未登录不生成转云/转本地入口（在线功能不显示，非置灰）。
+    if (!state.logged_in) {
+      syncHtml = '';
+    } else if (kind === 'local') {
       syncHtml += '<button type="button" data-act="to_cloud">' + tx('menu_to_cloud') + '</button>';
     } else if (kind === 'synced' || kind === 'online') {
       syncHtml += '<button type="button" data-act="to_local">' + tx('menu_to_local') + '</button>';
@@ -695,7 +701,7 @@
       : String(it.path || '');
     const on = isKeyActive(key) ? ' on' : '';
     const cloud = kind === 'online' || kind === 'synced';
-    const showCloud = cloud;
+    const showCloud = cloud && !!state.logged_in;
     const cls = showCloud ? 'row' : 'row local';
     let rawMeta = '';
     if (it.folder) {
@@ -730,10 +736,12 @@
         '" aria-label="' + tx('row_delete') + '">' +
         TRASH_SVG + '</button>' : '';
     const cloudTip = tx(cloud ? 'cloud_tip_synced' : 'cloud_tip_local');
-    const cloudBadge =
-      '<button type="button" class="cloud-icon" title="' + cloudTip +
-      '" aria-label="' + cloudTip + '">' +
-      (cloud ? CLOUD_SVG : FILE_SVG) + '</button>';
+    // 未登录不生成云标按钮（它同时是转云/转本地入口）；本地行照常。
+    const cloudBadge = state.logged_in
+      ? '<button type="button" class="cloud-icon" title="' + cloudTip +
+        '" aria-label="' + cloudTip + '">' +
+        (cloud ? CLOUD_SVG : FILE_SVG) + '</button>'
+      : '';
 
     const titleHtml = highlightMatches(it.title || tx('untitled'), state.query);
     const metaHtml = highlightMatches(rawMeta, state.query);
@@ -1193,24 +1201,26 @@
       renderedRows += slice.length;
       return slice.map((it) => rowHtml(it, kind)).join('');
     };
-    const hasOnlineBlock = online.length > 0 || state.logged_in;
+    // 未登录整个在线区不显示（不留登录 hint；登录入口只在侧栏账号条
+    // 与文件菜单）。宿主未登录时 online 本就为空，这里再兜一层。
+    const hasOnlineBlock = !!state.logged_in;
     let html = '';
-    if (!hasOnlineBlock) {
-      html += '<div class="hint">' + tx('hint_login_cloud', {
-        link: '<a id="login-link">' + tx('hint_login_cloud_link') + '</a>'
-      }) + '</div>';
-    } else {
+    if (hasOnlineBlock) {
       html += secHead('sec:online', tx('sec_online'), online.length, '');
+      if (state.logged_in) {
+        // 账号三态（与侧栏账号条同口径）：区头下常显，不随分区折叠隐藏。
+        const accountLabel = tx(state.unlocked ? 'account_unlocked'
+                                                : 'account_locked',
+                                { login: state.login || '' });
+        html += '<div class="hint account-line' +
+          (state.unlocked ? '' : ' locked') + '" title="' +
+          esc(accountLabel) + '">● ' + esc(accountLabel) + '</div>';
+      }
       if (onlineOpen) {
         if (!online.length) {
           html += emptyState(tx('empty_online'));
         } else {
           html += renderRows(online, 'online');
-        }
-        if (!state.logged_in) {
-          html += '<div class="hint">' + tx('hint_login_refresh', {
-            link: '<a id="login-link">' + tx('hint_login_refresh_link') + '</a>'
-          }) + '</div>';
         }
       }
     }
@@ -1238,13 +1248,6 @@
       // Clamp: the new content may be shorter than the old scroll offset.
       const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
       box.scrollTop = Math.min(keepScroll, maxScroll);
-    }
-    const login = document.getElementById('login-link');
-    if (login) {
-      login.onclick = (e) => {
-        e.preventDefault();
-        post({ type: 'action', id: 'login' });
-      };
     }
     box.querySelectorAll('.row').forEach(function (el) {
       bindRow(el);
@@ -1381,6 +1384,8 @@
     if (m.query != null) state.query = m.query || '';
     if (m.active != null) state.active = m.active || '';
     if (m.logged_in != null) state.logged_in = !!m.logged_in;
+    if (m.login != null) state.login = m.login || '';
+    if (m.unlocked != null) state.unlocked = !!m.unlocked;
     if (m.local_matched != null) state.local_matched = !!m.local_matched;
     if (Array.isArray(m.online)) state.online = m.online;
     if (Array.isArray(m.local)) state.local = m.local;
@@ -1395,6 +1400,7 @@
     let sig = '';
     try {
       sig = JSON.stringify([lang, state.query, state.active, state.logged_in,
+        state.login, state.unlocked,
         state.local_matched, state.online, state.local, state.saved_order,
         state.tab_order]);
     } catch (e) {}

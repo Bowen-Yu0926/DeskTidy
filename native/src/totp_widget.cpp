@@ -2019,36 +2019,47 @@ void TotpWidget::Present() {
                                 static_cast<float>(S(26))),
                  &sf_left, &title_brush);
 
+    // 状态词带账号名（过程态优先）；未登录不显示账号状态，
+    // 头部只剩条目数。login 现读会话：Reload 已刷新
+    // logged_in/unlocked 标记，名字无需另存成员；竞态下读到
+    // 空名按未登录口径，只显示条目数。
     std::wstring status;
     if (importing_) {
-      status = L"导入中…";
+      status = Tr("totp_status_importing");
     } else if (export_pending_) {
-      status = L"导出中…";
+      status = Tr("totp_status_exporting");
     } else if (loading_remote_) {
-      status = L"云同步中…";
-    } else if (cloud_locked_ ||
-               (account_logged_in_ && !account_unlocked_)) {
-      status = L"已锁定";
-    } else if (account_logged_in_) {
-      status = L"云同步已解锁";
+      status = Tr("totp_status_syncing");
     } else {
-      status = L"仅本机";
+      const std::wstring login =
+          account_logged_in_ ? VaultHttpSessionLogin() : std::wstring();
+      if (!login.empty()) {
+        status = TrFmt((cloud_locked_ || !account_unlocked_)
+                           ? "account_status_locked"
+                           : "account_status_unlocked",
+                       login);
+      }
     }
-    if (!TrimGroupText(search_query_).empty() && !entries_.empty()) {
-      status += L" · 匹配 " + std::to_wstring(matched_count) + L"/" +
-                std::to_wstring(entries_.size());
-    } else {
-      status += L" · " + std::to_wstring(entries_.size()) + L" 项";
-    }
+    const std::wstring count_text =
+        (!TrimGroupText(search_query_).empty() && !entries_.empty())
+            ? TrFmt("totp_status_matching",
+                    std::to_wstring(matched_count),
+                    std::to_wstring(entries_.size()))
+            : TrFmt("totp_status_items",
+                    std::to_wstring(entries_.size()));
+    status = status.empty() ? count_text : status + L" · " + count_text;
+    // 导出二维码：描边胶囊；+ 新增：accent 胶囊。状态行宽度延到
+    // 导出按钮左侧（原 S(150) 装不下账号名+三态），长名由
+    // fmt_left_ 的省略号截断兜底。
+    const RECT exp_rc = ExportButtonRect(w);
     Gdiplus::SolidBrush dim_brush(text_dim);
     g.DrawString(status.c_str(), -1, &font_cnt,
-                 Gdiplus::RectF(tx, static_cast<float>(S(36)),
-                                static_cast<float>(S(150)),
-                                static_cast<float>(S(18))),
+                 Gdiplus::RectF(
+                     tx, static_cast<float>(S(36)),
+                     static_cast<float>(exp_rc.left) - tx -
+                         static_cast<float>(S(10)),
+                     static_cast<float>(S(18))),
                  &sf_left, &dim_brush);
-
-    // 导出二维码：描边胶囊；+ 新增：accent 胶囊。
-    const RECT exp_rc = ExportButtonRect(w);
     {
       Gdiplus::GraphicsPath p;
       AddRoundRectPath(&p, static_cast<float>(exp_rc.left),

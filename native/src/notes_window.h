@@ -211,6 +211,12 @@ class NotesWindow {
   void ApplyViewMenuChecks();
   // Gray out Markdown-only commands when the active file is not .md.
   void SyncMdMenuState();
+  // 未登录时在线功能入口不显示（非置灰）：文件菜单动态增删云文档/恢复/
+  // 转在线三项（未登录换成一项「登录云账号…」），并同步侧栏 ↻ 显隐、
+  // 标签云标与状态栏。登录态变化的每个入口都调这里收口。
+  void RefreshAccountChrome();
+  // 启动未登录时被延期的 online:// 页签：登录后插回原位置（不抢焦点）。
+  void RestoreDeferredOnlineTabs();
   void SetSaveEncoding(TextFileEncoding enc);
   void CopyPathToClipboard(const std::wstring& path);
   void ToggleToast();
@@ -473,7 +479,12 @@ class NotesWindow {
   void LoadAndSweepCloudSync();
   // Fire-and-forget VaultHttpUpdateNote (local save already done). A failed
   // upload is re-queued and retried; the user is told when it fails.
-  void QueueCloudNotePush(int note_id, std::wstring title, std::wstring body);
+  // account_override 非空时按该账号隔离入队（未登录/异账号编辑已同步
+  // 本地文件：正文只会在链接账号重新登录后上传，绝不串号）。
+  // base_override 非空时用作冲突基线（保存前磁盘原文的指纹）。
+  void QueueCloudNotePush(int note_id, std::wstring title, std::wstring body,
+                          const std::wstring& account_override = {},
+                          const std::wstring& base_override = {});
   // Start the process-wide push worker if it isn't running yet. Shared by the
   // enqueue path and startup recovery (recover re-arms it after loading any
   // bodies that were queued but unsent when the previous run exited).
@@ -489,6 +500,20 @@ class NotesWindow {
   HWND font_smaller_btn_ = nullptr;  // A− beside size
   HWND font_bigger_btn_ = nullptr;   // A+
   HMENU menu_ = nullptr;
+  HMENU file_menu_ = nullptr;  // 文件子菜单（RefreshAccountChrome 增删项）
+  bool file_menu_online_shown_ = true;   // 建菜单时三项在线入口都在
+  bool file_menu_login_shown_ = false;   // 未登录时插入的「登录云账号…」
+  bool account_chrome_init_ = false;
+  bool account_chrome_logged_in_ = false;
+  // 启动未登录时不恢复的 online:// 页签（原位置 + 页签状态）。它们不进
+  // tab_paths_，但 PersistTabs 会并回持久化会话，登录后 Restore 插回，
+  // 全程不覆盖/丢失原会话。pinned/locked 列表里的 online 路径不动。
+  struct DeferredOnlineTab {
+    std::wstring path;
+    TabState state;
+    size_t index = 0;
+  };
+  std::vector<DeferredOnlineTab> deferred_online_tabs_;
   HFONT font_ = nullptr;
   HFONT ui_font_ = nullptr;       // Segoe UI — chrome
   HFONT ui_font_bold_ = nullptr;  // active tab / emphasis
@@ -735,6 +760,7 @@ class NotesWindow {
   bool layout_focus_ = false;
   bool layout_looks_md_ = false;
   bool layout_searching_ = false;
+  bool layout_logged_in_ = false;  // ↻ 显隐/搜索框宽度随登录态变化
   // Vault password copy auto-clear (matches DeskTidy vault clipboard seconds).
   // Independent online-notes window removed (dead code, audit): the
   // library rail + online tabs are the only cloud surfaces.

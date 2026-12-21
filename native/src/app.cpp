@@ -124,6 +124,43 @@ constexpr UINT kPasteRescanSuppressMs = 400;
 // file-scope deadline is equivalent to an App member here — see app.h note on
 // last_manual_refresh_.
 ULONGLONG g_paste_rescan_deadline = 0;
+// 账号统一口径（三进程一致）：已登录已解锁 / 已登录待解锁 / 未登录·仅本机。
+// 上次已知 login 用于跨进程广播区分被动登出 / 换号 / 同账号 token 轮换
+// （轮换不 toast 防刷屏）。单 App 进程，file-scope 等价于成员（同上）。
+// 只在本进程登录/退出/解锁、广播处理、会话过期清理与 Init 末尾更新，
+// 不在 PushExtensionSettings 里顺手更新——否则广播消息排队期间的普通
+// 刷新会先把新 login 记下，被动登出/换号 toast 就被吞掉。
+std::wstring g_last_known_account_login;
+bool g_last_known_account_login_init = false;
+
+std::wstring CurrentAccountLogin() {
+  return VaultHttpLoggedIn() ? VaultHttpSessionLogin() : std::wstring();
+}
+
+void RememberCurrentAccountLogin() {
+  g_last_known_account_login = CurrentAccountLogin();
+  g_last_known_account_login_init = true;
+}
+
+// 托盘菜单文本里的 & 是助记符前缀，账号名含 & 时须双写转义。
+std::wstring EscapeMenuText(const std::wstring& text) {
+  std::wstring out;
+  out.reserve(text.size());
+  for (wchar_t c : text) {
+    out += c;
+    if (c == L'&') out += L'&';
+  }
+  return out;
+}
+
+// 登录成功 toast：带账号名，并按实际解锁态区分（浏览器登录等
+// 无主密钥场景是「待解锁」，不能假报云同步已解锁）。
+std::wstring AccountSignedInToast() {
+  return TrFmt(VaultHttpHasMasterKey()
+                   ? "toast_account_signed_in_unlocked"
+                   : "toast_account_signed_in_locked",
+               CurrentAccountLogin());
+}
 // Idle warm-paint for soft-parked (off-page) fences — one per tick.
 constexpr UINT kTimerWarmFences = 55;
 // Work-spreader cadence for kTimerWarmFences. Each tick does one full DWM
@@ -168,8 +205,6 @@ constexpr UINT kMsgTotpHide = WM_APP + 164;
 constexpr UINT kMsgAdminDone = WM_APP + 163;
 // 会话因 401 过期或外部登出被清空：唤醒主线程刷新设置页与验证器 UI
 constexpr UINT kMsgVaultSessionCleared = WM_APP + 165;
-// 启用身份验证器开关的异步登录/解锁流程（脱离 WebView2 WebMessageReceived 重入上下文）
-constexpr UINT kMsgTotpEnableFlow = WM_APP + 166;
 // 关闭 SSH 终端开关的异步确认（有活跃会话时先确认断开；脱离
 // WebView2 WebMessageReceived 重入上下文弹 Mist 确认框）。
 constexpr UINT kMsgSshDisableFlow = WM_APP + 167;
@@ -1457,25 +1492,17 @@ bool App::Init(HINSTANCE instance) {
       // 时钟挂件功能已移除，忽略任何开启请求（prefs 字段仅存量兼容）。
       prefs_.clock_widget_enabled = false;
     } else if (id == L"totp_widget_enabled") {
-      // 功能开关与「是否已输入密码解锁」解耦：
-      //   - 已登录（含重启后尚未解锁态）直接允许启用，点验证器入口时再按需解锁；
-      //   - 未登录时异步弹出登录窗（支持选择「仅使用本机模式」启用）。
-      // 注意：ext_toggle 在 WebView2 WebMessageReceived 回调内同步触发，
-      // 必须通过 PostMessageW 异步跳出后再弹 Mist WebView2 登录窗，否则会因重入被拦截。
+      // 本地功能不被登录拦截：未登录与已登录（含重启后尚未解锁态）
+      // 都直接启用；已登录待解锁时点验证器入口再按需解锁。
       if (value) {
-        if (VaultHttpLoggedIn()) {
-          prefs_.totp_widget_enabled = true;
-          LogLineA("[totp] enabled=1 reason=settings_toggle");
-          if (totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
-            std::vector<BYTE> key = VaultHttpGetMasterKey();
-            totp_widget_.Reload(key);
-            if (!key.empty()) SecureZeroMemory(key.data(), key.size());
-          }
-        } else {
-          prefs_.totp_widget_enabled = false;
-          if (message_hwnd_) {
-            PostMessageW(message_hwnd_, kMsgTotpEnableFlow, 0, 0);
-          }
+        prefs_.totp_widget_enabled = true;
+        LogLineA("[totp] enabled=1 reason=settings_toggle");
+        // 主密钥可空也要 Reload：已登录待解锁刷新面板头部状态，
+        // 未登录则只显示本机条目数，不残留旧账号状态。
+        if (totp_widget_.Hwnd()) {
+          std::vector<BYTE> key = VaultHttpGetMasterKey();
+          totp_widget_.Reload(key);
+          if (!key.empty()) SecureZeroMemory(key.data(), key.size());
         }
       } else if (totp_export_in_progress_) {
         ShowToast(Tr("toast_totp_exporting_close"));
@@ -2166,6 +2193,8 @@ bool App::Init(HINSTANCE instance) {
   overlay_refresh_left_ = 4;
   SetTimer(message_hwnd_, kTimerOverlayRefresh, 1200, nullptr);
 
+  // 记录启动时账号，供跨进程广播判断被动登出/换号（迁移已完成）。
+  RememberCurrentAccountLogin();
   CreateTrayIcon();
   ReregisterHotkeys();
   // Organized mode: Explorer icons off so fence pins are not duplicated.
@@ -3275,6 +3304,14 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
   const HWND owner = settings_.Hwnd();
 
   // ── 管理员账号管理 ──（命令与载荷用第一个冒号分隔）
+  // 宿主侧守卫：入口显隐只是 UI，未登录/非管理员的 admin_* 命令
+  // 一律不执行（服务端仍会二次校验，这里先拦在本地）。
+  if ((id == L"admin_list" || id.rfind(L"admin_create:", 0) == 0 ||
+       id.rfind(L"admin_reset:", 0) == 0 ||
+       id.rfind(L"admin_delete:", 0) == 0) &&
+      (!VaultHttpLoggedIn() || !VaultHttpSessionIsAdmin())) {
+    return;
+  }
   if (id == L"admin_list") {
     AdminListUsers();
     return;
@@ -3574,30 +3611,6 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     ExportTotpQr();
   } else if (id == L"totp_account") {
     OpenTotpAccountDialog(VaultHttpLoggedIn() && !VaultHttpHasMasterKey());
-  } else if (id == L"totp_enable_flow") {
-    if (totp_widget_.Importing()) {
-      ShowToast(Tr("toast_totp_importing_switch"));
-      PushExtensionSettings();
-      return;
-    }
-    const bool unlock_mode = VaultHttpLoggedIn();
-    bool local_only = false;
-    const bool ok = TotpAddDialog::ShowAccountDialog(
-        owner, instance_, unlock_mode, &local_only);
-    const bool allow = (ok && VaultHttpLoggedIn()) || local_only;
-    if (allow) {
-      prefs_.totp_widget_enabled = true;
-      LogLine(L"[totp] enabled=1 reason=enable_flow local_only=%d",
-              local_only ? 1 : 0);
-    }
-    if (allow && totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
-      std::vector<BYTE> key = VaultHttpGetMasterKey();
-      totp_widget_.Reload(key);
-      if (!key.empty()) SecureZeroMemory(key.data(), key.size());
-    }
-    SavePrefsChecked();
-    PushExtensionSettings();
-    SyncPageChrome();
   } else if (id == L"ssh_open") {
     OpenSshTerminal();
   } else if (id == L"totp_logout") {
@@ -10373,10 +10386,31 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
   const UINT s_msg_shared_session = VaultHttpSharedSessionMessage();
   if (s_msg_shared_session != 0 && msg == s_msg_shared_session) {
     if (static_cast<DWORD>(wparam) != GetCurrentProcessId()) {
-      // 来自 DeskNote 等同源桌面程序的登录/登出广播：清理旧内存密钥并按最新磁盘会话同步。
+      // 来自 DeskNote / DeskTerm 等同源程序的登录/登出广播。先记下
+      // 上次已知账号，再清旧内存密钥并按最新磁盘会话同步：Clear 会
+      // 失效会话缓存，之后 GetMasterKey 只会恢复新会话 DPAPI 里的
+      // 主密钥（浏览器登录等无主密钥场景返回空）。
+      const std::wstring prev_login =
+          g_last_known_account_login_init ? g_last_known_account_login
+                                          : std::wstring();
       VaultHttpClearMasterKey();
-      if (VaultHttpLoggedIn()) {
-        if (self->totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
+      const std::wstring now_login = CurrentAccountLogin();
+      // 被动登出 / 换号 toast 一句；同账号 token 轮换或解锁广播
+      // （login 不变）不 toast 防刷屏；未登录→登录是对方窗口的
+      // 主动操作，那边已有成功提示，这里不重复。
+      if (!prev_login.empty() && now_login.empty()) {
+        ShowToast(Tr("toast_account_signed_out_elsewhere"));
+      } else if (!prev_login.empty() && !now_login.empty() &&
+                 now_login != prev_login) {
+        ShowToast(TrFmt("toast_account_switched", now_login));
+      }
+      g_last_known_account_login = now_login;
+      g_last_known_account_login_init = true;
+      if (!now_login.empty()) {
+        // 无主密钥（待解锁）也必须 Reload：旧逻辑先 Clear 再判
+        // HasMasterKey，浏览器登录时恒假，面板不刷新、头部停在
+        // 旧账号/旧状态。Reload({}) 会显示「已登录待解锁」+ 本机条目。
+        if (self->totp_widget_.Hwnd()) {
           std::vector<BYTE> key = VaultHttpGetMasterKey();
           self->totp_widget_.Reload(key);
           if (!key.empty()) SecureZeroMemory(key.data(), key.size());
@@ -10587,10 +10621,13 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       // 会话 401 过期或被清理时仅隐藏面板并刷新本地视图，不关闭持久功能开关
       // prefs_.totp_widget_enabled，防止重启/切网后验证器开关被永久重置为关闭。
       LogLineA("[totp] vault session cleared; keeping totp_widget_enabled preference");
+      // 本进程已感知登出/过期：更新上次已知账号，后续广播不再重复 toast。
+      RememberCurrentAccountLogin();
       if (wparam != 0) {
         ShowToastTimed(Tr("toast_vault_session_expired"), 8000);
       }
-      if (self->totp_export_in_progress_) return 0;
+      // 导出中途被登出/401 也要刷新：提前 return 会让面板与设置页
+      // 一直停在旧账号状态（导出回调自会因账号变化取消）。
       if (self->totp_widget_.Hwnd()) {
         self->totp_widget_.Hide();
         self->totp_widget_.Reload({});
@@ -10598,32 +10635,6 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       self->prefs_.totp_panel_open = false;
       self->SavePrefsChecked();
       self->PushExtensionSettings();
-      return 0;
-    }
-    case kMsgTotpEnableFlow: {
-      if (self->totp_widget_.Importing()) {
-        ShowToast(Tr("toast_totp_importing_switch"));
-        return 0;
-      }
-      HWND owner = self->settings_.IsOpen() ? self->settings_.Hwnd() : nullptr;
-      const bool unlock_mode = VaultHttpLoggedIn();
-      bool local_only = false;
-      const bool ok = TotpAddDialog::ShowAccountDialog(
-          owner, self->instance_, unlock_mode, &local_only);
-      const bool allow = (ok && VaultHttpLoggedIn()) || local_only;
-      if (allow) {
-        self->prefs_.totp_widget_enabled = true;
-        LogLine(L"[totp] enabled=1 reason=async_enable_flow local_only=%d",
-                local_only ? 1 : 0);
-      }
-      if (allow && self->totp_widget_.Hwnd() && VaultHttpHasMasterKey()) {
-        std::vector<BYTE> key = VaultHttpGetMasterKey();
-        self->totp_widget_.Reload(key);
-        if (!key.empty()) SecureZeroMemory(key.data(), key.size());
-      }
-      self->SavePrefsChecked();
-      self->PushExtensionSettings();
-      self->SyncPageChrome();
       return 0;
     }
     case kMsgSshDisableFlow: {
@@ -11091,8 +11102,25 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         AppendMenuW(ext, MF_STRING, 42, Tr("tray_authenticator").c_str());
         AppendMenuW(ext, MF_STRING, 43,
                     Tr("tray_authenticator_add").c_str());
-        AppendMenuW(ext, MF_STRING, 44,
-                    Tr("tray_authenticator_account").c_str());
+        // 账号项：未登录只保留克制的「登录云同步…」入口；已登录带
+        // 账号名与解锁态（点击仍是解锁/切换账号），并另加
+        // 「退出登录…」走 LogoutTotpAccount 的统一确认。菜单 id 46
+        // 为本菜单未用号（现有 1/2/4/7/8/10/13/14/17/18/29/32/34/41-45）。
+        {
+          const std::wstring login = CurrentAccountLogin();
+          const std::wstring account_label =
+              login.empty()
+                  ? Tr("tray_account_signed_out")
+                  : TrFmt(VaultHttpHasMasterKey()
+                              ? "tray_account_unlocked"
+                              : "tray_account_locked",
+                          EscapeMenuText(login));
+          AppendMenuW(ext, MF_STRING, 44, account_label.c_str());
+          if (!login.empty()) {
+            AppendMenuW(ext, MF_STRING, 46,
+                        Tr("tray_account_logout").c_str());
+          }
+        }
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(ext),
                     Tr("tray_extensions").c_str());
 
@@ -11162,6 +11190,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           case 44:
             self->OpenTotpAccountDialog(VaultHttpLoggedIn() &&
                                         !VaultHttpHasMasterKey());
+            break;
+          case 46:
+            self->LogoutTotpAccount();
             break;
           case 34:
             ShowAppHelp(self->settings_.Hwnd());
@@ -11614,6 +11645,8 @@ std::vector<BYTE> App::EnsureTotpMasterKey() {
     if (TotpAddDialog::ShowAccountDialog(nullptr, instance_, true)) {
       key = VaultHttpGetMasterKey();
     }
+    // 解锁窗可换号/退出：同步上次已知账号，避免广播重复 toast。
+    RememberCurrentAccountLogin();
   }
   return key;
 }
@@ -11636,18 +11669,61 @@ void App::OpenTotpAccountDialog(bool unlock_mode) {
     if (!key.empty()) {
       SecureZeroMemory(key.data(), key.size());
     }
-    ShowToast(Tr("toast_totp_account_ready"));
+    // 带账号名 + 实际解锁态；解锁窗内退出登录后返回 false 不走这里，
+    // 其退出 toast 由对话框宿主侧发出（见 totp_add_dialog.cpp）。
+    if (VaultHttpLoggedIn()) {
+      ShowToast(AccountSignedInToast());
+    }
+  } else if (totp_widget_.Hwnd()) {
+    // 取消/关闭也可能已在窗内退出或换号：按最新会话刷新面板三态。
+    std::vector<BYTE> key = VaultHttpGetMasterKey();
+    totp_widget_.Reload(key);
+    if (!key.empty()) {
+      SecureZeroMemory(key.data(), key.size());
+    }
   }
+  RememberCurrentAccountLogin();
   PushExtensionSettings();
 }
 
 void App::LogoutTotpAccount() {
+  // 导入/导出守卫先拦：忙时不弹确认，避免用户确认完才被告知不能退。
   if (totp_export_in_progress_) {
     ShowToast(Tr("toast_totp_exporting_logout"));
     return;
   }
   if (totp_widget_.Importing()) {
     ShowToast(Tr("toast_totp_importing_logout"));
+    return;
+  }
+  const std::wstring login = CurrentAccountLogin();
+  if (login.empty()) {
+    RememberCurrentAccountLogin();
+    PushExtensionSettings();
+    return;
+  }
+  // 统一退出确认（三进程同文案要素）。MistConfirm 主按钮为现有
+  // 机制固定的「确定/取消」（mist_msg.cpp，danger 才是「删除」），
+  // 标题「退出登录」+ 正文写明当前账号与三处同时退出。
+  HWND owner = settings_.IsOpen() ? settings_.Hwnd() : message_hwnd_;
+  if (!MistConfirm(owner, Tr("account_logout_confirm_title").c_str(),
+                   TrFmt("account_logout_confirm_body", login).c_str(),
+                   MistMsgTone::Warn)) {
+    return;  // 取消：不登出，状态不变
+  }
+  // 确认框模态期间状态可能变化（导入启动 / 其他窗口换号）：复检，
+  // 换号时绝不把新账号当旧账号退出。
+  if (totp_export_in_progress_) {
+    ShowToast(Tr("toast_totp_exporting_logout"));
+    return;
+  }
+  if (totp_widget_.Importing()) {
+    ShowToast(Tr("toast_totp_importing_logout"));
+    return;
+  }
+  if (CurrentAccountLogin() != login) {
+    RememberCurrentAccountLogin();
+    PushExtensionSettings();
     return;
   }
   // VaultHttpLogout 内部清在线笔记待上传队列镜像与磁盘缓存正文
@@ -11661,6 +11737,7 @@ void App::LogoutTotpAccount() {
   }
   // 退出云同步账号仅清理云端会话与隐藏浮窗，保留功能开关与入口（本机验证器或重新登录仍可用）。
   prefs_.totp_panel_open = false;
+  RememberCurrentAccountLogin();
   SavePrefsChecked();
   PushExtensionSettings();
   ShowToast(Tr("toast_cloud_signed_out"));
@@ -11743,22 +11820,23 @@ void App::OpenTotpAddDialog() {
     return;
   }
 
-  // 顺序：先登录/解锁，再导入。旧流程先弹导入框、选完条目才提示
-  // 登录，用户导入完又被登录框拦住，登录后导入框还挂在后面像没关。
-  // 未登录先走登录页；已登录但主密钥未派生（重启后）走解锁页；
-  // 明确点「仅使用本机模式」则本地导入；取消/关闭直接中止，
-  // 不再出现导入到一半才被要求登录的堆叠弹窗。
+  // 本地添加不被登录拦截：未登录直接本地导入，不弹登录窗。
+  // 已登录但主密钥未派生（重启后待解锁）才先走解锁页，避免导入
+  // 到一半才被要求解锁的堆叠弹窗；明确点「仅使用本机模式」则
+  // 本地导入，取消/关闭直接中止。
   HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
   std::vector<BYTE> key = VaultHttpGetMasterKey();
-  if (key.empty()) {
-    if (totp_widget_.Importing()) {
-      // 导入在途且主密钥已被清（外部登出等）：不弹可换号的账号窗。
-      ShowToast(Tr("toast_totp_importing_add"));
-      return;
-    }
+  if (key.empty() && totp_widget_.Importing()) {
+    // 云端导入在途且主密钥已被清（外部登出等）：等导入结束再加，
+    // 避免本地同步写入与在途导入互相覆盖。
+    ShowToast(Tr("toast_totp_importing_add"));
+    return;
+  }
+  if (key.empty() && VaultHttpLoggedIn()) {
     bool local_only = false;
     const bool ready = TotpAddDialog::ShowAccountDialog(
         owner, instance_, VaultHttpLoggedIn(), &local_only);
+    RememberCurrentAccountLogin();
     if (!ready && !local_only) {
       return;
     }
@@ -11828,8 +11906,9 @@ void App::ExportTotpQr(HWND owner_hint) {
   totp_export_in_progress_ = true;
   totp_widget_.SetExporting(true);
 
-  // 顺序与添加一致：先登录/解锁，再导出。取消直接中止；明确选
-  // 「仅使用本机模式」才只导出本地，且确认文案会写明不含云端。
+  // 与添加一致：未登录直接导出本机条目，不弹登录窗；已登录待
+  // 解锁才先走解锁页，取消直接中止，明确选「仅使用本机模式」
+  // 才只导出本地，且确认文案会写明不含云端。
   // 面板内入口传面板 hwnd 作 owner（对话框跟随面板层级）；
   // 设置页入口用设置窗口。面板是桌面层 NOACTIVATE，确认框需
   // topmost 才不会被桌面层压住（见下方 dlg_topmost）。
@@ -11838,16 +11917,17 @@ void App::ExportTotpQr(HWND owner_hint) {
                    : (settings_.IsOpen() ? settings_.Hwnd() : nullptr);
   const bool dlg_topmost = owner && owner == totp_widget_.Hwnd();
   std::vector<BYTE> key = VaultHttpGetMasterKey();
-  bool local_only = false;
+  bool local_only = !VaultHttpLoggedIn();
   if (key.empty() && totp_widget_.Importing()) {
     ShowToast(Tr("toast_totp_importing_export"));
     totp_export_in_progress_ = false;
     totp_widget_.SetExporting(false);
     return;
   }
-  if (key.empty()) {
+  if (key.empty() && VaultHttpLoggedIn()) {
     const bool ready = TotpAddDialog::ShowAccountDialog(
         owner, instance_, VaultHttpLoggedIn(), &local_only);
+    RememberCurrentAccountLogin();
     if (!ready && !local_only) {
       totp_export_in_progress_ = false;
       totp_widget_.SetExporting(false);

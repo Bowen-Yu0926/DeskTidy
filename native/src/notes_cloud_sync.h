@@ -117,6 +117,14 @@ std::wstring NoteCloudCurrentAccount();
 void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
                           const std::wstring& body,
                           const std::wstring& base_hash = {});
+// 按指定账号隔离入队：未登录（或异账号登录）时编辑已同步本地文件，链接
+// 本身带着归属账号，正文只会在该账号重新登录后上传，绝不串号；登录后
+// 同步拉取见队列有待推条目也不会用云端旧版覆盖本地修改。account 为空
+// 时拒绝入队（无归属正文不进隔离队列冒充）。
+void NoteCloudPushEnqueueForAccount(int note_id, const std::wstring& title,
+                                    const std::wstring& body,
+                                    const std::wstring& base_hash,
+                                    const std::wstring& account);
 // Take the queued entries that belong to the current session account.
 // Entries owned by another account (or ownerless) stay queued, isolated.
 NoteCloudPushBatch NoteCloudPushTakeAll();

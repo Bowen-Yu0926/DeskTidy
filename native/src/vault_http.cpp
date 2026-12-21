@@ -1501,6 +1501,17 @@ std::string VaultHttpBearerTokenUtf8() {
   return token;
 }
 
+bool VaultHttpSessionSnapshot(std::wstring* login, std::string* token) {
+  Session s = LoadSession();
+  MaybeRefreshSessionAsync(s);
+  if (login) *login = s.login;
+  if (token) *token = NarrowUtf8(s.token);
+  if (!s.token.empty()) {
+    SecureZeroMemory(s.token.data(), s.token.size() * sizeof(wchar_t));
+  }
+  return !s.login.empty() && token && !token->empty();
+}
+
 bool VaultHttpSessionIsAdmin() {
   return LoadSession().is_admin;
 }
@@ -2849,7 +2860,37 @@ std::string QueryParam(const std::string& qs, const std::string& key) {
 
 }  // namespace
 
+namespace {
+// 浏览器授权等待的取消标志与当前授权页 URL（供等待态取消/重开按钮）。
+// 同一进程同时只会有一个登录框在等待，单槽足够；URL 仅含回环端口与
+// 一次性 state，不含凭据。
+std::atomic<bool> g_handoff_cancel{false};
+std::mutex g_handoff_url_mutex;
+std::wstring g_handoff_auth_url;
+}  // namespace
+
+void VaultHttpCancelBrowserHandoff() { g_handoff_cancel.store(true); }
+
+bool VaultHttpReopenBrowserHandoff() {
+  std::wstring url;
+  {
+    std::lock_guard<std::mutex> lock(g_handoff_url_mutex);
+    url = g_handoff_auth_url;
+  }
+  if (url.empty()) return false;
+  HINSTANCE open_res =
+      ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  return reinterpret_cast<INT_PTR>(open_res) > 32;
+}
+
 bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
+  g_handoff_cancel.store(false);
+  struct HandoffUrlGuard {
+    ~HandoffUrlGuard() {
+      std::lock_guard<std::mutex> lock(g_handoff_url_mutex);
+      g_handoff_auth_url.clear();
+    }
+  } handoff_url_guard;
   auto set_err = [&](const std::wstring& m) {
     if (error_msg) *error_msg = m;
   };
@@ -2900,6 +2941,10 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
   const std::wstring auth_url = web_origin + L"?desktop_auth_port=" +
                                 std::to_wstring(port) + L"&state=" +
                                 WidenUtf8(state);
+  {
+    std::lock_guard<std::mutex> lock(g_handoff_url_mutex);
+    g_handoff_auth_url = auth_url;
+  }
   HINSTANCE open_res =
       ShellExecuteW(nullptr, L"open", auth_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
   if (reinterpret_cast<INT_PTR>(open_res) <= 32) {
@@ -2911,6 +2956,10 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
   std::string code;
   const ULONGLONG deadline = GetTickCount64() + 90000ULL;
   while (GetTickCount64() < deadline) {
+    if (g_handoff_cancel.load()) {
+      set_err(L"已取消浏览器授权");  // i18n-exempt: engine status, dialog suppresses on user cancel
+      return false;
+    }
     const ULONGLONG left_ms = deadline - GetTickCount64();
     fd_set rfds;
     FD_ZERO(&rfds);
@@ -2958,7 +3007,7 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
         "<div style=\"text-align:center;padding:28px 36px;border-radius:14px;"
         "background:#1e293b;border:1px solid rgba(56,189,248,.35);\">"
         "<h2 style=\"margin:0 0 8px;color:#38bdf8;\">桌面端授权成功</h2>"
-        "<p style=\"margin:0;color:#94a3b8;font-size:14px;\">DeskTidy 与 DeskNote 已自动登录，可以关闭此页面。</p>"
+        "<p style=\"margin:0;color:#94a3b8;font-size:14px;\">DeskTidy、DeskNote 与 DeskTerm 已自动登录，可以关闭此页面。</p>"  // i18n-exempt: browser callback page, same class as baseline literals here
         "</div></body>";
     const char* html_bad =
         "<!doctype html><meta charset=\"utf-8\"><title>授权失败</title>"

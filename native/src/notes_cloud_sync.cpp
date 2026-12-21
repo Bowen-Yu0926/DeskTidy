@@ -1067,18 +1067,19 @@ std::wstring NoteCloudCurrentAccount() {
   return NoteCloudNormalizeAccount(VaultHttpSessionLogin());
 }
 
-void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
-                          const std::wstring& body,
-                          const std::wstring& base_hash) {
+namespace {
+// Shared enqueue: account is the entry owner (empty = ownerless quarantine,
+// only reachable from NoteCloudPushEnqueue while logged out).
+void NoteCloudPushEnqueueImpl(int note_id, const std::wstring& title,
+                              const std::wstring& body,
+                              const std::wstring& base_hash,
+                              const std::wstring& account) {
   if (note_id <= 0) {
     return;
   }
   NoteCloudPushItem item;
   item.base_hash = base_hash;
-  // Bind to the account logged in right now. Queued while logged out the
-  // owner is unknown (empty): the entry is quarantined and TakeAll will
-  // never hand it to whoever logs in next.
-  item.account = NoteCloudCurrentAccount();
+  item.account = account;
   item.title = title;
   item.body = body;
   if (item.account.empty()) {
@@ -1099,9 +1100,11 @@ void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
       return;
     }
     // Keep the original conflict base across an edit chain: the newest body
-    // is still based on the same cloud version the first edit saw. An
-    // in-flight entry's base wins for the same reason.
-    if (item.base_hash.empty() && it != g_push_queue.end()) {
+    // is still based on the same cloud version the first edit saw, so a
+    // queued (not yet uploaded) entry's base wins over a later save's
+    // fresher-looking base. An in-flight entry's base only fills a gap:
+    // once that batch lands, the remote body is the in-flight body.
+    if (it != g_push_queue.end() && !it->second.base_hash.empty()) {
       item.base_hash = it->second.base_hash;
     }
     if (item.base_hash.empty()) {
@@ -1119,6 +1122,31 @@ void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
     PersistPushPendingLocked();
   }
   g_push_cv.notify_one();
+}
+}  // namespace
+
+void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
+                          const std::wstring& body,
+                          const std::wstring& base_hash) {
+  // Bind to the account logged in right now. Queued while logged out the
+  // owner is unknown (empty): the entry is quarantined and TakeAll will
+  // never hand it to whoever logs in next.
+  NoteCloudPushEnqueueImpl(note_id, title, body, base_hash,
+                           NoteCloudCurrentAccount());
+}
+
+void NoteCloudPushEnqueueForAccount(int note_id, const std::wstring& title,
+                                    const std::wstring& body,
+                                    const std::wstring& base_hash,
+                                    const std::wstring& account) {
+  const std::wstring owner = NoteCloudNormalizeAccount(account);
+  if (owner.empty()) {
+    LogLineA("[notes] push for note %d not queued: no link account to "
+             "isolate it under",
+             note_id);
+    return;
+  }
+  NoteCloudPushEnqueueImpl(note_id, title, body, base_hash, owner);
 }
 
 NoteCloudPushBatch NoteCloudPushTakeAll() {

@@ -28,6 +28,9 @@ std::wstring VaultHttpSessionLogin();
 // 调用方不得落盘、不得进日志、用后清零；每次现取以跟随
 // 主程序/DeskNote 的登录、登出与换号（共享会话文件）。
 std::string VaultHttpBearerTokenUtf8();
+// 原子会话快照：一次读会话文件同时取 login+token，防分开读
+// 之间换号导致旧账号数据配新账号 token（串号 TOCTOU）。
+bool VaultHttpSessionSnapshot(std::wstring* login, std::string* token);
 // 当前登录账号是否管理员。仅用于决定「账号管理」入口是否显示，
 // 真正的权限校验在服务端每个 /api/admin/* 请求里。
 bool VaultHttpSessionIsAdmin();
@@ -62,6 +65,12 @@ void VaultHttpSetOnSessionExpired(std::function<void()> cb);
 // 方案 A 跨端一键登录（网页 → 桌面）：在 127.0.0.1 开临时回环回调端口，
 // 拉起系统浏览器访问星航导航授权页，换取独立桌面 token 并写入共享会话。
 bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg = nullptr);
+// 浏览器授权等待期间的取消/重开（登录框等待态按钮）：Cancel 让阻塞中的
+// VaultHttpBrowserHandoffLogin 在约 1 秒内以「已取消」返回；Reopen 再次
+// 拉起同一授权页 URL（无进行中的等待时返回 false）。线程安全，可从 UI
+// 线程调用；无等待时 Cancel 为无操作且不影响下一次登录。
+void VaultHttpCancelBrowserHandoff();
+bool VaultHttpReopenBrowserHandoff();
 // 单调递增的会话代际号：每次登录/登出/清理 Session 时递增，后台线程回写缓存前用于防串号。
 uint64_t VaultHttpSessionGeneration();
 // 原子捕获当前会话的期望绑定 {代次, 规范化账号}：代次与 login 在同一

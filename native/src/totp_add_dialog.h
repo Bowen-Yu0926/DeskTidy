@@ -34,7 +34,9 @@ class TotpAddDialog {
   // 返回 true 表示登录/注册/解锁成功且主密钥已就绪。
   // local_only 非空时：用户明确点「仅使用本机模式」置 true 并返回
   // false，与取消/关闭（local_only=false）区分，调用方据此决定是
-  // 继续本地流程还是中止。
+  // 继续本地流程还是中止。解锁页内「退出登录」（统一确认后登出并
+  // 关窗）同样返回 false 且不置 local_only；调用方无论返回真假都应
+  // 按最新会话刷新账号三态展示。
   static bool ShowAccountDialog(HWND owner, HINSTANCE instance,
                                 bool unlock_mode,
                                 bool* local_only = nullptr);
