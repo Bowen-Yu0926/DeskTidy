@@ -159,7 +159,7 @@
       <div class="manual-search" role="search">
         <input class="manual-search-input" type="search" autocomplete="off"
                aria-label="搜索手册"
-               placeholder="搜索：导出二维码 / 换页 / 快捷键…"
+               placeholder="搜索：SFTP / 同步口令 / 导出二维码 / 快捷键…"
                onfocus="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}"
                oninput="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSearch)window.__dtManualSearch()" />
         <button class="manual-search-clear" type="button" hidden
@@ -176,12 +176,14 @@
           <li><a href="#manual-themes" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-themes')">主题</a></li>
           <li><a href="#manual-public" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-public')">公共区域</a></li>
           <li><a href="#manual-snapshot" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-snapshot')">布局快照</a></li>
+          <li><a href="#manual-extensions" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-extensions')">扩展功能</a></li>
           <li><a href="#manual-screenshot" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-screenshot')">区域截图</a></li>
           <li><a href="#manual-record" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-record')">桌面录屏</a></li>
           <li><a href="#manual-file_search" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-file_search')">文件搜索</a></li>
           <li><a href="#manual-calculator" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-calculator')">计算器</a></li>
           <li><a href="#manual-pet" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-pet')">桌面宠物</a></li>
           <li><a href="#manual-verifier" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-verifier')">验证器与保险箱</a></li>
+          <li><a href="#manual-account" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-account')">账号登录与同步</a></li>
           <li><a href="#manual-ssh" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-ssh')">SSH 终端</a></li>
           <li><a href="#manual-folders" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-folders')">常用文件夹</a></li>
           <li><a href="#manual-settings" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-settings')">设置与备份</a></li>
@@ -202,6 +204,8 @@
 <li><strong>主题</strong>：六套成套预设 + 跟随壁纸，整套界面一起换装。详见「主题」。</li>
 <li><strong>公共区域</strong>：所有分页共享的一层图标；回收站 / 此电脑等系统图标始终每页可见。适合让某些图标跨分页常驻。</li>
 <li><strong>布局快照</strong>：保存 / 恢复分区位置与样式的备份，适合备份或一键还原整套布局。</li>
+<li><strong>扩展功能</strong>：验证器、SSH 终端、DeskNote、截图、录屏、搜索、计算器七张卡片，点卡片弹窗设置、开关在卡上直接拨。详见「扩展功能」。</li>
+<li><strong>账号</strong>：DeskTidy、DeskNote、SSH 终端三个程序共用一个云同步账号；不登录也能本机使用全部功能。详见「账号登录与同步」。</li>
 </ul>
 
 <h3>功能入口速查表</h3>
@@ -211,13 +215,16 @@
 <tr><td>桌面分区 / 分页管理</td><td>主窗口「桌面分区」；桌面上点气泡簇或灵动岛的页名换页</td></tr>
 <tr><td>主题 / 换宠物</td><td>主窗口「设置」里切换（宠物右键菜单不换角色）</td></tr>
 <tr><td>布局快照</td><td>主窗口「布局快照」</td></tr>
-<tr><td>验证器 / 计算器 / 常用文件夹</td><td>气泡簇或灵动岛上的工具钮；开关在主窗口「扩展功能」</td></tr>
+<tr><td>扩展功能（七张卡片）</td><td>主窗口「扩展功能」；点卡片打开该功能的设置弹窗，启用开关在卡上直接拨</td></tr>
+<tr><td>验证器 / 计算器 / 常用文件夹</td><td>气泡簇或灵动岛上的工具钮；开关在主窗口「扩展功能」对应卡片</td></tr>
+<tr><td>SSH 终端</td><td>扩展功能启用后，气泡簇或灵动岛「终端」钮打开独立终端窗口</td></tr>
+<tr><td>账号登录</td><td>验证器面板 / DeskNote / SSH 终端任一处登录，三个程序共享登录状态</td></tr>
 <tr><td>区域截图</td><td>托盘「区域截图」/ 热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>，框选后用工具条复制 / 保存 / 贴图</td></tr>
 <tr><td>桌面录屏</td><td>托盘「录屏」/ 气泡簇或灵动岛「录屏」/ 热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>3</kbd></td></tr>
 <tr><td>文件搜索</td><td>热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>4</kbd>，<kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 打开</td></tr>
 <tr><td>设置 / 帮助</td><td>主窗口「设置」「帮助」；帮助也可从托盘「帮助 ▸ 使用说明」打开</td></tr>
 </table></div>
-<p class="tip">本手册的快捷键是默认绑定，可在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。第一次安装后桌面会依次出现小提示卡片，之后可在帮助页点「入门指引」再看一遍。</p>
+<p class="tip">本手册的快捷键是默认绑定，可在「设置 → 全局快捷键」或「扩展功能」对应卡片的设置弹窗中修改；留空表示不绑定。第一次安装后桌面会依次出现小提示卡片，之后可在帮助页点「入门指引」再看一遍。</p>
 </article>
 
 <article class="manual-chapter" id="manual-fences">
@@ -329,6 +336,36 @@
 </table></div>
 </article>
 
+<article class="manual-chapter" id="manual-extensions">
+<h2>扩展功能</h2>
+<p class="purpose">截图、录屏、搜索、计算器、验证器、SSH 终端、DeskNote 七个工具收在一页：
+每张<strong>卡片</strong>是一个功能，卡上看现状、拨开关，点开卡片在<strong>弹窗</strong>里设置它自己的选项。
+不用的功能关掉就不占桌面入口，也不占常驻资源。</p>
+
+<h3>卡片怎么读</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>卡片元素</th><th>作用</th></tr>
+<tr><td>状态徽标</td><td>「已启用」绿、「未启用」灰；截图与文件搜索没有开关，徽标是「常开」，随时可用。</td></tr>
+<tr><td>关键摘要</td><td>快捷键、保存目录、云同步账号等当前值直接写在卡上，不点开也能看清现状。</td></tr>
+<tr><td>启用开关</td><td>在卡上直接拨，拨开关不会打开弹窗。关掉后气泡簇 / 灵动岛入口消失，对应快捷键也不再响应（截图、搜索常开除外）。</td></tr>
+<tr><td>点卡片 /「设置 ›」</td><td>打开该功能的设置弹窗：全部选项分组排，改动即时生效，没有保存按钮，点「完成」或按 <kbd>Esc</kbd> 关闭。弹窗标题行也有同一个开关，与卡上同步。</td></tr>
+<tr><td>排序</td><td>已启用的排前面、「常开」居中、未启用的沉底并变灰；打开本页时排好，拨开关不跳位，下次进入按新状态重排。</td></tr>
+</table></div>
+
+<h3>七个功能各做什么</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>功能</th><th>做什么 · 入口</th></tr>
+<tr><td>身份验证器</td><td>两步验证码（TOTP）面板，点一行复制；可导出二维码图片备份。详见「验证器与保险箱」。</td></tr>
+<tr><td>SSH 终端</td><td>多页签连接服务器、SFTP 传文件、私钥加密同步。默认关闭，启用后气泡簇 / 灵动岛出现「终端」钮。详见「SSH 终端」。</td></tr>
+<tr><td>DeskNote</td><td>独立 Markdown 笔记程序；卡片开关控制桌面 / 开始菜单快捷方式，弹窗里改默认笔记文件夹。用法见 DeskNote 内 <kbd>F1</kbd> 帮助。</td></tr>
+<tr><td>区域截图（常开）</td><td>框选截图、标注、贴图。详见「区域截图」。</td></tr>
+<tr><td>桌面录屏</td><td>录桌面为视频，可选画质与麦克风。详见「桌面录屏」。</td></tr>
+<tr><td>文件搜索（常开）</td><td>热键唤起，按文件名快速找文件。详见「文件搜索」。</td></tr>
+<tr><td>计算器</td><td>打开 / 收起系统计算器。详见「计算器」。</td></tr>
+</table></div>
+<p class="tip">默认状态：DeskNote 快捷方式开启；验证器、录屏、计算器、SSH 终端默认关闭，需要哪个开哪个；截图与搜索常开。</p>
+</article>
+
 <article class="manual-chapter" id="manual-screenshot">
 <h2>区域截图</h2>
 <p class="purpose">冻结画面后框选区域，框选完成后用<strong>工具条</strong>复制、保存、贴到桌面或取消。
@@ -339,7 +376,8 @@
 <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>2</kbd> 显示贴图</td><td>把最近一张截图贴到桌面；可叠多张。</td></tr>
 <tr><td>托盘 · 区域截图</td><td>等同 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>。</td></tr>
 <tr><td>贴图 · 右键</td><td>另存为图片或复制到剪贴板。</td></tr>
-<tr><td>扩展功能 · 自动贴图 / 同时张数</td><td>截图后是否自动贴图；最多同时 5 张。</td></tr>
+<tr><td>扩展功能 · 区域截图卡弹窗</td><td>同时贴图最多几张（1–5）、截图与显示贴图快捷键；截图常开，没有启用开关。</td></tr>
+<tr><td>工具条标注</td><td>框选后可画框、箭头、涂鸦、文字再复制 / 保存 / 贴图；颜色与粗细点按切换，<kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销标注。</td></tr>
 </table></div>
 <p class="tip">截图会先冻结画面（含右键菜单），再进入框选，避免误触 <kbd>Esc</kbd> 取消系统菜单。</p>
 </article>
@@ -347,7 +385,7 @@
 <article class="manual-chapter" id="manual-record">
 <h2>桌面录屏</h2>
 <p class="purpose">录制桌面画面为视频。需 FFmpeg：不随安装包分发，首次录屏时按提示自动下载（约 80MB，保存在本机数据目录），也可使用系统已安装的 FFmpeg。
-默认保存在安装目录下的「录屏」文件夹，可在扩展功能中改路径。</p>
+默认保存在安装目录下的「录屏」文件夹，在扩展功能录屏卡弹窗里改路径、画质与麦克风。录屏默认关闭：卡上拨开开关后入口与快捷键才生效。</p>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>3</kbd> 录屏</td><td>选屏后开始；再次操作结束。</td></tr>
@@ -356,13 +394,13 @@
 <tr><td>托盘 · 录屏</td><td>后台开始 / 结束。</td></tr>
 <tr><td>录制中 · 右上角 REC</td><td>点「结束录制」停止。</td></tr>
 <tr><td>结束对话框</td><td>可改文件名后「保留」；「取消」删除。关窗或 <kbd>Esc</kbd> 也会保留。</td></tr>
-<tr><td>扩展功能 · 保存目录</td><td>自定义录屏文件夹。</td></tr>
+<tr><td>扩展功能 · 录屏卡弹窗</td><td>保存目录（浏览 / 恢复默认 / 打开）、画质、麦克风、是否在灵动岛显示、录屏快捷键。</td></tr>
 </table></div>
 </article>
 
 <article class="manual-chapter" id="manual-file_search">
 <h2>文件搜索</h2>
-<p class="purpose">按文件名快速定位。使用开源工具 <code>fd</code>（安装版已内置）。</p>
+<p class="purpose">按文件名快速定位，常开无开关。使用开源工具 <code>fd</code>（安装版已内置）；结果行显示大小与修改时间。</p>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>4</kbd> 文件搜索</td><td>打开搜索框，输入文件名关键词。</td></tr>
@@ -371,18 +409,19 @@
 <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>打开选中文件所在的文件夹。</td></tr>
 <tr><td>本地搜索</td><td>默认搜桌面、文档、下载及当前已打开的资源管理器文件夹。</td></tr>
 <tr><td>全局搜索</td><td>本地结果不足时可扫本地磁盘（较慢）。</td></tr>
-<tr><td>扩展功能</td><td>配置快捷键与搜索范围相关选项。</td></tr>
+<tr><td>扩展功能 · 搜索卡弹窗</td><td>快捷键、是否包含已打开的资源管理器文件夹、是否包含隐藏文件、搜索线程数。</td></tr>
+<tr><td>筛选</td><td>搜索框下方可按磁盘与文件类型（Word / Excel / PPT / PDF 等）筛选，改完重新搜索。</td></tr>
 </table></div>
 </article>
 
 <article class="manual-chapter" id="manual-calculator">
 <h2>计算器</h2>
-<p class="purpose">调用系统计算器；再次操作可收起。快捷键始终可用。</p>
+<p class="purpose">调用系统计算器；再次操作可收起。默认关闭，在扩展功能计算器卡上拨开开关后入口与快捷键才生效；弹窗里可选是否在灵动岛显示。</p>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd></td><td>打开或收起系统计算器。</td></tr>
 <tr><td>气泡簇 / 灵动岛「计算器」· 单击</td><td>同上。</td></tr>
-<tr><td>扩展功能 · 计算器</td><td>开关气泡簇 / 灵动岛上的入口。</td></tr>
+<tr><td>扩展功能 · 计算器卡</td><td>卡上开关控制启用；弹窗里改快捷键与灵动岛显示。</td></tr>
 </table></div>
 </article>
 
@@ -446,72 +485,146 @@
 <h3>导出二维码图片（备份 / 迁移）</h3>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td>面板头部「导出二维码」</td><td>先解锁，再选择保存位置，导出为二维码图片（PNG），可用其它验证器 App 扫码导入。</td></tr>
+<tr><td>面板头部「导出二维码」/ 扩展卡弹窗</td><td>先登录 / 解锁（或明确选择仅本机），再选择保存位置，导出为二维码图片（PNG），可用其它验证器 App 扫码导入。云端条目拉取失败时会明确告知并让你选是否只导本机，不会悄悄少导。</td></tr>
 <tr><td>后续新增账号</td><td>每次导出都会实时拉取最新条目，之后新增的账号在下一次导出时自动包含，无需手动补选。</td></tr>
 </table></div>
 <p class="warn"><strong>安全警告：</strong>导出的二维码图片等同于你的验证码密钥——任何人拿到图片都能生成你的验证码。
 请只保存在自己可控的位置（如加密的备份盘），不要发给他人、不要存进公共网盘或聊天记录。</p>
 </article>
 
+<article class="manual-chapter" id="manual-account">
+<h2>账号登录与同步</h2>
+<p class="purpose">一个云同步账号，<strong>DeskTidy、DeskNote、SSH 终端三个程序共用</strong>：
+在一处登录，三处都是已登录；笔记、验证器条目、SSH 主机与私钥随账号同步到你的其它电脑。
+<strong>不登录也能本机使用全部功能</strong>，数据只保存在这台电脑上。</p>
+
+<h3>登录</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>在哪登录</td><td>验证器面板 / 扩展功能验证器卡弹窗、DeskNote 账号入口、SSH 终端左下角账号按钮，任一处登录即可。</td></tr>
+<tr><td>账号密码登录</td><td>填账号（用户名或邮箱）与密码；密码框有眼睛按钮可查看输入，大写锁定开启时会提示。</td></tr>
+<tr><td>记住账号</td><td>勾选后下次自动填好账号名——<strong>只记账号，不保存密码</strong>。</td></tr>
+<tr><td>浏览器一键登录</td><td>在星航导航网页里授权登录，不用在 DeskTidy 里输密码；授权 90 秒内有效，等待时可取消改回账号密码登录。</td></tr>
+<tr><td>账号从哪来</td><td>自助注册关闭，账号由站长开通；忘记密码请联系站长重置（重置后旧密码加密的云端数据无法用新密码解密，需重新录入）。</td></tr>
+<tr><td>登录成功后</td><td>三处都显示账号卡（头像 + 账号 + 已登录徽标），同步状态即时翻转，不用重启程序。</td></tr>
+</table></div>
+
+<h3>同步口令是干什么用的</h3>
+<p>登录密码是给服务器验明身份的；<strong>同步口令是给你的数据上锁的</strong>，两者分开：
+SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上传，服务器只存密文、无法解密。
+同步口令永不上传、不保存在磁盘上，只在本次运行内存里；换一台电脑登录后输入同一口令即可解密恢复。
+口令至少 12 个字符，别和登录密码相同；<strong>忘了口令，云端密文无法恢复</strong>（本机数据不受影响），建议记在密码管理器里。</p>
+<ul>
+<li><strong>没有同步开关</strong>：登录并设好同步口令后自动同步；未登录或未设口令时只存本机，界面会明确提示「仅本地」，不会假装已上传。</li>
+<li><strong>冲突不静默覆盖</strong>：两台电脑改了同一份数据，同步时会保留双方让你选合并 / 保留本地 / 保留云端。</li>
+<li><strong>离线不丢</strong>：没网时的改动会排队，联网后自动补传。</li>
+</ul>
+
+<h3>退出登录</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作</th><th>作用</th></tr>
+<tr><td>任一处退出</td><td>三个程序<strong>一起退出</strong>（共享登录状态），退出前会先确认并讲清这一点。</td></tr>
+<tr><td>退出后数据</td><td>本机数据保留、照常本机使用；云端密文不受影响；SSH 终端会清掉内存中的同步口令并停止自动同步。</td></tr>
+<tr><td>切换账号</td><td>退出后用另一个账号登录；同步数据按账号隔离，不会串到新账号。</td></tr>
+</table></div>
+</article>
+
 <article class="manual-chapter" id="manual-ssh">
 <h2>SSH 终端</h2>
-<p class="purpose">多页签 SSH 终端，连接自己的服务器（例如 <code>alice@example.com</code>）。
-终端是独立进程，关掉窗口即断开全部会话并退出，不在后台常驻；不打开时不占内存。</p>
+<p class="purpose">多页签 SSH 终端，连接自己的服务器（例如 <code>alice@example.com</code>）：
+主机列表一键连接、SFTP 双栏传文件、常用命令点选填入。
+终端是独立进程，关掉窗口即断开全部会话并退出，不在后台常驻；不打开时不占内存。
+需要系统 <strong>OpenSSH 客户端</strong>（Windows「设置 → 应用 → 可选功能」可安装），未安装时窗口会给出引导。</p>
 
 <h3>启用与连接</h3>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td>扩展功能 · SSH 终端开关</td><td>默认关闭。启用后气泡簇 / 灵动岛出现「终端」工具钮；关闭时若有会话连接中，会先提示确认断开。</td></tr>
-<tr><td>添加主机</td><td>填名称、主机地址、端口、用户名，可选密钥文件、跳板机（-J）、端口转发（-L/-R）、agent 转发与备注。</td></tr>
-<tr><td>连接后自动执行命令</td><td>编辑主机时可填写，每行一条（如 <code>cd /srv/app</code>、<code>tmux attach || tmux new</code>），可开关停用。连接后 shell 就绪时按顺序自动发送并回显；密码 / 指纹确认提示出现时不会发送，等你答完再执行。重连会重新执行。请勿填写密码类敏感命令。</td></tr>
-<tr><td>账号登录（左下角「登录」）</td><td>与 DeskTidy / DeskNote 同一账号。不登录时主机、私钥与自动命令仅加密保存在本机，功能完整；登录后可在「同步」中开启自动同步，把它们用同步口令加密后同步到账号（默认关，开启前明确确认；同步口令与登录密码独立）。退出登录停止同步、本地数据保留。</td></tr>
-<tr><td>双击主机 /「连接」</td><td>在新页签打开会话；可同时连接多台服务器，主机列表按最近连接排序，可搜索。</td></tr>
-<tr><td>断开后「重新连接」</td><td>页签底部出现断开提示，一键按原配置重连。</td></tr>
+<tr><td>扩展功能 · SSH 终端卡</td><td>默认关闭。卡上拨开开关后，气泡簇 / 灵动岛出现「终端」钮；关闭时若有会话连接中，会先提示确认断开。</td></tr>
+<tr><td>添加主机</td><td>在终端里新建，打开独立配置页签：左侧分组主机树，右侧连接 / 认证 / 启动命令 / 外观四张卡，终端预览与连接摘要实时更新，填错即时红字提示。</td></tr>
+<tr><td>快速连接</td><td>侧栏或新建会话页输入一行 <code>user@host</code>、<code>user@host:port</code> 直接连接；可勾选保存为常用主机，临时会话不落盘。</td></tr>
+<tr><td>分组 / 收藏 / 标签</td><td>主机可分组、收藏置顶、打标签，搜索框可按名称、地址、标签过滤；最近连接排前面。</td></tr>
+<tr><td>多页签</td><td>页签旁「+」开新会话；页签可重命名、复制会话、拖拽排序，右键关闭其他 / 关闭右侧；后台页签有新输出时显示活动圆点。</td></tr>
+<tr><td>工作区恢复</td><td>空状态可一键恢复上次的会话组合（只记主机顺序，点开才连接，不会自动批量登录）。</td></tr>
+<tr><td>断开 / 自动重连</td><td>断开后页签内一键重连；主机可开启自动重连（仅密钥 / Agent 认证，退避重试最多 5 次；密码认证不自动重试，避免触发服务器锁定）。</td></tr>
 </table></div>
 
-<h3>认证与安全口径</h3>
+<h3>认证三模式与安全口径</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>模式</th><th>怎么用</th></tr>
+<tr><td>密码</td><td>连接时在终端里输入服务器密码。<strong>密码不保存、不记录</strong>，每次连接重新输入；也不会误填进密钥口令提示。</td></tr>
+<tr><td>私钥</td><td>选择私钥文件连接；也可在配置页一键生成新的 Ed25519 密钥并复制公钥，把公钥加到服务器 <code>authorized_keys</code> 即可免密登录。</td></tr>
+<tr><td>Agent</td><td>使用 ssh-agent 里已加载的密钥，适合密钥由系统代理统一管理的场景。</td></tr>
+</table></div>
 <ul>
-<li><strong>密码不保存</strong>：优先密钥或 ssh-agent；密码登录时在终端里直接输入，DeskTidy 不保存、不记录。</li>
+<li><strong>指纹确认不绕过</strong>：首次连接走系统 OpenSSH 的 known_hosts 机制，请核对服务器指纹后再确认；配置页可查看 / 删除已记录的主机指纹（服务器重装后指纹变化时用，删前务必核对真实指纹）。</li>
 <li><strong>主机列表本机加密</strong>：经 Windows DPAPI 加密保存在这台电脑上，仅当前用户可读。</li>
-<li><strong>指纹确认不绕过</strong>：首次连接走系统 OpenSSH 的 known_hosts 机制，请核对服务器指纹后再输入 <code>yes</code>。</li>
-<li>需要系统 <strong>OpenSSH 客户端</strong>（Windows「设置 → 应用 → 可选功能」可安装）；未安装时终端窗口会给出引导。</li>
 </ul>
 
-<h3>复制粘贴与快捷键</h3>
+<h3>私钥加密同步（换电脑不用再找密钥文件）</h3>
+<p>登录账号并设好同步口令后（见「账号登录与同步」），选好的私钥会<strong>自动加密上传</strong>：
+本机先用同步口令加密，服务器只存密文，<strong>明文私钥永不上云</strong>。
+之后打开终端直接从云端读取解密使用，原本地密钥文件移动或删除也不影响连接；
+在本机选了新的私钥，会替换云端那份。未登录或未设口令时私钥只存本机，界面会明确提示，不会假装已上传。
+没有同步开关——登录 + 口令即自动同步，冲突时保留双方让你选。</p>
+
+<h3>常用命令与启动命令</h3>
 <div class="manual-table-scroll"><table class="op-table">
-<tr><th>操作</th><th>作用</th></tr>
-<tr><td>选中文本</td><td>自动复制到剪贴板</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>V</kbd></td><td>复制选中文本 / 粘贴</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>中断远端进程（不复制）</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在终端输出中查找</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd></td><td>切换页签</td></tr>
+<tr><th>功能</th><th>作用</th></tr>
+<tr><td>常用命令</td><td>左侧主机列表下方分区，自己维护名称 + 命令；点击填入当前会话输入行（你按 <kbd>Enter</kbd> 执行），「⏎」填入并执行。密码 / 确认提示时拒绝填入，防误发。随账号加密同步。</td></tr>
+<tr><td>启动自动命令</td><td>每台主机可编辑多行命令（如 <code>cd /srv/app</code>），连接后 shell 就绪时按顺序自动执行；密码 / 指纹确认提示出现时不会发送。重连会重新执行。请勿填写密码类敏感命令。</td></tr>
+<tr><td>命令广播</td><td>状态栏开启后，输入同步发送到所有已连接会话，适合多台机器执行同一命令。开启时有红色警示条——<strong>密码输入也会同步</strong>，用完及时关。</td></tr>
 </table></div>
 
-<h3>文件传输（scp）</h3>
+<h3>SFTP 文件传输（左右双栏）</h3>
+<p>状态栏打开文件面板：<strong>左栏本机目录、右栏服务器目录</strong>并排对比，各自导航、刷新、排序，
+同名文件对栏高亮。认证与当前会话一致（密码弹窗输入不保存，密钥用已选私钥）。</p>
 <div class="manual-table-scroll"><table class="op-table">
-<tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td>状态栏「上传文件…」</td><td>选择本机文件，上传到当前主机的上传目录（未设置则为远端 home）；传输在新页签运行，可看进度。</td></tr>
-<tr><td>状态栏「下载文件…」</td><td>填远端路径（如 <code>~/backup.tar.gz</code>）并选择本机保存文件夹；同名文件将被覆盖。</td></tr>
+<tr><th>操作</th><th>作用</th></tr>
+<tr><td>上传 / 下载</td><td>中间方向按钮或跨栏拖放；也可从资源管理器拖文件进窗口上传。覆盖同名文件前会确认。</td></tr>
+<tr><td>远程管理</td><td>新建文件夹、重命名、删除（确认；只删文件与空目录，不递归）、查看大小与修改时间、收藏远程目录书签。</td></tr>
+<tr><td>进度与续传</td><td>传输队列显示进度可取消；中断后可断点续传。上传进度只报用时（协议限制），下载显示百分比。</td></tr>
+<tr><td>限制</td><td>整目录上传不支持（会明示跳过）；符号链接下载跟随目标。</td></tr>
 </table></div>
-<p class="tip">终端配色随 DeskTidy 六套主题派生，切换主题即时生效；字体与字号在终端左下角「字体」里调整。</p>
+
+<h3>跳板、端口转发与保活</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>功能</th><th>作用</th></tr>
+<tr><td>跳板机</td><td>经一台已有主机中转连接内网服务器，配置页从主机列表选即可，也可手工填跳板链。</td></tr>
+<tr><td>端口转发</td><td>本地转发 -L（把服务器端口映射到本机）、远程转发 -R、动态 SOCKS -D（本机代理走服务器出口）；转发失败会明确报错，不假装连接成功。</td></tr>
+<tr><td>保活预设</td><td>标准 / 弱网 / 关闭三档，弱网下更勤地发保活包防断线。</td></tr>
+<tr><td>测试连接</td><td>配置页底栏测主机端口是否可达与延迟，不做登录、不碰密码。</td></tr>
+<tr><td>Agent 转发</td><td>可开关；开启后服务器上可借用本机 agent 密钥再跳其它机器，只对可信服务器开启。</td></tr>
+</table></div>
+
+<h3>终端操作</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作</th><th>作用</th></tr>
+<tr><td>选中文本 / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>复制到剪贴板</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> / 右键菜单</td><td>粘贴；右键菜单还有查找、清屏、全选、保存会话日志、全屏、复制会话、重连</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>中断远端进程（不复制）</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在终端输出中查找；链接可点击打开</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> / <kbd>F11</kbd></td><td>新建会话 / 全屏</td></tr>
+<tr><td>外观双预设</td><td>深色经典 / 柔和护眼两套一键切换（配置页外观卡），不做自由字体配置；配色随 DeskTidy 主题联动。</td></tr>
+<tr><td>远端写剪贴板</td><td>tmux 等程序请求写入本机剪贴板时会先弹窗确认；读取剪贴板的请求不响应。</td></tr>
+</table></div>
 </article>
 
 <article class="manual-chapter" id="manual-folders">
 <h2>常用文件夹</h2>
-<p class="purpose">在气泡簇 / 灵动岛上添加常用文件夹快捷方式，单击打开。</p>
+<p class="purpose">在灵动岛下方添加常用文件夹快捷方式，单击打开。在主窗口「桌面分区」页的「快捷文件夹」里添加 / 移除。</p>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td>扩展功能 · 添加文件夹</td><td>写入气泡簇 / 灵动岛快捷方式列表。</td></tr>
+<tr><td>桌面分区页 · 快捷文件夹 · 添加</td><td>写入灵动岛快捷方式列表。</td></tr>
 <tr><td>工具钮 · 文件夹 · 单击</td><td>打开该文件夹。</td></tr>
 <tr><td>工具钮 · 文件夹 · 右键</td><td>在资源管理器中定位。</td></tr>
-<tr><td>扩展功能 · 删除</td><td>移除该快捷方式（不删真实文件夹）。</td></tr>
+<tr><td>桌面分区页 · 快捷文件夹 · 移除</td><td>移除该快捷方式（不删真实文件夹）。</td></tr>
 </table></div>
 </article>
 
 <article class="manual-chapter" id="manual-settings">
 <h2>设置与备份</h2>
 <p class="purpose">应用外观、启动行为，以及配置的导出与迁移。
-各扩展功能自己的开关、路径、热键，优先在「扩展功能」对应卡片里改；
+各扩展功能自己的开关在「扩展功能」卡上拨，路径、热键等在点开卡片的弹窗里改；
 全局热键也可在本页「全局快捷键」统一改。</p>
 
 <h3>默认行为（无需开关）</h3>
@@ -529,7 +642,8 @@
 <tr><td>开机启动</td><td>登录 Windows 后自动运行。</td></tr>
 <tr><td>启用公共区域</td><td>拖出分区的图标是否全分页共享（见「公共区域」）。</td></tr>
 <tr><td>全局快捷键</td><td>整理、分区、分页、截图、录屏、搜索、计算器等。</td></tr>
-<tr><td>整理白名单</td><td>与「桌面分区 · 一键整理」配合。</td></tr>
+<tr><td>整理规则 / 白名单</td><td>设置 → 整理规则：按类型、文件名、扩展名等规则决定一键整理钉到哪个分区，改动自动保存；白名单里的项永不参与自动整理。</td></tr>
+<tr><td>布局快照</td><td>主窗口「布局快照」保存 / 预览 / 应用整套分区布局（见「布局快照」）。</td></tr>
 <tr><td>导出 / 导入配置</td><td>备份或迁移应用偏好设置（不含分区布局与快照）。</td></tr>
 <tr><td>托盘 · 显示主窗口 / 帮助 / 关于</td><td>不打开侧栏也能进管理与说明。</td></tr>
 </table></div>

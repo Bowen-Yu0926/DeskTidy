@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DeskTidy — 把桌面收拾成自己的工作台</title>
   <!-- 发版改版本：跑 scripts/bump_version.py 自动同步本页眉题/下载卡 chip/下载链接与文件名/页脚、
-       desknote.html 徽章与页脚、README 徽章与文末（以仓库根 VERSION 为准），勿手改。当前 5.0.9。 -->
+       desknote.html 徽章与页脚、README 徽章与文末（以仓库根 VERSION 为准），勿手改。当前 5.0.10。 -->
   <meta name="description" content="DeskTidy：Windows 桌面整理助手。分区分类不挪文件、六套成套主题、分页气泡簇或灵动岛二选一、七只桌面宠物，截图录屏搜索等工具按需打开，附 DeskNote Markdown 笔记。" />
   <style>
     :root {
@@ -546,7 +546,6 @@
         <a href="#pages">分页</a>
         <a href="#pet">桌面宠物</a>
         <a href="#capture">工具</a>
-        <a href="#vault">保险箱</a>
         <a href="#extensions">扩展</a>
         <a href="#desknote">DeskNote</a>
         <a href="#download">下载</a>
@@ -557,7 +556,7 @@
 
     <section class="hero" id="top">
       <div>
-        <p class="eyebrow">Windows 桌面整理助手 · v5.0.9</p>
+        <p class="eyebrow">Windows 桌面整理助手 · v5.0.10</p>
         <h1>桌面再乱，<br /><span class="soft">也能收拾得好看</span></h1>
         <p class="lead">图标收进玻璃分区，<strong>文件一个都不用挪</strong>；六套主题、一只小宠物，桌面变工作台。</p>
         <div class="cta-row">
@@ -658,12 +657,8 @@
       <div class="block-head">
         <p class="kicker">05 · 工具</p>
         <h2>顺手小工具，用到再开</h2>
-        <p>宠物与笔记默认开启；录屏、计算器、验证器、SSH 终端默认关闭，收在扩展里需要哪个开哪个；截图与搜索随时可用。</p>
+        <p>笔记默认开启；录屏、计算器、SSH 终端默认关闭，收在扩展里需要哪个开哪个；截图与搜索随时可用。</p>
       </div>
-      <figure class="shot">
-        <img src="images/tools_totp.jpg" alt="验证器面板：头部有导出二维码与新增入口，验证码大字显示（示例账号）" width="1600" height="900" loading="lazy" />
-        <figcaption>验证码随手取用，账号可导出二维码备份。</figcaption>
-      </figure>
       <div class="card-grid two">
         <div class="card">
           <span class="tag">搜索 · 键盘流</span>
@@ -678,60 +673,42 @@
         <div class="card">
           <span class="tag">终端 · SSH</span>
           <h3>连服务器不用换软件</h3>
-          <p>主机列表一键连接，多页签、跳板与端口转发，独立进程不占常驻内存。</p>
+          <p>主机分组收藏一键连接，快速连接一行直连，多页签、跳板与端口转发，SFTP 双栏传文件，独立进程不占常驻内存。</p>
         </div>
         <div class="card">
-          <span class="tag">验证器 · 导出 / 锁定 / 本机</span>
-          <h3>验证码随手取，也能带走</h3>
-          <p>全部账号可导出为二维码图片备份迁移，之后新增的账号也会一并导出；面板可锁定 / 解锁，不登录的本机模式也能离线看码。</p>
+          <span class="tag">录屏 · 画质 / 麦克风</span>
+          <h3>录下来，存本地</h3>
+          <p>热键或工具钮开始 / 结束，画质与麦克风可选，录完改个文件名就保留。</p>
         </div>
       </div>
       <ul class="chips" style="margin-top:1rem">
-        <li>录屏</li>
         <li>计算器</li>
         <li>全局热键</li>
       </ul>
     </section>
 
-    <section class="block reveal" id="vault">
-      <div class="block-head">
-        <p class="kicker">06 · 保险箱</p>
-        <h2>账号保险箱：本地优先</h2>
-        <p>账号密码本地加密保存；云同步默认关闭，打开后服务端也只存密文。</p>
-      </div>
-      <figure class="shot">
-        <img src="images/vault_card.jpg" alt="账号保险箱面板：条目掩码显示，本地加密" width="1600" height="900" loading="lazy" />
-      </figure>
-      <ul class="points">
-        <li><strong>本地加密</strong><span>Windows DPAPI 落盘，复制后剪贴板自动清空。</span></li>
-        <li><strong>可选云同步</strong><span>零知识加密多端同步，不开就没有云端往来。</span></li>
-        <li><strong>验证器同处</strong><span>TOTP 两步码与账号放一处，离线也能看，还能导出二维码图片备份迁移。</span></li>
-      </ul>
-      <p class="note-line" style="margin-top:1rem">安全提醒：导出的二维码图片等同账号密钥，<strong>只存自己手里，不要发给任何人</strong>；后续新增的账号导出时也会一并包含。</p>
-    </section>
-
     <section class="block reveal" id="extensions">
       <div class="block-head">
-        <p class="kicker">07 · 扩展</p>
+        <p class="kicker">06 · 扩展</p>
         <h2>扩展：需要时再打开</h2>
-        <p>宠物、工具、保险箱都收在扩展里卡片式管理：宠物与笔记默认开启，录屏、计算器、验证器、SSH 终端默认关闭、按需启用（下图为开启后的示例状态）。</p>
+        <p>工具收在扩展里卡片式管理：一张卡一个功能，开关在卡上直接拨，点卡片弹窗设置；已启用的排前面，未启用的沉底。笔记默认开启，录屏、计算器、SSH 终端默认关闭、按需启用（下图为示例状态）。</p>
       </div>
       <figure class="shot">
-        <img src="images/extensions_grid.jpg" alt="扩展卡片网格：宠物、截图、录屏、搜索、SSH 终端、笔记、验证器、计算器，各有开关" width="1600" height="760" loading="lazy" />
+        <img src="images/extensions_grid.jpg" alt="扩展功能卡片网格：SSH 终端、DeskNote 笔记、桌面录屏已启用，区域截图与文件搜索常开，计算器未启用" width="1600" height="760" loading="lazy" />
       </figure>
       <h3>SSH 终端：连服务器不用再开别的软件</h3>
-      <p>在扩展里打开「SSH 终端」，气泡簇 / 灵动岛就多一个「终端」入口。添加主机（例如 <code>alice@example.com</code>）后双击连接，多页签可同时连多台服务器，跳板机与端口转发都能配；上传、下载文件走 scp，进度就在页签里看。</p>
+      <p>在扩展里打开「SSH 终端」，气泡簇 / 灵动岛就多一个「终端」入口。添加主机（例如 <code>alice@example.com</code>）后一键连接，也可快速连接一行直连；多页签同时连多台服务器，跳板机与端口转发都能配；SFTP 左右双栏传文件，左本机右服务器拖放即可。</p>
       <ul>
-        <li><strong>密码不保存</strong>：密钥 / ssh-agent 优先，密码只在终端里输入；主机列表在本机加密保存。</li>
+        <li><strong>常用命令</strong>：自己维护的命令列表点选填入，连接后自动执行的命令也能预先编好。</li>
         <li><strong>独立进程</strong>：终端关掉就彻底退出，不打开不占内存，也不拖慢桌面宠物与分区。</li>
-        <li><strong>主题联动</strong>：终端配色随六套主题派生，字体字号可调；选中即复制，<kbd>Ctrl</kbd>+<kbd>C</kbd> 照常中断远端进程。</li>
+        <li><strong>主题联动</strong>：终端双预设一键切换，配色随六套主题派生；选中即复制，<kbd>Ctrl</kbd>+<kbd>C</kbd> 照常中断远端进程。</li>
       </ul>
       <p class="note-line">日常省心：启动自动检查更新，关窗驻留托盘；桌面新文件自己出现，<strong>整理永远等你一键确认</strong>。</p>
     </section>
 
     <section class="block reveal" id="desknote">
       <div class="block-head">
-        <p class="kicker">08 · 笔记</p>
+        <p class="kicker">07 · 笔记</p>
         <h2>DeskNote：一起装上的 Markdown 笔记</h2>
         <p>多标签、所见即所得、大纲与专注模式，公式图表直接写，可导出 HTML / PDF / Word。</p>
       </div>
@@ -745,25 +722,25 @@
 
     <section class="block reveal" id="download">
       <div class="block-head">
-        <p class="kicker">09 · 下载</p>
+        <p class="kicker">08 · 下载</p>
         <h2>下载 DeskTidy</h2>
         <p>Windows 安装包，含 DeskNote 与 deskTerm；宠物和笔记默认开启，其余工具在扩展里按需打开。录屏用的 FFmpeg 不随包分发，首次录屏时按提示下载（约 80MB）。</p>
       </div>
       <div class="download-card">
         <div>
           <h3>DeskTidy Setup</h3>
-          <p class="sub">分区只分类显示，不挪动你的文件。卸载时会询问是否删除全部本地数据，SSH/会话/验证器等敏感数据无论如何都会清除；安装目录旁的「笔记」「录屏」文件夹会保留。</p>
+          <p class="sub">分区只分类显示，不挪动你的文件。卸载时会询问是否删除全部本地数据；安装目录旁的「笔记」「录屏」文件夹会保留。</p>
           <div class="meta">
-            <span class="chip">v5.0.9</span>
+            <span class="chip">v5.0.10</span>
             <span class="chip">Windows 10 1809+ / 11</span>
             <span class="chip">x64</span>
           </div>
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/Bowen-Yu0926/DeskTidy/releases/download/v5.0.9/DeskTidy_Setup_5.0.9.exe">下载安装包（GitHub）</a>
+            <a class="btn btn-primary" href="https://github.com/Bowen-Yu0926/DeskTidy/releases/download/v5.0.10/DeskTidy_Setup_5.0.10.exe">下载安装包（GitHub）</a>
             <a class="btn btn-ghost" href="#manual">使用手册在哪看</a>
           </div>
           <p style="margin:0.85rem 0 0;color:var(--muted);font-size:0.9rem;">
-            从 GitHub Releases 下载 <code>DeskTidy_Setup_5.0.9.exe</code>，双击安装。源码见
+            从 GitHub Releases 下载 <code>DeskTidy_Setup_5.0.10.exe</code>，双击安装。源码见
             <a href="https://github.com/Bowen-Yu0926/DeskTidy">github.com/Bowen-Yu0926/DeskTidy</a>。
           </p>
         </div>
@@ -785,13 +762,13 @@
       <div class="block-head">
         <p class="comment">/* operations handbook */</p>
         <h2>使用手册在应用内</h2>
-        <p>完整手册随 DeskTidy 一起安装：在 DeskTidy 主窗口打开「帮助」即可阅读——按功能分章（分区、分页、主题、截图、录屏、搜索、宠物、验证器与保险箱、SSH 终端、设置与备份等），带章节目录与全文搜索，快捷键以你当前设置为准（打开帮助时生成）。官网不单独维护一份手册副本，避免与应用内版本不一致。</p>
+        <p>完整手册随 DeskTidy 一起安装：在 DeskTidy 主窗口打开「帮助」即可阅读——按功能分章（分区、分页、主题、扩展功能、截图、录屏、搜索、宠物、SSH 终端、设置与备份等），带章节目录与全文搜索，快捷键以你当前设置为准（打开帮助时生成）。官网不单独维护一份手册副本，避免与应用内版本不一致。</p>
       </div>
     </section>
     <!-- /HELP_MANUAL -->
 
     <footer>
-      <div>DeskTidy · Windows 桌面整理助手 · v5.0.9</div>
+      <div>DeskTidy · Windows 桌面整理助手 · v5.0.10</div>
       <div><a href="#download">下载安装包</a> · 使用手册在应用内「帮助」打开</div>
     </footer>
     </div>

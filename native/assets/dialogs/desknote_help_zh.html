@@ -182,6 +182,7 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td>二级</td><td><code>## 标题</code></td></tr>
 <tr><td>三级</td><td><code>### 标题</code>（最多六级 <code>######</code>）</td></tr>
 <tr><td>手敲漏空格</td><td>写成 <code>###正文</code> 时，大纲与预览仍会尽量识别；建议养成空格习惯。</td></tr>
+<tr><td>标题框</td><td>编辑区上方标题框与正文一级标题双向同步；没有一级标题的笔记标题框为空，保存不会强行插入文件名当标题。</td></tr>
 <tr><td>点击大纲项</td><td>光标跳到对应标题行，尽量居中显示。</td></tr>
 </table></div>
 </article>
@@ -219,7 +220,9 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td>资源管理器 · 打开方式</td><td>文本 / Markdown / 代码类文件的「打开方式」列表中提供 DeskNote（不再出现 DeskTidy）。</td></tr>
 <tr><td>分区「用记事本打开」</td><td>可用 DeskNote 打开文本类文件。</td></tr>
 <tr><td>单实例</td><td>再点一次 DeskNote 会激活已有窗口，而不是再开一份。</td></tr>
-<tr><td>主题</td><td>跟随 DeskTidy 当前主题设置。</td></tr>
+<tr><td>主题</td><td>固定浅色纸面，不跟随 DeskTidy 深色主题，保证长文阅读对比度。</td></tr>
+<tr><td>账号登录</td><td>与 DeskTidy、SSH 终端共用一个云同步账号：任一处登录三处共享，任一处退出三处一起退出；不登录也能本机写笔记。</td></tr>
+<tr><td>云同步与冲突</td><td>登录后笔记可同步到账号；两处同时改同一篇不会静默覆盖——云端原文保留，你的修改另存为「（冲突副本）」，自己决定保留哪份。删除云笔记后本次运行内可恢复。</td></tr>
 <tr><td>账号保险箱</td><td>DeskTidy 启用账号管理时，DeskNote 里有账号视图：搜索、双击复制、查看、新增 / 编辑；先存本机，登录后上传。</td></tr>
 </table></div>
 </article>
