@@ -2,70 +2,111 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-VaiYqBTuVj64PJ7vfwc/GY9Ay2tqtYgq/FGxFfLViOM='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-gyuIHi7a6DBwmunwnxakIjLI1cogHWJ3QwCZRv16zBc='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
-  /* 颜色一律六主题派生：原生 ThemeJson() 推 CSS 变量覆盖以下兜底
-     （兜底仅供主题到达前的首帧，色相关系与派生口径一致）。
-     状态层级三档：静止透明 < hover --plate-soft < 选中 --plate
-     + --plate-edge 边；键盘焦点用 --accent 描边，与选中可区分。 */
+  /* DeskTerm 独立 Tabby 深色工作台配色，不随主程序桌面主题变化。
+     color-scheme: dark 同时让原生滚动条、数字框微调键与 datalist 保持深色。 */
   :root{
-    --bg:#161a20; --panel:#1d232c; --panel2:#232b36; --ink:#e8edf4;
-    --muted:#93a1b3; --accent:#4f8cff; --accent-fill:#4f8cff;
-    --accent-ink:#10141a; --accent-text:#82acf9;
-    --plate:rgba(154,184,255,.27); --plate-soft:rgba(154,184,255,.14);
-    --plate-edge:rgba(154,184,255,.35);
-    --border:rgba(255,255,255,.09);
-    --danger:#e5534b; --warn:#d8a13a; --ok:#3fb68b; --term-bg:#10141a;
-    --shadow:rgba(0,0,0,.55); --radius-plate:8px; --radius-tab:10px;
+    color-scheme:dark;
+    --bg:#16191f;
+    --panel:#1a1f27;
+    --panel2:#222833;
+    --input-bg:#12151b;
+    --term-bg:#111419;
+    --ink:#e6edf3;
+    --muted:#8b949e;
+    --accent:#4ea1f3;
+    --accent-fill:#2f81f7;
+    --accent-hover:#3d8bfd;
+    --accent-ink:#ffffff;
+    --accent-text:#79c0ff;
+    --plate:rgba(78,161,243,.16);
+    --plate-soft:rgba(255,255,255,.055);
+    --plate-edge:rgba(78,161,243,.42);
+    --border:rgba(255,255,255,.08);
+    --border-strong:rgba(255,255,255,.14);
+    --danger:#f85149;
+    --warn:#d29922;
+    --ok:#3fb950;
+    --shadow:rgba(0,0,0,.62);
+    --radius-plate:7px;
+    --radius-tab:8px;
   }
   *{box-sizing:border-box}
   html,body{height:100%;margin:0}
   body{
-    font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;
-    background:var(--bg); color:var(--ink); font-size:13px;
-    display:flex; overflow:hidden; user-select:none;
+    font-family:"Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+    background:var(--bg);color:var(--ink);font-size:13px;
+    display:flex;overflow:hidden;user-select:none;
+    -webkit-font-smoothing:antialiased;
   }
-  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;
+    transition:background .14s ease,border-color .14s ease,color .14s ease,filter .14s ease}
   input,select,textarea{
-    font:inherit;color:var(--ink);background:var(--panel2);
-    border:1px solid var(--border);border-radius:6px;padding:6px 8px;outline:none;
+    font:inherit;color:var(--ink);background:var(--input-bg);
+    border:1px solid var(--border-strong);border-radius:6px;padding:7px 10px;
+    outline:none;transition:border-color .14s ease,box-shadow .14s ease,background .14s ease;
   }
-  input:focus,textarea:focus{border-color:var(--accent)}
+  input::placeholder,textarea::placeholder{color:rgba(139,148,158,.68)}
+  input:hover,select:hover,textarea:hover{border-color:rgba(255,255,255,.22)}
+  input:focus,select:focus,textarea:focus{
+    border-color:var(--accent);
+    box-shadow:0 0 0 2px rgba(78,161,243,.22);
+    background:#0f1218;
+  }
+  input[type="checkbox"],input[type="radio"]{
+    accent-color:var(--accent-fill);
+    width:15px;height:15px;cursor:pointer;
+  }
   :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
   .btn{
-    padding:6px 12px;border-radius:7px;border:1px solid var(--border);
-    background:var(--panel2);white-space:nowrap;
+    padding:6px 12px;border-radius:6px;border:1px solid var(--border-strong);
+    background:var(--panel2);color:var(--ink);white-space:nowrap;
+    line-height:1.35;
   }
-  .btn:hover{background:var(--plate-soft);border-color:var(--plate-edge)}
-  .btn:active{background:var(--plate)}
-  /* 主按钮：底/字由派生 ButtonFill+OnAccentInk 给（深色主题深墨字），
-     不写死白字。 */
-  .btn.primary{background:var(--accent-fill);color:var(--accent-ink);
-    border-color:transparent;font-weight:600}
-  .btn.primary:hover{filter:brightness(1.08)}
-  .btn.danger:hover{border-color:var(--danger);color:var(--danger);
-    background:color-mix(in srgb,var(--danger) 12%,transparent)}
-  .btn:disabled{opacity:.45;cursor:default}
-  .btn:disabled:hover{background:var(--panel2);border-color:var(--border)}
-  ::-webkit-scrollbar{width:10px;height:10px}
-  ::-webkit-scrollbar-thumb{background:var(--plate-soft);
-    border-radius:5px;border:2px solid transparent;background-clip:padding-box}
-  ::-webkit-scrollbar-thumb:hover{background:var(--plate);
-    background-clip:padding-box}
+  .btn:hover{background:#2a3240;border-color:rgba(255,255,255,.22)}
+  .btn:active{background:#1e242f}
+  .btn.primary{
+    background:var(--accent-fill);color:var(--accent-ink);
+    border-color:transparent;font-weight:600;
+  }
+  .btn.primary:hover{background:var(--accent-hover)}
+  .btn.primary:active{filter:brightness(.94)}
+  .btn.danger:hover{
+    border-color:rgba(248,81,73,.65);color:#ff7b72;
+    background:rgba(248,81,73,.14);
+  }
+  .btn:disabled{opacity:.42;cursor:default}
+  .btn:disabled:hover{background:var(--panel2);border-color:var(--border-strong)}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{
+    background:rgba(255,255,255,.14);
+    border-radius:4px;border:2px solid transparent;background-clip:padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover{
+    background:rgba(255,255,255,.26);
+    background-clip:padding-box;
+  }
   ::-webkit-scrollbar-track{background:transparent}
 
-  /* ---------- 左侧主机栏 ---------- */
+  /* ---------- 左侧主机栏（Tabby 风格深色工作台） ---------- */
   #sidebar{
-    width:264px;flex:0 0 264px;display:flex;flex-direction:column;
+    width:268px;flex:0 0 268px;display:flex;flex-direction:column;
     background:var(--panel);border-right:1px solid var(--border);
   }
   body.sidebar-collapsed #sidebar{display:none}
-  #sidebar-head{padding:12px 12px 8px;display:flex;align-items:center;gap:8px}
-  #sidebar-head h1{font-size:14px;margin:0;font-weight:600;flex:1}
-  #search-wrap{position:relative;margin:0 12px 8px}
-  #host-search{width:100%;padding-right:28px}
+  #sidebar-head{
+    padding:12px 12px 10px;display:flex;align-items:center;gap:8px;
+  }
+  #sidebar-head h1{
+    font-size:13px;margin:0;font-weight:600;flex:1;
+    letter-spacing:.03em;color:var(--ink);
+  }
+  #sidebar-head .btn.primary{padding:5px 10px;font-size:12px}
+  #search-wrap{position:relative;margin:0 12px 10px}
+  #host-search{width:100%;padding:6px 28px 6px 10px;font-size:12.5px}
   #host-search-clear{
     position:absolute;right:4px;top:50%;transform:translateY(-50%);
     width:22px;height:22px;border-radius:5px;color:var(--muted);
@@ -76,20 +117,21 @@
   #host-list{flex:1;overflow-y:auto;padding:2px 8px 12px}
   .host-group{
     padding:10px 10px 4px;color:var(--muted);font-size:11px;
-    letter-spacing:.08em;
+    font-weight:600;letter-spacing:.08em;text-transform:uppercase;
   }
   .host-item{
     padding:8px 10px;border-radius:var(--radius-plate);cursor:pointer;
-    margin-bottom:2px;border:1px solid transparent;position:relative;
+    margin-bottom:3px;border:1px solid transparent;position:relative;
+    transition:background .12s ease,border-color .12s ease;
   }
   .host-item:hover{background:var(--plate-soft)}
   .host-item.selected{background:var(--plate);border-color:var(--plate-edge)}
   .host-item.selected::before{
-    content:"";position:absolute;left:-1px;top:8px;bottom:8px;width:3px;
+    content:"";position:absolute;left:-1px;top:7px;bottom:7px;width:3px;
     border-radius:2px;background:var(--accent);
   }
   .host-name{font-weight:600;display:flex;align-items:center;gap:7px;
-    min-width:0}
+    min-width:0;color:var(--ink)}
   .host-name .label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .host-name .when{margin-left:auto;color:var(--muted);font-size:11px;
     font-weight:400;white-space:nowrap;flex:0 0 auto}
@@ -99,29 +141,38 @@
     border:1.5px solid var(--muted);background:transparent}
   .dot.connecting{border-color:var(--warn);background:var(--warn);
     animation:dot-pulse 1.2s ease-in-out infinite}
-  .dot.connected{border-color:var(--ok);background:var(--ok)}
+  .dot.connected{border-color:var(--ok);background:var(--ok);
+    box-shadow:0 0 6px rgba(63,185,80,.45)}
   .dot.exited{border-color:var(--danger)}
   @keyframes dot-pulse{50%{opacity:.35}}
   @media (prefers-reduced-motion:reduce){.dot.connecting{animation:none}}
-  .host-meta{color:var(--muted);font-size:12px;margin-top:2px;
+  .host-meta{color:var(--muted);font-size:12px;margin-top:3px;padding-left:15px;
+    font-family:"Cascadia Mono",Consolas,monospace;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .host-note{color:var(--muted);font-size:12px;margin-top:2px;
+  .host-note{color:rgba(139,148,158,.82);font-size:11.5px;margin-top:2px;padding-left:15px;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .host-actions{display:none;gap:6px;margin-top:8px}
+  .host-actions{display:none;gap:6px;margin-top:8px;padding-left:15px}
   .host-item.selected .host-actions,
   .host-item:focus-within .host-actions{display:flex}
-  .host-actions .btn{padding:4px 10px;font-size:12px}
-  #sidebar-empty,#host-noresult{padding:20px 16px;color:var(--muted);
-    line-height:1.7}
-  #sidebar-foot{padding:10px 12px;border-top:1px solid var(--border);
-    display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .host-actions .btn{padding:3px 9px;font-size:11.5px}
+  #sidebar-empty,#host-noresult{padding:20px 14px;color:var(--muted);
+    line-height:1.7;font-size:12.5px}
+  #sidebar-foot{
+    padding:9px 10px;border-top:1px solid var(--border);
+    background:rgba(0,0,0,.14);
+    display:flex;gap:6px;align-items:center;flex-wrap:wrap;
+  }
+  #sidebar-foot .btn{padding:4px 8px;font-size:12px;background:transparent;
+    border-color:transparent;color:var(--muted)}
+  #sidebar-foot .btn:hover{color:var(--ink);background:var(--plate-soft);
+    border-color:var(--border)}
   #sidebar-foot .spacer{flex:1}
-  /* 同步状态徽标（见 JS setSyncState/renderSync）：未开启时隐藏，
-     入口是侧栏底「同步」钮；徽标本身可点开同步弹窗。 */
+  /* 同步状态徽标 */
   #sync-badge{
     display:none;align-items:center;gap:6px;padding:3px 9px;
-    border-radius:999px;border:1px solid var(--border);
-    color:var(--muted);font-size:12px;white-space:nowrap;
+    border-radius:999px;border:1px solid var(--border-strong);
+    background:var(--panel2);color:var(--muted);font-size:11.5px;
+    white-space:nowrap;cursor:pointer;font:inherit;
   }
   #sync-badge.show{display:inline-flex}
   #sync-badge .dot{width:7px;height:7px;flex-basis:7px}
@@ -136,26 +187,25 @@
     background:var(--accent);animation:dot-pulse 1.2s ease-in-out infinite}
   @media (prefers-reduced-motion:reduce){
     #sync-badge[data-state="syncing"] .dot{animation:none}}
-  #sync-badge{cursor:pointer;font:inherit}
-  #sync-badge:hover{background:var(--plate-soft);border-color:var(--plate-edge)}
-  /* 同步弹窗：开关/单选走 accent-color 派生色，不写死。 */
+  #sync-badge:hover{background:var(--plate-soft);border-color:var(--plate-edge);color:var(--ink)}
   #sync-dialog .dialog{width:540px}
-  #sync-dialog h3{margin:16px 0 8px;font-size:13px}
-  .sync-row{display:flex;align-items:center;gap:8px;margin-top:12px;
-    flex-wrap:wrap;line-height:1.7}
+  #sync-dialog h3{margin:14px 0 8px;font-size:13px;color:var(--ink)}
+  .sync-row{display:flex;align-items:center;gap:8px;margin-top:10px;
+    flex-wrap:wrap;line-height:1.65}
   .sync-row .spacer{flex:1}
-  #sync-enabled,#sync-dialog input[type="radio"]{accent-color:var(--accent);
-    width:16px;height:16px;flex:0 0 auto}
-  #sync-status-line{margin-top:12px;padding:9px 12px;line-height:1.7;
-    border-radius:var(--radius-plate);border:1px solid var(--border);
-    background:var(--panel2)}
-  #sync-status-line[data-state="synced"]{border-color:var(--ok)}
-  #sync-status-line[data-state="conflict"]{border-color:var(--warn)}
-  #sync-status-line[data-state="failed"]{border-color:var(--danger)}
+  #sync-enabled,#sync-dialog input[type="radio"]{accent-color:var(--accent-fill);
+    width:15px;height:15px;flex:0 0 auto}
+  #sync-status-line{margin-top:10px;padding:9px 12px;line-height:1.65;
+    border-radius:var(--radius-plate);border:1px solid var(--border-strong);
+    background:var(--input-bg)}
+  #sync-status-line[data-state="synced"]{border-color:rgba(63,185,80,.5)}
+  #sync-status-line[data-state="conflict"]{border-color:rgba(210,153,34,.55)}
+  #sync-status-line[data-state="failed"]{border-color:rgba(248,81,73,.55)}
   .sync-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
   .conflict-opt{display:flex;gap:9px;align-items:flex-start;
     padding:9px 11px;margin-top:8px;border-radius:var(--radius-plate);
-    border:1px solid var(--border);cursor:pointer;line-height:1.65}
+    border:1px solid var(--border-strong);background:var(--input-bg);
+    cursor:pointer;line-height:1.6}
   .conflict-opt:hover{background:var(--plate-soft)}
   .conflict-opt:has(input:checked){background:var(--plate);
     border-color:var(--plate-edge)}
@@ -163,45 +213,45 @@
   .conflict-opt .cap{font-weight:600}
   .conflict-opt .desc{color:var(--muted);font-size:12px}
 
-  /* ---------- 主区 ---------- */
-  #main{flex:1;display:flex;flex-direction:column;min-width:0}
+  /* ---------- 主区（Tabby 无缝页签 + 终端画布） ---------- */
+  #main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--term-bg)}
   #banner{
-    display:none;padding:10px 14px;line-height:1.65;
-    background:color-mix(in srgb,var(--danger) 14%,var(--panel));
-    border-bottom:1px solid var(--border);
+    display:none;padding:9px 14px;line-height:1.6;font-size:12.5px;
+    background:rgba(248,81,73,.14);color:#ffd2cf;
+    border-bottom:1px solid rgba(248,81,73,.3);
   }
   #banner.show{display:block}
-  #banner .btn{margin-left:10px}
+  #banner .btn{margin-left:10px;padding:3px 10px;font-size:12px}
   #tabbar{
-    display:flex;align-items:stretch;gap:4px;padding:6px 8px 0;
-    background:var(--panel);border-bottom:1px solid var(--border);
-    overflow-x:auto;min-height:38px;
+    display:flex;align-items:stretch;gap:2px;padding:5px 8px 0;
+    background:var(--bg);border-bottom:1px solid var(--border);
+    overflow-x:auto;min-height:36px;
   }
   #btn-toggle-sidebar{
-    align-self:center;padding:4px 8px;border-radius:6px;color:var(--muted);
-    white-space:nowrap;
+    align-self:center;padding:4px 8px;margin-right:4px;border-radius:6px;
+    color:var(--muted);white-space:nowrap;font-size:12px;
   }
   #btn-toggle-sidebar:hover{color:var(--ink);background:var(--plate-soft)}
-  /* 页签三档：静止透明+次级字 < hover plate-soft < 选中 term-bg
-     + 主字 + accent 顶线（与终端面连成一体）。 */
   .tab{
     display:flex;align-items:center;gap:7px;padding:6px 8px 6px 12px;
     border:1px solid transparent;border-bottom:none;
     border-radius:var(--radius-tab) var(--radius-tab) 0 0;
     background:transparent;color:var(--muted);cursor:pointer;white-space:nowrap;
-    max-width:220px;
+    max-width:220px;font-size:12.5px;
+    transition:background .12s ease,color .12s ease;
   }
   .tab:hover{background:var(--plate-soft);color:var(--ink)}
   .tab.active{
     background:var(--term-bg);color:var(--ink);border-color:var(--border);
     box-shadow:inset 0 2px 0 var(--accent);
+    margin-bottom:-1px;padding-bottom:7px;
   }
   .tab .label{overflow:hidden;text-overflow:ellipsis}
-  .tab .close{padding:0 4px;border-radius:4px;color:var(--muted);flex:0 0 auto}
-  .tab .close:hover{color:var(--ink);background:var(--plate)}
+  .tab .close{padding:0 4px;border-radius:4px;color:var(--muted);flex:0 0 auto;font-size:11px}
+  .tab .close:hover{color:var(--ink);background:rgba(255,255,255,.12)}
   #tabbar .spacer{flex:1}
   #term-wrap{flex:1;position:relative;background:var(--term-bg);min-height:0}
-  .term-pane{position:absolute;inset:0;padding:6px 4px 4px 10px;display:none}
+  .term-pane{position:absolute;inset:0;padding:8px 6px 4px 12px;display:none}
   .term-pane.active{display:block}
   .term-pane .xterm{height:100%}
   #empty-state{
@@ -209,88 +259,140 @@
     align-items:center;justify-content:center;gap:12px;color:var(--muted);
     text-align:center;padding:24px;line-height:1.8;
   }
-  #empty-state .glyph{color:var(--accent-text);opacity:.85}
-  #empty-recent{display:none;flex-direction:column;gap:6px;align-items:center}
+  #empty-state .glyph{color:var(--accent);opacity:.9}
+  #empty-recent{display:none;flex-direction:column;gap:8px;align-items:center;margin-top:4px}
   #empty-recent.show{display:flex}
-  #empty-recent .cap{font-size:12px;letter-spacing:.08em}
+  #empty-recent .cap{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
   #empty-recent .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
   .pane-bar{
-    position:absolute;left:0;right:0;bottom:0;display:none;
+    position:absolute;left:0;right:0;bottom:0;z-index:15;display:none;
     align-items:center;gap:10px;padding:8px 14px;
-    background:color-mix(in srgb,var(--panel) 92%,transparent);
-    border-top:1px solid var(--border);
+    background:rgba(26,31,39,.95);backdrop-filter:blur(8px);
+    border-top:1px solid var(--border-strong);
   }
   .pane-bar.show{display:flex}
   #statusbar{
-    display:flex;align-items:center;gap:14px;padding:5px 12px;
-    background:var(--panel);border-top:1px solid var(--border);
-    color:var(--muted);font-size:12px;
+    display:flex;align-items:center;gap:12px;padding:4px 12px;
+    background:var(--bg);border-top:1px solid var(--border);
+    color:var(--muted);font-size:11.5px;min-height:28px;
   }
   #statusbar .spacer{flex:1}
-  #statusbar button{color:var(--muted);padding:2px 6px;border-radius:5px}
+  #statusbar button{color:var(--muted);padding:2px 7px;border-radius:5px;font-size:11.5px}
   #statusbar button:hover{color:var(--ink);background:var(--plate-soft)}
-  #status-session{display:inline-flex;align-items:center;gap:7px}
+  #status-session{display:inline-flex;align-items:center;gap:7px;color:var(--ink)}
   #search-count{color:var(--muted);font-size:12px;min-width:44px;text-align:center}
   #searchbar.nomatch input{border-color:var(--danger)}
 
   /* ---------- 搜索条 ---------- */
   #searchbar{
-    position:absolute;top:8px;right:14px;z-index:20;display:none;
-    align-items:center;gap:6px;padding:6px;background:var(--panel);
-    border:1px solid var(--border);border-radius:9px;
-    box-shadow:0 6px 24px var(--shadow);
+    position:absolute;top:10px;right:16px;z-index:20;display:none;
+    align-items:center;gap:6px;padding:6px 8px;background:var(--panel);
+    border:1px solid var(--border-strong);border-radius:8px;
+    box-shadow:0 10px 30px var(--shadow);
   }
   #searchbar.show{display:flex}
-  #searchbar input{width:200px}
+  #searchbar input{width:210px;padding:5px 8px;font-size:12.5px}
+  #searchbar .btn{padding:4px 8px;font-size:12px}
 
-  /* ---------- 弹窗 ---------- */
+  /* ---------- 弹窗（固定顶栏 + 滚动正文 + 固定底栏，永不裁切按钮） ---------- */
   .overlay{
     position:fixed;inset:0;z-index:50;display:none;
     align-items:center;justify-content:center;
-    background:color-mix(in srgb,var(--shadow) 72%,transparent);
+    background:rgba(7,9,13,.68);backdrop-filter:blur(4px);
+    padding:20px;
   }
   .overlay.show{display:flex}
   .dialog{
-    width:520px;max-width:calc(100vw - 40px);max-height:calc(100vh - 40px);
-    overflow-y:auto;background:var(--panel);border:1px solid var(--border);
-    border-radius:14px;padding:20px 22px;
-    box-shadow:0 18px 50px var(--shadow);
+    width:540px;max-width:100%;max-height:calc(100vh - 40px);
+    display:flex;flex-direction:column;overflow:hidden;
+    background:var(--panel);border:1px solid var(--border-strong);
+    border-radius:12px;padding:0;
+    box-shadow:0 22px 64px rgba(0,0,0,.72),0 0 0 1px rgba(255,255,255,.03) inset;
   }
-  .dialog h2{margin:0 0 14px;font-size:15px}
-  .form-grid{display:grid;grid-template-columns:104px 1fr;gap:10px 12px;
-    align-items:center}
-  .form-grid label{color:var(--muted);text-align:right}
-  .form-grid .row{display:flex;gap:8px}
+  .dialog > h2{
+    margin:0;padding:15px 20px;font-size:14.5px;font-weight:600;
+    color:var(--ink);border-bottom:1px solid var(--border);
+    background:rgba(255,255,255,.02);flex:0 0 auto;
+  }
+  .dialog-body{
+    padding:16px 20px;overflow-y:auto;flex:1 1 auto;min-height:0;
+  }
+  .dialog > .dialog-foot{
+    display:flex;justify-content:flex-end;align-items:center;gap:8px;
+    padding:12px 20px;margin:0;flex:0 0 auto;
+    border-top:1px solid var(--border);background:rgba(0,0,0,.16);
+  }
+  .dialog-body .dialog-foot{
+    display:flex;justify-content:flex-end;gap:8px;margin-top:14px;
+  }
+  .form-grid{
+    display:grid;grid-template-columns:96px 1fr;gap:9px 12px;
+    align-items:center;
+  }
+  .form-grid label{color:var(--muted);text-align:right;font-size:12.5px}
+  .form-grid .row{display:flex;gap:8px;align-items:center}
   .form-grid .row input{flex:1;min-width:0}
-  .form-grid .hint{grid-column:2;color:var(--muted);font-size:12px;line-height:1.6}
-  .form-error{display:none;color:var(--danger);margin-top:12px;line-height:1.6}
+  .form-grid .hint{grid-column:2;color:var(--muted);font-size:11.5px;line-height:1.6}
+  .form-section{
+    grid-column:1 / -1;margin:8px 0 2px;padding-top:10px;
+    border-top:1px solid var(--border);
+    font-size:11.5px;font-weight:600;letter-spacing:.06em;
+    color:var(--muted);text-transform:uppercase;
+  }
+  .form-section:first-child{margin-top:0;padding-top:0;border-top:none}
+  .auth-seg{
+    display:inline-flex;gap:3px;padding:3px;border-radius:8px;
+    background:var(--input-bg);border:1px solid var(--border-strong);
+  }
+  .auth-seg button{
+    flex:1;padding:5px 12px;border-radius:6px;font-size:12.5px;
+    color:var(--muted);white-space:nowrap;
+  }
+  .auth-seg button:hover{color:var(--ink);background:var(--plate-soft)}
+  .auth-seg button.active{
+    background:var(--accent-fill);color:var(--accent-ink);font-weight:600;
+  }
+  .auth-row-hidden{display:none!important}
+  .auth-warn{
+    grid-column:2;display:none;padding:7px 10px;border-radius:6px;
+    font-size:12px;line-height:1.55;color:#f0c674;
+    background:rgba(210,153,34,.14);border:1px solid rgba(210,153,34,.35);
+  }
+  .auth-warn.show{display:block}
+  .form-error{
+    display:none;color:#ff7b72;margin-top:12px;padding:8px 10px;
+    border-radius:6px;background:rgba(248,81,73,.12);
+    border:1px solid rgba(248,81,73,.3);font-size:12.5px;line-height:1.55;
+  }
   .form-error.show{display:block}
-  .dialog-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
-  .check-row{display:flex;align-items:center;gap:8px;color:var(--ink)}
-  #f-startup{font-family:Consolas,"Cascadia Mono",monospace;font-size:12.5px;
-    line-height:1.6;resize:vertical;min-height:76px}
+  .check-row{display:flex;align-items:center;gap:8px;color:var(--ink);cursor:pointer}
+  #f-startup{
+    font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;
+    line-height:1.55;resize:vertical;min-height:72px;
+  }
   #f-startup:disabled{opacity:.45}
-  #btn-account{max-width:150px;overflow:hidden;text-overflow:ellipsis;
+  #btn-account{max-width:140px;overflow:hidden;text-overflow:ellipsis;
     white-space:nowrap}
-  #help-dialog .dialog{width:560px;line-height:1.9}
+  #help-dialog .dialog{width:560px;line-height:1.85}
   #help-dialog table{border-collapse:collapse;width:100%}
-  #help-dialog td{padding:2px 8px;vertical-align:top}
+  #help-dialog td{padding:4px 8px;vertical-align:top;border-bottom:1px solid var(--border)}
+  #help-dialog tr:last-child td{border-bottom:none}
   #help-dialog td:first-child{white-space:nowrap;color:var(--accent-text);
-    font-family:Consolas,monospace}
+    font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
   #s-preview{
     grid-column:2;padding:10px 12px;border-radius:var(--radius-plate);
-    background:var(--term-bg);border:1px solid var(--border);
-    white-space:nowrap;overflow:hidden;
+    background:var(--term-bg);border:1px solid var(--border-strong);
+    white-space:nowrap;overflow:hidden;color:var(--ink);
   }
-  .dialog .note{color:var(--muted);font-size:12px;line-height:1.7;margin-top:12px}
+  .dialog .note{color:var(--muted);font-size:12px;line-height:1.65;margin-top:12px}
   /* 窄窗：先收窄侧栏，再允许折叠（折叠钮在页签栏，任意宽度可用）。 */
   @media (max-width:860px){
-    #sidebar{width:212px;flex-basis:212px}
+    #sidebar{width:216px;flex-basis:216px}
     .host-note{display:none}
     #searchbar input{width:140px}
   }
   @media (max-width:620px){
-    #sidebar{width:176px;flex-basis:176px}
+    #sidebar{width:178px;flex-basis:178px}
     #sidebar-head h1{display:none}
     .form-grid{grid-template-columns:76px 1fr}
     #statusbar{gap:8px}
@@ -298,9 +400,10 @@
   }
   #toast{
     position:fixed;left:50%;bottom:44px;transform:translateX(-50%);
-    z-index:60;display:none;max-width:80vw;padding:9px 16px;border-radius:9px;
-    background:var(--panel2);border:1px solid var(--border);
-    box-shadow:0 8px 28px var(--shadow);line-height:1.6;
+    z-index:60;display:none;max-width:80vw;padding:9px 16px;border-radius:8px;
+    background:var(--panel2);color:var(--ink);
+    border:1px solid var(--border-strong);
+    box-shadow:0 10px 30px var(--shadow);line-height:1.55;font-size:12.5px;
   }
   #toast.show{display:block}
 </style>
@@ -386,55 +489,72 @@
   <div class="overlay" id="host-dialog">
     <div class="dialog">
       <h2 id="host-dialog-title" data-i18n="add_host">添加主机</h2>
-      <div class="form-grid">
-        <label for="f-name" data-i18n="f_name">名称</label>
-        <input id="f-name" type="text" placeholder="例如：家里的小服务器" data-i18n-placeholder="f_name_ph">
-        <label for="f-host" data-i18n="f_host">主机地址</label>
-        <input id="f-host" type="text" placeholder="example.com 或 192.168.1.10" data-i18n-placeholder="f_host_ph">
-        <label for="f-port" data-i18n="f_port">端口</label>
-        <input id="f-port" type="number" min="1" max="65535" value="22">
-        <label for="f-user" data-i18n="f_user">用户名</label>
-        <input id="f-user" type="text" placeholder="留空 = 由 ssh 配置决定" data-i18n-placeholder="f_user_ph">
-        <label for="f-identity" data-i18n="f_identity">密钥文件</label>
-        <div class="row">
-          <input id="f-identity" type="text" placeholder="留空 = 密码 / agent 登录" data-i18n-placeholder="f_identity_ph">
-          <button class="btn" id="btn-pick-identity" data-i18n="browse">浏览…</button>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <div class="form-section" data-i18n="sec_basic">基础连接</div>
+          <label for="f-name" data-i18n="f_name">名称</label>
+          <input id="f-name" type="text" placeholder="例如：家里的小服务器" data-i18n-placeholder="f_name_ph">
+          <label for="f-host" data-i18n="f_host">主机地址</label>
+          <input id="f-host" type="text" placeholder="example.com 或 192.168.1.10" data-i18n-placeholder="f_host_ph">
+          <label for="f-port" data-i18n="f_port">端口</label>
+          <input id="f-port" type="number" min="1" max="65535" value="22">
+          <label for="f-user" data-i18n="f_user">用户名</label>
+          <input id="f-user" type="text" placeholder="留空 = 由 ssh 配置决定" data-i18n-placeholder="f_user_ph">
+
+          <div class="form-section" data-i18n="sec_auth">认证方式</div>
+          <label data-i18n="f_auth_mode">登录方式</label>
+          <div class="auth-seg" id="f-auth-seg" role="radiogroup" aria-label="登录方式">
+            <button type="button" data-auth="password" role="radio" aria-checked="false" data-i18n="auth_password">密码</button>
+            <button type="button" data-auth="key" role="radio" aria-checked="false" data-i18n="auth_key">私钥</button>
+            <button type="button" data-auth="agent" role="radio" aria-checked="false" data-i18n="auth_agent">Agent / 自动</button>
+          </div>
+          <label for="f-identity" id="f-identity-label" data-i18n="f_identity">密钥文件</label>
+          <div class="row" id="f-identity-row">
+            <input id="f-identity" type="text" placeholder="选择本地私钥文件（如 id_ed25519 / *.key / *.pem）" data-i18n-placeholder="f_identity_ph">
+            <button class="btn" id="btn-pick-identity" type="button" data-i18n="browse">浏览…</button>
+          </div>
+          <div class="auth-warn" id="f-identity-warn" data-i18n="auth_pub_warn">检测到你选择的是 .pub 公钥文件，SSH 登录需要选择对应的私钥文件（不带 .pub 后缀）。</div>
+          <div class="hint" id="f-auth-hint" data-i18n="auth_hint_password">使用密码登录：连接时在终端交互输入密码，DeskTerm 不保存、不落盘密码。</div>
+
+          <div class="form-section" data-i18n="sec_advanced">高级与端口转发</div>
+          <label for="f-jump" data-i18n="f_jump">跳板机 -J</label>
+          <input id="f-jump" type="text" placeholder="可选，如 alice@bastion.example.com:2200" data-i18n-placeholder="f_jump_ph">
+          <label for="f-local" data-i18n="f_local">本地转发 -L</label>
+          <input id="f-local" type="text" placeholder="可选，如 8080:localhost:80，多条用 ; 分隔" data-i18n-placeholder="f_local_ph">
+          <label for="f-remote" data-i18n="f_remote">远程转发 -R</label>
+          <input id="f-remote" type="text" placeholder="可选，如 7000:localhost:7000，多条用 ; 分隔" data-i18n-placeholder="f_remote_ph">
+          <label></label>
+          <label class="check-row" style="text-align:left">
+            <input id="f-agent" type="checkbox"> <span data-i18n="f_agent">转发 ssh-agent（-A）</span>
+          </label>
+          <label for="f-upload-dir" data-i18n="f_upload_dir">上传目录</label>
+          <input id="f-upload-dir" type="text" placeholder="scp 上传目标，留空 = 远端 home" data-i18n-placeholder="f_upload_dir_ph">
+          <label for="f-note" data-i18n="f_note">备注</label>
+          <input id="f-note" type="text" placeholder="可选" data-i18n-placeholder="optional_ph">
+
+          <div class="form-section" data-i18n="sec_startup">连接后自动命令</div>
+          <label></label>
+          <label class="check-row" style="text-align:left">
+            <input id="f-startup-enabled" type="checkbox" checked>
+            <span data-i18n="f_startup_enabled">连接后自动执行命令</span>
+          </label>
+          <label for="f-startup" data-i18n="f_startup">自动命令</label>
+          <textarea id="f-startup" rows="4" maxlength="8192"
+            spellcheck="false" autocomplete="off"
+            placeholder="每行一条，连接后按顺序自动执行，例如：&#10;cd /srv/app&#10;tmux attach || tmux new" data-i18n-placeholder="f_startup_ph"></textarea>
+          <div class="hint" data-i18n-html="startup_hint">shell 就绪后逐行发送并回显，像手动输入一样；
+          每一行发送前都会检查：密码 / 验证码 / 指纹确认等提示出现时
+          暂停发送（例如第一行 sudo 要输密码），等你答完再继续；
+          长时间未答完或上一条命令长时间未结束，会放弃剩余命令并在
+          终端提示。
+          <strong>请勿填写密码类敏感命令</strong>（命令随主机配置加密保存，
+          开启同步后随加密包同步到账号）。最多 50 行、单行 1024 字节。</div>
+          <div class="hint" data-i18n="host_form_hint">密码不保存、不落盘：连接时在终端里交互输入。
+          主机列表经 Windows DPAPI 加密保存在本机。首次连接会要求确认
+          服务器指纹（known_hosts），请核对后再输入 yes。</div>
         </div>
-        <label for="f-jump" data-i18n="f_jump">跳板机 -J</label>
-        <input id="f-jump" type="text" placeholder="可选，如 alice@bastion.example.com:2200" data-i18n-placeholder="f_jump_ph">
-        <label for="f-local" data-i18n="f_local">本地转发 -L</label>
-        <input id="f-local" type="text" placeholder="可选，如 8080:localhost:80，多条用 ; 分隔" data-i18n-placeholder="f_local_ph">
-        <label for="f-remote" data-i18n="f_remote">远程转发 -R</label>
-        <input id="f-remote" type="text" placeholder="可选，如 7000:localhost:7000，多条用 ; 分隔" data-i18n-placeholder="f_remote_ph">
-        <label></label>
-        <label class="check-row" style="text-align:left">
-          <input id="f-agent" type="checkbox"> <span data-i18n="f_agent">转发 ssh-agent（-A）</span>
-        </label>
-        <label for="f-upload-dir" data-i18n="f_upload_dir">上传目录</label>
-        <input id="f-upload-dir" type="text" placeholder="scp 上传目标，留空 = 远端 home" data-i18n-placeholder="f_upload_dir_ph">
-        <label for="f-note" data-i18n="f_note">备注</label>
-        <input id="f-note" type="text" placeholder="可选" data-i18n-placeholder="optional_ph">
-        <label></label>
-        <label class="check-row" style="text-align:left">
-          <input id="f-startup-enabled" type="checkbox" checked>
-          <span data-i18n="f_startup_enabled">连接后自动执行命令</span>
-        </label>
-        <label for="f-startup" data-i18n="f_startup">自动命令</label>
-        <textarea id="f-startup" rows="4" maxlength="8192"
-          spellcheck="false" autocomplete="off"
-          placeholder="每行一条，连接后按顺序自动执行，例如：&#10;cd /srv/app&#10;tmux attach || tmux new" data-i18n-placeholder="f_startup_ph"></textarea>
-        <div class="hint" data-i18n-html="startup_hint">shell 就绪后逐行发送并回显，像手动输入一样；
-        每一行发送前都会检查：密码 / 验证码 / 指纹确认等提示出现时
-        暂停发送（例如第一行 sudo 要输密码），等你答完再继续；
-        长时间未答完或上一条命令长时间未结束，会放弃剩余命令并在
-        终端提示。
-        <strong>请勿填写密码类敏感命令</strong>（命令随主机配置加密保存，
-        开启同步后随加密包同步到账号）。最多 50 行、单行 1024 字节。</div>
-        <div class="hint" data-i18n="host_form_hint">密码不保存、不落盘：连接时在终端里交互输入。
-        主机列表经 Windows DPAPI 加密保存在本机。首次连接会要求确认
-        服务器指纹（known_hosts），请核对后再输入 yes。</div>
+        <div class="form-error" id="form-error"></div>
       </div>
-      <div class="form-error" id="form-error"></div>
       <div class="dialog-foot">
         <button class="btn" id="btn-host-cancel" data-i18n="cancel">取消</button>
         <button class="btn primary" id="btn-host-save" data-i18n="save">保存</button>
@@ -444,30 +564,31 @@
 
   <!-- 字体设置 -->
   <div class="overlay" id="settings-dialog">
-    <div class="dialog" style="width:420px">
+    <div class="dialog" style="width:440px">
       <h2 data-i18n="terminal_settings">终端设置</h2>
-      <div class="form-grid">
-        <label for="s-font" data-i18n="s_font">字体</label>
-        <input id="s-font" type="text" list="font-list"
-               placeholder="留空 = 默认等宽字体栈" data-i18n-placeholder="s_font_ph">
-        <datalist id="font-list">
-          <option value="Cascadia Mono"></option>
-          <option value="Cascadia Code"></option>
-          <option value="Consolas"></option>
-          <option value="JetBrains Mono"></option>
-          <option value="Sarasa Mono SC"></option>
-        </datalist>
-        <label data-i18n="s_preview_label">预览</label>
-        <div id="s-preview" data-i18n="s_preview_text">AaBb 0123 中文预览 $ ssh example.com</div>
-        <label for="s-size" data-i18n="s_size">字号</label>
-        <div class="row">
-          <button class="btn" id="s-size-down">A−</button>
-          <input id="s-size" type="number" min="10" max="24" value="14">
-          <button class="btn" id="s-size-up">A＋</button>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label for="s-font" data-i18n="s_font">字体</label>
+          <input id="s-font" type="text" list="font-list"
+                 placeholder="留空 = 默认等宽字体栈" data-i18n-placeholder="s_font_ph">
+          <datalist id="font-list">
+            <option value="Cascadia Mono"></option>
+            <option value="Cascadia Code"></option>
+            <option value="Consolas"></option>
+            <option value="JetBrains Mono"></option>
+            <option value="Sarasa Mono SC"></option>
+          </datalist>
+          <label data-i18n="s_preview_label">预览</label>
+          <div id="s-preview" data-i18n="s_preview_text">AaBb 0123 中文预览 $ ssh example.com</div>
+          <label for="s-size" data-i18n="s_size">字号</label>
+          <div class="row">
+            <button class="btn" id="s-size-down">A−</button>
+            <input id="s-size" type="number" min="10" max="24" value="14">
+            <button class="btn" id="s-size-up">A＋</button>
+          </div>
         </div>
+        <div class="note" data-i18n="settings_note">DeskTerm 采用独立的 Tabby 深色终端配色方案，不随主程序桌面主题变化，始终保持高对比度暗色体验。</div>
       </div>
-      <div class="note" data-i18n="settings_note">界面配色随 DeskTidy 当前主题（六套预设）派生，
-        在主程序切换主题后重新打开本窗口生效；终端 ANSI 色同步派生。</div>
       <div class="dialog-foot">
         <button class="btn" id="btn-settings-cancel" data-i18n="cancel">取消</button>
         <button class="btn primary" id="btn-settings-save" data-i18n="apply">应用</button>
@@ -479,13 +600,15 @@
   <div class="overlay" id="download-dialog">
     <div class="dialog" style="width:460px">
       <h2 data-i18n="download_dialog_title">从服务器下载</h2>
-      <div class="form-grid">
-        <label for="d-path" data-i18n="d_path">远端路径</label>
-        <input id="d-path" type="text" placeholder="例如 ~/backup.tar.gz 或 /var/log/app.log" data-i18n-placeholder="d_path_ph">
-        <div class="hint" data-i18n="download_hint">随后选择本机保存文件夹，传输在新页签里以 scp
-        运行（可看进度、可 Ctrl+C 中止）。同名文件将被覆盖。</div>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label for="d-path" data-i18n="d_path">远端路径</label>
+          <input id="d-path" type="text" placeholder="例如 ~/backup.tar.gz 或 /var/log/app.log" data-i18n-placeholder="d_path_ph">
+          <div class="hint" data-i18n="download_hint">随后选择本机保存文件夹，传输在新页签里以 scp
+          运行（可看进度、可 Ctrl+C 中止）。同名文件将被覆盖。</div>
+        </div>
+        <div class="form-error" id="download-error"></div>
       </div>
-      <div class="form-error" id="download-error"></div>
       <div class="dialog-foot">
         <button class="btn" id="btn-download-cancel" data-i18n="cancel">取消</button>
         <button class="btn primary" id="btn-download-go" data-i18n="download_go">选择文件夹并下载</button>
@@ -497,7 +620,9 @@
   <div class="overlay" id="confirm-dialog">
     <div class="dialog" style="width:420px">
       <h2 id="confirm-title" data-i18n="confirm_title">确认</h2>
-      <div id="confirm-body" style="line-height:1.8"></div>
+      <div class="dialog-body">
+        <div id="confirm-body" style="line-height:1.8"></div>
+      </div>
       <div class="dialog-foot">
         <button class="btn" id="btn-confirm-no" data-i18n="cancel">取消</button>
         <button class="btn primary" id="btn-confirm-yes" data-i18n="confirm_yes">确定</button>
@@ -509,95 +634,97 @@
   <div class="overlay" id="sync-dialog">
     <div class="dialog" role="dialog" aria-labelledby="sync-dialog-title">
       <h2 id="sync-dialog-title" data-i18n="sync_dialog_title">主机与私钥同步</h2>
-      <div class="note" style="margin-top:0" data-i18n="sync_intro">
-        主机配置与私钥文件先在本机用「同步口令」加密，再上传到你的
-        star-nav 账号；服务器只保存密文，无法解密。登录只证明账号
-        身份，同步口令与登录密码相互独立、永不上传。</div>
-      <div class="sync-row">
-        <span><span data-i18n="account_label">账号：</span><strong id="sync-login-state" data-i18n="checking">检测中…</strong></span>
-        <span class="spacer"></span>
-        <button class="btn primary" id="btn-account-login" data-i18n="login">登录</button>
-        <button class="btn" id="btn-account-logout" hidden data-i18n="logout">退出登录</button>
-        <button class="btn" id="btn-sync-recheck" data-i18n="recheck">重新检测</button>
-      </div>
-      <div class="note" id="sync-login-hint" hidden data-i18n="sync_login_hint">
-        尚未登录：主机、私钥与自动命令仅加密保存在本机，功能完整可用。
-        点「登录」使用与 DeskTidy / DeskNote 相同的账号登录后，
-        可把它们同步到账号（自动同步默认关，开启前会明确确认）。</div>
-      <label class="sync-row" for="sync-enabled" style="cursor:pointer">
-        <input type="checkbox" id="sync-enabled">
-        <span data-i18n-html="sync_auto_label"><strong>自动同步</strong>（默认关；主机变更后约 5 秒
-        自动上传，离线时排队并自动补传。关闭会同时清除内存中的
-        同步口令）</span>
-      </label>
-      <div id="sync-status-line" role="status" aria-live="polite"
-           data-i18n="sync_status_checking">
-        同步状态检测中…</div>
+      <div class="dialog-body">
+        <div class="note" style="margin-top:0" data-i18n="sync_intro">
+          主机配置与私钥文件先在本机用「同步口令」加密，再上传到你的
+          star-nav 账号；服务器只保存密文，无法解密。登录只证明账号
+          身份，同步口令与登录密码相互独立、永不上传。</div>
+        <div class="sync-row">
+          <span><span data-i18n="account_label">账号：</span><strong id="sync-login-state" data-i18n="checking">检测中…</strong></span>
+          <span class="spacer"></span>
+          <button class="btn primary" id="btn-account-login" data-i18n="login">登录</button>
+          <button class="btn" id="btn-account-logout" hidden data-i18n="logout">退出登录</button>
+          <button class="btn" id="btn-sync-recheck" data-i18n="recheck">重新检测</button>
+        </div>
+        <div class="note" id="sync-login-hint" hidden data-i18n="sync_login_hint">
+          尚未登录：主机、私钥与自动命令仅加密保存在本机，功能完整可用。
+          点「登录」使用与 DeskTidy / DeskNote 相同的账号登录后，
+          可把它们同步到账号（自动同步默认关，开启前会明确确认）。</div>
+        <label class="sync-row" for="sync-enabled" style="cursor:pointer">
+          <input type="checkbox" id="sync-enabled">
+          <span data-i18n-html="sync_auto_label"><strong>自动同步</strong>（默认关；主机变更后约 5 秒
+          自动上传，离线时排队并自动补传。关闭会同时清除内存中的
+          同步口令）</span>
+        </label>
+        <div id="sync-status-line" role="status" aria-live="polite"
+             data-i18n="sync_status_checking">
+          同步状态检测中…</div>
 
-      <div id="sync-pass-section">
-        <h3 id="sync-pass-title" data-i18n="sync_pass_title">同步口令</h3>
-        <div class="form-grid">
-          <label for="sync-pass" data-i18n="sync_pass_title">同步口令</label>
-          <input id="sync-pass" type="password" autocomplete="off"
-                 spellcheck="false"
-                 placeholder="至少 12 个字符，不要与登录密码相同" data-i18n-placeholder="sync_pass_ph">
-          <label for="sync-pass2" data-i18n="sync_pass2_label">再次输入</label>
-          <input id="sync-pass2" type="password" autocomplete="off"
-                 spellcheck="false"
-                 placeholder="首次设置 / 更换口令时必填" data-i18n-placeholder="sync_pass2_ph">
-          <div class="hint" data-i18n="sync_pass_hint">
-            建议用一句长口令短语。遗忘同步口令将无法恢复云端数据
-            （本地主机与私钥不受影响，也无法找回）。口令只保存在
-            内存中，锁定或退出 DeskTerm 即清除，不落盘、不进日志。
+        <div id="sync-pass-section">
+          <h3 id="sync-pass-title" data-i18n="sync_pass_title">同步口令</h3>
+          <div class="form-grid">
+            <label for="sync-pass" data-i18n="sync_pass_title">同步口令</label>
+            <input id="sync-pass" type="password" autocomplete="off"
+                   spellcheck="false"
+                   placeholder="至少 12 个字符，不要与登录密码相同" data-i18n-placeholder="sync_pass_ph">
+            <label for="sync-pass2" data-i18n="sync_pass2_label">再次输入</label>
+            <input id="sync-pass2" type="password" autocomplete="off"
+                   spellcheck="false"
+                   placeholder="首次设置 / 更换口令时必填" data-i18n-placeholder="sync_pass2_ph">
+            <div class="hint" data-i18n="sync_pass_hint">
+              建议用一句长口令短语。遗忘同步口令将无法恢复云端数据
+              （本地主机与私钥不受影响，也无法找回）。口令只保存在
+              内存中，锁定或退出 DeskTerm 即清除，不落盘、不进日志。
+            </div>
+          </div>
+          <div class="form-error" id="sync-error"></div>
+          <div class="dialog-foot">
+            <button class="btn" id="btn-sync-pass-cancel" hidden data-i18n="cancel">取消</button>
+            <button class="btn primary" id="btn-sync-unlock" data-i18n="unlock">解锁</button>
           </div>
         </div>
-        <div class="form-error" id="sync-error"></div>
-        <div class="dialog-foot">
-          <button class="btn" id="btn-sync-pass-cancel" hidden data-i18n="cancel">取消</button>
-          <button class="btn primary" id="btn-sync-unlock" data-i18n="unlock">解锁</button>
-        </div>
-      </div>
 
-      <div id="sync-conflict" hidden>
-        <h3 data-i18n="conflict_title">同步冲突：本地与云端都有修改</h3>
-        <div class="note" style="margin-top:0" data-i18n="conflict_intro">
-          两份数据都已保留、未做任何覆盖：本地原地不动，云端密文
-          副本保存在本机。请选择处理方式：</div>
-        <label class="conflict-opt">
-          <input type="radio" name="sync-strategy" value="merge" checked>
-          <span><span class="cap" data-i18n="conflict_merge_cap">合并（推荐）</span><br>
-          <span class="desc" data-i18n="conflict_merge_desc">主机与私钥取两边并集，同名私钥都保留
-          （云端那把改名），合并结果同步回云端。</span></span>
-        </label>
-        <label class="conflict-opt">
-          <input type="radio" name="sync-strategy" value="local">
-          <span><span class="cap" data-i18n="conflict_local_cap">保留本地</span><br>
-          <span class="desc" data-i18n="conflict_local_desc">以本地为准上传覆盖云端；云端冲突副本
-          仍保留在本机磁盘，事后可找回。</span></span>
-        </label>
-        <label class="conflict-opt">
-          <input type="radio" name="sync-strategy" value="remote">
-          <span><span class="cap" data-i18n="conflict_remote_cap">保留远端</span><br>
-          <span class="desc" data-i18n="conflict_remote_desc">以云端为准恢复到本地；被覆盖的本地
-          私钥文件会先备份为 .conflict- 时间戳副本。</span></span>
-        </label>
-        <div class="dialog-foot">
-          <button class="btn primary" id="btn-sync-resolve"
-                  data-i18n="conflict_resolve">
-            按所选方式解决冲突</button>
+        <div id="sync-conflict" hidden>
+          <h3 data-i18n="conflict_title">同步冲突：本地与云端都有修改</h3>
+          <div class="note" style="margin-top:0" data-i18n="conflict_intro">
+            两份数据都已保留、未做任何覆盖：本地原地不动，云端密文
+            副本保存在本机。请选择处理方式：</div>
+          <label class="conflict-opt">
+            <input type="radio" name="sync-strategy" value="merge" checked>
+            <span><span class="cap" data-i18n="conflict_merge_cap">合并（推荐）</span><br>
+            <span class="desc" data-i18n="conflict_merge_desc">主机与私钥取两边并集，同名私钥都保留
+            （云端那把改名），合并结果同步回云端。</span></span>
+          </label>
+          <label class="conflict-opt">
+            <input type="radio" name="sync-strategy" value="local">
+            <span><span class="cap" data-i18n="conflict_local_cap">保留本地</span><br>
+            <span class="desc" data-i18n="conflict_local_desc">以本地为准上传覆盖云端；云端冲突副本
+            仍保留在本机磁盘，事后可找回。</span></span>
+          </label>
+          <label class="conflict-opt">
+            <input type="radio" name="sync-strategy" value="remote">
+            <span><span class="cap" data-i18n="conflict_remote_cap">保留远端</span><br>
+            <span class="desc" data-i18n="conflict_remote_desc">以云端为准恢复到本地；被覆盖的本地
+            私钥文件会先备份为 .conflict- 时间戳副本。</span></span>
+          </label>
+          <div class="dialog-foot">
+            <button class="btn primary" id="btn-sync-resolve"
+                    data-i18n="conflict_resolve">
+              按所选方式解决冲突</button>
+          </div>
         </div>
-      </div>
 
-      <div class="sync-actions">
-        <button class="btn primary" id="btn-sync-now" data-i18n="sync_now">立即同步</button>
-        <button class="btn" id="btn-sync-pull" data-i18n="sync_pull">从云端拉取恢复</button>
-        <button class="btn" id="btn-sync-change" data-i18n="sync_change_pass">更换同步口令…</button>
-        <button class="btn" id="btn-sync-lock" data-i18n="sync_lock">锁定（清除口令）</button>
+        <div class="sync-actions">
+          <button class="btn primary" id="btn-sync-now" data-i18n="sync_now">立即同步</button>
+          <button class="btn" id="btn-sync-pull" data-i18n="sync_pull">从云端拉取恢复</button>
+          <button class="btn" id="btn-sync-change" data-i18n="sync_change_pass">更换同步口令…</button>
+          <button class="btn" id="btn-sync-lock" data-i18n="sync_lock">锁定（清除口令）</button>
+        </div>
+        <div class="note" data-i18n="sync_actions_note">
+          「立即同步」会先与云端核对版本再上传；发现冲突时保留两份
+          等你选择。「拉取恢复」以云端为准，本地有未同步修改时同样
+          先进入冲突选择，绝不静默覆盖。</div>
       </div>
-      <div class="note" data-i18n="sync_actions_note">
-        「立即同步」会先与云端核对版本再上传；发现冲突时保留两份
-        等你选择。「拉取恢复」以云端为准，本地有未同步修改时同样
-        先进入冲突选择，绝不静默覆盖。</div>
       <div class="dialog-foot">
         <button class="btn" id="btn-sync-close" data-i18n="close">关闭</button>
       </div>
@@ -608,21 +735,23 @@
   <div class="overlay" id="help-dialog">
     <div class="dialog">
       <h2 data-i18n="help_title">快捷键与复制粘贴口径</h2>
-      <table>
-        <tr><td data-i18n="help_select">选中文本</td><td data-i18n="help_select_action">自动复制到剪贴板</td></tr>
-        <tr><td>Ctrl+Shift+C</td><td data-i18n="help_copy_action">复制选中文本</td></tr>
-        <tr><td>Ctrl+Shift+V</td><td data-i18n="help_paste_action">粘贴（多行内容粘贴前会确认）</td></tr>
-        <tr><td>Ctrl+C</td><td data-i18n="help_ctrlc_action">中断远端进程（不复制）</td></tr>
-        <tr><td>Ctrl+Shift+F</td><td data-i18n="help_find_action">查找输出</td></tr>
-        <tr><td>Ctrl+PageUp / PageDown</td><td data-i18n="help_tab_action">切换页签</td></tr>
-        <tr><td data-i18n="help_connect_key">双击主机 / 主机上按 Enter</td><td data-i18n="help_connect_action">连接</td></tr>
-        <tr><td data-i18n="help_list_key">主机列表 ↑ / ↓</td><td data-i18n="help_list_action">移动选择（Space 仅选中）</td></tr>
-        <tr><td>Esc</td><td data-i18n="help_esc_action">关闭查找条 / 弹窗（确认框 = 取消）</td></tr>
-      </table>
-      <p style="color:var(--muted);line-height:1.8" data-i18n="help_note">
-        认证优先使用密钥或 ssh-agent；密码登录时在终端里直接输入，
-        DeskTidy 不保存、不记录密码。首次连接的服务器指纹确认走系统
-        OpenSSH 的 known_hosts 机制，不会被绕过。</p>
+      <div class="dialog-body">
+        <table>
+          <tr><td data-i18n="help_select">选中文本</td><td data-i18n="help_select_action">自动复制到剪贴板</td></tr>
+          <tr><td>Ctrl+Shift+C</td><td data-i18n="help_copy_action">复制选中文本</td></tr>
+          <tr><td>Ctrl+Shift+V</td><td data-i18n="help_paste_action">粘贴（多行内容粘贴前会确认）</td></tr>
+          <tr><td>Ctrl+C</td><td data-i18n="help_ctrlc_action">中断远端进程（不复制）</td></tr>
+          <tr><td>Ctrl+Shift+F</td><td data-i18n="help_find_action">查找输出</td></tr>
+          <tr><td>Ctrl+PageUp / PageDown</td><td data-i18n="help_tab_action">切换页签</td></tr>
+          <tr><td data-i18n="help_connect_key">双击主机 / 主机上按 Enter</td><td data-i18n="help_connect_action">连接</td></tr>
+          <tr><td data-i18n="help_list_key">主机列表 ↑ / ↓</td><td data-i18n="help_list_action">移动选择（Space 仅选中）</td></tr>
+          <tr><td>Esc</td><td data-i18n="help_esc_action">关闭查找条 / 弹窗（确认框 = 取消）</td></tr>
+        </table>
+        <p class="note" data-i18n="help_note">
+          认证优先使用密钥或 ssh-agent；密码登录时在终端里直接输入，
+          DeskTidy 不保存、不记录密码。首次连接的服务器指纹确认走系统
+          OpenSSH 的 known_hosts 机制，不会被绕过。</p>
+      </div>
       <div class="dialog-foot">
         <button class="btn primary" id="btn-help-close" data-i18n="got_it">知道了</button>
       </div>
@@ -681,8 +810,21 @@
           "f_port": "端口",
           "f_user": "用户名",
           "f_user_ph": "留空 = 由 ssh 配置决定",
+          "sec_basic": "基础连接",
+          "sec_auth": "认证方式",
+          "sec_advanced": "高级与端口转发",
+          "sec_startup": "连接后自动命令",
+          "f_auth_mode": "登录方式",
+          "auth_password": "密码",
+          "auth_key": "私钥",
+          "auth_agent": "Agent / 自动",
+          "auth_hint_password": "使用密码登录：连接时在终端交互输入密码，DeskTerm 不保存、不落盘密码。",
+          "auth_hint_key": "使用指定私钥登录（IdentitiesOnly=yes）；若服务器未配置对应公钥，OpenSSH 会自动回退为密码提示。",
+          "auth_hint_agent": "交由系统 ssh-agent 或 ~/.ssh/config 自动选择密钥与认证方式。",
+          "auth_pub_warn": "检测到你选择的是 .pub 公钥文件，SSH 登录需要选择对应的私钥文件（不带 .pub 后缀）。",
+          "auth_key_required": "当前已选择「私钥」认证，请先选择私钥文件，或切换为「密码」/「Agent / 自动」。",
           "f_identity": "密钥文件",
-          "f_identity_ph": "留空 = 密码 / agent 登录",
+          "f_identity_ph": "选择本地私钥文件（如 id_ed25519 / *.key / *.pem）",
           "browse": "浏览…",
           "f_jump": "跳板机 -J",
           "f_jump_ph": "可选，如 alice@bastion.example.com:2200",
@@ -708,7 +850,7 @@
           "s_preview_label": "预览",
           "s_preview_text": "AaBb 0123 中文预览 $ ssh example.com",
           "s_size": "字号",
-          "settings_note": "界面配色随 DeskTidy 当前主题（六套预设）派生，在主程序切换主题后重新打开本窗口生效；终端 ANSI 色同步派生。",
+          "settings_note": "DeskTerm 采用独立的 Tabby 深色终端配色方案，不随主程序桌面主题变化，始终保持高对比度暗色体验。",
           "apply": "应用",
           "download_dialog_title": "从服务器下载",
           "d_path": "远端路径",
@@ -882,8 +1024,21 @@
           "f_port": "Port",
           "f_user": "Username",
           "f_user_ph": "Blank = from ssh config",
+          "sec_basic": "Connection",
+          "sec_auth": "Authentication",
+          "sec_advanced": "Advanced & Forwarding",
+          "sec_startup": "Startup Commands",
+          "f_auth_mode": "Auth method",
+          "auth_password": "Password",
+          "auth_key": "Private Key",
+          "auth_agent": "Agent / Auto",
+          "auth_hint_password": "Password auth: enter your password interactively in the terminal; DeskTerm never saves passwords.",
+          "auth_hint_key": "Authenticates with the selected private key (IdentitiesOnly=yes). If the server rejects it, OpenSSH may fall back to password.",
+          "auth_hint_agent": "Delegates authentication to system ssh-agent or ~/.ssh/config.",
+          "auth_pub_warn": "You selected a .pub public key file. Please select the matching private key file (without .pub).",
+          "auth_key_required": "Private Key auth is selected. Choose a private key file, or switch to Password / Agent.",
           "f_identity": "Key file",
-          "f_identity_ph": "Blank = password / agent sign-in",
+          "f_identity_ph": "Choose a local private key (e.g. id_ed25519 / *.key / *.pem)",
           "browse": "Browse…",
           "f_jump": "Jump host -J",
           "f_jump_ph": "Optional, e.g. alice@bastion.example.com:2200",
@@ -909,7 +1064,7 @@
           "s_preview_label": "Preview",
           "s_preview_text": "AaBb 0123 Preview $ ssh example.com",
           "s_size": "Font size",
-          "settings_note": "Colors derive from the current DeskTidy theme (six presets). Switch theme in the main app and reopen this window to apply; terminal ANSI colors derive the same way.",
+          "settings_note": "DeskTerm uses an independent Tabby-style dark terminal palette and does not change with the DeskTidy desktop theme.",
           "apply": "Apply",
           "download_dialog_title": "Download from server",
           "d_path": "Remote path",
@@ -1547,6 +1702,31 @@ function renderEmptyRecent() {
 
 /* ---------------- 主机表单 ---------------- */
 
+let hostAuthMode = 'password';
+
+function updateIdentityWarn() {
+  const v = $('f-identity').value.trim().toLowerCase();
+  $('f-identity-warn').classList.toggle(
+    'show', hostAuthMode === 'key' && v.endsWith('.pub'));
+}
+
+function setHostAuthMode(mode) {
+  hostAuthMode = (mode === 'key' || mode === 'agent') ? mode : 'password';
+  const showKey = hostAuthMode === 'key';
+  $('f-identity-label').classList.toggle('auth-row-hidden', !showKey);
+  $('f-identity-row').classList.toggle('auth-row-hidden', !showKey);
+  for (const btn of $('f-auth-seg').querySelectorAll('button[data-auth]')) {
+    const active = btn.dataset.auth === hostAuthMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  }
+  const hintKey = hostAuthMode === 'key' ? 'auth_hint_key'
+    : (hostAuthMode === 'agent' ? 'auth_hint_agent' : 'auth_hint_password');
+  $('f-auth-hint').dataset.i18n = hintKey;
+  $('f-auth-hint').textContent = tx(hintKey);
+  updateIdentityWarn();
+}
+
 function openHostDialog(host) {
   editingHostId = host ? host.id : null;
   $('host-dialog-title').textContent = tx(host ? 'edit_host' : 'add_host');
@@ -1565,19 +1745,30 @@ function openHostDialog(host) {
   $('f-startup-enabled').checked =
     host ? host.startup_enabled !== false : true;
   $('f-startup').disabled = !$('f-startup-enabled').checked;
+  const initMode = host && host.identity_file ? 'key'
+    : (host && host.agent_forward ? 'agent' : 'password');
+  setHostAuthMode(initMode);
   $('form-error').classList.remove('show');
   $('host-dialog').classList.add('show');
   $('f-name').focus();
 }
 
 function saveHostFromForm() {
+  const idFile = hostAuthMode === 'key' ? $('f-identity').value.trim() : '';
+  if (hostAuthMode === 'key' && !idFile) {
+    const el = $('form-error');
+    el.textContent = tx('auth_key_required');
+    el.classList.add('show');
+    $('f-identity').focus();
+    return;
+  }
   const host = {
     id: editingHostId || '',
     name: $('f-name').value.trim(),
     host: $('f-host').value.trim(),
     port: parseInt($('f-port').value, 10) || 0,
     user: $('f-user').value.trim(),
-    identity_file: $('f-identity').value.trim(),
+    identity_file: idFile,
     jump: $('f-jump').value.trim(),
     local_forwards: $('f-local').value.trim(),
     remote_forwards: $('f-remote').value.trim(),
@@ -1662,7 +1853,7 @@ function createSession(msg) {
     cursorBlink: !reducedMotionMq.matches,
     scrollback: 10000,
     allowProposedApi: true,
-    theme: theme && theme.xterm ? theme.xterm : undefined,
+    theme: TABBY_XTERM_THEME,
   });
   const fit = new FitAddon.FitAddon();
   const search = new SearchAddon.SearchAddon();
@@ -1933,15 +2124,36 @@ function doSearch(dir) {
 
 /* ---------------- 主题 / 环境横幅 ---------------- */
 
-function applyTheme(t) {
-  if (!t) return;
-  theme = t;
-  const root = document.documentElement.style;
-  for (const [k, v] of Object.entries(t.css || {})) {
-    root.setProperty('--' + k, v);
-  }
+// 独立 Tabby 深色终端 ANSI 16 色板，不随主程序桌面主题变化
+const TABBY_XTERM_THEME = {
+  background: '#111419',
+  foreground: '#e6edf3',
+  cursor: '#4ea1f3',
+  cursorAccent: '#111419',
+  selectionBackground: 'rgba(78, 161, 243, 0.32)',
+  black: '#1c2128',
+  red: '#f85149',
+  green: '#3fb950',
+  yellow: '#d29922',
+  blue: '#58a6ff',
+  magenta: '#bc8cff',
+  cyan: '#39c5cf',
+  white: '#b1bac4',
+  brightBlack: '#6e7681',
+  brightRed: '#ff7b72',
+  brightGreen: '#56d364',
+  brightYellow: '#e3b341',
+  brightBlue: '#79c0ff',
+  brightMagenta: '#d2a8ff',
+  brightCyan: '#56d4dd',
+  brightWhite: '#f0f6fc',
+};
+
+function applyTheme(_t) {
+  // 固定使用独立 Tabby 深色主题，忽略主程序下发的桌面主题配色
+  theme = { xterm: TABBY_XTERM_THEME };
   for (const s of sessions.values()) {
-    if (t.xterm) s.term.options.theme = t.xterm;
+    s.term.options.theme = TABBY_XTERM_THEME;
   }
 }
 
@@ -2042,7 +2254,11 @@ window.__deskterm = (msg) => {
       if (msg.id) selectedHostId = msg.id;
       break;
     case 'identity_picked':
-      if (msg.path) $('f-identity').value = msg.path;
+      if (msg.path) {
+        $('f-identity').value = msg.path;
+        setHostAuthMode('key');
+        $('form-error').classList.remove('show');
+      }
       break;
     case 'clipboard_text': {
       const s = sessions.get(msg.session);
@@ -2101,6 +2317,13 @@ $('btn-host-cancel').addEventListener('click', () =>
 $('btn-host-save').addEventListener('click', saveHostFromForm);
 $('btn-pick-identity').addEventListener('click', () =>
   post({ type: 'pick_identity' }));
+$('f-identity').addEventListener('input', updateIdentityWarn);
+for (const btn of $('f-auth-seg').querySelectorAll('button[data-auth]')) {
+  btn.addEventListener('click', () => {
+    setHostAuthMode(btn.dataset.auth);
+    $('form-error').classList.remove('show');
+  });
+}
 $('host-search').addEventListener('input', renderHosts);
 $('host-search').addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && $('host-search').value) {

@@ -16,6 +16,7 @@
 #include "vault_http.h"  // star-nav 登录态（共享会话）
 #include "webview_guard.h"
 
+#include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -269,12 +270,14 @@ struct SshTerminalWindow::Impl {
     std::string kind;  // ssh | scp
     sshcore::SshHost host;  // 重连/传输用快照
     void* hpcon = nullptr;
+    std::mutex hpcon_mu;
     HANDLE process = nullptr;
     HANDLE job = nullptr;
     HANDLE pipe_in_write = nullptr;   // UI/写线程 → 子进程 stdin
     HANDLE pipe_out_read = nullptr;   // 子进程 stdout → 读线程
     std::thread reader;
     std::thread writer;
+    std::thread watcher;  // 等待子进程退出并关闭 ConPTY，避免 ReadFile 永久阻塞
     // Bounded output queue with backpressure (ssh_output_queue.h):
     // a flooding remote blocks the reader (pipe flow control) instead
     // of growing memory without bound; no output is dropped.
@@ -1069,6 +1072,14 @@ struct SshTerminalWindow::Impl {
 
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
+    // 关键：挂载 ConPTY 时必须置 STARTF_USESTDHANDLES 且标准句柄置空，
+    // 防止子进程继承父进程（尤其是 GUI / 后台拉起进程）的无效或重定向
+    // 标准句柄，否则 OpenSSH 会判定 "stdin is not a terminal" 导致指纹
+    // 确认与密码输入直接读到 EOF 失败。
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nullptr;
+    si.StartupInfo.hStdOutput = nullptr;
+    si.StartupInfo.hStdError = nullptr;
     SIZE_T attr_size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
     std::vector<BYTE> attr_buf(attr_size);
@@ -1153,19 +1164,37 @@ struct SshTerminalWindow::Impl {
         }
         post_output();
       }
-      // 管道 EOF = 子进程退出或 ConPTY 关闭。等退出码（上限 3 秒，
-      // 避免 ssh 挂死时读线程永久阻塞；超时按断开处理）。
-      int code = -1;
-      if (session->process &&
+      // 管道 EOF = 子进程退出或 ConPTY 关闭。若 watcher 尚未写入退出码，
+      // 兜底等一次进程退出码（上限 3 秒）。
+      int code = session->exit_code.load();
+      if (code < 0 && session->process &&
           WaitForSingleObject(session->process, 3000) == WAIT_OBJECT_0) {
         DWORD ec = 0;
         if (GetExitCodeProcess(session->process, &ec)) {
           code = static_cast<int>(ec);
+          session->exit_code.store(code);
         }
       }
-      session->exit_code.store(code);
       session->exited.store(true);
       PostMessageW(notify, kMsgExited, static_cast<WPARAM>(session_id), 0);
+    });
+    // ConPTY 子进程退出监控：Windows 下子进程退出不会自动关闭 ConPTY 输出
+    // 管道，必须由监控线程在进程结束后主动 ClosePseudoConsole，conhost 才会
+    // 刷完尾部输出并给 reader 发 EOF，让界面及时切到「已断开」。
+    session->watcher = std::thread([session] {
+      if (!session->process) return;
+      WaitForSingleObject(session->process, INFINITE);
+      DWORD ec = 0;
+      if (GetExitCodeProcess(session->process, &ec)) {
+        session->exit_code.store(static_cast<int>(ec));
+      }
+      void* to_close = nullptr;
+      {
+        std::lock_guard<std::mutex> lk(session->hpcon_mu);
+        to_close = session->hpcon;
+        session->hpcon = nullptr;
+      }
+      if (to_close) ConPty().close(to_close);
     });
     session->writer = std::thread([session] {
       while (true) {
@@ -1229,10 +1258,16 @@ struct SshTerminalWindow::Impl {
     } else if (session->process) {
       TerminateProcess(session->process, 1);
     }
-    if (session->hpcon) {
-      ConPty().close(session->hpcon);
-      session->hpcon = nullptr;
+    {
+      void* to_close = nullptr;
+      {
+        std::lock_guard<std::mutex> lk(session->hpcon_mu);
+        to_close = session->hpcon;
+        session->hpcon = nullptr;
+      }
+      if (to_close) ConPty().close(to_close);
     }
+    if (session->watcher.joinable()) session->watcher.join();
     if (session->reader.joinable()) session->reader.join();
     if (session->writer.joinable()) session->writer.join();
     if (session->pipe_in_write) CloseHandle(session->pipe_in_write);
@@ -1616,12 +1651,12 @@ bool SshTerminalWindow::Impl::CreateWebView() {
                         ComPtr<ICoreWebView2Controller2> c2;
                         if (SUCCEEDED(ctrl->QueryInterface(IID_PPV_ARGS(&c2))) &&
                             c2) {
-                          const UiThemeRgb rgb = CurrentUiThemeContentRgb();
+                          // DeskTerm 固定采用 Tabby 深色工作台配色，不随主程序桌面主题变化
                           COREWEBVIEW2_COLOR bg{};
                           bg.A = 255;
-                          bg.R = rgb.r;
-                          bg.G = rgb.g;
-                          bg.B = rgb.b;
+                          bg.R = 0x16;
+                          bg.G = 0x19;
+                          bg.B = 0x1F;
                           c2->put_DefaultBackgroundColor(bg);
                         }
                       }
@@ -2029,14 +2064,15 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
   } else if (type == L"resize") {
     std::shared_ptr<Session> session =
         FindSession(MistJsonIntField(json, L"session", -1));
-    if (!session || !session->hpcon) return;
+    if (!session) return;
     const int cols = std::max(20, std::min(500, MistJsonIntField(json, L"cols", session->cols)));
     const int rows = std::max(5, std::min(200, MistJsonIntField(json, L"rows", session->rows)));
     if (cols != session->cols || rows != session->rows) {
       session->cols = cols;
       session->rows = rows;
       const COORD size{static_cast<SHORT>(cols), static_cast<SHORT>(rows)};
-      ConPty().resize(session->hpcon, size);
+      std::lock_guard<std::mutex> lk(session->hpcon_mu);
+      if (session->hpcon) ConPty().resize(session->hpcon, size);
     }
   } else if (type == L"close_session") {
     std::shared_ptr<Session> session =
@@ -2419,6 +2455,7 @@ bool SshTerminalWindow::Create(HINSTANCE instance) {
     wc.lpfnWndProc = SshTerminalWindow::WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB(0x16, 0x19, 0x1F));
     wc.lpszClassName = kClassName;
     RegisterClassExW(&wc);
     registered = true;
@@ -2445,6 +2482,25 @@ bool SshTerminalWindow::Create(HINSTANCE instance) {
   if (!hwnd_) return false;
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
   ApplyBrandWindowIcons(hwnd_);
+  // 强制启用沉浸式深色标题栏（兼容 Win10 1809+ 与 Win11），与 Tabby 深色外观保持一致
+  {
+    const BOOL dark = TRUE;
+    constexpr DWORD kDwmUseImmersiveDarkMode = 20;
+    constexpr DWORD kDwmUseImmersiveDarkModeBefore20H1 = 19;
+    constexpr DWORD kDwmCaptionColor = 35;
+    constexpr DWORD kDwmTextColor = 36;
+    if (FAILED(DwmSetWindowAttribute(hwnd_, kDwmUseImmersiveDarkMode, &dark,
+                                     sizeof(dark)))) {
+      DwmSetWindowAttribute(hwnd_, kDwmUseImmersiveDarkModeBefore20H1, &dark,
+                            sizeof(dark));
+    }
+    const COLORREF caption_bg = RGB(0x16, 0x19, 0x1F);
+    const COLORREF caption_fg = RGB(0xE6, 0xED, 0xF3);
+    DwmSetWindowAttribute(hwnd_, kDwmCaptionColor, &caption_bg,
+                          sizeof(caption_bg));
+    DwmSetWindowAttribute(hwnd_, kDwmTextColor, &caption_fg,
+                          sizeof(caption_fg));
+  }
   impl_->InitSync();
   impl_->CreateWebView();
   return true;
@@ -2471,18 +2527,14 @@ void SshTerminalWindow::Present() {
   }
 }
 
-void SshTerminalWindow::SetTheme(const std::string& theme_id,
-                                 const std::string& ui_theme) {
-  if (!theme_id.empty()) impl_->theme_id = theme_id;
-  if (!ui_theme.empty()) {
-    impl_->ui_theme = ui_theme;
-    SetCurrentUiTheme(ui_theme);
-  }
-  // mist 确认框等联动面读全局预设槽，与主程序 ApplyChromeTheme 同口径。
-  if (const FenceStylePreset* preset = FenceStyleById(impl_->theme_id)) {
+void SshTerminalWindow::SetTheme(const std::string& /*theme_id*/,
+                                 const std::string& /*ui_theme*/) {
+  // DeskTerm 固定采用独立 Tabby 深色风格，不随主程序桌面主题切换颜色；
+  // 原生弹窗等联动面统一锁定深色预设 obsidian。
+  impl_->theme_id = "obsidian";
+  if (const FenceStylePreset* preset = FenceStyleById("obsidian")) {
     theme_surface::SetCurrentPreset(preset);
   }
-  if (impl_->web_ready) impl_->PushState();
 }
 
 int SshTerminalWindow::ActiveSessionCount() const {
@@ -2505,6 +2557,9 @@ LRESULT CALLBACK SshTerminalWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (msg == WM_NCCREATE) {
     auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
     self = static_cast<SshTerminalWindow*>(cs->lpCreateParams);
+    if (self) {
+      self->hwnd_ = hwnd;
+    }
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
   } else {
     self = reinterpret_cast<SshTerminalWindow*>(
