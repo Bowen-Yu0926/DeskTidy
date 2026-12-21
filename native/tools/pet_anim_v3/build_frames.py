@@ -18,6 +18,11 @@ VID = "/home/hatch/workspace/DeskTidy/native/tools/pet_anim_v3/videos"
 FPS = 15
 
 JOBS = {
+    # REGEN2 (2026-12-21): mech enter/fall, voyage fall, jiaojiao enter,
+    # blackcat enter and ALL hoodie packs (slim redesign) were rebuilt
+    # OUTSIDE this pipeline from media-generation-*-regen2-*.mp4 sources
+    # (see REGEN2.md). Do NOT rerun the old jobs below for those poses —
+    # they would overwrite the regen2 packs with the old videos.
     # job: (video glob, out pose name, canvas (w,h), window_s, t_range, mode)
     "hoodie_idle":   ("media-generation-hoodie-idle-0-*.mp4",   "hoodie_idle",   (314, 376), 2.0, (0.7, 7.3), "drift"),
     "voyage_idle":   ("media-generation-voyage-idle-0-*.mp4",   "voyage_idle",   (295, 376), 2.0, (0.7, 7.3), "drift"),
