@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-hz2G2JwXvlBCFAYwx1E60isd+0qqtG8gV6lmRloJhic='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -307,29 +308,31 @@
 <body>
   <aside id="sidebar">
     <div id="sidebar-head">
-      <h1>SSH 主机</h1>
-      <button class="btn primary" id="btn-add-host">＋ 添加主机</button>
+      <h1 data-i18n="hosts_title">SSH 主机</h1>
+      <button class="btn primary" id="btn-add-host" data-i18n="add_host_plus">＋ 添加主机</button>
     </div>
     <div id="search-wrap">
       <input id="host-search" type="text" placeholder="搜索名称 / 地址 / 用户 / 备注"
-             aria-label="搜索主机">
-      <button id="host-search-clear" aria-label="清空搜索" title="清空搜索">✕</button>
+             aria-label="搜索主机" data-i18n-placeholder="host_search_ph"
+             data-i18n-aria="host_search_aria">
+      <button id="host-search-clear" aria-label="清空搜索" title="清空搜索" data-i18n-aria="clear_search" data-i18n-title="clear_search">✕</button>
     </div>
-    <div id="host-list" role="listbox" aria-label="主机列表"></div>
-    <div id="host-noresult" hidden>没有匹配的主机。<br>换个关键词，或清空搜索看全部。</div>
+    <div id="host-list" role="listbox" aria-label="主机列表" data-i18n-aria="host_list_aria"></div>
+    <div id="host-noresult" hidden data-i18n-html="host_no_result">没有匹配的主机。<br>换个关键词，或清空搜索看全部。</div>
     <div id="sidebar-empty" hidden>
-      还没有保存的主机。<br>
+      <span data-i18n-html="sidebar_empty">还没有保存的主机。<br>
       点「添加主机」填入服务器地址即可连接；密码不会被保存，
       连接时在终端里输入，或使用密钥 / ssh-agent。<br>
-      换新设备时可先登录账号，再
-      <button class="btn" id="btn-restore-empty" style="margin-top:8px">
+      换新设备时可先登录账号，再</span>
+      <button class="btn" id="btn-restore-empty" style="margin-top:8px"
+              data-i18n="restore_from_cloud">
         从云端恢复主机与私钥…</button>
     </div>
     <div id="sidebar-foot">
-      <button class="btn" id="btn-account" title="账号：未登录时主机与私钥仅存本机">登录</button>
-      <button class="btn" id="btn-settings">终端设置</button>
-      <button class="btn" id="btn-sync">同步</button>
-      <button class="btn" id="btn-help">快捷键</button>
+      <button class="btn" id="btn-account" title="账号：未登录时主机与私钥仅存本机" data-i18n="login" data-i18n-title="account_title_logged_out">登录</button>
+      <button class="btn" id="btn-settings" data-i18n="terminal_settings">终端设置</button>
+      <button class="btn" id="btn-sync" data-i18n="sync">同步</button>
+      <button class="btn" id="btn-help" data-i18n="shortcuts">快捷键</button>
       <span class="spacer"></span>
       <!-- 同步徽标：原生 sync_state/sync_status 驱动，见 JS setSyncState -->
       <button id="sync-badge" type="button"><span class="dot"></span><span id="sync-badge-text"></span></button>
@@ -339,7 +342,7 @@
 
   <section id="main">
     <div id="banner"></div>
-    <div id="tabbar" role="tablist" aria-label="终端页签"></div>
+    <div id="tabbar" role="tablist" aria-label="终端页签" data-i18n-aria="tabs_aria"></div>
     <div id="term-wrap">
       <div id="empty-state">
         <svg class="glyph" width="44" height="44" viewBox="0 0 24 24" fill="none"
@@ -348,91 +351,93 @@
           <rect x="3" y="4" width="18" height="16" rx="3"/>
           <path d="m7 9 3 3-3 3M12.5 15.5H17"/>
         </svg>
-        <div style="font-size:15px;color:var(--ink)">DeskTerm SSH 终端</div>
-        <div>在左侧选择一台主机连接，或添加新主机。<br>
+        <div style="font-size:15px;color:var(--ink)" data-i18n="empty_title">DeskTerm SSH 终端</div>
+        <div data-i18n-html="empty_hint">在左侧选择一台主机连接，或添加新主机。<br>
         多页签可同时连接多台服务器；关掉窗口即退出进程并断开全部会话。</div>
         <div id="empty-recent">
-          <div class="cap">最近连接</div>
+          <div class="cap" data-i18n="recent">最近连接</div>
           <div class="row" id="empty-recent-row"></div>
         </div>
-        <button class="btn primary" id="btn-empty-add">添加主机</button>
+        <button class="btn primary" id="btn-empty-add" data-i18n="add_host">添加主机</button>
       </div>
       <div id="searchbar">
         <input id="search-input" type="text" placeholder="在终端输出中查找"
-               aria-label="在终端输出中查找">
+               aria-label="在终端输出中查找"
+               data-i18n-placeholder="search_output_ph"
+               data-i18n-aria="search_output_ph">
         <span id="search-count" role="status"></span>
-        <button class="btn" id="search-prev" aria-label="上一个匹配">↑</button>
-        <button class="btn" id="search-next" aria-label="下一个匹配">↓</button>
-        <button class="btn" id="search-close" aria-label="关闭查找">✕</button>
+        <button class="btn" id="search-prev" aria-label="上一个匹配" data-i18n-aria="search_prev_aria">↑</button>
+        <button class="btn" id="search-next" aria-label="下一个匹配" data-i18n-aria="search_next_aria">↓</button>
+        <button class="btn" id="search-close" aria-label="关闭查找" data-i18n-aria="search_close_aria">✕</button>
       </div>
     </div>
     <div id="statusbar">
-      <span id="status-session"><span class="dot" id="status-dot"></span><span id="status-text">未连接</span></span>
+      <span id="status-session"><span class="dot" id="status-dot"></span><span id="status-text" data-i18n="state_none">未连接</span></span>
       <span id="status-dims"></span>
       <span>UTF-8</span>
       <span class="spacer"></span>
-      <button id="btn-upload" title="上传文件到当前主机（scp）">上传文件…</button>
-      <button id="btn-download" title="从当前主机下载文件（scp）">下载文件…</button>
-      <button id="btn-search" title="Ctrl+Shift+F">查找</button>
+      <button id="btn-upload" title="上传文件到当前主机（scp）" data-i18n="upload" data-i18n-title="upload_title">上传文件…</button>
+      <button id="btn-download" title="从当前主机下载文件（scp）" data-i18n="download" data-i18n-title="download_title">下载文件…</button>
+      <button id="btn-search" title="Ctrl+Shift+F" data-i18n="find">查找</button>
     </div>
   </section>
 
   <!-- 主机编辑 -->
   <div class="overlay" id="host-dialog">
     <div class="dialog">
-      <h2 id="host-dialog-title">添加主机</h2>
+      <h2 id="host-dialog-title" data-i18n="add_host">添加主机</h2>
       <div class="form-grid">
-        <label for="f-name">名称</label>
-        <input id="f-name" type="text" placeholder="例如：家里的小服务器">
-        <label for="f-host">主机地址</label>
-        <input id="f-host" type="text" placeholder="example.com 或 192.168.1.10">
-        <label for="f-port">端口</label>
+        <label for="f-name" data-i18n="f_name">名称</label>
+        <input id="f-name" type="text" placeholder="例如：家里的小服务器" data-i18n-placeholder="f_name_ph">
+        <label for="f-host" data-i18n="f_host">主机地址</label>
+        <input id="f-host" type="text" placeholder="example.com 或 192.168.1.10" data-i18n-placeholder="f_host_ph">
+        <label for="f-port" data-i18n="f_port">端口</label>
         <input id="f-port" type="number" min="1" max="65535" value="22">
-        <label for="f-user">用户名</label>
-        <input id="f-user" type="text" placeholder="留空 = 由 ssh 配置决定">
-        <label for="f-identity">密钥文件</label>
+        <label for="f-user" data-i18n="f_user">用户名</label>
+        <input id="f-user" type="text" placeholder="留空 = 由 ssh 配置决定" data-i18n-placeholder="f_user_ph">
+        <label for="f-identity" data-i18n="f_identity">密钥文件</label>
         <div class="row">
-          <input id="f-identity" type="text" placeholder="留空 = 密码 / agent 登录">
-          <button class="btn" id="btn-pick-identity">浏览…</button>
+          <input id="f-identity" type="text" placeholder="留空 = 密码 / agent 登录" data-i18n-placeholder="f_identity_ph">
+          <button class="btn" id="btn-pick-identity" data-i18n="browse">浏览…</button>
         </div>
-        <label for="f-jump">跳板机 -J</label>
-        <input id="f-jump" type="text" placeholder="可选，如 alice@bastion.example.com:2200">
-        <label for="f-local">本地转发 -L</label>
-        <input id="f-local" type="text" placeholder="可选，如 8080:localhost:80，多条用 ; 分隔">
-        <label for="f-remote">远程转发 -R</label>
-        <input id="f-remote" type="text" placeholder="可选，如 7000:localhost:7000，多条用 ; 分隔">
+        <label for="f-jump" data-i18n="f_jump">跳板机 -J</label>
+        <input id="f-jump" type="text" placeholder="可选，如 alice@bastion.example.com:2200" data-i18n-placeholder="f_jump_ph">
+        <label for="f-local" data-i18n="f_local">本地转发 -L</label>
+        <input id="f-local" type="text" placeholder="可选，如 8080:localhost:80，多条用 ; 分隔" data-i18n-placeholder="f_local_ph">
+        <label for="f-remote" data-i18n="f_remote">远程转发 -R</label>
+        <input id="f-remote" type="text" placeholder="可选，如 7000:localhost:7000，多条用 ; 分隔" data-i18n-placeholder="f_remote_ph">
         <label></label>
         <label class="check-row" style="text-align:left">
-          <input id="f-agent" type="checkbox"> 转发 ssh-agent（-A）
+          <input id="f-agent" type="checkbox"> <span data-i18n="f_agent">转发 ssh-agent（-A）</span>
         </label>
-        <label for="f-upload-dir">上传目录</label>
-        <input id="f-upload-dir" type="text" placeholder="scp 上传目标，留空 = 远端 home">
-        <label for="f-note">备注</label>
-        <input id="f-note" type="text" placeholder="可选">
+        <label for="f-upload-dir" data-i18n="f_upload_dir">上传目录</label>
+        <input id="f-upload-dir" type="text" placeholder="scp 上传目标，留空 = 远端 home" data-i18n-placeholder="f_upload_dir_ph">
+        <label for="f-note" data-i18n="f_note">备注</label>
+        <input id="f-note" type="text" placeholder="可选" data-i18n-placeholder="optional_ph">
         <label></label>
         <label class="check-row" style="text-align:left">
           <input id="f-startup-enabled" type="checkbox" checked>
-          连接后自动执行命令
+          <span data-i18n="f_startup_enabled">连接后自动执行命令</span>
         </label>
-        <label for="f-startup">自动命令</label>
+        <label for="f-startup" data-i18n="f_startup">自动命令</label>
         <textarea id="f-startup" rows="4" maxlength="8192"
           spellcheck="false" autocomplete="off"
-          placeholder="每行一条，连接后按顺序自动执行，例如：&#10;cd /srv/app&#10;tmux attach || tmux new"></textarea>
-        <div class="hint">shell 就绪后逐行发送并回显，像手动输入一样；
+          placeholder="每行一条，连接后按顺序自动执行，例如：&#10;cd /srv/app&#10;tmux attach || tmux new" data-i18n-placeholder="f_startup_ph"></textarea>
+        <div class="hint" data-i18n-html="startup_hint">shell 就绪后逐行发送并回显，像手动输入一样；
         每一行发送前都会检查：密码 / 验证码 / 指纹确认等提示出现时
         暂停发送（例如第一行 sudo 要输密码），等你答完再继续；
         长时间未答完或上一条命令长时间未结束，会放弃剩余命令并在
         终端提示。
         <strong>请勿填写密码类敏感命令</strong>（命令随主机配置加密保存，
         开启同步后随加密包同步到账号）。最多 50 行、单行 1024 字节。</div>
-        <div class="hint">密码不保存、不落盘：连接时在终端里交互输入。
+        <div class="hint" data-i18n="host_form_hint">密码不保存、不落盘：连接时在终端里交互输入。
         主机列表经 Windows DPAPI 加密保存在本机。首次连接会要求确认
         服务器指纹（known_hosts），请核对后再输入 yes。</div>
       </div>
       <div class="form-error" id="form-error"></div>
       <div class="dialog-foot">
-        <button class="btn" id="btn-host-cancel">取消</button>
-        <button class="btn primary" id="btn-host-save">保存</button>
+        <button class="btn" id="btn-host-cancel" data-i18n="cancel">取消</button>
+        <button class="btn primary" id="btn-host-save" data-i18n="save">保存</button>
       </div>
     </div>
   </div>
@@ -440,11 +445,11 @@
   <!-- 字体设置 -->
   <div class="overlay" id="settings-dialog">
     <div class="dialog" style="width:420px">
-      <h2>终端设置</h2>
+      <h2 data-i18n="terminal_settings">终端设置</h2>
       <div class="form-grid">
-        <label for="s-font">字体</label>
+        <label for="s-font" data-i18n="s_font">字体</label>
         <input id="s-font" type="text" list="font-list"
-               placeholder="留空 = 默认等宽字体栈">
+               placeholder="留空 = 默认等宽字体栈" data-i18n-placeholder="s_font_ph">
         <datalist id="font-list">
           <option value="Cascadia Mono"></option>
           <option value="Cascadia Code"></option>
@@ -452,20 +457,20 @@
           <option value="JetBrains Mono"></option>
           <option value="Sarasa Mono SC"></option>
         </datalist>
-        <label>预览</label>
-        <div id="s-preview">AaBb 0123 中文预览 $ ssh example.com</div>
-        <label for="s-size">字号</label>
+        <label data-i18n="s_preview_label">预览</label>
+        <div id="s-preview" data-i18n="s_preview_text">AaBb 0123 中文预览 $ ssh example.com</div>
+        <label for="s-size" data-i18n="s_size">字号</label>
         <div class="row">
           <button class="btn" id="s-size-down">A−</button>
           <input id="s-size" type="number" min="10" max="24" value="14">
           <button class="btn" id="s-size-up">A＋</button>
         </div>
       </div>
-      <div class="note">界面配色随 DeskTidy 当前主题（六套预设）派生，
+      <div class="note" data-i18n="settings_note">界面配色随 DeskTidy 当前主题（六套预设）派生，
         在主程序切换主题后重新打开本窗口生效；终端 ANSI 色同步派生。</div>
       <div class="dialog-foot">
-        <button class="btn" id="btn-settings-cancel">取消</button>
-        <button class="btn primary" id="btn-settings-save">应用</button>
+        <button class="btn" id="btn-settings-cancel" data-i18n="cancel">取消</button>
+        <button class="btn primary" id="btn-settings-save" data-i18n="apply">应用</button>
       </div>
     </div>
   </div>
@@ -473,17 +478,17 @@
   <!-- 下载 -->
   <div class="overlay" id="download-dialog">
     <div class="dialog" style="width:460px">
-      <h2>从服务器下载</h2>
+      <h2 data-i18n="download_dialog_title">从服务器下载</h2>
       <div class="form-grid">
-        <label for="d-path">远端路径</label>
-        <input id="d-path" type="text" placeholder="例如 ~/backup.tar.gz 或 /var/log/app.log">
-        <div class="hint">随后选择本机保存文件夹，传输在新页签里以 scp
+        <label for="d-path" data-i18n="d_path">远端路径</label>
+        <input id="d-path" type="text" placeholder="例如 ~/backup.tar.gz 或 /var/log/app.log" data-i18n-placeholder="d_path_ph">
+        <div class="hint" data-i18n="download_hint">随后选择本机保存文件夹，传输在新页签里以 scp
         运行（可看进度、可 Ctrl+C 中止）。同名文件将被覆盖。</div>
       </div>
       <div class="form-error" id="download-error"></div>
       <div class="dialog-foot">
-        <button class="btn" id="btn-download-cancel">取消</button>
-        <button class="btn primary" id="btn-download-go">选择文件夹并下载</button>
+        <button class="btn" id="btn-download-cancel" data-i18n="cancel">取消</button>
+        <button class="btn primary" id="btn-download-go" data-i18n="download_go">选择文件夹并下载</button>
       </div>
     </div>
   </div>
@@ -491,11 +496,11 @@
   <!-- 确认 -->
   <div class="overlay" id="confirm-dialog">
     <div class="dialog" style="width:420px">
-      <h2 id="confirm-title">确认</h2>
+      <h2 id="confirm-title" data-i18n="confirm_title">确认</h2>
       <div id="confirm-body" style="line-height:1.8"></div>
       <div class="dialog-foot">
-        <button class="btn" id="btn-confirm-no">取消</button>
-        <button class="btn primary" id="btn-confirm-yes">确定</button>
+        <button class="btn" id="btn-confirm-no" data-i18n="cancel">取消</button>
+        <button class="btn primary" id="btn-confirm-yes" data-i18n="confirm_yes">确定</button>
       </div>
     </div>
   </div>
@@ -503,43 +508,44 @@
   <!-- 主机与私钥同步（端到端加密） -->
   <div class="overlay" id="sync-dialog">
     <div class="dialog" role="dialog" aria-labelledby="sync-dialog-title">
-      <h2 id="sync-dialog-title">主机与私钥同步</h2>
-      <div class="note" style="margin-top:0">
+      <h2 id="sync-dialog-title" data-i18n="sync_dialog_title">主机与私钥同步</h2>
+      <div class="note" style="margin-top:0" data-i18n="sync_intro">
         主机配置与私钥文件先在本机用「同步口令」加密，再上传到你的
         star-nav 账号；服务器只保存密文，无法解密。登录只证明账号
         身份，同步口令与登录密码相互独立、永不上传。</div>
       <div class="sync-row">
-        <span>账号：<strong id="sync-login-state">检测中…</strong></span>
+        <span><span data-i18n="account_label">账号：</span><strong id="sync-login-state" data-i18n="checking">检测中…</strong></span>
         <span class="spacer"></span>
-        <button class="btn primary" id="btn-account-login">登录</button>
-        <button class="btn" id="btn-account-logout" hidden>退出登录</button>
-        <button class="btn" id="btn-sync-recheck">重新检测</button>
+        <button class="btn primary" id="btn-account-login" data-i18n="login">登录</button>
+        <button class="btn" id="btn-account-logout" hidden data-i18n="logout">退出登录</button>
+        <button class="btn" id="btn-sync-recheck" data-i18n="recheck">重新检测</button>
       </div>
-      <div class="note" id="sync-login-hint" hidden>
+      <div class="note" id="sync-login-hint" hidden data-i18n="sync_login_hint">
         尚未登录：主机、私钥与自动命令仅加密保存在本机，功能完整可用。
         点「登录」使用与 DeskTidy / DeskNote 相同的账号登录后，
         可把它们同步到账号（自动同步默认关，开启前会明确确认）。</div>
       <label class="sync-row" for="sync-enabled" style="cursor:pointer">
         <input type="checkbox" id="sync-enabled">
-        <span><strong>自动同步</strong>（默认关；主机变更后约 5 秒
+        <span data-i18n-html="sync_auto_label"><strong>自动同步</strong>（默认关；主机变更后约 5 秒
         自动上传，离线时排队并自动补传。关闭会同时清除内存中的
         同步口令）</span>
       </label>
-      <div id="sync-status-line" role="status" aria-live="polite">
+      <div id="sync-status-line" role="status" aria-live="polite"
+           data-i18n="sync_status_checking">
         同步状态检测中…</div>
 
       <div id="sync-pass-section">
-        <h3 id="sync-pass-title">同步口令</h3>
+        <h3 id="sync-pass-title" data-i18n="sync_pass_title">同步口令</h3>
         <div class="form-grid">
-          <label for="sync-pass">同步口令</label>
+          <label for="sync-pass" data-i18n="sync_pass_title">同步口令</label>
           <input id="sync-pass" type="password" autocomplete="off"
                  spellcheck="false"
-                 placeholder="至少 12 个字符，不要与登录密码相同">
-          <label for="sync-pass2">再次输入</label>
+                 placeholder="至少 12 个字符，不要与登录密码相同" data-i18n-placeholder="sync_pass_ph">
+          <label for="sync-pass2" data-i18n="sync_pass2_label">再次输入</label>
           <input id="sync-pass2" type="password" autocomplete="off"
                  spellcheck="false"
-                 placeholder="首次设置 / 更换口令时必填">
-          <div class="hint">
+                 placeholder="首次设置 / 更换口令时必填" data-i18n-placeholder="sync_pass2_ph">
+          <div class="hint" data-i18n="sync_pass_hint">
             建议用一句长口令短语。遗忘同步口令将无法恢复云端数据
             （本地主机与私钥不受影响，也无法找回）。口令只保存在
             内存中，锁定或退出 DeskTerm 即清除，不落盘、不进日志。
@@ -547,52 +553,53 @@
         </div>
         <div class="form-error" id="sync-error"></div>
         <div class="dialog-foot">
-          <button class="btn" id="btn-sync-pass-cancel" hidden>取消</button>
-          <button class="btn primary" id="btn-sync-unlock">解锁</button>
+          <button class="btn" id="btn-sync-pass-cancel" hidden data-i18n="cancel">取消</button>
+          <button class="btn primary" id="btn-sync-unlock" data-i18n="unlock">解锁</button>
         </div>
       </div>
 
       <div id="sync-conflict" hidden>
-        <h3>同步冲突：本地与云端都有修改</h3>
-        <div class="note" style="margin-top:0">
+        <h3 data-i18n="conflict_title">同步冲突：本地与云端都有修改</h3>
+        <div class="note" style="margin-top:0" data-i18n="conflict_intro">
           两份数据都已保留、未做任何覆盖：本地原地不动，云端密文
           副本保存在本机。请选择处理方式：</div>
         <label class="conflict-opt">
           <input type="radio" name="sync-strategy" value="merge" checked>
-          <span><span class="cap">合并（推荐）</span><br>
-          <span class="desc">主机与私钥取两边并集，同名私钥都保留
+          <span><span class="cap" data-i18n="conflict_merge_cap">合并（推荐）</span><br>
+          <span class="desc" data-i18n="conflict_merge_desc">主机与私钥取两边并集，同名私钥都保留
           （云端那把改名），合并结果同步回云端。</span></span>
         </label>
         <label class="conflict-opt">
           <input type="radio" name="sync-strategy" value="local">
-          <span><span class="cap">保留本地</span><br>
-          <span class="desc">以本地为准上传覆盖云端；云端冲突副本
+          <span><span class="cap" data-i18n="conflict_local_cap">保留本地</span><br>
+          <span class="desc" data-i18n="conflict_local_desc">以本地为准上传覆盖云端；云端冲突副本
           仍保留在本机磁盘，事后可找回。</span></span>
         </label>
         <label class="conflict-opt">
           <input type="radio" name="sync-strategy" value="remote">
-          <span><span class="cap">保留远端</span><br>
-          <span class="desc">以云端为准恢复到本地；被覆盖的本地
+          <span><span class="cap" data-i18n="conflict_remote_cap">保留远端</span><br>
+          <span class="desc" data-i18n="conflict_remote_desc">以云端为准恢复到本地；被覆盖的本地
           私钥文件会先备份为 .conflict- 时间戳副本。</span></span>
         </label>
         <div class="dialog-foot">
-          <button class="btn primary" id="btn-sync-resolve">
+          <button class="btn primary" id="btn-sync-resolve"
+                  data-i18n="conflict_resolve">
             按所选方式解决冲突</button>
         </div>
       </div>
 
       <div class="sync-actions">
-        <button class="btn primary" id="btn-sync-now">立即同步</button>
-        <button class="btn" id="btn-sync-pull">从云端拉取恢复</button>
-        <button class="btn" id="btn-sync-change">更换同步口令…</button>
-        <button class="btn" id="btn-sync-lock">锁定（清除口令）</button>
+        <button class="btn primary" id="btn-sync-now" data-i18n="sync_now">立即同步</button>
+        <button class="btn" id="btn-sync-pull" data-i18n="sync_pull">从云端拉取恢复</button>
+        <button class="btn" id="btn-sync-change" data-i18n="sync_change_pass">更换同步口令…</button>
+        <button class="btn" id="btn-sync-lock" data-i18n="sync_lock">锁定（清除口令）</button>
       </div>
-      <div class="note">
+      <div class="note" data-i18n="sync_actions_note">
         「立即同步」会先与云端核对版本再上传；发现冲突时保留两份
         等你选择。「拉取恢复」以云端为准，本地有未同步修改时同样
         先进入冲突选择，绝不静默覆盖。</div>
       <div class="dialog-foot">
-        <button class="btn" id="btn-sync-close">关闭</button>
+        <button class="btn" id="btn-sync-close" data-i18n="close">关闭</button>
       </div>
     </div>
   </div>
@@ -600,24 +607,24 @@
   <!-- 快捷键帮助 -->
   <div class="overlay" id="help-dialog">
     <div class="dialog">
-      <h2>快捷键与复制粘贴口径</h2>
+      <h2 data-i18n="help_title">快捷键与复制粘贴口径</h2>
       <table>
-        <tr><td>选中文本</td><td>自动复制到剪贴板</td></tr>
-        <tr><td>Ctrl+Shift+C</td><td>复制选中文本</td></tr>
-        <tr><td>Ctrl+Shift+V</td><td>粘贴（多行内容粘贴前会确认）</td></tr>
-        <tr><td>Ctrl+C</td><td>中断远端进程（不复制）</td></tr>
-        <tr><td>Ctrl+Shift+F</td><td>查找输出</td></tr>
-        <tr><td>Ctrl+PageUp / PageDown</td><td>切换页签</td></tr>
-        <tr><td>双击主机 / 主机上按 Enter</td><td>连接</td></tr>
-        <tr><td>主机列表 ↑ / ↓</td><td>移动选择（Space 仅选中）</td></tr>
-        <tr><td>Esc</td><td>关闭查找条 / 弹窗（确认框 = 取消）</td></tr>
+        <tr><td data-i18n="help_select">选中文本</td><td data-i18n="help_select_action">自动复制到剪贴板</td></tr>
+        <tr><td>Ctrl+Shift+C</td><td data-i18n="help_copy_action">复制选中文本</td></tr>
+        <tr><td>Ctrl+Shift+V</td><td data-i18n="help_paste_action">粘贴（多行内容粘贴前会确认）</td></tr>
+        <tr><td>Ctrl+C</td><td data-i18n="help_ctrlc_action">中断远端进程（不复制）</td></tr>
+        <tr><td>Ctrl+Shift+F</td><td data-i18n="help_find_action">查找输出</td></tr>
+        <tr><td>Ctrl+PageUp / PageDown</td><td data-i18n="help_tab_action">切换页签</td></tr>
+        <tr><td data-i18n="help_connect_key">双击主机 / 主机上按 Enter</td><td data-i18n="help_connect_action">连接</td></tr>
+        <tr><td data-i18n="help_list_key">主机列表 ↑ / ↓</td><td data-i18n="help_list_action">移动选择（Space 仅选中）</td></tr>
+        <tr><td>Esc</td><td data-i18n="help_esc_action">关闭查找条 / 弹窗（确认框 = 取消）</td></tr>
       </table>
-      <p style="color:var(--muted);line-height:1.8">
+      <p style="color:var(--muted);line-height:1.8" data-i18n="help_note">
         认证优先使用密钥或 ssh-agent；密码登录时在终端里直接输入，
         DeskTidy 不保存、不记录密码。首次连接的服务器指纹确认走系统
         OpenSSH 的 known_hosts 机制，不会被绕过。</p>
       <div class="dialog-foot">
-        <button class="btn primary" id="btn-help-close">知道了</button>
+        <button class="btn primary" id="btn-help-close" data-i18n="got_it">知道了</button>
       </div>
     </div>
   </div>
@@ -630,6 +637,457 @@
 <script src="vendor/addon-web-links.js"></script>
 <script>
 'use strict';
+  // i18n 第三批：宿主 state.lang 下发语言；静态文案 data-i18n
+  // （-title/-placeholder/-aria 为属性），动态文案 tx(key, vars)，
+  // {n} 等占位由 tx 替换。zh 为原文，en 缺失回退 zh，永不空白。
+  const I18N = {
+      "zh": {
+          "doc_title": "DeskTerm SSH 终端",
+          "hosts_title": "SSH 主机",
+          "add_host_plus": "＋ 添加主机",
+          "add_host": "添加主机",
+          "edit_host": "编辑主机",
+          "host_search_ph": "搜索名称 / 地址 / 用户 / 备注",
+          "host_search_aria": "搜索主机",
+          "clear_search": "清空搜索",
+          "host_list_aria": "主机列表",
+          "host_no_result": "没有匹配的主机。<br>换个关键词，或清空搜索看全部。",
+          "sidebar_empty": "还没有保存的主机。<br>点「添加主机」填入服务器地址即可连接；密码不会被保存，连接时在终端里输入，或使用密钥 / ssh-agent。<br>换新设备时可先登录账号，再",
+          "restore_from_cloud": "从云端恢复主机与私钥…",
+          "login": "登录",
+          "account_title_logged_out": "账号：未登录时主机与私钥仅存本机",
+          "terminal_settings": "终端设置",
+          "sync": "同步",
+          "shortcuts": "快捷键",
+          "tabs_aria": "终端页签",
+          "empty_title": "DeskTerm SSH 终端",
+          "empty_hint": "在左侧选择一台主机连接，或添加新主机。<br>多页签可同时连接多台服务器；关掉窗口即退出进程并断开全部会话。",
+          "recent": "最近连接",
+          "all_hosts": "全部主机",
+          "search_output_ph": "在终端输出中查找",
+          "search_prev_aria": "上一个匹配",
+          "search_next_aria": "下一个匹配",
+          "search_close_aria": "关闭查找",
+          "search_no_match": "无匹配",
+          "upload": "上传文件…",
+          "upload_title": "上传文件到当前主机（scp）",
+          "download": "下载文件…",
+          "download_title": "从当前主机下载文件（scp）",
+          "find": "查找",
+          "f_name": "名称",
+          "f_name_ph": "例如：家里的小服务器",
+          "f_host": "主机地址",
+          "f_host_ph": "example.com 或 192.168.1.10",
+          "f_port": "端口",
+          "f_user": "用户名",
+          "f_user_ph": "留空 = 由 ssh 配置决定",
+          "f_identity": "密钥文件",
+          "f_identity_ph": "留空 = 密码 / agent 登录",
+          "browse": "浏览…",
+          "f_jump": "跳板机 -J",
+          "f_jump_ph": "可选，如 alice@bastion.example.com:2200",
+          "f_local": "本地转发 -L",
+          "f_local_ph": "可选，如 8080:localhost:80，多条用 ; 分隔",
+          "f_remote": "远程转发 -R",
+          "f_remote_ph": "可选，如 7000:localhost:7000，多条用 ; 分隔",
+          "f_agent": "转发 ssh-agent（-A）",
+          "f_upload_dir": "上传目录",
+          "f_upload_dir_ph": "scp 上传目标，留空 = 远端 home",
+          "f_note": "备注",
+          "optional_ph": "可选",
+          "f_startup_enabled": "连接后自动执行命令",
+          "f_startup": "自动命令",
+          "f_startup_ph": "每行一条，连接后按顺序自动执行，例如：\ncd /srv/app\ntmux attach || tmux new",
+          "startup_hint": "shell 就绪后逐行发送并回显，像手动输入一样；每一行发送前都会检查：密码 / 验证码 / 指纹确认等提示出现时暂停发送（例如第一行 sudo 要输密码），等你答完再继续；长时间未答完或上一条命令长时间未结束，会放弃剩余命令并在终端提示。<strong>请勿填写密码类敏感命令</strong>（命令随主机配置加密保存，开启同步后随加密包同步到账号）。最多 50 行、单行 1024 字节。",
+          "host_form_hint": "密码不保存、不落盘：连接时在终端里交互输入。主机列表经 Windows DPAPI 加密保存在本机。首次连接会要求确认服务器指纹（known_hosts），请核对后再输入 yes。",
+          "cancel": "取消",
+          "save": "保存",
+          "save_failed": "保存失败",
+          "s_font": "字体",
+          "s_font_ph": "留空 = 默认等宽字体栈",
+          "s_preview_label": "预览",
+          "s_preview_text": "AaBb 0123 中文预览 $ ssh example.com",
+          "s_size": "字号",
+          "settings_note": "界面配色随 DeskTidy 当前主题（六套预设）派生，在主程序切换主题后重新打开本窗口生效；终端 ANSI 色同步派生。",
+          "apply": "应用",
+          "download_dialog_title": "从服务器下载",
+          "d_path": "远端路径",
+          "d_path_ph": "例如 ~/backup.tar.gz 或 /var/log/app.log",
+          "download_hint": "随后选择本机保存文件夹，传输在新页签里以 scp 运行（可看进度、可 Ctrl+C 中止）。同名文件将被覆盖。",
+          "download_go": "选择文件夹并下载",
+          "download_path_required": "请填写远端路径",
+          "confirm_title": "确认",
+          "confirm_yes": "确定",
+          "sync_dialog_title": "主机与私钥同步",
+          "sync_intro": "主机配置与私钥文件先在本机用「同步口令」加密，再上传到你的 star-nav 账号；服务器只保存密文，无法解密。登录只证明账号身份，同步口令与登录密码相互独立、永不上传。",
+          "account_label": "账号：",
+          "checking": "检测中…",
+          "logout": "退出登录",
+          "recheck": "重新检测",
+          "sync_login_hint": "尚未登录：主机、私钥与自动命令仅加密保存在本机，功能完整可用。点「登录」使用与 DeskTidy / DeskNote 相同的账号登录后，可把它们同步到账号（自动同步默认关，开启前会明确确认）。",
+          "sync_auto_label": "<strong>自动同步</strong>（默认关；主机变更后约 5 秒自动上传，离线时排队并自动补传。关闭会同时清除内存中的同步口令）",
+          "sync_status_checking": "同步状态检测中…",
+          "sync_pass_title": "同步口令",
+          "sync_pass2_label": "再次输入",
+          "sync_pass_ph": "至少 12 个字符，不要与登录密码相同",
+          "sync_pass2_ph": "首次设置 / 更换口令时必填",
+          "sync_pass_hint": "建议用一句长口令短语。遗忘同步口令将无法恢复云端数据（本地主机与私钥不受影响，也无法找回）。口令只保存在内存中，锁定或退出 DeskTerm 即清除，不落盘、不进日志。",
+          "unlock": "解锁",
+          "conflict_title": "同步冲突：本地与云端都有修改",
+          "conflict_intro": "两份数据都已保留、未做任何覆盖：本地原地不动，云端密文副本保存在本机。请选择处理方式：",
+          "conflict_merge_cap": "合并（推荐）",
+          "conflict_merge_desc": "主机与私钥取两边并集，同名私钥都保留（云端那把改名），合并结果同步回云端。",
+          "conflict_local_cap": "保留本地",
+          "conflict_local_desc": "以本地为准上传覆盖云端；云端冲突副本仍保留在本机磁盘，事后可找回。",
+          "conflict_remote_cap": "保留远端",
+          "conflict_remote_desc": "以云端为准恢复到本地；被覆盖的本地私钥文件会先备份为 .conflict- 时间戳副本。",
+          "conflict_resolve": "按所选方式解决冲突",
+          "sync_now": "立即同步",
+          "sync_pull": "从云端拉取恢复",
+          "sync_change_pass": "更换同步口令…",
+          "sync_lock": "锁定（清除口令）",
+          "sync_actions_note": "「立即同步」会先与云端核对版本再上传；发现冲突时保留两份等你选择。「拉取恢复」以云端为准，本地有未同步修改时同样先进入冲突选择，绝不静默覆盖。",
+          "close": "关闭",
+          "help_title": "快捷键与复制粘贴口径",
+          "help_select": "选中文本",
+          "help_select_action": "自动复制到剪贴板",
+          "help_copy_action": "复制选中文本",
+          "help_paste_action": "粘贴（多行内容粘贴前会确认）",
+          "help_ctrlc_action": "中断远端进程（不复制）",
+          "help_find_action": "查找输出",
+          "help_tab_action": "切换页签",
+          "help_connect_key": "双击主机 / 主机上按 Enter",
+          "help_connect_action": "连接",
+          "help_list_key": "主机列表 ↑ / ↓",
+          "help_list_action": "移动选择（Space 仅选中）",
+          "help_esc_action": "关闭查找条 / 弹窗（确认框 = 取消）",
+          "help_note": "认证优先使用密钥或 ssh-agent；密码登录时在终端里直接输入，DeskTidy 不保存、不记录密码。首次连接的服务器指纹确认走系统 OpenSSH 的 known_hosts 机制，不会被绕过。",
+          "got_it": "知道了",
+          "paste_confirm_title": "粘贴确认",
+          "paste_confirm_body": "剪贴板内容包含回车/换行或控制字符，粘贴后可能立即在远端执行：\n\n{preview}\n\n确定粘贴吗？",
+          "sync_state_synced": "已同步",
+          "sync_state_pending": "待同步",
+          "sync_state_syncing": "同步中",
+          "sync_state_locked": "待解锁",
+          "sync_state_conflict": "同步冲突",
+          "sync_state_failed": "同步失败",
+          "sync_state_none": "未开启",
+          "sync_badge_aria": "同步状态：{state}，点击打开同步设置",
+          "sync_reconfirm": "同步状态尚未绑定当前账号，自动同步已关闭、不会自动上传。请确认上方账号无误后，输入同步口令并重新开启自动同步；或从云端拉取恢复。",
+          "sync_status_locked": "自动同步已开启，等待输入同步口令解锁。",
+          "sync_status_pending_dirty": "有本地变更待同步，将自动上传（离线时排队补传）。",
+          "sync_status_pending_check": "待与云端核对。",
+          "sync_status_syncing": "同步进行中…加密与网络在后台进行，终端可继续使用。",
+          "sync_status_synced": "已与云端同步。",
+          "sync_status_conflict": "本地与云端都有修改，两份都已保留，请在下方选择处理方式。",
+          "sync_status_failed": "同步失败，自动重试已停止。",
+          "sync_status_off": "自动同步未开启。",
+          "sync_status_off_unlocked": "自动同步未开启。已解锁，可从云端拉取恢复。",
+          "logged_in_as": "已登录（{login}）",
+          "logged_in": "已登录",
+          "not_logged_in_local": "未登录（本地模式）",
+          "account_title_logged_in": "已登录，点开同步与账号管理",
+          "account_title_logged_out_full": "未登录：主机与私钥仅存本机；登录后可同步到账号",
+          "sync_pass_change_title": "更换同步口令（新口令重新加密上传，成功前旧口令仍有效）",
+          "processing": "处理中…",
+          "confirm_change_sync": "确认更换并同步",
+          "unlock_enable_sync": "解锁并开启同步",
+          "unlock_pull": "解锁并拉取恢复",
+          "pull_confirm_title": "从云端拉取恢复",
+          "pull_confirm_body": "本地已有 {n} 台主机。拉取将以云端数据为准；若本地有未同步修改，会先进入冲突选择保留两份，不会静默覆盖。确定继续吗？",
+          "pass_too_short": "同步口令至少 12 个字符，建议用长口令短语，且不要与登录密码相同。",
+          "pass_change_repeat": "更换同步口令必须在「再次输入」里重复一遍确认。",
+          "pass_mismatch": "两次输入的同步口令不一致。",
+          "state_connecting": "连接中",
+          "state_connected": "已连接",
+          "state_exited": "已断开",
+          "state_none": "未连接",
+          "when_just_now": "刚刚",
+          "when_minutes": "{n} 分钟前",
+          "when_hours": "{n} 小时前",
+          "when_yesterday": "昨天",
+          "when_days": "{n} 天前",
+          "host_count_filtered": "{visible} / {total} 台",
+          "host_count": "{n} 台主机",
+          "host_aria": "{name}，{state}，Enter 连接",
+          "connect": "连接",
+          "edit": "编辑",
+          "delete": "删除",
+          "delete_host_title": "删除主机",
+          "delete_host_body": "确定删除「{name}」吗？此操作只删除本机保存的连接信息。",
+          "connect_to": "连接 {target}",
+          "reconnect": "重新连接",
+          "close_tab": "关闭页签",
+          "close_tab_named": "关闭页签 {title}",
+          "tab_title_state": "{title}（{state}）",
+          "toggle_hosts_show": "主机 ›",
+          "toggle_hosts_hide": "‹ 主机",
+          "toggle_hosts_title": "显示 / 隐藏主机列表",
+          "toggle_hosts_aria": "显示或隐藏主机列表",
+          "close_session_title": "关闭会话",
+          "close_session_body": "「{title}」仍在连接中，关闭页签将断开该会话。确定关闭吗？",
+          "status_title_state": "{title} · {state}",
+          "banner_conpty": "当前 Windows 版本不支持 ConPTY 伪终端（需要 Windows 10 1809 或更高版本），SSH 终端无法启动会话。",
+          "banner_no_ssh": "未找到系统 OpenSSH 客户端（ssh.exe）。请在「设置 → 应用 → 可选功能」中安装「OpenSSH 客户端」后重试。",
+          "banner_open_optional": "打开可选功能设置",
+          "banner_store_bad": "主机列表文件损坏或无法解密，已进入保护模式：可以连接已显示的主机，但保存将被拒绝以免覆盖磁盘原文。可从备份文件 ssh_hosts.json.bak 手工恢复。",
+          "banner_store_recovered": "主机列表已从备份恢复，下次保存将修复主文件。",
+          "session_exited": "会话已断开（退出码 {code}）",
+          "connect_failed": "连接失败",
+          "sync_reconfirm_pass": "请再次输入同步口令确认。",
+          "logged_in_open_sync_body": "本地已有 {n} 台主机。登录本身不会上传任何数据。开启自动同步时会先与云端核对：云端为空则加密上传本地，云端也有数据则保留两份让你选择合并，不会静默覆盖。现在打开同步设置吗？",
+          "logged_in_toast": "已登录。可在「同步」中开启自动同步或从云端恢复。",
+          "logout_confirm_body": "退出将同时退出 DeskTidy / DeskNote 的共享账号，停止自动同步并清除内存中的同步口令。本地主机、私钥与自动命令保留，云端密文不受影响。确定退出吗？",
+          "sync_login_first": "请先点上方「登录」登录账号，再开启同步。",
+          "enable_sync_title": "开启自动同步",
+          "enable_sync_body": "开启后，主机配置、私钥文件与自动命令将用同步口令加密后上传到你的账号（服务器只存密文）。本地与云端都有数据时保留两份让你选择合并，不会静默覆盖。确定开启吗？"
+      },
+      "en": {
+          "doc_title": "DeskTerm SSH Terminal",
+          "hosts_title": "SSH hosts",
+          "add_host_plus": "＋ Add host",
+          "add_host": "Add host",
+          "edit_host": "Edit host",
+          "host_search_ph": "Search name / address / user / note",
+          "host_search_aria": "Search hosts",
+          "clear_search": "Clear search",
+          "host_list_aria": "Host list",
+          "host_no_result": "No matching hosts.<br>Try another keyword, or clear the search to see all.",
+          "sidebar_empty": "No saved hosts yet.<br>Click “Add host” and enter a server address to connect. Passwords are never saved — type them in the terminal, or use a key / ssh-agent.<br>On a new device, sign in first, then",
+          "restore_from_cloud": "Restore hosts & keys from cloud…",
+          "login": "Sign in",
+          "account_title_logged_out": "Account: hosts and keys stay on this PC while signed out",
+          "terminal_settings": "Terminal settings",
+          "sync": "Sync",
+          "shortcuts": "Shortcuts",
+          "tabs_aria": "Terminal tabs",
+          "empty_title": "DeskTerm SSH Terminal",
+          "empty_hint": "Pick a host on the left to connect, or add a new one.<br>Tabs can connect to several servers at once; closing the window quits and disconnects every session.",
+          "recent": "Recent",
+          "all_hosts": "All hosts",
+          "search_output_ph": "Find in terminal output",
+          "search_prev_aria": "Previous match",
+          "search_next_aria": "Next match",
+          "search_close_aria": "Close find",
+          "search_no_match": "No matches",
+          "upload": "Upload file…",
+          "upload_title": "Upload a file to this host (scp)",
+          "download": "Download file…",
+          "download_title": "Download a file from this host (scp)",
+          "find": "Find",
+          "f_name": "Name",
+          "f_name_ph": "e.g. home server",
+          "f_host": "Host address",
+          "f_host_ph": "example.com or 192.168.1.10",
+          "f_port": "Port",
+          "f_user": "Username",
+          "f_user_ph": "Blank = from ssh config",
+          "f_identity": "Key file",
+          "f_identity_ph": "Blank = password / agent sign-in",
+          "browse": "Browse…",
+          "f_jump": "Jump host -J",
+          "f_jump_ph": "Optional, e.g. alice@bastion.example.com:2200",
+          "f_local": "Local forward -L",
+          "f_local_ph": "Optional, e.g. 8080:localhost:80; separate several with ;",
+          "f_remote": "Remote forward -R",
+          "f_remote_ph": "Optional, e.g. 7000:localhost:7000; separate several with ;",
+          "f_agent": "Forward ssh-agent (-A)",
+          "f_upload_dir": "Upload folder",
+          "f_upload_dir_ph": "scp upload target; blank = remote home",
+          "f_note": "Note",
+          "optional_ph": "Optional",
+          "f_startup_enabled": "Run commands after connecting",
+          "f_startup": "Startup commands",
+          "f_startup_ph": "One per line, run in order after connecting, e.g.:\ncd /srv/app\ntmux attach || tmux new",
+          "startup_hint": "Sent line by line once the shell is ready, echoed like typing. Before each line, sending pauses if a password / code / fingerprint prompt appears (e.g. sudo asking for a password) and resumes after you answer; if that takes too long, or a command runs too long, the rest are dropped with a terminal notice. <strong>Never put passwords or other secrets here</strong> (commands are stored encrypted with the host config and sync with it when sync is on). Max 50 lines, 1024 bytes per line.",
+          "host_form_hint": "Passwords are never saved: type them interactively in the terminal. The host list is DPAPI-encrypted on this PC. On first connect you will be asked to confirm the server fingerprint (known_hosts) — verify it before typing yes.",
+          "cancel": "Cancel",
+          "save": "Save",
+          "save_failed": "Save failed",
+          "s_font": "Font",
+          "s_font_ph": "Blank = default monospace stack",
+          "s_preview_label": "Preview",
+          "s_preview_text": "AaBb 0123 Preview $ ssh example.com",
+          "s_size": "Font size",
+          "settings_note": "Colors derive from the current DeskTidy theme (six presets). Switch theme in the main app and reopen this window to apply; terminal ANSI colors derive the same way.",
+          "apply": "Apply",
+          "download_dialog_title": "Download from server",
+          "d_path": "Remote path",
+          "d_path_ph": "e.g. ~/backup.tar.gz or /var/log/app.log",
+          "download_hint": "Next pick a local folder; the transfer runs as scp in a new tab (progress visible, Ctrl+C aborts). Files with the same name are overwritten.",
+          "download_go": "Choose folder & download",
+          "download_path_required": "Enter a remote path",
+          "confirm_title": "Confirm",
+          "confirm_yes": "OK",
+          "sync_dialog_title": "Host & key sync",
+          "sync_intro": "Host configs and key files are encrypted on this PC with your sync passphrase before upload to your star-nav account; the server only stores ciphertext and cannot decrypt it. Sign-in only proves account identity — the sync passphrase is separate from your login password and is never uploaded.",
+          "account_label": "Account: ",
+          "checking": "Checking…",
+          "logout": "Sign out",
+          "recheck": "Re-check",
+          "sync_login_hint": "Not signed in: hosts, keys and startup commands are encrypted on this PC only, fully usable. Sign in with the same account as DeskTidy / DeskNote to sync them (auto-sync is off by default and asks before enabling).",
+          "sync_auto_label": "<strong>Auto-sync</strong> (off by default; uploads about 5 s after a host change, queues offline and retries. Turning it off also clears the in-memory sync passphrase)",
+          "sync_status_checking": "Checking sync status…",
+          "sync_pass_title": "Sync passphrase",
+          "sync_pass2_label": "Repeat",
+          "sync_pass_ph": "At least 12 characters; not your login password",
+          "sync_pass2_ph": "Required when setting / changing the passphrase",
+          "sync_pass_hint": "Use a long passphrase sentence. If you forget it, cloud data cannot be recovered (local hosts and keys are unaffected, and it cannot be retrieved). It lives only in memory and is cleared on lock or exit — never written to disk or logs.",
+          "unlock": "Unlock",
+          "conflict_title": "Sync conflict: both local and cloud changed",
+          "conflict_intro": "Both copies are kept, nothing overwritten: local stays put, and the cloud ciphertext copy is saved on this PC. Choose how to resolve:",
+          "conflict_merge_cap": "Merge (recommended)",
+          "conflict_merge_desc": "Union of hosts and keys from both sides; same-name keys are both kept (the cloud one renamed), and the result syncs back.",
+          "conflict_local_cap": "Keep local",
+          "conflict_local_desc": "Upload local over cloud; the cloud conflict copy stays on this disk for later recovery.",
+          "conflict_remote_cap": "Keep remote",
+          "conflict_remote_desc": "Restore cloud over local; overwritten local key files are first backed up as .conflict- timestamped copies.",
+          "conflict_resolve": "Resolve conflict this way",
+          "sync_now": "Sync now",
+          "sync_pull": "Pull & restore from cloud",
+          "sync_change_pass": "Change sync passphrase…",
+          "sync_lock": "Lock (clear passphrase)",
+          "sync_actions_note": "“Sync now” checks versions with the cloud before uploading; on conflict both copies are kept for your choice. “Pull & restore” takes the cloud as truth, and unsynced local changes likewise go through conflict choice — never a silent overwrite.",
+          "close": "Close",
+          "help_title": "Shortcuts & copy/paste rules",
+          "help_select": "Select text",
+          "help_select_action": "Copies to clipboard automatically",
+          "help_copy_action": "Copy selected text",
+          "help_paste_action": "Paste (multi-line asks first)",
+          "help_ctrlc_action": "Interrupt remote process (no copy)",
+          "help_find_action": "Find in output",
+          "help_tab_action": "Switch tabs",
+          "help_connect_key": "Double-click host / Enter on host",
+          "help_connect_action": "Connect",
+          "help_list_key": "Host list ↑ / ↓",
+          "help_list_action": "Move selection (Space only selects)",
+          "help_esc_action": "Close find bar / dialogs (confirm = cancel)",
+          "help_note": "Keys or ssh-agent are preferred; for password sign-in, type it directly in the terminal — DeskTidy never saves or records passwords. First-connect fingerprint confirmation uses the system OpenSSH known_hosts mechanism and is never bypassed.",
+          "got_it": "Got it",
+          "paste_confirm_title": "Confirm paste",
+          "paste_confirm_body": "The clipboard contains line breaks or control characters; pasting may run immediately on the remote:\n\n{preview}\n\nPaste anyway?",
+          "sync_state_synced": "Synced",
+          "sync_state_pending": "Pending",
+          "sync_state_syncing": "Syncing",
+          "sync_state_locked": "Locked",
+          "sync_state_conflict": "Conflict",
+          "sync_state_failed": "Sync failed",
+          "sync_state_none": "Off",
+          "sync_badge_aria": "Sync status: {state}. Click to open sync settings",
+          "sync_reconfirm": "Sync is not bound to the current account yet; auto-sync is off and nothing will upload. Confirm the account above, enter the sync passphrase and re-enable auto-sync, or pull & restore from cloud.",
+          "sync_status_locked": "Auto-sync is on; enter the sync passphrase to unlock.",
+          "sync_status_pending_dirty": "Local changes are waiting to sync and will upload automatically (queued while offline).",
+          "sync_status_pending_check": "Waiting to check against the cloud.",
+          "sync_status_syncing": "Syncing… encryption and network run in the background; the terminal stays usable.",
+          "sync_status_synced": "In sync with the cloud.",
+          "sync_status_conflict": "Both local and cloud changed; both copies are kept. Choose how to resolve below.",
+          "sync_status_failed": "Sync failed; automatic retries stopped.",
+          "sync_status_off": "Auto-sync is off.",
+          "sync_status_off_unlocked": "Auto-sync is off. Unlocked — you can pull & restore from cloud.",
+          "logged_in_as": "Signed in ({login})",
+          "logged_in": "Signed in",
+          "not_logged_in_local": "Not signed in (local mode)",
+          "account_title_logged_in": "Signed in — open sync & account",
+          "account_title_logged_out_full": "Not signed in: hosts and keys stay on this PC; sign in to sync",
+          "sync_pass_change_title": "Change sync passphrase (re-encrypts and uploads; the old one stays valid until it succeeds)",
+          "processing": "Working…",
+          "confirm_change_sync": "Change & sync",
+          "unlock_enable_sync": "Unlock & enable sync",
+          "unlock_pull": "Unlock & pull",
+          "pull_confirm_title": "Pull & restore from cloud",
+          "pull_confirm_body": "You already have {n} local host(s). Pulling takes the cloud data as truth; unsynced local changes go through conflict choice first, never a silent overwrite. Continue?",
+          "pass_too_short": "Sync passphrase needs at least 12 characters; use a long phrase, different from your login password.",
+          "pass_change_repeat": "To change the passphrase, repeat it in the second field.",
+          "pass_mismatch": "The two passphrases do not match.",
+          "state_connecting": "Connecting",
+          "state_connected": "Connected",
+          "state_exited": "Disconnected",
+          "state_none": "Not connected",
+          "when_just_now": "just now",
+          "when_minutes": "{n} min ago",
+          "when_hours": "{n} h ago",
+          "when_yesterday": "yesterday",
+          "when_days": "{n} d ago",
+          "host_count_filtered": "{visible} / {total} hosts",
+          "host_count": "{n} host(s)",
+          "host_aria": "{name}, {state}, Enter to connect",
+          "connect": "Connect",
+          "edit": "Edit",
+          "delete": "Delete",
+          "delete_host_title": "Delete host",
+          "delete_host_body": "Delete “{name}”? This only removes the connection info saved on this PC.",
+          "connect_to": "Connect to {target}",
+          "reconnect": "Reconnect",
+          "close_tab": "Close tab",
+          "close_tab_named": "Close tab {title}",
+          "tab_title_state": "{title} ({state})",
+          "toggle_hosts_show": "Hosts ›",
+          "toggle_hosts_hide": "‹ Hosts",
+          "toggle_hosts_title": "Show / hide host list",
+          "toggle_hosts_aria": "Show or hide host list",
+          "close_session_title": "Close session",
+          "close_session_body": "“{title}” is still connected; closing the tab disconnects it. Close anyway?",
+          "status_title_state": "{title} · {state}",
+          "banner_conpty": "This Windows version does not support ConPTY (needs Windows 10 1809 or later); the SSH terminal cannot start sessions.",
+          "banner_no_ssh": "System OpenSSH client (ssh.exe) not found. Install “OpenSSH Client” under Settings → Apps → Optional features, then retry.",
+          "banner_open_optional": "Open Optional features",
+          "banner_store_bad": "The host list file is damaged or cannot be decrypted; protected mode is on: shown hosts can connect, but saving is refused so the on-disk original is not overwritten. Recover manually from ssh_hosts.json.bak.",
+          "banner_store_recovered": "Host list recovered from backup; the next save will repair the main file.",
+          "session_exited": "Session disconnected (exit code {code})",
+          "connect_failed": "Connection failed",
+          "sync_reconfirm_pass": "Enter the sync passphrase again to confirm.",
+          "logged_in_open_sync_body": "You already have {n} local host(s). Signing in uploads nothing by itself. Enabling auto-sync checks the cloud first: empty cloud gets your encrypted local data; existing cloud data is kept alongside for a merge choice — never a silent overwrite. Open sync settings now?",
+          "logged_in_toast": "Signed in. Enable auto-sync or restore from cloud under Sync.",
+          "logout_confirm_body": "Signing out also signs out of the shared DeskTidy / DeskNote account, stops auto-sync and clears the in-memory sync passphrase. Local hosts, keys and startup commands stay; cloud ciphertext is unaffected. Sign out?",
+          "sync_login_first": "Sign in with the button above before enabling sync.",
+          "enable_sync_title": "Enable auto-sync",
+          "enable_sync_body": "Host configs, key files and startup commands will be encrypted with your sync passphrase and uploaded to your account (server stores ciphertext only). If both sides have data, both are kept for a merge choice — never a silent overwrite. Enable?"
+      }
+  };
+  let lang = 'zh';
+  function tx(key, vars) {
+    const pack = I18N[lang === 'en' ? 'en' : 'zh'] || I18N.zh;
+    let s = pack[key] || I18N.zh[key] || key;
+    if (vars) {
+      Object.keys(vars).forEach((k) => {
+        s = s.split('{' + k + '}').join(String(vars[k]));
+      });
+    }
+    return s;
+  }
+  let appliedLang = null;
+  function applyLang(next) {
+    const want = next === 'en' ? 'en' : 'zh';
+    // State pushes arrive on every host change; re-rendering tabs/hosts
+    // each time would steal focus. Only a language change re-renders.
+    if (want === appliedLang) return;
+    appliedLang = want;
+    lang = want;
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    if (I18N.zh.doc_title) document.title = tx('doc_title');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = tx(el.getAttribute('data-i18n'));
+    });
+    // data-i18n-html: our own dictionary strings with <br>/<strong> only.
+    document.querySelectorAll('[data-i18n-html]').forEach((el) => {
+      el.innerHTML = tx(el.getAttribute('data-i18n-html'));
+    });
+    [['data-i18n-title', 'title'], ['data-i18n-placeholder', 'placeholder'],
+     ['data-i18n-aria', 'aria-label']].forEach(([dataAttr, attr]) => {
+      document.querySelectorAll('[' + dataAttr + ']').forEach((el) => {
+        el.setAttribute(attr, tx(el.getAttribute(dataAttr)));
+      });
+    });
+    // Re-render dynamic surfaces in the new language. Guards: applyLang
+    // first runs from the host state message, after this script loaded.
+    if (typeof renderHosts === 'function') renderHosts();
+    if (typeof renderTabs === 'function') renderTabs();
+    if (typeof renderSync === 'function') renderSync();
+    if (typeof renderBanner === 'function') renderBanner();
+    const hd = document.getElementById('host-dialog-title');
+    if (hd) hd.textContent = tx(editingHostId ? 'edit_host' : 'add_host');
+  }
+
 /* DeskTerm 页面逻辑。原生侧经 window.__deskterm(msg) 推状态/输出，
    页面经 chrome.webview.postMessage(JSON) 回动作。主机字段一律
    textContent 渲染，不拼 innerHTML。 */
@@ -661,6 +1119,22 @@ function toast(message) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 4200);
 }
 
+// 粘贴守卫：任意 \r / \n（包括单行末尾一个回车）都会在远端执行，
+// ESC 等控制字符还能驱动终端本身。这类粘贴必须先确认；普通单行
+// 文本直接发送。与宿主 secguard::PasteNeedsConfirm 同口径。
+function pasteNeedsConfirm(text) {
+  return /[\x00-\x08\x0a-\x1f\x7f]/.test(text);
+}
+function confirmPaste(session, text, send) {
+  if (!pasteNeedsConfirm(text)) { send(); return; }
+  const lines = text.split(/\r\n|\r|\n/).filter((s) => s.length > 0);
+  const preview = lines.slice(0, 3).join('\n').slice(0, 200);
+  askConfirm(tx('paste_confirm_title'),
+    tx('paste_confirm_body', {
+      preview: preview + (lines.length > 3 ? '\n…' : '')
+    }), send);
+}
+
 function askConfirm(title, body, onYes) {
   $('confirm-title').textContent = title;
   $('confirm-body').textContent = body;
@@ -675,10 +1149,14 @@ function askConfirm(title, body, onYes) {
    解锁后未经云端核对原生只报 pending，不谎报已同步。
    同步口令只经 postMessage 交原生驻内存，提交后立即清空输入框，
    不存页面状态、不落盘。 */
-const SYNC_STATES = {
-  synced: '已同步', pending: '待同步', syncing: '同步中',
-  locked: '待解锁', conflict: '同步冲突', failed: '同步失败',
+const SYNC_STATE_KEYS = {
+  synced: 'sync_state_synced', pending: 'sync_state_pending',
+  syncing: 'sync_state_syncing', locked: 'sync_state_locked',
+  conflict: 'sync_state_conflict', failed: 'sync_state_failed',
 };
+function syncStateLabel(state) {
+  return SYNC_STATE_KEYS[state] ? tx(SYNC_STATE_KEYS[state]) : '';
+}
 let syncState = 'none';
 let syncInfo = { state: 'none', enabled: false, unlocked: false,
                  dirty: false, busy: false, verified: false,
@@ -688,15 +1166,15 @@ let syncIntent = 'unlock';  // enable | pull | unlock
 let syncPassMode = 'unlock';  // unlock | change
 
 function setSyncState(state, detail) {
-  syncState = SYNC_STATES[state] ? state : 'none';
+  syncState = SYNC_STATE_KEYS[state] ? state : 'none';
   const badge = $('sync-badge');
   badge.dataset.state = syncState;
   badge.classList.toggle('show', syncState !== 'none');
-  $('sync-badge-text').textContent = SYNC_STATES[syncState] || '';
+  $('sync-badge-text').textContent = syncStateLabel(syncState);
   badge.title = detail || '';
-  badge.setAttribute('aria-label',
-    '同步状态：' + (SYNC_STATES[syncState] || '未开启') +
-    '，点击打开同步设置');
+  badge.setAttribute('aria-label', tx('sync_badge_aria', {
+    state: syncStateLabel(syncState) || tx('sync_state_none')
+  }));
 }
 
 function syncStatusText() {
@@ -705,9 +1183,7 @@ function syncStatusText() {
       syncInfo.state !== 'conflict') {
     // 换号/老状态未绑定当前账号：自动同步已关、不会自动上传，
     // 确认账号后重新开启（或拉取恢复）才绑定当前账号。
-    text = '同步状态尚未绑定当前账号，自动同步已关闭、不会自动' +
-      '上传。请确认上方账号无误后，输入同步口令并重新开启自动' +
-      '同步；或从云端拉取恢复。';
+    text = tx('sync_reconfirm');
     if (syncInfo.message && !text.includes(syncInfo.message)) {
       text += ' ' + syncInfo.message;
     }
@@ -715,28 +1191,27 @@ function syncStatusText() {
   }
   switch (syncInfo.state) {
     case 'locked':
-      text = '自动同步已开启，等待输入同步口令解锁。';
+      text = tx('sync_status_locked');
       break;
     case 'pending':
-      text = syncInfo.dirty
-        ? '有本地变更待同步，将自动上传（离线时排队补传）。'
-        : '待与云端核对。';
+      text = tx(syncInfo.dirty ? 'sync_status_pending_dirty'
+                               : 'sync_status_pending_check');
       break;
     case 'syncing':
-      text = '同步进行中…加密与网络在后台进行，终端可继续使用。';
+      text = tx('sync_status_syncing');
       break;
     case 'synced':
-      text = '已与云端同步。';
+      text = tx('sync_status_synced');
       break;
     case 'conflict':
-      text = '本地与云端都有修改，两份都已保留，请在下方选择处理方式。';
+      text = tx('sync_status_conflict');
       break;
     case 'failed':
-      text = '同步失败，自动重试已停止。';
+      text = tx('sync_status_failed');
       break;
     default:
-      text = '自动同步未开启。' +
-        (syncInfo.unlocked ? '已解锁，可从云端拉取恢复。' : '');
+      text = tx(syncInfo.unlocked ? 'sync_status_off_unlocked'
+                                  : 'sync_status_off');
   }
   if (syncInfo.message && !text.includes(syncInfo.message)) {
     text += ' ' + syncInfo.message;
@@ -759,17 +1234,18 @@ function maskLogin(login) {
 function renderSync() {
   setSyncState(syncInfo.state, syncInfo.message);
   $('sync-login-state').textContent = syncInfo.logged_in
-    ? ('已登录' + (syncInfo.login ? '（' + maskLogin(syncInfo.login) + '）' : ''))
-    : '未登录（本地模式）';
+    ? (syncInfo.login
+        ? tx('logged_in_as', { login: maskLogin(syncInfo.login) })
+        : tx('logged_in'))
+    : tx('not_logged_in_local');
   $('sync-login-hint').hidden = syncInfo.logged_in;
   $('btn-account-login').hidden = !!syncInfo.logged_in;
   $('btn-account-logout').hidden = !syncInfo.logged_in;
   const acct = $('btn-account');
   acct.textContent = syncInfo.logged_in
-    ? maskLogin(syncInfo.login || '已登录') : '登录';
-  acct.title = syncInfo.logged_in
-    ? '已登录，点开同步与账号管理'
-    : '未登录：主机与私钥仅存本机；登录后可同步到账号';
+    ? maskLogin(syncInfo.login || tx('logged_in')) : tx('login');
+  acct.title = tx(syncInfo.logged_in ? 'account_title_logged_in'
+                                     : 'account_title_logged_out_full');
   const sw = $('sync-enabled');
   sw.checked = !!syncInfo.enabled;
   // 未登录不能开启，但已开启时登出后仍可关闭。
@@ -779,16 +1255,15 @@ function renderSync() {
   line.textContent = syncStatusText();
   const showPass = !syncInfo.unlocked || syncPassMode === 'change';
   $('sync-pass-section').hidden = !showPass;
-  $('sync-pass-title').textContent = syncPassMode === 'change'
-    ? '更换同步口令（新口令重新加密上传，成功前旧口令仍有效）'
-    : '同步口令';
+  $('sync-pass-title').textContent = tx(syncPassMode === 'change'
+    ? 'sync_pass_change_title' : 'sync_pass_title');
   $('btn-sync-pass-cancel').hidden = syncPassMode !== 'change';
   const unlockBtn = $('btn-sync-unlock');
   unlockBtn.disabled = syncInfo.busy || !syncInfo.logged_in;
-  unlockBtn.textContent = syncInfo.busy ? '处理中…'
-    : syncPassMode === 'change' ? '确认更换并同步'
-    : syncIntent === 'enable' ? '解锁并开启同步'
-    : syncIntent === 'pull' ? '解锁并拉取恢复' : '解锁';
+  unlockBtn.textContent = tx(syncInfo.busy ? 'processing'
+    : syncPassMode === 'change' ? 'confirm_change_sync'
+    : syncIntent === 'enable' ? 'unlock_enable_sync'
+    : syncIntent === 'pull' ? 'unlock_pull' : 'unlock');
   $('btn-sync-now').disabled =
     syncInfo.busy || !syncInfo.enabled || !syncInfo.unlocked;
   $('btn-sync-pull').disabled = syncInfo.busy || !syncInfo.logged_in;
@@ -832,27 +1307,23 @@ function closeSyncDialog() {
 
 function confirmPullThen(fn) {
   if (!hosts.length) { fn(); return; }
-  askConfirm('从云端拉取恢复',
-    '本地已有 ' + hosts.length + ' 台主机。拉取将以云端数据为准；' +
-    '若本地有未同步修改，会先进入冲突选择保留两份，不会静默覆盖。' +
-    '确定继续吗？', fn);
+  askConfirm(tx('pull_confirm_title'),
+    tx('pull_confirm_body', { n: hosts.length }), fn);
 }
 
 function submitSyncPass() {
   const pass = $('sync-pass').value;
   const confirm = $('sync-pass2').value;
   if ([...pass].length < 12) {
-    syncFormError('同步口令至少 12 个字符，建议用长口令短语，' +
-                  '且不要与登录密码相同。', 'sync-pass');
+    syncFormError(tx('pass_too_short'), 'sync-pass');
     return;
   }
   if (syncPassMode === 'change' && !confirm) {
-    syncFormError('更换同步口令必须在「再次输入」里重复一遍确认。',
-                  'sync-pass2');
+    syncFormError(tx('pass_change_repeat'), 'sync-pass2');
     return;
   }
   if (confirm && confirm !== pass) {
-    syncFormError('两次输入的同步口令不一致。', 'sync-pass2');
+    syncFormError(tx('pass_mismatch'), 'sync-pass2');
     return;
   }
   syncFormError('');
@@ -880,8 +1351,10 @@ function submitSyncPass() {
 function sessionState(s) {
   return s.exited ? 'exited' : (s.gotOutput ? 'connected' : 'connecting');
 }
-const STATE_LABEL = { connecting: '连接中', connected: '已连接',
-                      exited: '已断开', none: '未连接' };
+const STATE_LABEL_KEYS = { connecting: 'state_connecting',
+  connected: 'state_connected', exited: 'state_exited',
+  none: 'state_none' };
+function stateLabel(st) { return tx(STATE_LABEL_KEYS[st] || 'state_none'); }
 function hostState(hostId) {
   let best = 'none';
   for (const s of sessions.values()) {
@@ -896,11 +1369,11 @@ function hostState(hostId) {
 function relativeWhen(ts) {
   if (!ts) return '';
   const diff = Math.floor(Date.now() / 1000) - ts;
-  if (diff < 60) return '刚刚';
-  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
-  if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
-  if (diff < 172800) return '昨天';
-  if (diff < 2592000) return Math.floor(diff / 86400) + ' 天前';
+  if (diff < 60) return tx('when_just_now');
+  if (diff < 3600) return tx('when_minutes', { n: Math.floor(diff / 60) });
+  if (diff < 86400) return tx('when_hours', { n: Math.floor(diff / 3600) });
+  if (diff < 172800) return tx('when_yesterday');
+  if (diff < 2592000) return tx('when_days', { n: Math.floor(diff / 86400) });
   const d = new Date(ts * 1000);
   return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
 }
@@ -925,8 +1398,9 @@ function renderHosts() {
   $('sidebar-empty').hidden = hosts.length !== 0;
   $('host-noresult').hidden = !(hosts.length && query && !visible.length);
   $('host-count').textContent = !hosts.length ? ''
-    : (query ? visible.length + ' / ' + hosts.length + ' 台'
-             : hosts.length + ' 台主机');
+    : (query ? tx('host_count_filtered',
+                  { visible: visible.length, total: hosts.length })
+             : tx('host_count', { n: hosts.length }));
   // 无搜索时分区：最近连接（有 last_connected 的前 5 台，原生已按
   // 最近优先排序）+ 其余主机；搜索时平铺结果不分区。
   const groups = [];
@@ -935,9 +1409,9 @@ function renderHosts() {
   } else {
     const recent = visible.filter((h) => h.last_connected > 0).slice(0, 5);
     const rest = visible.filter((h) => !recent.includes(h));
-    if (recent.length) groups.push({ title: '最近连接', items: recent });
+    if (recent.length) groups.push({ title: tx('recent'), items: recent });
     if (rest.length) {
-      groups.push({ title: recent.length ? '全部主机' : '', items: rest });
+      groups.push({ title: recent.length ? tx('all_hosts') : '', items: rest });
     }
   }
   for (const group of groups) {
@@ -965,12 +1439,12 @@ function hostItem(h) {
   item.setAttribute('aria-selected', h.id === selectedHostId ? 'true' : 'false');
   const st = hostState(h.id);
   item.setAttribute('aria-label',
-    h.name + '，' + STATE_LABEL[st] + '，Enter 连接');
+    tx('host_aria', { name: h.name, state: stateLabel(st) }));
   const name = document.createElement('div');
   name.className = 'host-name';
   const dot = document.createElement('span');
   dot.className = 'dot' + (st === 'none' ? '' : ' ' + st);
-  dot.title = STATE_LABEL[st];
+  dot.title = stateLabel(st);
   name.appendChild(dot);
   const label = document.createElement('span');
   label.className = 'label';
@@ -1005,10 +1479,11 @@ function hostItem(h) {
     b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
     actions.appendChild(b);
   };
-  mkBtn('连接', 'primary', () => connectHost(h.id));
-  mkBtn('编辑', '', () => openHostDialog(h));
-  mkBtn('删除', 'danger', () => {
-    askConfirm('删除主机', '确定删除「' + h.name + '」吗？此操作只删除本机保存的连接信息。',
+  mkBtn(tx('connect'), 'primary', () => connectHost(h.id));
+  mkBtn(tx('edit'), '', () => openHostDialog(h));
+  mkBtn(tx('delete'), 'danger', () => {
+    askConfirm(tx('delete_host_title'),
+      tx('delete_host_body', { name: h.name }),
       () => post({ type: 'delete_host', id: h.id }));
   });
   item.appendChild(actions);
@@ -1057,7 +1532,8 @@ function renderEmptyRecent() {
     const b = document.createElement('button');
     b.className = 'btn';
     b.textContent = h.name;
-    b.title = '连接 ' + (h.user ? h.user + '@' : '') + h.host;
+    b.title = tx('connect_to',
+      { target: (h.user ? h.user + '@' : '') + h.host });
     b.addEventListener('click', () => connectHost(h.id));
     row.appendChild(b);
   }
@@ -1067,7 +1543,7 @@ function renderEmptyRecent() {
 
 function openHostDialog(host) {
   editingHostId = host ? host.id : null;
-  $('host-dialog-title').textContent = host ? '编辑主机' : '添加主机';
+  $('host-dialog-title').textContent = tx(host ? 'edit_host' : 'add_host');
   $('f-name').value = host ? host.name : '';
   $('f-host').value = host ? host.host : '';
   $('f-port').value = host ? host.port : 22;
@@ -1158,10 +1634,10 @@ function createSession(msg) {
   const barText = document.createElement('span');
   const btnReconnect = document.createElement('button');
   btnReconnect.className = 'btn primary';
-  btnReconnect.textContent = '重新连接';
+  btnReconnect.textContent = tx('reconnect');
   const btnClose = document.createElement('button');
   btnClose.className = 'btn';
-  btnClose.textContent = '关闭页签';
+  btnClose.textContent = tx('close_tab');
   bar.appendChild(barText);
   bar.appendChild(btnReconnect);
   bar.appendChild(btnClose);
@@ -1185,7 +1661,7 @@ function createSession(msg) {
     search.onDidChangeResults(({ resultIndex, resultCount }) => {
       const el = $('search-count');
       el.textContent = resultCount
-        ? (resultIndex + 1) + ' / ' + resultCount : '无匹配';
+        ? (resultIndex + 1) + ' / ' + resultCount : tx('search_no_match');
       $('searchbar').classList.toggle('nomatch', !resultCount);
     });
   }
@@ -1206,6 +1682,19 @@ function createSession(msg) {
       post({ type: 'input', session: session.id, data_b64: textToB64(data) });
     }
   });
+  pane.addEventListener('paste', (ev) => {
+    if (session.exited || !ev.clipboardData) return;
+    const text = ev.clipboardData.getData('text');
+    if (!text || !pasteNeedsConfirm(text)) return;  // plain text: xterm path
+    ev.preventDefault();
+    ev.stopPropagation();
+    confirmPaste(session, text, () => {
+      if (!session.exited) {
+        post({ type: 'input', session: session.id,
+               data_b64: textToB64(text) });
+      }
+    });
+  }, true);
   term.onResize(({ cols, rows }) => {
     post({ type: 'resize', session: session.id, cols, rows });
     if (session.id === activeSessionId) updateStatus();
@@ -1268,10 +1757,10 @@ function renderTabs() {
   bar.textContent = '';
   const toggle = document.createElement('button');
   toggle.id = 'btn-toggle-sidebar';
-  toggle.textContent = document.body.classList.contains('sidebar-collapsed')
-    ? '主机 ›' : '‹ 主机';
-  toggle.title = '显示 / 隐藏主机列表';
-  toggle.setAttribute('aria-label', '显示或隐藏主机列表');
+  toggle.textContent = tx(document.body.classList
+    .contains('sidebar-collapsed') ? 'toggle_hosts_show' : 'toggle_hosts_hide');
+  toggle.title = tx('toggle_hosts_title');
+  toggle.setAttribute('aria-label', tx('toggle_hosts_aria'));
   toggle.addEventListener('click', () => {
     document.body.classList.toggle('sidebar-collapsed');
     renderTabs();
@@ -1287,7 +1776,7 @@ function renderTabs() {
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-selected',
       s.id === activeSessionId ? 'true' : 'false');
-    tab.title = s.title + '（' + STATE_LABEL[st] + '）';
+    tab.title = tx('tab_title_state', { title: s.title, state: stateLabel(st) });
     const dot = document.createElement('span');
     dot.className = 'dot ' + st;
     const label = document.createElement('span');
@@ -1296,8 +1785,8 @@ function renderTabs() {
     const close = document.createElement('button');
     close.className = 'close';
     close.textContent = '✕';
-    close.title = '关闭页签';
-    close.setAttribute('aria-label', '关闭页签 ' + s.title);
+    close.title = tx('close_tab');
+    close.setAttribute('aria-label', tx('close_tab_named', { title: s.title }));
     close.addEventListener('click', (ev) => {
       ev.stopPropagation();
       closeSession(s.id, false);
@@ -1370,8 +1859,8 @@ function closeSession(id, alreadyExited) {
     renderHosts();
   };
   if (!s.exited && !alreadyExited) {
-    askConfirm('关闭会话',
-      '「' + s.title + '」仍在连接中，关闭页签将断开该会话。确定关闭吗？',
+    askConfirm(tx('close_session_title'),
+      tx('close_session_body', { title: s.title }),
       doClose);
   } else {
     doClose();
@@ -1383,12 +1872,13 @@ function updateStatus() {
   const dot = $('status-dot');
   if (!s) {
     dot.className = 'dot';
-    $('status-text').textContent = '未连接';
+    $('status-text').textContent = tx('state_none');
     $('status-dims').textContent = '';
   } else {
     const st = sessionState(s);
     dot.className = 'dot ' + st;
-    $('status-text').textContent = s.title + ' · ' + STATE_LABEL[st];
+    $('status-text').textContent =
+      tx('status_title_state', { title: s.title, state: stateLabel(st) });
     $('status-dims').textContent = s.term.cols + ' × ' + s.term.rows;
   }
   const hasHost = !!(s && s.hostId);
@@ -1450,18 +1940,15 @@ function renderBanner() {
   let text = '';
   let action = null;
   if (!env.conpty_ok) {
-    text = '当前 Windows 版本不支持 ConPTY 伪终端（需要 Windows 10 1809 ' +
-      '或更高版本），SSH 终端无法启动会话。';
+    text = tx('banner_conpty');
   } else if (!env.ssh_found) {
-    text = '未找到系统 OpenSSH 客户端（ssh.exe）。请在「设置 → 应用 → ' +
-      '可选功能」中安装「OpenSSH 客户端」后重试。';
-    action = { label: '打开可选功能设置', type: 'open_optional_features' };
+    text = tx('banner_no_ssh');
+    action = { label: tx('banner_open_optional'),
+               type: 'open_optional_features' };
   } else if (!env.store_ok) {
-    text = '主机列表文件损坏或无法解密，已进入保护模式：可以连接已显示的' +
-      '主机，但保存将被拒绝以免覆盖磁盘原文。可从备份文件 ' +
-      'ssh_hosts.json.bak 手工恢复。';
+    text = tx('banner_store_bad');
   } else if (env.store_recovered) {
-    text = '主机列表已从备份恢复，下次保存将修复主文件。';
+    text = tx('banner_store_recovered');
   }
   if (!text) {
     banner.classList.remove('show');
@@ -1483,6 +1970,7 @@ function renderBanner() {
 window.__deskterm = (msg) => {
   switch (msg.type) {
     case 'state':
+      applyLang(msg.lang);
       hosts = msg.hosts || [];
       settings = msg.settings || settings;
       env = msg.env || env;
@@ -1522,7 +2010,7 @@ window.__deskterm = (msg) => {
       if (s) {
         s.exited = true;
         s.exitCode = msg.exit_code;
-        s.barText.textContent = '会话已断开（退出码 ' + msg.exit_code + '）';
+        s.barText.textContent = tx('session_exited', { code: msg.exit_code });
         s.bar.classList.add('show');
         renderTabs();
         renderHosts();
@@ -1530,11 +2018,11 @@ window.__deskterm = (msg) => {
       break;
     }
     case 'session_error':
-      toast(msg.message || '连接失败');
+      toast(msg.message || tx('connect_failed'));
       break;
     case 'form_error': {
       const el = $('form-error');
-      el.textContent = msg.message || '保存失败';
+      el.textContent = msg.message || tx('save_failed');
       el.classList.add('show');
       break;
     }
@@ -1550,14 +2038,7 @@ window.__deskterm = (msg) => {
       if (s && !s.exited && msg.text) {
         const sendPaste = () => post({ type: 'input', session: s.id,
                                        data_b64: textToB64(msg.text) });
-        // 多行粘贴会在远端逐行执行，先确认（防误粘贴命令）。
-        if (/\n/.test(msg.text.replace(/\n$/, ''))) {
-          askConfirm('粘贴多行文本',
-            '剪贴板内容包含多行，粘贴后将在远端逐行执行。确定粘贴吗？',
-            sendPaste);
-        } else {
-          sendPaste();
-        }
+        confirmPaste(s, msg.text, sendPaste);
       }
       break;
     }
@@ -1574,7 +2055,7 @@ window.__deskterm = (msg) => {
       }
       renderSync();
       if (msg.need_confirm) {
-        syncFormError(msg.message || '请再次输入同步口令确认。',
+        syncFormError(msg.message || tx('sync_reconfirm_pass'),
                       'sync-pass2');
       }
       break;
@@ -1584,14 +2065,11 @@ window.__deskterm = (msg) => {
     case 'account_logged_in': {
       // 首次登录本地已有数据：不静默上传/覆盖，引导明确选择。
       if (hosts.length && !syncInfo.enabled) {
-        askConfirm('已登录',
-          '本地已有 ' + hosts.length + ' 台主机。登录本身不会上传' +
-          '任何数据。开启自动同步时会先与云端核对：云端为空则' +
-          '加密上传本地，云端也有数据则保留两份让你选择合并，' +
-          '不会静默覆盖。现在打开同步设置吗？',
+        askConfirm(tx('logged_in'),
+          tx('logged_in_open_sync_body', { n: hosts.length }),
           () => openSyncDialog());
       } else {
-        toast('已登录。可在「同步」中开启自动同步或从云端恢复。');
+        toast(tx('logged_in_toast'));
       }
       break;
     }
@@ -1693,7 +2171,7 @@ $('btn-download-go').addEventListener('click', () => {
   if (!s || !s.hostId) return;
   if (!path) {
     const el = $('download-error');
-    el.textContent = '请填写远端路径';
+    el.textContent = tx('download_path_required');
     el.classList.add('show');
     return;
   }
@@ -1731,10 +2209,7 @@ $('btn-account').addEventListener('click', () => {
 $('btn-account-login').addEventListener('click', () =>
   post({ type: 'account_login' }));
 $('btn-account-logout').addEventListener('click', () => {
-  askConfirm('退出登录',
-    '退出将同时退出 DeskTidy / DeskNote 的共享账号，停止自动同步' +
-    '并清除内存中的同步口令。本地主机、私钥与自动命令保留，' +
-    '云端密文不受影响。确定退出吗？',
+  askConfirm(tx('logout'), tx('logout_confirm_body'),
     () => post({ type: 'account_logout' }));
 });
 $('f-startup-enabled').addEventListener('change', (ev) => {
@@ -1751,14 +2226,11 @@ $('sync-enabled').addEventListener('change', (ev) => {
   if (ev.target.checked) {
     if (!syncInfo.logged_in) {
       ev.target.checked = false;
-      syncFormError('请先点上方「登录」登录账号，再开启同步。');
+      syncFormError(tx('sync_login_first'));
       return;
     }
     ev.target.checked = false;  // 确认/解锁成功后才真正开启
-    askConfirm('开启自动同步',
-      '开启后，主机配置、私钥文件与自动命令将用同步口令加密后' +
-      '上传到你的账号（服务器只存密文）。本地与云端都有数据时' +
-      '会保留两份让你选择合并，不会静默覆盖。确定开启吗？', () => {
+    askConfirm(tx('enable_sync_title'), tx('enable_sync_body'), () => {
         if (!syncInfo.unlocked) {
           syncIntent = 'enable';
           syncPassMode = 'unlock';

@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-cADHYz8+bva+7t1tUTYyKyweVwUxOjd2/j4cFO69EIc=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>查找</title>
 <style>
@@ -166,8 +167,8 @@
 <div id="find-root">
   <div id="card">
     <div class="head">
-      <h1 class="title" id="title">查找</h1>
-      <button id="close" type="button" aria-label="关闭">×</button>
+      <h1 class="title" id="title" data-i18n="title_find">查找</h1>
+      <button id="close" type="button" aria-label="关闭" data-i18n-aria="close">×</button>
     </div>
 
     <div class="row">
@@ -176,15 +177,15 @@
           <circle cx="7" cy="7" r="4.5"></circle>
           <path d="M10.5 10.5 14 14" stroke-linecap="round"></path>
         </svg>
-        <input id="find" type="text" placeholder="查找内容" />
+        <input id="find" type="text" placeholder="查找内容" data-i18n-placeholder="find_ph" />
       </label>
       <div class="nav">
-        <button class="icon-btn" id="btn-prev" type="button" title="查找上一个">
+        <button class="icon-btn" id="btn-prev" type="button" title="查找上一个" data-i18n-title="prev">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
             <path d="M4 10 8 6l4 4" stroke-linecap="round" stroke-linejoin="round"></path>
           </svg>
         </button>
-        <button class="icon-btn" id="btn-next" type="button" title="查找下一个">
+        <button class="icon-btn" id="btn-next" type="button" title="查找下一个" data-i18n-title="next">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
             <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"></path>
           </svg>
@@ -197,28 +198,92 @@
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
           <path d="M3 5h8l-2-2M13 11H5l2 2" stroke-linecap="round" stroke-linejoin="round"></path>
         </svg>
-        <input id="replace" type="text" placeholder="替换为" />
+        <input id="replace" type="text" placeholder="替换为" data-i18n-placeholder="replace_ph" />
       </label>
     </div>
 
     <div class="opts">
-      <label class="chip" id="chip-case"><input type="checkbox" id="case" />区分大小写</label>
-      <label class="chip" id="chip-word"><input type="checkbox" id="word" />全字匹配</label>
-      <label class="chip" id="chip-regex"><input type="checkbox" id="regex" />正则</label>
-      <label class="chip on" id="chip-wrap"><input type="checkbox" id="wrap" checked />循环</label>
-      <label class="chip" id="all-tabs-wrap"><input type="checkbox" id="all_tabs" />所有页签</label>
+      <label class="chip" id="chip-case"><input type="checkbox" id="case" /><span data-i18n="match_case">区分大小写</span></label>
+      <label class="chip" id="chip-word"><input type="checkbox" id="word" /><span data-i18n="whole_word">全字匹配</span></label>
+      <label class="chip" id="chip-regex"><input type="checkbox" id="regex" /><span data-i18n="regex">正则</span></label>
+      <label class="chip on" id="chip-wrap"><input type="checkbox" id="wrap" checked /><span data-i18n="wrap">循环</span></label>
+      <label class="chip" id="all-tabs-wrap"><input type="checkbox" id="all_tabs" /><span data-i18n="all_tabs">所有页签</span></label>
     </div>
 
     <div id="status"></div>
 
     <div class="foot">
-      <button class="btn" id="btn-replace">替换</button>
-      <button class="btn" id="btn-replace-all">全部替换</button>
-      <button class="btn primary" id="btn-next2">查找下一个</button>
+      <button class="btn" id="btn-replace" data-i18n="replace">替换</button>
+      <button class="btn" id="btn-replace-all" data-i18n="replace_all">全部替换</button>
+      <button class="btn primary" id="btn-next2" data-i18n="next">查找下一个</button>
     </div>
   </div>
 </div>
 <script>
+  // i18n 第三批：宿主 state.lang 下发语言；静态文案 data-i18n
+  // （-title/-placeholder/-aria 为属性），动态文案 tx(key, vars)，
+  // {n} 等占位由 tx 替换。zh 为原文，en 缺失回退 zh，永不空白。
+  const I18N = {
+      "zh": {
+          "doc_title": "查找",
+          "title_find": "查找",
+          "title_replace": "替换",
+          "close": "关闭",
+          "find_ph": "查找内容",
+          "prev": "查找上一个",
+          "next": "查找下一个",
+          "replace_ph": "替换为",
+          "match_case": "区分大小写",
+          "whole_word": "全字匹配",
+          "regex": "正则",
+          "wrap": "循环",
+          "all_tabs": "所有页签",
+          "replace": "替换",
+          "replace_all": "全部替换"
+      },
+      "en": {
+          "doc_title": "Find",
+          "title_find": "Find",
+          "title_replace": "Replace",
+          "close": "Close",
+          "find_ph": "Find",
+          "prev": "Find previous",
+          "next": "Find next",
+          "replace_ph": "Replace with",
+          "match_case": "Match case",
+          "whole_word": "Whole word",
+          "regex": "Regex",
+          "wrap": "Wrap around",
+          "all_tabs": "All tabs",
+          "replace": "Replace",
+          "replace_all": "Replace all"
+      }
+  };
+  let lang = 'zh';
+  function tx(key, vars) {
+    const pack = I18N[lang === 'en' ? 'en' : 'zh'] || I18N.zh;
+    let s = pack[key] || I18N.zh[key] || key;
+    if (vars) {
+      Object.keys(vars).forEach((k) => {
+        s = s.split('{' + k + '}').join(String(vars[k]));
+      });
+    }
+    return s;
+  }
+  function applyLang(next) {
+    lang = next === 'en' ? 'en' : 'zh';
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    if (I18N.zh.doc_title) document.title = tx('doc_title');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = tx(el.getAttribute('data-i18n'));
+    });
+    [['data-i18n-title', 'title'], ['data-i18n-placeholder', 'placeholder'],
+     ['data-i18n-aria', 'aria-label']].forEach(([dataAttr, attr]) => {
+      document.querySelectorAll('[' + dataAttr + ']').forEach((el) => {
+        el.setAttribute(attr, tx(el.getAttribute(dataAttr)));
+      });
+    });
+  }
   function post(msg) {
     try { chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) {}
   }
@@ -255,9 +320,12 @@
   var initializedFocus = false;
   window.applyState = function(m) {
     if (!m || m.type !== 'state') return;
+    applyLang(m.lang);
     if (m.replace_mode) document.body.classList.add('replace');
     else document.body.classList.remove('replace');
-    document.getElementById('title').textContent = m.replace_mode ? '替换' : '查找';
+    document.getElementById('title').textContent =
+      tx(m.replace_mode ? 'title_replace' : 'title_find');
+    document.title = tx(m.replace_mode ? 'title_replace' : 'doc_title');
     var findEl = document.getElementById('find');
     var repEl = document.getElementById('replace');
     if (typeof m.find === 'string' && document.activeElement !== findEl) findEl.value = m.find;

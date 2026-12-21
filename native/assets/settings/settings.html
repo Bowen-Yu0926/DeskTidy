@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-FCbNKfrKSwW8YcOEFWjLtU4uvmhqI4V7vcyuf4FpFVA='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
@@ -1251,10 +1252,10 @@
       </button>
       <button class="nav" data-page="admin" id="nav-admin" hidden>
         <svg viewBox="0 0 18 18"><circle cx="9" cy="6" r="2.6"/><path d="M4 15c0-2.5 2.2-4 5-4s5 1.5 5 4"/><path d="M13.5 3.5l1 1M14.5 3.5l-1 1"/></svg>
-        <span>账号管理</span>
+        <span data-i18n="nav_admin">账号管理</span>
       </button>
     </div>
-    <button class="help-btn" data-act="toc" title="查看全部设置项的位置">全部设置</button>
+    <button class="help-btn" data-act="toc" title="查看全部设置项的位置" data-i18n-title="toc_all_title" data-i18n="toc_all">全部设置</button>
     <button class="help-btn" data-act="help" data-i18n="help">帮助</button>
   </aside>
   <main class="main">
@@ -1267,21 +1268,21 @@
         <div class="page-badge" id="org-badge">未归入 0</div>
       </div>
       <div class="kpi" id="org-kpi">
-        <div class="tile"><div class="value" id="kpi-pending">0</div><div class="label">未归入</div></div>
-        <div class="tile"><div class="value" id="kpi-organized">0</div><div class="label">已在分区</div></div>
-        <div class="tile"><div class="value" id="kpi-total">0</div><div class="label">桌面合计</div></div>
+        <div class="tile"><div class="value" id="kpi-pending">0</div><div class="label" data-i18n="org_unfiled">未归入</div></div>
+        <div class="tile"><div class="value" id="kpi-organized">0</div><div class="label" data-i18n="org_in_fences">已在分区</div></div>
+        <div class="tile"><div class="value" id="kpi-total">0</div><div class="label" data-i18n="org_total">桌面合计</div></div>
       </div>
       <div class="card">
         <div class="card-head">
           <div class="titles">
-            <h3>待整理</h3>
-            <p class="hint">已归入分区的项目不会出现。「一键整理」只处理未归入项；「重新整理」按当前规则重排全部。</p>
+            <h3 data-i18n="org_pending_title">待整理</h3>
+            <p class="hint" data-i18n="org_pending_hint">已归入分区的项目不会出现。「一键整理」只处理未归入项；「重新整理」按当前规则重排全部。</p>
           </div>
           <div class="actions">
-            <button class="btn primary" data-act="org_virtual">一键整理</button>
-            <button class="btn" data-act="org_reassign" title="按当前分区规则重新分配桌面上的全部项目（含已归入的）">重新整理</button>
-            <button class="btn" data-act="org_preview">预览</button>
-            <button class="btn" data-act="refresh">刷新</button>
+            <button class="btn primary" data-act="org_virtual" data-i18n="org_run">一键整理</button>
+            <button class="btn" data-act="org_reassign" title="按当前分区规则重新分配桌面上的全部项目（含已归入的）" data-i18n-title="org_rerun_title" data-i18n="org_rerun">重新整理</button>
+            <button class="btn" data-act="org_preview" data-i18n="common_preview">预览</button>
+            <button class="btn" data-act="refresh" data-i18n="common_refresh">刷新</button>
           </div>
         </div>
         <p class="files-status-hint" id="files-status"></p>
@@ -1289,21 +1290,21 @@
           <div class="org-list">
             <div class="files-empty-state" id="files-empty">
               <div class="files-empty-kicker">DESK · CLEAR</div>
-              <div class="files-empty-title">桌面已整理完毕</div>
-              <div class="files-empty-body">新出现在桌面且匹配规则的项目会显示在左侧列表。</div>
+              <div class="files-empty-title" data-i18n="org_done_title">桌面已整理完毕</div>
+              <div class="files-empty-body" data-i18n="org_done_body">新出现在桌面且匹配规则的项目会显示在左侧列表。</div>
             </div>
             <div class="files-table-wrap" id="files-table-wrap">
               <table class="files-table" id="files-table">
-                <thead><tr><th>名称</th><th>类型</th><th>大小</th></tr></thead>
+                <thead><tr><th data-i18n="common_name">名称</th><th data-i18n="org_col_type">类型</th><th data-i18n="org_col_size">大小</th></tr></thead>
                 <tbody id="files-tbody"></tbody>
               </table>
             </div>
           </div>
           <aside class="org-preview-panel" id="org-preview-panel">
-            <h3 class="panel-title">整理预览</h3>
-            <p class="hint">干跑预览 · 不会改动桌面</p>
+            <h3 class="panel-title" data-i18n="org_preview_title">整理预览</h3>
+            <p class="hint" data-i18n="org_preview_hint">干跑预览 · 不会改动桌面</p>
             <div class="summary" id="org-summary">尚未预览</div>
-            <div class="section" id="org-pins-label" style="display:none">将钉入</div>
+            <div class="section" id="org-pins-label" style="display:none" data-i18n="org_will_pin">将钉入</div>
             <ul class="pins" id="org-pins" style="display:none"></ul>
             <p class="empty-hint" id="org-pins-empty">点「预览」或「刷新」查看干跑结果</p>
           </aside>
@@ -1322,17 +1323,17 @@
       <div class="card fence-layout-card">
         <div class="card-head">
           <div class="titles">
-            <h3>桌面分页与分区</h3>
+            <h3 data-i18n="fence_pages_title">桌面分页与分区</h3>
             <p class="hint" id="fence-card-hint">分页切换本软件分区（≠ Windows 虚拟桌面）。左列表选分页，右卡片为各分区预览。</p>
           </div>
           <div class="head-right">
-            <button class="btn" data-act="collapse_all" title="一键折叠/展开当前页所有分区">折叠/展开全部</button>
+            <button class="btn" data-act="collapse_all" title="一键折叠/展开当前页所有分区" data-i18n-title="fence_collapse_expand_title" data-i18n="fence_collapse_expand_all">折叠/展开全部</button>
             <span class="fence-date" id="fence-date"></span>
             <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
-              <span class="hint" style="margin:0">分页显示</span>
-              <select id="ext_page_display_mode" title="二选一：在宠物身旁显示气泡簇 Dock，或在屏幕右侧显示灵动岛">
-                <option value="pet">宠物气泡</option>
-                <option value="edge">右侧灵动岛</option>
+              <span class="hint" style="margin:0" data-i18n="fence_page_display">分页显示</span>
+              <select id="ext_page_display_mode" title="二选一：在宠物身旁显示气泡簇 Dock，或在屏幕右侧显示灵动岛" data-i18n-title="fence_page_display_title">
+                <option value="pet" data-i18n="fence_page_display_pet">宠物气泡</option>
+                <option value="edge" data-i18n="fence_page_display_edge">右侧灵动岛</option>
               </select>
             </label>
           </div>
@@ -1346,7 +1347,7 @@
         </div>
         <div class="fence-columns">
           <div class="fence-col-pages">
-            <h4 class="fence-col-label">分页</h4>
+            <h4 class="fence-col-label" data-i18n="page_default_name">分页</h4>
             <div id="page-list" class="page-list"></div>
           </div>
           <div class="fence-col-fences">
@@ -1358,10 +1359,10 @@
 
       <!-- 快捷文件夹：原在「扩展功能」页，与分页同属一个概念，归并至此 -->
       <div class="card">
-        <h3>快捷文件夹</h3>
-        <p class="hint">显示在右侧灵动岛下方（分页显示选「右侧灵动岛」时）。单击打开文件夹；右键可打开或在资源管理器中定位。</p>
+        <h3 data-i18n="fence_quick_folders">快捷文件夹</h3>
+        <p class="hint" data-i18n="fence_quick_folders_hint">显示在右侧灵动岛下方（分页显示选「右侧灵动岛」时）。单击打开文件夹；右键可打开或在资源管理器中定位。</p>
         <div class="row" style="margin-top:0">
-          <button class="btn primary" data-act="folders">添加文件夹</button>
+          <button class="btn primary" data-act="folders" data-i18n="fence_add_folder">添加文件夹</button>
         </div>
         <div id="page-folders-list" class="page-folders-list"></div>
       </div>
@@ -1374,32 +1375,32 @@
       </div>
       <div class="card">
         <div class="card-head">
-          <h3>快照</h3>
+          <h3 data-i18n="common_snapshot">快照</h3>
           <span class="page-badge" id="snap-count-badge">0</span>
         </div>
-        <p class="hint">保存当前分区布局与样式（位置、大小、折叠、外观、分页等）。卡片可应用或删除；双击也可应用。</p>
+        <p class="hint" data-i18n="snap_hint">保存当前分区布局与样式（位置、大小、折叠、外观、分页等）。卡片可应用或删除；双击也可应用。</p>
         <div id="snap-grid" class="snap-grid"></div>
         <div class="row">
-          <button class="btn primary" data-act="snap_save">保存当前布局</button>
-          <button class="btn" data-act="snap_refresh">刷新</button>
+          <button class="btn primary" data-act="snap_save" data-i18n="snap_save_current">保存当前布局</button>
+          <button class="btn" data-act="snap_refresh" data-i18n="common_refresh">刷新</button>
         </div>
       </div>
       <div id="snap-preview-overlay" class="snap-preview-overlay" role="dialog" aria-modal="true">
         <div class="snap-preview-card">
           <div class="snap-preview-head">
             <div class="snap-preview-titles">
-              <span class="snap-preview-kicker">布局快照 · 放大预览</span>
+              <span class="snap-preview-kicker" data-i18n="snap_preview_kicker">布局快照 · 放大预览</span>
               <h3 id="snap-preview-title">布局预览</h3>
             </div>
-            <button type="button" class="snap-preview-x" id="snap-preview-x" title="关闭" aria-label="关闭">×</button>
+            <button type="button" class="snap-preview-x" id="snap-preview-x" title="关闭" aria-label="关闭" data-i18n-title="common_close" data-i18n-aria="common_close">×</button>
           </div>
           <div class="snap-meta-chips snap-preview-meta" id="snap-preview-meta"></div>
           <div class="snap-preview-pages" id="snap-preview-pages" hidden></div>
           <div class="st-thumb" id="snap-preview-thumb"></div>
           <div class="snap-preview-foot">
-            <span class="snap-foot-hint">应用后将按快照恢复分区位置、样式与分页，当前布局会被覆盖。</span>
-            <button type="button" class="btn" id="snap-preview-close">关闭</button>
-            <button type="button" class="btn primary" id="snap-preview-apply">应用此快照</button>
+            <span class="snap-foot-hint" data-i18n="snap_apply_hint">应用后将按快照恢复分区位置、样式与分页，当前布局会被覆盖。</span>
+            <button type="button" class="btn" id="snap-preview-close" data-i18n="common_close">关闭</button>
+            <button type="button" class="btn primary" id="snap-preview-apply" data-i18n="snap_apply_this">应用此快照</button>
           </div>
         </div>
       </div>
@@ -1411,21 +1412,21 @@
         <p class="page-sub" data-i18n="sub_pet">形象、互动与桌面显示</p>
       </div>
       <div class="card">
-        <h3>桌面宠物</h3>
-        <p class="hint">启用后宠物会出现在桌面；隐藏后可点下方「显示到桌面」找回。</p>
-        <p class="hint">点击卡片即可切换形象；桌面点宠物即可互动。</p>
+        <h3 data-i18n="nav_pet">桌面宠物</h3>
+        <p class="hint" data-i18n="pet_hint1">启用后宠物会出现在桌面；隐藏后可点下方「显示到桌面」找回。</p>
+        <p class="hint" data-i18n="pet_hint2">点击卡片即可切换形象；桌面点宠物即可互动。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="pet3" /> 启用桌面宠物</label>
+          <label class="toggle"><input type="checkbox" id="pet3" /> <span data-i18n="pet_enable">启用桌面宠物</span></label>
         </div>
         <div class="field-row">
-          <span class="label">宠物大小</span>
+          <span class="label" data-i18n="pet_size">宠物大小</span>
           <input type="range" id="ext_pet_scale" min="50" max="160" step="5" value="100" style="flex:1" />
           <span id="ext_pet_scale_lbl" class="hint" style="margin:0;min-width:3rem">100%</span>
         </div>
-        <div class="group">选择宠物形象</div>
+        <div class="group" data-i18n="pet_choose">选择宠物形象</div>
         <div id="pet-char-grid" class="pet-char-grid"></div>
         <div class="row" style="margin-top:12px">
-          <button class="btn primary" data-act="pet_show" type="button">显示到桌面</button>
+          <button class="btn primary" data-act="pet_show" type="button" data-i18n="pet_show">显示到桌面</button>
         </div>
         <input type="hidden" id="ext_pet_character" />
       </div>
@@ -1440,33 +1441,33 @@
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">钥</div>
-          <h3>身份验证器（TOTP）</h3>
+          <h3 data-i18n="ext_totp_title">身份验证器（TOTP）</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 共享；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。</p>
+        <p class="hint" data-i18n="ext_totp_hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 共享；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> 启用身份验证器</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> <span data-i18n="ext_totp_enable">启用身份验证器</span></label>
         </div>
         <p class="hint" id="totp_account_status" style="margin-top:8px;margin-bottom:0">云同步账号：未登录（仅本机加密保存）</p>
         <div class="field-row" style="margin-top:10px;gap:8px">
-          <button class="btn primary" data-act="totp_add">添加验证器…</button>
-          <button class="btn" data-act="totp_export_qr">导出二维码…</button>
+          <button class="btn primary" data-act="totp_add" data-i18n="ext_totp_add">添加验证器…</button>
+          <button class="btn" data-act="totp_export_qr" data-i18n="ext_totp_export_qr">导出二维码…</button>
           <button class="btn" id="btn_totp_account" data-act="totp_account">登录云同步…</button>
-          <button class="btn" id="btn_totp_logout" data-act="totp_logout" hidden>退出登录</button>
+          <button class="btn" id="btn_totp_logout" data-act="totp_logout" hidden data-i18n="ext_totp_logout">退出登录</button>
         </div>
       </div>
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">终</div>
-          <h3>SSH 终端</h3>
+          <h3 data-i18n="ext_ssh_title">SSH 终端</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">多页签 SSH 终端（独立进程 deskTerm.exe，未打开时不占内存）。启用后宠物气泡簇 / 右侧灵动岛出现「终端」入口。主机列表在本机加密保存，密码不保存——连接时在终端里输入，或使用密钥 / ssh-agent。需要系统 OpenSSH 客户端（Windows 可选功能）。</p>
+        <p class="hint" data-i18n="ext_ssh_hint">多页签 SSH 终端（独立进程 deskTerm.exe，未打开时不占内存）。启用后宠物气泡簇 / 右侧灵动岛出现「终端」入口。主机列表在本机加密保存，密码不保存——连接时在终端里输入，或使用密钥 / ssh-agent。需要系统 OpenSSH 客户端（Windows 可选功能）。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_ssh_terminal" /> 启用 SSH 终端</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_ssh_terminal" /> <span data-i18n="ext_ssh_enable">启用 SSH 终端</span></label>
         </div>
         <div class="field-row" style="margin-top:10px;gap:8px">
-          <button class="btn primary" data-act="ssh_open">打开终端…</button>
+          <button class="btn primary" data-act="ssh_open" data-i18n="ext_ssh_open">打开终端…</button>
         </div>
       </div>
       <div class="card ext-card">
@@ -1475,95 +1476,95 @@
           <h3>DeskNote</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。启用后宠物 Dock 显示「笔记」入口；也可双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。</p>
+        <p class="hint" data-i18n="ext_desknote_hint">DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。启用后宠物 Dock 显示「笔记」入口；也可双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_notepad" /> 启用 DeskNote（桌面 + 开始菜单快捷方式）</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_notepad" /> <span data-i18n="ext_desknote_enable">启用 DeskNote（桌面 + 开始菜单快捷方式）</span></label>
         </div>
         <div class="field-row">
-          <span class="label">默认文件夹</span>
+          <span class="label" data-i18n="ext_default_folder">默认文件夹</span>
           <input type="text" id="ext_notepad_folder" placeholder="留空 = 安装目录\笔记" />
-          <button class="btn" data-act="notepad_browse">浏览…</button>
+          <button class="btn" data-act="notepad_browse" data-i18n="common_browse">浏览…</button>
         </div>
       </div>
 
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">截</div>
-          <h3>区域截图</h3>
+          <h3 data-i18n="ext_shot_title">区域截图</h3>
         </div>
-        <p class="hint">框选屏幕区域进行截图。可在下方配置全局快捷键；「显示贴图」/ F2 会按「同时贴图最多」从最近截图一次贴满多张。</p>
+        <p class="hint" data-i18n="ext_shot_hint">框选屏幕区域进行截图。可在下方配置全局快捷键；「显示贴图」/ F2 会按「同时贴图最多」从最近截图一次贴满多张。</p>
         <div class="field-row">
-          <span class="label">同时贴图最多</span>
+          <span class="label" data-i18n="ext_shot_max">同时贴图最多</span>
           <input type="number" id="ext_shot_max" min="1" max="5" value="3" />
-          <span class="label" style="min-width:auto">张</span>
+          <span class="label" style="min-width:auto" data-i18n="ext_shot_unit">张</span>
         </div>
         <div class="field-row">
-          <span class="label">截图快捷键</span>
+          <span class="label" data-i18n="ext_shot_hk">截图快捷键</span>
           <input type="text" class="hk-chord" id="ext_hk_shot" readonly data-hk="screenshot" />
-          <button class="btn" type="button" data-hk-edit="screenshot">修改</button>
+          <button class="btn" type="button" data-hk-edit="screenshot" data-i18n="hk_edit">修改</button>
         </div>
         <div class="field-row">
-          <span class="label">显示贴图快捷键</span>
+          <span class="label" data-i18n="ext_pin_hk">显示贴图快捷键</span>
           <input type="text" class="hk-chord" id="ext_hk_pin" readonly data-hk="show_screenshot" />
-          <button class="btn" type="button" data-hk-edit="show_screenshot">修改</button>
+          <button class="btn" type="button" data-hk-edit="show_screenshot" data-i18n="hk_edit">修改</button>
         </div>
       </div>
 
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">录</div>
-          <h3>桌面录屏</h3>
+          <h3 data-i18n="ext_record_title">桌面录屏</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">关闭「启用」后气泡簇 / 灵动岛不显示「录屏」，快捷键也不响应。开启后宠物气泡簇直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在灵动岛显示」才会出现按钮。安装版已内置 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
+        <p class="hint" data-i18n="ext_record_hint">关闭「启用」后气泡簇 / 灵动岛不显示「录屏」，快捷键也不响应。开启后宠物气泡簇直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在灵动岛显示」才会出现按钮。FFmpeg 不随安装包分发，首次录屏时按提示下载（约 80MB）或使用系统已装的 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" /> 启用录屏功能</label>
-          <label class="toggle"><input type="checkbox" id="ext_record_bar" /> 在灵动岛显示「录屏」</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" /> <span data-i18n="ext_record_enable">启用录屏功能</span></label>
+          <label class="toggle"><input type="checkbox" id="ext_record_bar" /> <span data-i18n="ext_record_bar">在灵动岛显示「录屏」</span></label>
         </div>
         <div class="field-row">
-          <span class="label">录屏快捷键</span>
+          <span class="label" data-i18n="ext_record_hk">录屏快捷键</span>
           <input type="text" class="hk-chord" id="ext_hk_record" readonly data-hk="screen_record" />
-          <button class="btn" type="button" data-hk-edit="screen_record">修改</button>
+          <button class="btn" type="button" data-hk-edit="screen_record" data-i18n="hk_edit">修改</button>
         </div>
         <div class="field-row">
-          <span class="label">保存目录</span>
+          <span class="label" data-i18n="ext_record_dir">保存目录</span>
           <input type="text" id="ext_record_dir" placeholder="留空 = 安装目录\录屏" />
-          <button class="btn" data-act="record_browse">浏览…</button>
-          <button class="btn" data-act="record_reset">默认</button>
-          <button class="btn" data-act="record_open">打开</button>
+          <button class="btn" data-act="record_browse" data-i18n="common_browse">浏览…</button>
+          <button class="btn" data-act="record_reset" data-i18n="common_default">默认</button>
+          <button class="btn" data-act="record_open" data-i18n="common_open">打开</button>
         </div>
         <div class="field-row">
-          <span class="label">画质</span>
+          <span class="label" data-i18n="ext_record_quality">画质</span>
           <select id="ext_record_quality">
-            <option value="2" selected>高（默认，清晰保真）</option>
-            <option value="1">中</option>
-            <option value="0">低（省空间）</option>
+            <option value="2" selected data-i18n="ext_record_quality_high">高（默认，清晰保真）</option>
+            <option value="1" data-i18n="ext_record_quality_mid">中</option>
+            <option value="0" data-i18n="ext_record_quality_low">低（省空间）</option>
           </select>
         </div>
         <div class="field-row">
-          <span class="label">麦克风</span>
+          <span class="label" data-i18n="ext_record_mic">麦克风</span>
           <select id="ext_record_mic"></select>
-          <button class="btn" data-act="record">更多…</button>
+          <button class="btn" data-act="record" data-i18n="common_more">更多…</button>
         </div>
       </div>
 
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">搜</div>
-          <h3>文件搜索</h3>
+          <h3 data-i18n="ext_search_title">文件搜索</h3>
         </div>
-        <p class="hint">内置 fd，按文件名快速查找；默认包含桌面 / 文档 / 下载，并含当前已打开的资源管理器文件夹。本地搜完后可在弹窗上点「全局搜索」扫全盘。</p>
+        <p class="hint" data-i18n="ext_search_hint">内置 fd，按文件名快速查找；默认包含桌面 / 文档 / 下载，并含当前已打开的资源管理器文件夹。本地搜完后可在弹窗上点「全局搜索」扫全盘。</p>
         <div class="field-row">
-          <span class="label">搜索快捷键</span>
+          <span class="label" data-i18n="ext_search_hk">搜索快捷键</span>
           <input type="text" class="hk-chord" id="ext_hk_search" readonly data-hk="file_search" />
-          <button class="btn" type="button" data-hk-edit="file_search">修改</button>
+          <button class="btn" type="button" data-hk-edit="file_search" data-i18n="hk_edit">修改</button>
         </div>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_search_open_folders" /> 包含已打开的资源管理器文件夹</label>
-          <label class="toggle"><input type="checkbox" id="ext_search_hidden" /> 包含隐藏文件</label>
+          <label class="toggle"><input type="checkbox" id="ext_search_open_folders" /> <span data-i18n="ext_search_open_folders">包含已打开的资源管理器文件夹</span></label>
+          <label class="toggle"><input type="checkbox" id="ext_search_hidden" /> <span data-i18n="ext_search_hidden">包含隐藏文件</span></label>
         </div>
         <div class="field-row">
-          <span class="label">搜索线程数</span>
+          <span class="label" data-i18n="ext_search_threads">搜索线程数</span>
           <input type="number" id="ext_search_threads" min="1" max="64" value="2" />
         </div>
       </div>
@@ -1571,18 +1572,18 @@
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">算</div>
-          <h3>计算器</h3>
+          <h3 data-i18n="ext_calc_title">计算器</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">关闭「启用」后气泡簇 / 灵动岛不显示「计算器」，快捷键也不响应。开启后宠物气泡簇直接显示「计算器」；右侧灵动岛需再勾选「在灵动岛显示」。打开的是系统计算器；已打开时再次操作会把它恢复并置于前台。</p>
+        <p class="hint" data-i18n="ext_calc_hint">关闭「启用」后气泡簇 / 灵动岛不显示「计算器」，快捷键也不响应。开启后宠物气泡簇直接显示「计算器」；右侧灵动岛需再勾选「在灵动岛显示」。打开的是系统计算器；已打开时再次操作会把它恢复并置于前台。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" /> 启用计算器</label>
-          <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> 在灵动岛显示「计算器」</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" /> <span data-i18n="ext_calc_enable">启用计算器</span></label>
+          <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> <span data-i18n="ext_calc_bar">在灵动岛显示「计算器」</span></label>
         </div>
         <div class="field-row">
-          <span class="label">快捷键</span>
+          <span class="label" data-i18n="hk_label">快捷键</span>
           <input type="text" class="hk-chord" id="ext_hk_calc" readonly data-hk="calculator" />
-          <button class="btn" type="button" data-hk-edit="calculator">修改</button>
+          <button class="btn" type="button" data-hk-edit="calculator" data-i18n="hk_edit">修改</button>
         </div>
       </div>
 
@@ -1596,82 +1597,82 @@
         <p class="page-sub" data-i18n="sub_settings">主题、快捷键与应用行为</p>
       </div>
       <div class="subtabs" id="set-tabs">
-        <button type="button" class="on" data-sub="general">常规</button>
-        <button type="button" data-sub="hotkey">快捷键</button>
-        <button type="button" data-sub="rules">整理规则</button>
-        <button type="button" data-sub="backup">备份</button>
+        <button type="button" class="on" data-sub="general" data-i18n="set_tab_general">常规</button>
+        <button type="button" data-sub="hotkey" data-i18n="hk_label">快捷键</button>
+        <button type="button" data-sub="rules" data-i18n="set_tab_rules">整理规则</button>
+        <button type="button" data-sub="backup" data-i18n="set_tab_backup">备份</button>
       </div>
       <div class="subpanel on" id="sub-general">
         <div class="card">
-          <h3>常规选项</h3>
-          <p class="hint">控制启动、整理与桌面交互行为。</p>
-          <div class="group">启动与托盘</div>
+          <h3 data-i18n="set_general_title">常规选项</h3>
+          <p class="hint" data-i18n="set_general_hint">控制启动、整理与桌面交互行为。</p>
+          <div class="group" data-i18n="set_group_startup">启动与托盘</div>
           <div class="toggles" style="margin-top:0">
-            <label class="toggle"><input type="checkbox" id="autostart2" /> 开机自动启动</label>
+            <label class="toggle"><input type="checkbox" id="autostart2" /> <span data-i18n="set_autostart">开机自动启动</span></label>
           </div>
           <div class="row" style="margin-top:10px; align-items:center; gap:12px">
-            <button class="btn" data-act="updates" title="联网查询 GitHub Releases 是否有新版本">检查更新</button>
-            <button class="btn" data-act="export_log" title="导出完整运行日志与环境信息到文件，便于反馈问题">导出系统日志</button>
+            <button class="btn" data-act="updates" title="联网查询 GitHub Releases 是否有新版本" data-i18n-title="set_check_updates_title" data-i18n="set_check_updates">检查更新</button>
+            <button class="btn" data-act="export_log" title="导出完整运行日志与环境信息到文件，便于反馈问题" data-i18n-title="set_export_log_title" data-i18n="set_export_log">导出系统日志</button>
             <span class="hint" id="settings-app-ver" style="margin:0">当前版本 …</span>
             <span class="hint" id="settings-update-status" style="margin:0; color:var(--accent-hover);" aria-live="polite"></span>
           </div>
-          <p class="hint">关闭窗口后自动驻留系统托盘（托盘菜单可退出）；启动时自动检查更新，也可随时点「检查更新」手动查询。</p>
-          <div class="group">桌面行为</div>
+          <p class="hint" data-i18n="set_tray_hint">关闭窗口后自动驻留系统托盘（托盘菜单可退出）；启动时自动检查更新，也可随时点「检查更新」手动查询。</p>
+          <div class="group" data-i18n="set_group_desktop">桌面行为</div>
           <div class="toggles">
             <!-- Fences always on; dbl-click hide removed (keep hidden inputs for prefs bind). -->
-            <label class="toggle" hidden><input type="checkbox" id="ext_show_fences" checked /> 显示桌面分区</label>
-            <label class="toggle"><input type="checkbox" id="org_startup2" /> 启动时自动整理桌面（按规则钉选到分区）</label>
-            <p class="hint">桌面变化自动监视：新文件会自动出现在桌面。规则整理（分类映射 / 扩展名 / 分区类型）只在点「一键整理」「重新整理」时执行，不会自动抢走新文件。</p>
-            <label class="toggle"><input type="checkbox" id="ext_balanced_game_mode" checked /> 全屏/游戏自动节能让路（全屏应用时暂停桌面动效与高频刷新）</label>
-            <label class="toggle" hidden><input type="checkbox" id="ext_dblclick_hide" /> 双击桌面空白处隐藏/显示系统桌面图标</label>
-            <label class="toggle" hidden><input type="checkbox" id="ext_public_desktop" checked /> 启用公共区域（未入分区图标跨分页共享）</label>
+            <label class="toggle" hidden><input type="checkbox" id="ext_show_fences" checked /> <span data-i18n="set_show_fences">显示桌面分区</span></label>
+            <label class="toggle"><input type="checkbox" id="org_startup2" /> <span data-i18n="set_org_startup">启动时自动整理桌面（按规则钉选到分区）</span></label>
+            <p class="hint" data-i18n="set_org_watch_hint">桌面变化自动监视：新文件会自动出现在桌面。规则整理（分类映射 / 扩展名 / 分区类型）只在点「一键整理」「重新整理」时执行，不会自动抢走新文件。</p>
+            <label class="toggle"><input type="checkbox" id="ext_balanced_game_mode" checked /> <span data-i18n="set_game_mode">全屏/游戏自动节能让路（全屏应用时暂停桌面动效与高频刷新）</span></label>
+            <label class="toggle" hidden><input type="checkbox" id="ext_dblclick_hide" /> <span data-i18n="set_dblclick_hide">双击桌面空白处隐藏/显示系统桌面图标</span></label>
+            <label class="toggle" hidden><input type="checkbox" id="ext_public_desktop" checked /> <span data-i18n="set_public_desktop">启用公共区域（未入分区图标跨分页共享）</span></label>
           </div>
-          <p class="hint" hidden>分区始终显示（虚拟钉选，文件仍留在桌面）。公共区域开启时，散落在桌面的图标在所有分页都可见；关闭则只在放入时的分页显示。</p>
+          <p class="hint" hidden data-i18n="set_public_hint">分区始终显示（虚拟钉选，文件仍留在桌面）。公共区域开启时，散落在桌面的图标在所有分页都可见；关闭则只在放入时的分页显示。</p>
           <!-- Desktop shell verbs always on; keep binding, hide control. -->
-          <div class="group" hidden>系统集成</div>
+          <div class="group" hidden data-i18n="set_group_system">系统集成</div>
           <div class="toggles" hidden>
-            <label class="toggle"><input type="checkbox" id="ext_desktop_menu" checked /> 桌面右键菜单（新建分区）</label>
+            <label class="toggle"><input type="checkbox" id="ext_desktop_menu" checked /> <span data-i18n="set_desktop_menu">桌面右键菜单（新建分区）</span></label>
           </div>
-          <p class="hint" hidden>在系统桌面右键菜单加入分区入口。</p>
+          <p class="hint" hidden data-i18n="set_desktop_menu_hint">在系统桌面右键菜单加入分区入口。</p>
           <!-- Dock UI hidden for now; keep markup so prefs/JS still bind if re-enabled. -->
           <div id="dock-settings" hidden>
           <div class="group">Dock</div>
           <div class="toggles">
-            <label class="toggle"><input type="checkbox" id="dock2" /> 显示 Dock</label>
+            <label class="toggle"><input type="checkbox" id="dock2" /> <span data-i18n="set_dock_show">显示 Dock</span></label>
           </div>
           <div class="field-row">
-            <span class="label">位置</span>
+            <span class="label" data-i18n="set_dock_edge">位置</span>
             <select id="ext_dock_edge">
-              <option value="0">底部</option>
-              <option value="1">左侧</option>
-              <option value="2">右侧</option>
+              <option value="0" data-i18n="set_dock_bottom">底部</option>
+              <option value="1" data-i18n="set_dock_left">左侧</option>
+              <option value="2" data-i18n="set_dock_right">右侧</option>
             </select>
           </div>
           <div class="field-row">
-            <span class="label">透明度</span>
+            <span class="label" data-i18n="set_opacity">透明度</span>
             <input type="number" id="ext_dock_opacity" min="50" max="100" step="5" />
             <span class="hint" style="margin:0">%</span>
           </div>
           <div class="field-row">
-            <span class="label">Dock 项目</span>
-            <input type="text" id="ext_dock_items" placeholder="逗号分隔的应用路径…" />
+            <span class="label" data-i18n="set_dock_items">Dock 项目</span>
+            <input type="text" id="ext_dock_items" placeholder="逗号分隔的应用路径…" data-i18n-placeholder="set_dock_items_ph" />
           </div>
-          <p class="hint">桌面宠物请到侧栏「桌面宠物」配置。</p>
+          <p class="hint" data-i18n="set_dock_pet_hint">桌面宠物请到侧栏「桌面宠物」配置。</p>
           </div>
         </div>
         <div class="card">
-          <h3>设置界面深浅</h3>
-          <p class="hint">设置页底色只分深色 / 浅色两套保可读；强调色跟随「桌面分区」里选的成套主题（云白 / 曜石 / 青瓷 / 暮金 / 深海 / 琉璃 / 跟随壁纸）。</p>
+          <h3 data-i18n="set_ui_title">设置界面深浅</h3>
+          <p class="hint" data-i18n="set_ui_hint">设置页底色只分深色 / 浅色两套保可读；强调色跟随「桌面分区」里选的成套主题（云白 / 曜石 / 青瓷 / 暮金 / 深海 / 琉璃 / 跟随壁纸）。</p>
           <div class="field-row">
-            <span class="label">全局主题</span>
+            <span class="label" data-i18n="set_ui_theme_label">全局主题</span>
             <select id="ext_ui_theme"></select>
           </div>
         </div>
         <div class="card">
-          <h3>界面语言</h3>
-          <p class="hint">切换软件界面语言。部分桌面提示仍为中文。</p>
+          <h3 data-i18n="set_lang_title">界面语言</h3>
+          <p class="hint" data-i18n="set_lang_hint">切换软件界面语言。部分桌面提示仍为中文。</p>
           <div class="field-row">
-            <span class="label">语言</span>
+            <span class="label" data-i18n="set_lang_label">语言</span>
             <select id="ext_lang">
               <option value="zh">简体中文</option>
               <option value="en">English</option>
@@ -1681,46 +1682,46 @@
       </div>
       <div class="subpanel" id="sub-hotkey">
         <div class="card">
-          <h3>全局快捷键</h3>
-          <p class="hint">点击输入框后按下组合键即可设置；Delete/Backspace 清空表示不绑定。下方显示的是实际生效的组合，偏好组合被其他程序占用时会注明。</p>
+          <h3 data-i18n="set_hotkeys_title">全局快捷键</h3>
+          <p class="hint" data-i18n="set_hotkeys_hint">点击输入框后按下组合键即可设置；Delete/Backspace 清空表示不绑定。下方显示的是实际生效的组合，偏好组合被其他程序占用时会注明。</p>
           <div id="hotkey-list" class="hk-list"></div>
           <label class="row" style="margin-top:12px;gap:10px;align-items:center">
             <input type="checkbox" id="ext_elevate_hotkey" />
-            <span>提权热键助手（覆盖全屏/管理员窗口；首次开启会弹出 UAC）</span>
+            <span data-i18n="set_elevate_hk">提权热键助手（覆盖全屏/管理员窗口；首次开启会弹出 UAC）</span>
           </label>
         </div>
       </div>
       <div class="subpanel" id="sub-rules">
         <div class="card">
-          <h3>整理白名单</h3>
-          <p class="hint">点「添加」选择文件加入白名单；也可在输入框填通配符（如 *.lnk）后回车。名单中的文件在一键整理 / 自动整理时都会跳过。</p>
+          <h3 data-i18n="rules_whitelist_title">整理白名单</h3>
+          <p class="hint" data-i18n="rules_whitelist_hint">点「添加」选择文件加入白名单；也可在输入框填通配符（如 *.lnk）后回车。名单中的文件在一键整理 / 自动整理时都会跳过。</p>
           <div id="whitelist-list" class="wl-list"></div>
           <div class="row" style="margin-top:10px">
-            <input type="text" id="whitelist-edit" placeholder="也可输入通配符，如 *.tmp / 截图*，回车添加" style="flex:1;min-width:12rem" />
-            <button class="btn" type="button" id="whitelist-add">添加</button>
-            <button class="btn danger" type="button" id="whitelist-del">删除选中</button>
+            <input type="text" id="whitelist-edit" placeholder="也可输入通配符，如 *.tmp / 截图*，回车添加" style="flex:1;min-width:12rem" data-i18n-placeholder="rules_whitelist_ph" />
+            <button class="btn" type="button" id="whitelist-add" data-i18n="common_add">添加</button>
+            <button class="btn danger" type="button" id="whitelist-del" data-i18n="rules_delete_selected">删除选中</button>
           </div>
         </div>
         <div class="card">
-          <h3>整理排除模式</h3>
-          <p class="hint">逗号分隔；名称匹配这些模式的文件/文件夹在整理时会被跳过（默认 desktop.ini、DeskTidy）。</p>
+          <h3 data-i18n="rules_exclude_title">整理排除模式</h3>
+          <p class="hint" data-i18n="rules_exclude_hint">逗号分隔；名称匹配这些模式的文件/文件夹在整理时会被跳过（默认 desktop.ini、DeskTidy）。</p>
           <input type="text" id="ext_exclude_patterns" placeholder="desktop.ini, DeskTidy" style="width:100%" />
         </div>
         <div class="card">
-          <h3>类别分区映射</h3>
-          <p class="hint">格式：类别=分区ID，多个用「;」分隔。例如：工作=system_common; 学习=system_docs</p>
-          <input type="text" id="ext_category_fence_map" placeholder="工作=system_common; 学习=system_docs" style="width:100%" />
+          <h3 data-i18n="rules_category_title">类别分区映射</h3>
+          <p class="hint" data-i18n="rules_category_hint">格式：类别=分区ID，多个用「;」分隔。例如：工作=system_common; 学习=system_docs</p>
+          <input type="text" id="ext_category_fence_map" placeholder="工作=system_common; 学习=system_docs" style="width:100%" data-i18n-placeholder="rules_category_ph" />
         </div>
         <div class="card">
-          <h3>文件名规则</h3>
-          <p class="hint">格式：类别=模式1,模式2，多个类别用「;」分隔。例如：工作=报告*,*.xlsx; 学习=*.pdf</p>
-          <input type="text" id="ext_filename_rules" placeholder="工作=报告*,*.xlsx; 学习=*.pdf" style="width:100%" />
+          <h3 data-i18n="rules_filename_title">文件名规则</h3>
+          <p class="hint" data-i18n="rules_filename_hint">格式：类别=模式1,模式2，多个类别用「;」分隔。例如：工作=报告*,*.xlsx; 学习=*.pdf</p>
+          <input type="text" id="ext_filename_rules" placeholder="工作=报告*,*.xlsx; 学习=*.pdf" style="width:100%" data-i18n-placeholder="rules_filename_ph" />
         </div>
         <div class="card">
-          <h3>分区高级匹配规则</h3>
-          <p class="hint">按扩展名、通配符、文件大小（size:）、修改时间（age:）或父目录（dir:）定向归入指定分区。</p>
+          <h3 data-i18n="rules_advanced_title">分区高级匹配规则</h3>
+          <p class="hint" data-i18n="rules_advanced_hint">按扩展名、通配符、文件大小（size:）、修改时间（age:）或父目录（dir:）定向归入指定分区。</p>
           <div class="row" style="margin-top:0">
-            <button class="btn" data-act="rules">打开高级规则编辑器</button>
+            <button class="btn" data-act="rules" data-i18n="rules_advanced_open">打开高级规则编辑器</button>
           </div>
         </div>
         <div class="row" style="margin-top:0;align-items:center;gap:12px;flex-wrap:wrap">
@@ -1731,11 +1732,11 @@
       </div>
       <div class="subpanel" id="sub-backup">
         <div class="card">
-          <h3>配置备份</h3>
-          <p class="hint">导出或导入应用偏好设置。分区布局、整理规则与快照不在此文件中，换机请一并复制数据目录。</p>
+          <h3 data-i18n="backup_title">配置备份</h3>
+          <p class="hint" data-i18n="backup_hint">导出或导入应用偏好设置。分区布局、整理规则与快照不在此文件中，换机请一并复制数据目录。</p>
           <div class="row" style="margin-top:0">
-            <button class="btn" data-act="export_prefs">导出配置</button>
-            <button class="btn" data-act="import_prefs">导入配置</button>
+            <button class="btn" data-act="export_prefs" data-i18n="backup_export">导出配置</button>
+            <button class="btn" data-act="import_prefs" data-i18n="backup_import">导入配置</button>
           </div>
         </div>
       </div>
@@ -1743,29 +1744,29 @@
 
     <section class="panel" id="page-admin">
       <div class="page-header">
-        <h1 class="page-title">账号管理</h1>
-        <p class="page-sub">创建、重置密码、删除云端账号。仅管理员可见。</p>
+        <h1 class="page-title" data-i18n="nav_admin">账号管理</h1>
+        <p class="page-sub" data-i18n="admin_sub">创建、重置密码、删除云端账号。仅管理员可见。</p>
       </div>
 
       <div class="card">
-        <h3>新建账号</h3>
-        <p class="hint">自助注册已关闭，新账号只能在这里创建。密码至少 12 位——它同时是账号金库的加密种子。</p>
+        <h3 data-i18n="admin_new_title">新建账号</h3>
+        <p class="hint" data-i18n="admin_new_hint">自助注册已关闭，新账号只能在这里创建。密码至少 12 位——它同时是账号金库的加密种子。</p>
         <div class="row" style="gap:10px;flex-wrap:wrap">
-          <input type="text" id="admin-new-login" placeholder="用户名（≥3 字符）" style="flex:1;min-width:140px" />
-          <input type="password" id="admin-new-pass" placeholder="密码（≥12 位）" style="flex:1;min-width:140px" />
-          <input type="text" id="admin-new-name" placeholder="昵称（可选）" style="flex:1;min-width:120px" />
+          <input type="text" id="admin-new-login" placeholder="用户名（≥3 字符）" style="flex:1;min-width:140px" data-i18n-placeholder="admin_new_login_ph" />
+          <input type="password" id="admin-new-pass" placeholder="密码（≥12 位）" style="flex:1;min-width:140px" data-i18n-placeholder="admin_new_pass_ph" />
+          <input type="text" id="admin-new-name" placeholder="昵称（可选）" style="flex:1;min-width:120px" data-i18n-placeholder="admin_new_name_ph" />
           <label class="toggle" style="white-space:nowrap">
-            <input type="checkbox" id="admin-new-isadmin" /> 设为管理员
+            <input type="checkbox" id="admin-new-isadmin" /> <span data-i18n="admin_make_admin">设为管理员</span>
           </label>
-          <button class="btn primary" type="button" id="admin-create-btn">创建</button>
+          <button class="btn primary" type="button" id="admin-create-btn" data-i18n="admin_create">创建</button>
         </div>
         <p class="hint" id="admin-create-msg" style="margin-top:8px"></p>
       </div>
 
       <div class="card">
         <div class="row" style="justify-content:space-between;align-items:center">
-          <h3 style="margin:0">全部账号</h3>
-          <button class="btn" type="button" id="admin-refresh-btn">刷新</button>
+          <h3 style="margin:0" data-i18n="admin_all_title">全部账号</h3>
+          <button class="btn" type="button" id="admin-refresh-btn" data-i18n="common_refresh">刷新</button>
         </div>
         <p class="hint" id="admin-list-msg"></p>
         <div id="admin-user-list"></div>
@@ -1776,9 +1777,9 @@
   <div class="toc-overlay" id="toc-overlay">
     <div class="toc-panel">
       <div class="toc-head">
-        <h3>全部设置</h3>
-        <input class="toc-search" id="toc-search" type="search" placeholder="搜索设置项…" />
-        <button class="toc-close" id="toc-close" title="关闭">×</button>
+        <h3 data-i18n="toc_all">全部设置</h3>
+        <input class="toc-search" id="toc-search" type="search" placeholder="搜索设置项…" data-i18n-placeholder="toc_search_ph" />
+        <button class="toc-close" id="toc-close" title="关闭" data-i18n-title="common_close">×</button>
       </div>
       <div class="toc-body" id="toc-body"></div>
     </div>
@@ -1787,25 +1788,38 @@
 </div>
 <div class="fence-dlg-mask" id="fence-edit-mask" role="dialog" aria-modal="true">
   <div class="fence-dlg">
-    <h3>编辑分区</h3>
-    <p class="hint">名称与整理规则（一键整理按类型钉入分区；未勾选则不参与整理）。</p>
+    <h3 data-i18n="dlg_fence_edit_title">编辑分区</h3>
+    <p class="hint" data-i18n="dlg_fence_edit_hint">名称与整理规则（一键整理按类型钉入分区；未勾选则不参与整理）。</p>
     <div class="field-row">
-      <span class="label">名称</span>
-      <input type="text" id="fence-edit-name" placeholder="分区名称" maxlength="64" />
+      <span class="label" data-i18n="common_name">名称</span>
+      <input type="text" id="fence-edit-name" placeholder="分区名称" maxlength="64" data-i18n-placeholder="dlg_fence_name_ph" />
     </div>
-    <div class="group">整理规则</div>
+    <div class="group" data-i18n="set_tab_rules">整理规则</div>
     <div class="kind-row">
-      <label><input type="checkbox" id="fence-edit-kind-icon" /> 软件（快捷方式）</label>
-      <label><input type="checkbox" id="fence-edit-kind-file" /> 文档（文件夹与其它文件）</label>
+      <label><input type="checkbox" id="fence-edit-kind-icon" /> <span data-i18n="dlg_fence_kind_apps">软件（快捷方式）</span></label>
+      <label><input type="checkbox" id="fence-edit-kind-file" /> <span data-i18n="dlg_fence_kind_docs">文档（文件夹与其它文件）</span></label>
     </div>
     <input type="hidden" id="fence-edit-index" value="-1" />
     <div class="dlg-actions">
-      <button type="button" class="btn" id="fence-edit-cancel">取消</button>
-      <button type="button" class="btn primary" id="fence-edit-ok">确定</button>
+      <button type="button" class="btn" id="fence-edit-cancel" data-i18n="common_cancel">取消</button>
+      <button type="button" class="btn primary" id="fence-edit-ok" data-i18n="common_ok">确定</button>
     </div>
   </div>
 </div>
 <script>
+  // Ornament preview fallback (was an inline onerror attribute; CSP
+  // script hashes do not cover inline handlers, so delegate instead).
+  document.addEventListener('error', function (e) {
+    var img = e.target;
+    if (!img || !img.classList ||
+        !img.classList.contains('ft-pv-ornament-img')) return;
+    if (img.dataset.alt) {
+      img.src = img.dataset.alt;
+      img.removeAttribute('data-alt');
+    } else {
+      img.remove();
+    }
+  }, true);
   // 成套主题（2026-12-11，规格 desktidy_theme_mockup/DESIGN.md）：6 套
   // cloud 云白 / obsidian 曜石 / celadon 青瓷 / sunset 暮金 / navy 深海 /
   // liquid_glass 琉璃 + chameleon 跟随壁纸（自适应，非主题）。静谧灰/奶油
@@ -1943,10 +1957,10 @@
     const first = stem === 'glass' ? 'liquid_glass' : stem;
     const alt = stem === 'glass' ? 'glass' : '';
     return '<span class="ft-pv-ornament">' + dot +
-      '<img alt="" draggable="false" src="../ornaments/' + first + '_60.png"' +
+      '<img class="ft-pv-ornament-img" alt="" draggable="false" ' +
+      'src="../ornaments/' + first + '_60.png"' +
       (alt ? ' data-alt="../ornaments/' + alt + '_60.png"' : '') +
-      ' onerror="if(this.dataset.alt){this.src=this.dataset.alt;' +
-      'this.removeAttribute(\'data-alt\')}else{this.remove()}" /></span>';
+      ' /></span>';
   }
   function textureBg(st) {
     const a = Math.min(0.4, (Number(st.textureAlpha) || 0) / 255 * 2.5);
@@ -2043,7 +2057,7 @@
       '<div class="ft-pv-head">' + ornamentHtml(st) +
       '<span class="ft-pv-title">' + escHtml(title) +
       '</span><span class="ft-pv-tabs"><i class="on" style="' + tabOn +
-      '\">工作</i><i style="border-radius:' + tabR + 'px">文档</i></span></div>' +
+      '\">' + tx('page_work') + '</i><i style="border-radius:' + tabR + 'px">' + tx('page_docs') + '</i></span></div>' +
       '<div class="ft-pv-grid">' + cells + '</div></div>';
   }
   // 三面缩略卡：分区迷你预览 + 灵动岛小样（islandAlpha/主题圆角/饰品）+
@@ -2063,11 +2077,11 @@
       '<span class="tc-bar" style="background:' + hexA(st.text, 120) +
       '"></span><span style="color:' + st.accent + '">●</span></span>' +
       '<span class="tc-dock" style="color:' + st.text + '">' +
-      '<i class="on" style="background:' + st.accent + '">工作</i>' +
+      '<i class="on" style="background:' + st.accent + '">' + tx('page_work') + '</i>' +
       '<i style="background:' + panelGradient(st, st.dockAlpha) +
-      ';border-color:' + (st.edgeColor || 'transparent') + '">文档</i>' +
+      ';border-color:' + (st.edgeColor || 'transparent') + '">' + tx('page_docs') + '</i>' +
       '<i style="background:' + panelGradient(st, st.dockAlpha) +
-      ';border-color:' + (st.edgeColor || 'transparent') + '">宠物</i></span>' +
+      ';border-color:' + (st.edgeColor || 'transparent') + '">' + tx('pet_short') + '</i></span>' +
       '</span>' +
       '<span class="tc-name">' + escHtml(themeName(st)) + '</span>' +
       '<span class="tc-concept">' + escHtml(themeConcept(st)) + '</span>' +
@@ -2077,7 +2091,7 @@
   function paintAllPreviews(styleId) {
     document.querySelectorAll('#fence-cards .ft-preview').forEach((el) => {
       const sid = styleId || el.dataset.styleId || state.theme_id || 'obsidian';
-      el.innerHTML = previewHtml(styleFor(sid), el.dataset.title || '分区');
+      el.innerHTML = previewHtml(styleFor(sid), el.dataset.title || tx('common_fence'));
     });
   }
   // 设置页强调色跟随所选成套主题（DESIGN.md：--accent/--accent-soft 由
@@ -2153,9 +2167,9 @@
   // ui_theme.cpp AllUiThemes(). Used only until the backend state arrives (or
   // if it never does) so the control never renders a raw internal id.
   // 界面主题只剩深色 / 浅色两套（后端 AllUiThemes 同步简化）。
-  const UI_THEME_NAMES = {
-    obsidian: '深色', mica: '浅色'
-  };
+  function uiThemeName(id) {
+    return tx(id === 'mica' ? 'ui_theme_light' : 'ui_theme_dark');
+  }
 
   const state = {
     fences: [], pages: [], page_locked: [], selected: 0, selected_page: 0, current_page: 0,
@@ -2213,46 +2227,629 @@
     } catch (e) {}
   }
 
+  // i18n 第二批：设置页静态文案走 data-i18n（-title/-placeholder/-aria
+  // 为属性），动态渲染走 tx(key, vars)；{n} 等占位由 tx 替换。zh 为原文，
+  // en 缺失时 tx/applyI18n 回退 zh，永不空白。
   const I18N = {
     zh: {
-      nav_organize: '整理', nav_fences: '桌面分区', nav_snapshot: '布局快照',
-      nav_pet: '桌面宠物', nav_extensions: '扩展功能', nav_settings: '设置',
-      help: '帮助',
-      title_organize: '整理', sub_organize: '未归入分区的桌面项',
-      title_fences: '桌面分区', sub_fences: '分页与分区外观',
-      title_snapshot: '布局快照', sub_snapshot: '保存并复用布局',
-      title_pet: '桌面宠物', sub_pet: '形象、互动与桌面显示',
-      title_extensions: '扩展功能', sub_extensions: '验证器、录屏与文件夹',
-      ext_badge_on: '已启用', ext_badge_off: '未启用',
-      title_settings: '设置', sub_settings: '主题、快捷键与应用行为',
-      rules_save: '保存整理规则',
-      rules_save_hint: '修改后自动保存（失焦 / 回车 / 停顿片刻），也可点保存立即生效；白名单增删即时生效。',
-      theme_label: '成套主题',
-      theme_hint: '六套主题 + 跟随壁纸，一套同时覆盖分区、灵动岛与宠物 Dock；悬停在下方卡片预览，点击应用并同步设置页强调色'
+      "nav_organize": "整理",
+      "nav_fences": "桌面分区",
+      "nav_snapshot": "布局快照",
+      "nav_pet": "桌面宠物",
+      "nav_extensions": "扩展功能",
+      "nav_settings": "设置",
+      "help": "帮助",
+      "title_organize": "整理",
+      "sub_organize": "未归入分区的桌面项",
+      "title_fences": "桌面分区",
+      "sub_fences": "分页与分区外观",
+      "title_snapshot": "布局快照",
+      "sub_snapshot": "保存并复用布局",
+      "title_pet": "桌面宠物",
+      "sub_pet": "形象、互动与桌面显示",
+      "title_extensions": "扩展功能",
+      "sub_extensions": "验证器、录屏与文件夹",
+      "ext_badge_on": "已启用",
+      "ext_badge_off": "未启用",
+      "title_settings": "设置",
+      "sub_settings": "主题、快捷键与应用行为",
+      "rules_save": "保存整理规则",
+      "rules_save_hint": "修改后自动保存（失焦 / 回车 / 停顿片刻），也可点保存立即生效；白名单增删即时生效。",
+      "theme_label": "成套主题",
+      "theme_hint": "六套主题 + 跟随壁纸，一套同时覆盖分区、灵动岛与宠物 Dock；悬停在下方卡片预览，点击应用并同步设置页强调色",
+      "common_refresh": "刷新",
+      "common_close": "关闭",
+      "common_cancel": "取消",
+      "common_ok": "确定",
+      "common_add": "添加",
+      "common_delete": "删除",
+      "common_edit": "编辑",
+      "common_rename": "重命名",
+      "common_browse": "浏览…",
+      "common_open": "打开",
+      "common_default": "默认",
+      "common_more": "更多…",
+      "common_preview": "预览",
+      "common_apply": "应用",
+      "common_name": "名称",
+      "common_folder": "文件夹",
+      "common_fence": "分区",
+      "common_snapshot": "快照",
+      "common_loading": "加载中…",
+      "common_unset": "未设置",
+      "common_unbound": "（未绑定）",
+      "page_work": "工作",
+      "page_docs": "文档",
+      "page_default_name": "分页",
+      "page_n": "页{n}",
+      "page_swatch": "页",
+      "pet_short": "宠物",
+      "date_label": "{m}月{d}日 · 周{w}",
+      "nav_admin": "账号管理",
+      "toc_all": "全部设置",
+      "toc_all_title": "查看全部设置项的位置",
+      "toc_search_ph": "搜索设置项…",
+      "toc_empty": "没有匹配的设置项",
+      "doc_title": "DeskTidy 设置",
+      "org_unfiled": "未归入",
+      "org_in_fences": "已在分区",
+      "org_total": "桌面合计",
+      "org_pending_title": "待整理",
+      "org_pending_hint": "已归入分区的项目不会出现。「一键整理」只处理未归入项；「重新整理」按当前规则重排全部。",
+      "org_run": "一键整理",
+      "org_rerun": "重新整理",
+      "org_rerun_title": "按当前分区规则重新分配桌面上的全部项目（含已归入的）",
+      "org_done_title": "桌面已整理完毕",
+      "org_done_body": "新出现在桌面且匹配规则的项目会显示在左侧列表。",
+      "org_col_type": "类型",
+      "org_col_size": "大小",
+      "org_preview_title": "整理预览",
+      "org_preview_hint": "干跑预览 · 不会改动桌面",
+      "org_will_pin": "将钉入",
+      "org_badge": "未归入 {n}",
+      "org_files_status": "{n} 项待整理",
+      "org_no_preview": "尚未预览",
+      "org_preview_empty": "点「预览」或「刷新」查看干跑结果",
+      "org_will_pin_summary": "将钉入 {n} 项 · 扫描 {total}",
+      "fence_pages_title": "桌面分页与分区",
+      "fence_collapse_expand_all": "折叠/展开全部",
+      "fence_collapse_expand_title": "一键折叠/展开当前页所有分区",
+      "fence_page_display": "分页显示",
+      "fence_page_display_title": "二选一：在宠物身旁显示气泡簇 Dock，或在屏幕右侧显示灵动岛",
+      "fence_page_display_pet": "宠物气泡",
+      "fence_page_display_edge": "右侧灵动岛",
+      "fence_pages_col": "分页",
+      "fence_quick_folders": "快捷文件夹",
+      "fence_quick_folders_hint": "显示在右侧灵动岛下方（分页显示选「右侧灵动岛」时）。单击打开文件夹；右键可打开或在资源管理器中定位。",
+      "fence_add_folder": "添加文件夹",
+      "page_lock": "锁定分页",
+      "page_unlock": "解锁分页",
+      "page_new": "新建分页",
+      "page_fence_count": "{n} 个分区",
+      "page_locked_suffix": " · 已锁定",
+      "fence_col_title": "分区 · {name}",
+      "fence_hint_page": "分页「{name}」— 左选分页；分区样式由预设决定（上方色块统一套用，或在分区右键菜单里切换）；右侧「+」新建分区",
+      "fence_kind_apps": "软件",
+      "fence_kind_docs": "文档",
+      "fence_kinds": "整理：{kinds}",
+      "fence_kinds_none": "整理：未设置",
+      "fence_n": "分区 {n}",
+      "fence_show_labels": "显示文件名",
+      "fence_hide_labels": "隐藏文件名",
+      "fence_labels": "文件名",
+      "fence_show_titlebar": "显示标题栏",
+      "fence_hide_titlebar": "隐藏标题栏",
+      "fence_titlebar": "标题栏",
+      "fence_fade_on": "离开淡化",
+      "fence_fade_off_title": "关闭离开淡化",
+      "fence_hide": "隐藏分区",
+      "fence_show": "显示分区",
+      "fence_system_no_delete": "系统分区不可删除",
+      "fence_hidden_suffix": " · 已隐藏",
+      "fence_new": "新建分区",
+      "fence_new_title": "框选新建分区",
+      "snap_hint": "保存当前分区布局与样式（位置、大小、折叠、外观、分页等）。卡片可应用或删除；双击也可应用。",
+      "snap_save_current": "保存当前布局",
+      "snap_preview_kicker": "布局快照 · 放大预览",
+      "snap_apply_hint": "应用后将按快照恢复分区位置、样式与分页，当前布局会被覆盖。",
+      "snap_apply_this": "应用此快照",
+      "snap_desktop_res": "桌面 {w} × {h}",
+      "snap_no_fences_page": "本页无分区",
+      "snap_no_preview": "暂无预览",
+      "snap_switch_page": "切到其他页查看分区布局",
+      "snap_no_preview_fences": "这份快照没有可预览的分区",
+      "snap_collapsed_suffix": " · 已折叠",
+      "snap_float_title": "浮标（分区外图标）",
+      "snap_page_n": "第 {n} 页",
+      "snap_empty": "暂无快照。点「保存当前布局」创建第一份。",
+      "snap_n": "快照 {n}",
+      "pet_hint1": "启用后宠物会出现在桌面；隐藏后可点下方「显示到桌面」找回。",
+      "pet_hint2": "点击卡片即可切换形象；桌面点宠物即可互动。",
+      "pet_enable": "启用桌面宠物",
+      "pet_size": "宠物大小",
+      "pet_choose": "选择宠物形象",
+      "pet_show": "显示到桌面",
+      "pet_fallback_blurb": "桌面小伙伴",
+      "ext_totp_title": "身份验证器（TOTP）",
+      "ext_totp_hint": "桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 共享；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。",
+      "ext_totp_enable": "启用身份验证器",
+      "ext_totp_add": "添加验证器…",
+      "ext_totp_export_qr": "导出二维码…",
+      "ext_totp_logout": "退出登录",
+      "ext_totp_status_unlocked": "云同步账号：{login}（已解锁）",
+      "ext_totp_status_locked": "云同步账号：{login}（需输入密码解锁）",
+      "ext_totp_status_signed_out": "云同步账号：未登录（仅本机加密保存）",
+      "ext_totp_switch": "切换账号…",
+      "ext_totp_unlock_switch": "解锁 / 切换账号…",
+      "ext_totp_login": "登录云同步…",
+      "ext_ssh_title": "SSH 终端",
+      "ext_ssh_hint": "多页签 SSH 终端（独立进程 deskTerm.exe，未打开时不占内存）。启用后宠物气泡簇 / 右侧灵动岛出现「终端」入口。主机列表在本机加密保存，密码不保存——连接时在终端里输入，或使用密钥 / ssh-agent。需要系统 OpenSSH 客户端（Windows 可选功能）。",
+      "ext_ssh_enable": "启用 SSH 终端",
+      "ext_ssh_open": "打开终端…",
+      "ext_desknote_hint": "DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。启用后宠物 Dock 显示「笔记」入口；也可双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。",
+      "ext_desknote_enable": "启用 DeskNote（桌面 + 开始菜单快捷方式）",
+      "ext_default_folder": "默认文件夹",
+      "ext_notepad_folder_ph": "留空 = 安装目录\\笔记",
+      "ext_shot_title": "区域截图",
+      "ext_shot_hint": "框选屏幕区域进行截图。可在下方配置全局快捷键；「显示贴图」/ F2 会按「同时贴图最多」从最近截图一次贴满多张。",
+      "ext_shot_max": "同时贴图最多",
+      "ext_shot_unit": "张",
+      "ext_shot_hk": "截图快捷键",
+      "ext_pin_hk": "显示贴图快捷键",
+      "hk_edit": "修改",
+      "ext_record_title": "桌面录屏",
+      "ext_record_hint": "关闭「启用」后气泡簇 / 灵动岛不显示「录屏」，快捷键也不响应。开启后宠物气泡簇直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在灵动岛显示」才会出现按钮。FFmpeg 不随安装包分发，首次录屏时按提示下载（约 80MB）或使用系统已装的 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。",
+      "ext_record_enable": "启用录屏功能",
+      "ext_record_bar": "在灵动岛显示「录屏」",
+      "ext_record_hk": "录屏快捷键",
+      "ext_record_dir": "保存目录",
+      "ext_record_dir_ph": "留空 = 安装目录\\录屏",
+      "ext_record_quality": "画质",
+      "ext_record_quality_high": "高（默认，清晰保真）",
+      "ext_record_quality_mid": "中",
+      "ext_record_quality_low": "低（省空间）",
+      "ext_record_mic": "麦克风",
+      "ext_no_mic": "未检测到麦克风设备",
+      "ext_search_title": "文件搜索",
+      "ext_search_hint": "内置 fd，按文件名快速查找；默认包含桌面 / 文档 / 下载，并含当前已打开的资源管理器文件夹。本地搜完后可在弹窗上点「全局搜索」扫全盘。",
+      "ext_search_hk": "搜索快捷键",
+      "ext_search_open_folders": "包含已打开的资源管理器文件夹",
+      "ext_search_hidden": "包含隐藏文件",
+      "ext_search_threads": "搜索线程数",
+      "ext_calc_title": "计算器",
+      "ext_calc_hint": "关闭「启用」后气泡簇 / 灵动岛不显示「计算器」，快捷键也不响应。开启后宠物气泡簇直接显示「计算器」；右侧灵动岛需再勾选「在灵动岛显示」。打开的是系统计算器；已打开时再次操作会把它恢复并置于前台。",
+      "ext_calc_enable": "启用计算器",
+      "ext_calc_bar": "在灵动岛显示「计算器」",
+      "hk_label": "快捷键",
+      "hk_press": "按下组合键…",
+      "hk_hint_click": "点击后按下组合键；Delete/Backspace 清空；Esc 取消",
+      "hk_hint_rebind_suffix": "；点击后按下组合键可改绑",
+      "hk_conflict": "偏好 {chord} 被占用，未生效",
+      "hk_fallback": "偏好 {chord} 被占用，本机暂用所示组合",
+      "pf_empty": "还没有快捷文件夹 — 添加后会出现在右侧灵动岛下方",
+      "pf_remove_confirm": "确定移除快捷文件夹「{name}」？只移除灵动岛里的快捷入口，不会删除文件夹本身。",
+      "set_tab_general": "常规",
+      "set_tab_rules": "整理规则",
+      "set_tab_backup": "备份",
+      "set_general_title": "常规选项",
+      "set_general_hint": "控制启动、整理与桌面交互行为。",
+      "set_group_startup": "启动与托盘",
+      "set_autostart": "开机自动启动",
+      "set_check_updates": "检查更新",
+      "set_check_updates_title": "联网查询 GitHub Releases 是否有新版本",
+      "set_export_log": "导出系统日志",
+      "set_export_log_title": "导出完整运行日志与环境信息到文件，便于反馈问题",
+      "set_tray_hint": "关闭窗口后自动驻留系统托盘（托盘菜单可退出）；启动时自动检查更新，也可随时点「检查更新」手动查询。",
+      "set_group_desktop": "桌面行为",
+      "set_show_fences": "显示桌面分区",
+      "set_org_startup": "启动时自动整理桌面（按规则钉选到分区）",
+      "set_org_watch_hint": "桌面变化自动监视：新文件会自动出现在桌面。规则整理（分类映射 / 扩展名 / 分区类型）只在点「一键整理」「重新整理」时执行，不会自动抢走新文件。",
+      "set_game_mode": "全屏/游戏自动节能让路（全屏应用时暂停桌面动效与高频刷新）",
+      "set_dblclick_hide": "双击桌面空白处隐藏/显示系统桌面图标",
+      "set_public_desktop": "启用公共区域（未入分区图标跨分页共享）",
+      "set_public_hint": "分区始终显示（虚拟钉选，文件仍留在桌面）。公共区域开启时，散落在桌面的图标在所有分页都可见；关闭则只在放入时的分页显示。",
+      "set_group_system": "系统集成",
+      "set_desktop_menu": "桌面右键菜单（新建分区）",
+      "set_desktop_menu_hint": "在系统桌面右键菜单加入分区入口。",
+      "set_dock_show": "显示 Dock",
+      "set_dock_edge": "位置",
+      "set_dock_bottom": "底部",
+      "set_dock_left": "左侧",
+      "set_dock_right": "右侧",
+      "set_opacity": "透明度",
+      "set_dock_items": "Dock 项目",
+      "set_dock_items_ph": "逗号分隔的应用路径…",
+      "set_dock_pet_hint": "桌面宠物请到侧栏「桌面宠物」配置。",
+      "set_ui_title": "设置界面深浅",
+      "set_ui_hint": "设置页底色只分深色 / 浅色两套保可读；强调色跟随「桌面分区」里选的成套主题（云白 / 曜石 / 青瓷 / 暮金 / 深海 / 琉璃 / 跟随壁纸）。",
+      "set_ui_theme_label": "全局主题",
+      "ui_theme_dark": "深色",
+      "ui_theme_light": "浅色",
+      "set_lang_title": "界面语言",
+      "set_lang_hint": "切换软件界面语言。部分桌面提示仍为中文。",
+      "set_lang_label": "语言",
+      "set_version_release": "当前版本 {ver}（正式版）",
+      "set_version_dev": "当前版本 {ver}（源码开发版）",
+      "set_checking_updates": "正在检查更新…",
+      "set_hotkeys_title": "全局快捷键",
+      "set_hotkeys_hint": "点击输入框后按下组合键即可设置；Delete/Backspace 清空表示不绑定。下方显示的是实际生效的组合，偏好组合被其他程序占用时会注明。",
+      "set_elevate_hk": "提权热键助手（覆盖全屏/管理员窗口；首次开启会弹出 UAC）",
+      "rules_whitelist_title": "整理白名单",
+      "rules_whitelist_hint": "点「添加」选择文件加入白名单；也可在输入框填通配符（如 *.lnk）后回车。名单中的文件在一键整理 / 自动整理时都会跳过。",
+      "rules_whitelist_ph": "也可输入通配符，如 *.tmp / 截图*，回车添加",
+      "rules_delete_selected": "删除选中",
+      "rules_whitelist_empty": "白名单为空",
+      "rules_exclude_title": "整理排除模式",
+      "rules_exclude_hint": "逗号分隔；名称匹配这些模式的文件/文件夹在整理时会被跳过（默认 desktop.ini、DeskTidy）。",
+      "rules_category_title": "类别分区映射",
+      "rules_category_hint": "格式：类别=分区ID，多个用「;」分隔。例如：工作=system_common; 学习=system_docs",
+      "rules_category_ph": "工作=system_common; 学习=system_docs",
+      "rules_filename_title": "文件名规则",
+      "rules_filename_hint": "格式：类别=模式1,模式2，多个类别用「;」分隔。例如：工作=报告*,*.xlsx; 学习=*.pdf",
+      "rules_filename_ph": "工作=报告*,*.xlsx; 学习=*.pdf",
+      "rules_advanced_title": "分区高级匹配规则",
+      "rules_advanced_hint": "按扩展名、通配符、文件大小（size:）、修改时间（age:）或父目录（dir:）定向归入指定分区。",
+      "rules_advanced_open": "打开高级规则编辑器",
+      "rules_saved": "已保存 ✓ {time}",
+      "rules_unsaved": "有未保存的修改…",
+      "rules_whitelist_delete_confirm": "确定删除白名单项{name}？删除后匹配的桌面项会重新参与一键整理。",
+      "rules_whitelist_name_part": "「{name}」",
+      "backup_title": "配置备份",
+      "backup_hint": "导出或导入应用偏好设置。分区布局、整理规则与快照不在此文件中，换机请一并复制数据目录。",
+      "backup_export": "导出配置",
+      "backup_import": "导入配置",
+      "admin_sub": "创建、重置密码、删除云端账号。仅管理员可见。",
+      "admin_new_title": "新建账号",
+      "admin_new_hint": "自助注册已关闭，新账号只能在这里创建。密码至少 12 位——它同时是账号金库的加密种子。",
+      "admin_new_login_ph": "用户名（≥3 字符）",
+      "admin_new_pass_ph": "密码（≥12 位）",
+      "admin_new_name_ph": "昵称（可选）",
+      "admin_make_admin": "设为管理员",
+      "admin_create": "创建",
+      "admin_all_title": "全部账号",
+      "admin_none": "暂无账号",
+      "admin_col_username": "用户名",
+      "admin_col_nickname": "昵称",
+      "admin_col_role": "角色",
+      "admin_col_actions": "操作",
+      "admin_role_admin": "管理员",
+      "admin_role_user": "普通用户",
+      "admin_reset_password": "重置密码",
+      "admin_reset_prompt": "为该账号设置新密码（至少 12 位）：\n\n⚠️ 该账号用旧密码加密的云端数据（笔记、凭据、验证器）\n将无法用新密码解密，需要在客户端重新录入。",
+      "admin_password_short": "密码不能少于 12 位",
+      "admin_delete_confirm": "确定删除该账号？其云端笔记、凭据、验证器都会一并清除，无法恢复。",
+      "admin_fetch_failed": "获取失败",
+      "admin_op_ok": "操作成功",
+      "admin_op_failed": "操作失败",
+      "admin_username_short": "用户名不能少于 3 个字符",
+      "dlg_fence_edit_title": "编辑分区",
+      "dlg_fence_edit_hint": "名称与整理规则（一键整理按类型钉入分区；未勾选则不参与整理）。",
+      "dlg_fence_name_ph": "分区名称",
+      "dlg_fence_kind_apps": "软件（快捷方式）",
+      "dlg_fence_kind_docs": "文档（文件夹与其它文件）",
     },
     en: {
-      nav_organize: 'Organize', nav_fences: 'Fences', nav_snapshot: 'Snapshots',
-      nav_pet: 'Desktop pet', nav_extensions: 'Extensions', nav_settings: 'Settings',
-      help: 'Help',
-      title_organize: 'Organize', sub_organize: 'Desktop items not in a fence',
-      title_fences: 'Desktop fences', sub_fences: 'Pages and fence chrome',
-      title_snapshot: 'Layout snapshots', sub_snapshot: 'Save and restore layouts',
-      title_pet: 'Desktop pet', sub_pet: 'Character, actions, and display',
-      title_extensions: 'Extensions', sub_extensions: 'Notes, recording, folders…',
-      ext_badge_on: 'Enabled', ext_badge_off: 'Disabled',
-      title_settings: 'Settings', sub_settings: 'Theme, hotkeys, and behavior',
-      rules_save: 'Save organize rules',
-      rules_save_hint: 'Changes save automatically (on blur / Enter / brief pause); or click Save to apply now. Whitelist add/remove applies immediately.',
-      theme_label: 'Theme bundle',
-      theme_hint: 'Six themes + Wallpaper; one bundle covers fences, the island and the pet Dock. Hover to preview below, click to apply (settings accent follows)'
+      "nav_organize": "Organize",
+      "nav_fences": "Fences",
+      "nav_snapshot": "Snapshots",
+      "nav_pet": "Desktop pet",
+      "nav_extensions": "Extensions",
+      "nav_settings": "Settings",
+      "help": "Help",
+      "title_organize": "Organize",
+      "sub_organize": "Desktop items not in a fence",
+      "title_fences": "Desktop fences",
+      "sub_fences": "Pages and fence chrome",
+      "title_snapshot": "Layout snapshots",
+      "sub_snapshot": "Save and restore layouts",
+      "title_pet": "Desktop pet",
+      "sub_pet": "Character, actions, and display",
+      "title_extensions": "Extensions",
+      "sub_extensions": "Notes, recording, folders…",
+      "ext_badge_on": "Enabled",
+      "ext_badge_off": "Disabled",
+      "title_settings": "Settings",
+      "sub_settings": "Theme, hotkeys, and behavior",
+      "rules_save": "Save organize rules",
+      "rules_save_hint": "Changes save automatically (on blur / Enter / brief pause); or click Save to apply now. Whitelist add/remove applies immediately.",
+      "theme_label": "Theme bundle",
+      "theme_hint": "Six themes + Wallpaper; one bundle covers fences, the island and the pet Dock. Hover to preview below, click to apply (settings accent follows)",
+      "common_refresh": "Refresh",
+      "common_close": "Close",
+      "common_cancel": "Cancel",
+      "common_ok": "OK",
+      "common_add": "Add",
+      "common_delete": "Delete",
+      "common_edit": "Edit",
+      "common_rename": "Rename",
+      "common_browse": "Browse…",
+      "common_open": "Open",
+      "common_default": "Default",
+      "common_more": "More…",
+      "common_preview": "Preview",
+      "common_apply": "Apply",
+      "common_name": "Name",
+      "common_folder": "Folder",
+      "common_fence": "Fence",
+      "common_snapshot": "Snapshot",
+      "common_loading": "Loading…",
+      "common_unset": "Not set",
+      "common_unbound": "(unbound)",
+      "page_work": "Work",
+      "page_docs": "Documents",
+      "page_default_name": "Page",
+      "page_n": "Page {n}",
+      "page_swatch": "P",
+      "pet_short": "Pet",
+      "date_label": "{m}/{d} · {w}",
+      "nav_admin": "Accounts",
+      "toc_all": "All settings",
+      "toc_all_title": "See where every setting lives",
+      "toc_search_ph": "Search settings…",
+      "toc_empty": "No matching settings",
+      "doc_title": "DeskTidy Settings",
+      "org_unfiled": "Unfiled",
+      "org_in_fences": "In fences",
+      "org_total": "Desktop total",
+      "org_pending_title": "To organize",
+      "org_pending_hint": "Items already in a fence are not listed. Organize handles only unfiled items; Re-organize reassigns everything by the current rules.",
+      "org_run": "Organize now",
+      "org_rerun": "Re-organize",
+      "org_rerun_title": "Reassign every desktop item by the current fence rules (including filed ones)",
+      "org_done_title": "Your desktop is tidy",
+      "org_done_body": "New desktop items that match a rule will appear in the list on the left.",
+      "org_col_type": "Type",
+      "org_col_size": "Size",
+      "org_preview_title": "Organize preview",
+      "org_preview_hint": "Dry run · desktop unchanged",
+      "org_will_pin": "Will pin",
+      "org_badge": "{n} unfiled",
+      "org_files_status": "{n} items to organize",
+      "org_no_preview": "Not previewed yet",
+      "org_preview_empty": "Click Preview or Refresh for a dry run",
+      "org_will_pin_summary": "Will pin {n} · scanned {total}",
+      "fence_pages_title": "Pages and fences",
+      "fence_collapse_expand_all": "Collapse/expand all",
+      "fence_collapse_expand_title": "Collapse or expand every fence on this page",
+      "fence_page_display": "Page display",
+      "fence_page_display_title": "Choose one: the bubble Dock by the pet, or the island on the right edge",
+      "fence_page_display_pet": "Pet bubbles",
+      "fence_page_display_edge": "Right island",
+      "fence_pages_col": "Pages",
+      "fence_quick_folders": "Quick folders",
+      "fence_quick_folders_hint": "Shown below the right island (when Page display is Right island). Click to open a folder; right-click to open it or reveal it in File Explorer.",
+      "fence_add_folder": "Add folder",
+      "page_lock": "Lock page",
+      "page_unlock": "Unlock page",
+      "page_new": "New page",
+      "page_fence_count": "{n} fences",
+      "page_locked_suffix": " · locked",
+      "fence_col_title": "Fences · {name}",
+      "fence_hint_page": "Page “{name}” — pick a page on the left; fence style comes from the preset (apply to all with the swatches above, or switch per fence in its right-click menu); use + on the right to add a fence",
+      "fence_kind_apps": "Apps",
+      "fence_kind_docs": "Documents",
+      "fence_kinds": "Organize: {kinds}",
+      "fence_kinds_none": "Organize: not set",
+      "fence_n": "Fence {n}",
+      "fence_show_labels": "Show file names",
+      "fence_hide_labels": "Hide file names",
+      "fence_labels": "File names",
+      "fence_show_titlebar": "Show title bar",
+      "fence_hide_titlebar": "Hide title bar",
+      "fence_titlebar": "Title bar",
+      "fence_fade_on": "Fade on leave",
+      "fence_fade_off_title": "Turn off fade on leave",
+      "fence_hide": "Hide fence",
+      "fence_show": "Show fence",
+      "fence_system_no_delete": "System fences cannot be deleted",
+      "fence_hidden_suffix": " · hidden",
+      "fence_new": "New fence",
+      "fence_new_title": "Drag to create a fence",
+      "snap_hint": "Save the current fence layout and style (position, size, collapsed state, look, pages…). Cards can be applied or deleted; double-click also applies.",
+      "snap_save_current": "Save current layout",
+      "snap_preview_kicker": "Layout snapshot · preview",
+      "snap_apply_hint": "Applying restores fence positions, styles and pages from the snapshot; the current layout is overwritten.",
+      "snap_apply_this": "Apply this snapshot",
+      "snap_desktop_res": "Desktop {w} × {h}",
+      "snap_no_fences_page": "No fences on this page",
+      "snap_no_preview": "No preview",
+      "snap_switch_page": "Switch pages to see the fence layout",
+      "snap_no_preview_fences": "This snapshot has no fences to preview",
+      "snap_collapsed_suffix": " · collapsed",
+      "snap_float_title": "Floating icon (outside fences)",
+      "snap_page_n": "Page {n}",
+      "snap_empty": "No snapshots yet. Click “Save current layout” to create the first.",
+      "snap_n": "Snapshot {n}",
+      "pet_hint1": "When enabled the pet appears on the desktop; if hidden, bring it back with Show on desktop below.",
+      "pet_hint2": "Click a card to switch character; click the pet on the desktop to interact.",
+      "pet_enable": "Enable desktop pet",
+      "pet_size": "Pet size",
+      "pet_choose": "Choose a character",
+      "pet_show": "Show on desktop",
+      "pet_fallback_blurb": "Desktop companion",
+      "ext_totp_title": "Authenticator (TOTP)",
+      "ext_totp_hint": "Desktop two-step verification (2FA), compatible with Google Authenticator / GitHub / Cloudflare. When enabled, its entry appears in the pet bubble cluster / right island; click to open the codes panel, click empty desktop or press Esc to close. Stored encrypted on this PC by default; the cloud account is shared with DeskNote. All accounts can be exported as QR-code images for backup or migration (also from the panel header).",
+      "ext_totp_enable": "Enable authenticator",
+      "ext_totp_add": "Add authenticator…",
+      "ext_totp_export_qr": "Export QR codes…",
+      "ext_totp_logout": "Log out",
+      "ext_totp_status_unlocked": "Cloud account: {login} (unlocked)",
+      "ext_totp_status_locked": "Cloud account: {login} (password needed to unlock)",
+      "ext_totp_status_signed_out": "Cloud account: not signed in (encrypted on this PC only)",
+      "ext_totp_switch": "Switch account…",
+      "ext_totp_unlock_switch": "Unlock / switch account…",
+      "ext_totp_login": "Sign in to cloud sync…",
+      "ext_ssh_title": "SSH terminal",
+      "ext_ssh_hint": "Tabbed SSH terminal (separate deskTerm.exe process; uses no memory while closed). When enabled, a Terminal entry appears in the pet bubble cluster / right island. The host list is encrypted on this PC and passwords are not saved — type them in the terminal when connecting, or use a key / ssh-agent. Needs the system OpenSSH client (a Windows optional feature).",
+      "ext_ssh_enable": "Enable SSH terminal",
+      "ext_ssh_open": "Open terminal…",
+      "ext_desknote_hint": "DeskNote is a separate program, deskNote.exe (next to DeskTidy). When enabled, the pet Dock shows a Notes entry; you can also open it from the desktop shortcut, Ctrl+Shift+N, or Notes in the tray. Markdown preview and outline are supported; notes default to the Notes folder. The checkbox below controls the desktop / Start menu shortcuts.",
+      "ext_desknote_enable": "Enable DeskNote (desktop + Start menu shortcuts)",
+      "ext_default_folder": "Default folder",
+      "ext_notepad_folder_ph": "Leave blank = install folder\\Notes",
+      "ext_shot_title": "Region screenshot",
+      "ext_shot_hint": "Drag to capture a screen region. Configure the global hotkeys below; Show pinned shots / F2 pins up to the Max pinned shots count from your recent captures.",
+      "ext_shot_max": "Max pinned shots",
+      "ext_shot_unit": "total",
+      "ext_shot_hk": "Screenshot hotkey",
+      "ext_pin_hk": "Show pinned shots hotkey",
+      "hk_edit": "Edit",
+      "ext_record_title": "Screen recording",
+      "ext_record_hint": "With Enable off, Record disappears from the bubble cluster / island and the hotkey does nothing. When on, the pet bubble cluster shows Record directly and the hotkey below starts/stops recording; the right island needs Show on the island checked. FFmpeg is not bundled: download it when prompted on first recording (about 80 MB) or use a system FFmpeg. Leave the save folder blank to use the Recordings folder in the install directory.",
+      "ext_record_enable": "Enable screen recording",
+      "ext_record_bar": "Show “Record” on the island",
+      "ext_record_hk": "Recording hotkey",
+      "ext_record_dir": "Save folder",
+      "ext_record_dir_ph": "Leave blank = install folder\\Recordings",
+      "ext_record_quality": "Quality",
+      "ext_record_quality_high": "High (default, crisp)",
+      "ext_record_quality_mid": "Medium",
+      "ext_record_quality_low": "Low (saves space)",
+      "ext_record_mic": "Microphone",
+      "ext_no_mic": "No microphone detected",
+      "ext_search_title": "File search",
+      "ext_search_hint": "Built-in fd for fast file-name search; covers Desktop / Documents / Downloads plus currently open File Explorer folders by default. After a local search, use Global search in the popup to scan all drives.",
+      "ext_search_hk": "Search hotkey",
+      "ext_search_open_folders": "Include open File Explorer folders",
+      "ext_search_hidden": "Include hidden files",
+      "ext_search_threads": "Search threads",
+      "ext_calc_title": "Calculator",
+      "ext_calc_hint": "With Enable off, Calculator disappears from the bubble cluster / island and the hotkey does nothing. When on, the pet bubble cluster shows Calculator directly; the right island needs Show on the island checked too. It opens the system Calculator; triggering it again restores and foregrounds the open window.",
+      "ext_calc_enable": "Enable calculator",
+      "ext_calc_bar": "Show “Calculator” on the island",
+      "hk_label": "Hotkey",
+      "hk_press": "Press a key combo…",
+      "hk_hint_click": "Click, then press a combo; Delete/Backspace clears; Esc cancels",
+      "hk_hint_rebind_suffix": "; click and press a combo to rebind",
+      "hk_conflict": "Preferred {chord} is taken; not in effect",
+      "hk_fallback": "Preferred {chord} is taken; using the combo shown on this PC",
+      "pf_empty": "No quick folders yet — added folders appear below the right island",
+      "pf_remove_confirm": "Remove quick folder “{name}”? Only the island shortcut goes away; the folder itself is not deleted.",
+      "set_tab_general": "General",
+      "set_tab_rules": "Organize rules",
+      "set_tab_backup": "Backup",
+      "set_general_title": "General options",
+      "set_general_hint": "Startup, organizing and desktop behavior.",
+      "set_group_startup": "Startup and tray",
+      "set_autostart": "Start with Windows",
+      "set_check_updates": "Check for updates",
+      "set_check_updates_title": "Check GitHub Releases online for a new version",
+      "set_export_log": "Export system log",
+      "set_export_log_title": "Export the full run log and environment info to a file for support",
+      "set_tray_hint": "Closing the window keeps DeskTidy in the system tray (quit from the tray menu). Updates are checked at startup; use Check for updates any time to check manually.",
+      "set_group_desktop": "Desktop behavior",
+      "set_show_fences": "Show desktop fences",
+      "set_org_startup": "Organize the desktop at startup (pin by rules)",
+      "set_org_watch_hint": "Desktop changes are watched automatically: new files appear on the desktop. Rule-based organizing (category map / extensions / fence types) runs only when you click Organize now or Re-organize; it never grabs new files on its own.",
+      "set_game_mode": "Ease off in full-screen/games (pause desktop effects and frequent refresh)",
+      "set_dblclick_hide": "Double-click empty desktop to hide/show system icons",
+      "set_public_desktop": "Enable public area (unfiled icons shared across pages)",
+      "set_public_hint": "Fences are always shown (virtual pins; files stay on the desktop). With the public area on, loose desktop icons are visible on every page; off, they show only on the page where they were placed.",
+      "set_group_system": "System integration",
+      "set_desktop_menu": "Desktop right-click menu (new fence)",
+      "set_desktop_menu_hint": "Adds a fence entry to the desktop right-click menu.",
+      "set_dock_show": "Show Dock",
+      "set_dock_edge": "Position",
+      "set_dock_bottom": "Bottom",
+      "set_dock_left": "Left",
+      "set_dock_right": "Right",
+      "set_opacity": "Opacity",
+      "set_dock_items": "Dock items",
+      "set_dock_items_ph": "Comma-separated app paths…",
+      "set_dock_pet_hint": "Configure the desktop pet in the sidebar under Desktop pet.",
+      "set_ui_title": "Settings light/dark",
+      "set_ui_hint": "The settings background is dark or light for readability; the accent follows the theme bundle chosen under Desktop fences (Cloud / Obsidian / Celadon / Dusk Gold / Deep Sea / Liquid Glass / Wallpaper).",
+      "set_ui_theme_label": "Global theme",
+      "ui_theme_dark": "Dark",
+      "ui_theme_light": "Light",
+      "set_lang_title": "Interface language",
+      "set_lang_hint": "Switch the interface language. Some desktop prompts are still in Chinese.",
+      "set_lang_label": "Language",
+      "set_version_release": "Version {ver} (release)",
+      "set_version_dev": "Version {ver} (source build)",
+      "set_checking_updates": "Checking for updates…",
+      "set_hotkeys_title": "Global hotkeys",
+      "set_hotkeys_hint": "Click a field, then press a combo to set it; Delete/Backspace clears the binding. The combo shown is the one in effect; if your preferred combo is taken by another app, that is noted.",
+      "set_elevate_hk": "Elevated hotkey helper (covers full-screen/admin windows; first enable shows UAC)",
+      "rules_whitelist_title": "Organize whitelist",
+      "rules_whitelist_hint": "Click Add to pick files for the whitelist, or type a pattern (e.g. *.lnk) and press Enter. Listed files are skipped by Organize and auto-organize.",
+      "rules_whitelist_ph": "Or type a pattern, e.g. *.tmp / 截图*, then Enter",
+      "rules_delete_selected": "Delete selected",
+      "rules_whitelist_empty": "Whitelist is empty",
+      "rules_exclude_title": "Organize exclude patterns",
+      "rules_exclude_hint": "Comma-separated; files/folders whose names match are skipped when organizing (default: desktop.ini, DeskTidy).",
+      "rules_category_title": "Category-to-fence map",
+      "rules_category_hint": "Format: category=fenceID, separated by “;”. E.g. 工作=system_common; 学习=system_docs",
+      "rules_category_ph": "工作=system_common; 学习=system_docs",
+      "rules_filename_title": "File-name rules",
+      "rules_filename_hint": "Format: category=pattern1,pattern2, categories separated by “;”. E.g. 工作=报告*,*.xlsx; 学习=*.pdf",
+      "rules_filename_ph": "工作=报告*,*.xlsx; 学习=*.pdf",
+      "rules_advanced_title": "Advanced fence matching rules",
+      "rules_advanced_hint": "Route items into a fence by extension, pattern, file size (size:), modified time (age:) or parent folder (dir:).",
+      "rules_advanced_open": "Open advanced rules editor",
+      "rules_saved": "Saved ✓ {time}",
+      "rules_unsaved": "Unsaved changes…",
+      "rules_whitelist_delete_confirm": "Delete whitelist item{name}? Matching desktop items will take part in Organize again.",
+      "rules_whitelist_name_part": " “{name}”",
+      "backup_title": "Configuration backup",
+      "backup_hint": "Export or import app preferences. Fence layout, organize rules and snapshots are not in this file; copy the data folder too when moving PCs.",
+      "backup_export": "Export configuration",
+      "backup_import": "Import configuration",
+      "admin_sub": "Create, reset passwords and delete cloud accounts. Admins only.",
+      "admin_new_title": "New account",
+      "admin_new_hint": "Self-registration is closed; new accounts are created here only. Passwords need at least 12 characters — they also seed the account vault encryption.",
+      "admin_new_login_ph": "Username (≥3 characters)",
+      "admin_new_pass_ph": "Password (≥12 characters)",
+      "admin_new_name_ph": "Display name (optional)",
+      "admin_make_admin": "Make admin",
+      "admin_create": "Create",
+      "admin_all_title": "All accounts",
+      "admin_none": "No accounts",
+      "admin_col_username": "Username",
+      "admin_col_nickname": "Display name",
+      "admin_col_role": "Role",
+      "admin_col_actions": "Actions",
+      "admin_role_admin": "Admin",
+      "admin_role_user": "User",
+      "admin_reset_password": "Reset password",
+      "admin_reset_prompt": "Set a new password for this account (at least 12 characters):\n\n⚠️ Cloud data encrypted with the old password (notes, credentials, authenticators)\ncannot be decrypted with the new password and must be re-entered in the client.",
+      "admin_password_short": "Password must be at least 12 characters",
+      "admin_delete_confirm": "Delete this account? Its cloud notes, credentials and authenticators are removed too and cannot be recovered.",
+      "admin_fetch_failed": "Failed to load",
+      "admin_op_ok": "Done",
+      "admin_op_failed": "Operation failed",
+      "admin_username_short": "Username must be at least 3 characters",
+      "dlg_fence_edit_title": "Edit fence",
+      "dlg_fence_edit_hint": "Name and organize rules (Organize pins by type into this fence; unchecked types do not take part).",
+      "dlg_fence_name_ph": "Fence name",
+      "dlg_fence_kind_apps": "Apps (shortcuts)",
+      "dlg_fence_kind_docs": "Documents (folders and other files)",
     }
   };
+  function tx(key, vars) {
+    const pack = I18N[state.lang === 'en' ? 'en' : 'zh'] || I18N.zh;
+    let s = pack[key] || I18N.zh[key] || key;
+    if (vars) {
+      Object.keys(vars).forEach((k) => {
+        s = s.split('{' + k + '}').join(String(vars[k]));
+      });
+    }
+    return s;
+  }
   function applyI18n() {
     const pack = I18N[state.lang === 'en' ? 'en' : 'zh'] || I18N.zh;
     document.documentElement.lang = state.lang === 'en' ? 'en' : 'zh-CN';
+    document.title = tx('doc_title');
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const key = el.getAttribute('data-i18n');
       if (key && pack[key]) el.textContent = pack[key];
+    });
+    [['data-i18n-title', 'title'], ['data-i18n-placeholder', 'placeholder'],
+     ['data-i18n-aria', 'aria-label']].forEach(([dataAttr, attr]) => {
+      document.querySelectorAll('[' + dataAttr + ']').forEach((el) => {
+        const key = el.getAttribute(dataAttr);
+        if (key && pack[key]) el.setAttribute(attr, pack[key]);
+      });
     });
   }
 
@@ -2260,8 +2857,10 @@
     const d = new Date();
     const m = d.getMonth() + 1;
     const day = d.getDate();
-    const week = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
-    return m + '月' + day + '日 · 周' + week;
+    const week = (state.lang === 'en'
+      ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+      : ['日', '一', '二', '三', '四', '五', '六'])[d.getDay()];
+    return tx('date_label', { m, d: day, w: week });
   }
 
   function allFenceCards() {
@@ -2364,7 +2963,7 @@
       row.tabIndex = 0;
       row.dataset.fk = 'page:' + i;
       row.className = 'page-row' + (i === state.selected_page ? ' sel' : '');
-      const sw = (name || '页').trim().charAt(0) || '页';
+      const sw = (name || tx('page_swatch')).trim().charAt(0) || tx('page_swatch');
       const count = fenceCountOnPage(i);
       const locks = Array.isArray(state.page_locked) ? state.page_locked : [];
       const locked = i < 2 || !!locks[i];
@@ -2374,14 +2973,14 @@
         '<div class="pr-body"><div class="pr-name"></div><div class="pr-meta"></div></div>' +
         '<div class="pr-acts">' +
         '<button type="button" class="icon-btn' + (locked ? ' on' : '') +
-        '" data-page-lock title="' + (locked ? '解锁分页' : '锁定分页') + '"' +
+        '" data-page-lock title="' + tx(locked ? 'page_unlock' : 'page_lock') + '"' +
         (systemPage ? ' disabled' : '') + '>' + (locked ? ICO.lock : ICO.unlock) + '</button>' +
-        '<button type="button" class="icon-btn" data-page-edit title="重命名">' + ICO.edit + '</button>' +
-        '<button type="button" class="icon-btn danger" data-page-del title="删除"' +
+        '<button type="button" class="icon-btn" data-page-edit title="' + tx('common_rename') + '">' + ICO.edit + '</button>' +
+        '<button type="button" class="icon-btn danger" data-page-del title="' + tx('common_delete') + '"' +
         (systemPage ? ' disabled' : '') + '>' + ICO.del + '</button>' +
         '</div>';
-      row.querySelector('.pr-name').textContent = name || (i === 0 ? '工作' : (i === 1 ? '文档' : ('页' + (i + 1))));
-      row.querySelector('.pr-meta').textContent = count + ' 个分区' + (locked ? ' · 已锁定' : '');
+      row.querySelector('.pr-name').textContent = name || (i === 0 ? tx('page_work') : (i === 1 ? tx('page_docs') : tx('page_n', { n: i + 1 })));
+      row.querySelector('.pr-meta').textContent = tx('page_fence_count', { n: count }) + (locked ? tx('page_locked_suffix') : '');
       row.addEventListener('click', (ev) => {
         if (ev.target.closest('button')) return;
         selectPage(i, true);
@@ -2421,18 +3020,17 @@
     add.dataset.fk = 'page-add';
     add.setAttribute('role', 'button');
     add.className = 'page-add-row';
-    add.innerHTML = '<span>+</span><span>新建分页</span>';
-    add.title = '新建分页';
+    add.innerHTML = '<span>+</span><span>' + tx('page_new') + '</span>';
+    add.title = tx('page_new');
     add.addEventListener('click', () => post({ type: 'action', id: 'add_page' }));
     box.appendChild(add);
 
-    const pageName = pages[state.selected_page] || '分页';
+    const pageName = pages[state.selected_page] || tx('page_default_name');
     const colTitle = document.getElementById('fence-col-title');
-    if (colTitle) colTitle.textContent = '分区 · ' + pageName;
+    if (colTitle) colTitle.textContent = tx('fence_col_title', { name: pageName });
     const hint = document.getElementById('fence-card-hint');
     if (hint) {
-      hint.textContent = '分页「' + pageName +
-        '」— 左选分页；分区样式由预设决定（上方色块统一套用，或在分区右键菜单里切换）；右侧「+」新建分区';
+      hint.textContent = tx('fence_hint_page', { name: pageName });
     }
     restoreFocusKey(box, fk);
   }
@@ -2451,9 +3049,9 @@
   function kindsLabel(kinds) {
     const set = new Set(Array.isArray(kinds) ? kinds.map(String) : []);
     const parts = [];
-    if (set.has('icon')) parts.push('软件');
-    if (set.has('file')) parts.push('文档');
-    return parts.length ? ('整理：' + parts.join(' · ')) : '整理：未设置';
+    if (set.has('icon')) parts.push(tx('fence_kind_apps'));
+    if (set.has('file')) parts.push(tx('fence_kind_docs'));
+    return parts.length ? tx('fence_kinds', { kinds: parts.join(' · ') }) : tx('fence_kinds_none');
   }
 
   let _fenceEditIndex = -1;
@@ -2483,7 +3081,7 @@
     const nameEl = document.getElementById('fence-edit-name');
     const iconEl = document.getElementById('fence-edit-kind-icon');
     const fileEl = document.getElementById('fence-edit-kind-file');
-    let title = ((nameEl && nameEl.value) || '').trim() || '分区';
+    let title = ((nameEl && nameEl.value) || '').trim() || tx('common_fence');
     title = title.replace(/\|/g, '/');
     const kinds = [];
     if (iconEl && iconEl.checked) kinds.push('icon');
@@ -2513,7 +3111,7 @@
     cards.forEach((c) => {
       const i = typeof c.index === 'number' ? c.index : 0;
       const el = document.createElement('div');
-      const title = c.title || ('分区 ' + (i + 1));
+      const title = c.title || tx('fence_n', { n: i + 1 });
       const sid = normalizeStyleId(c.style_id || state.theme_id || 'obsidian');
       // 样式只由预设决定：预览按预设字段渲染迷你分区（全局色块行悬停
       // 即时预览、点击统一套用；单分区可在分区右键菜单里切换预设）。
@@ -2531,26 +3129,26 @@
         '<button type="button" class="ft-toggle' +
         (c.show_labels === false ? '' : ' on') +
         '" data-fc-slabels title="' +
-        (c.show_labels === false ? '显示文件名' : '隐藏文件名') + '">' +
-        (c.show_labels === false ? ICO.eyeOff : ICO.eye) + '文件名</button>' +
+        (c.show_labels === false ? tx('fence_show_labels') : tx('fence_hide_labels')) + '">' +
+        (c.show_labels === false ? ICO.eyeOff : ICO.eye) + tx('fence_labels') + '</button>' +
         '<button type="button" class="ft-toggle' +
         (c.show_title === false ? '' : ' on') +
         '" data-fc-title title="' +
-        (c.show_title === false ? '显示标题栏' : '隐藏标题栏') + '">' +
-        ICO.bar + '标题栏</button>' +
+        (c.show_title === false ? tx('fence_show_titlebar') : tx('fence_hide_titlebar')) + '">' +
+        ICO.bar + tx('fence_titlebar') + '</button>' +
         '<button type="button" class="ft-toggle' +
         (c.fade_on_idle ? ' on' : '') +
         '" data-fc-fade title="' +
-        (c.fade_on_idle ? '关闭离开淡化' : '离开时淡化') + '">' +
-        ICO.fade + '离开淡化</button></div>' +
+        (c.fade_on_idle ? tx('fence_fade_off_title') : tx('fence_fade_on')) + '">' +
+        ICO.fade + tx('fence_fade_on') + '</button></div>' +
         '<div class="ft-kinds"></div>' +
         '<div class="ft-foot"><div class="ft-title"></div>' +
         '<button type="button" class="icon-btn' + (isVisible ? '' : ' on') +
-        '" data-fc-vis title="' + (isVisible ? '隐藏分区' : '显示分区') + '">' +
+        '" data-fc-vis title="' + tx(isVisible ? 'fence_hide' : 'fence_show') + '">' +
         (isVisible ? ICO.eye : ICO.eyeOff) + '</button>' +
-        '<button type="button" class="icon-btn" data-fc-edit title="编辑">' + ICO.edit + '</button>' +
+        '<button type="button" class="icon-btn" data-fc-edit title="' + tx('common_edit') + '">' + ICO.edit + '</button>' +
         '<button type="button" class="icon-btn danger" data-fc-del title="' +
-        (isSystem ? '系统分区不可删除' : '删除') + '"' +
+        (isSystem ? tx('fence_system_no_delete') : tx('common_delete')) + '"' +
         (isSystem ? ' disabled' : '') + '>' + ICO.del + '</button></div>';
       const pv = el.querySelector('.ft-preview');
       if (pv) {
@@ -2562,7 +3160,7 @@
       const kindsEl = el.querySelector('.ft-kinds');
       if (kindsEl) {
         kindsEl.textContent = kindsLabel(c.organize_kinds) +
-          (isVisible ? '' : ' · 已隐藏');
+          (isVisible ? '' : tx('fence_hidden_suffix'));
       }
       el.addEventListener('click', (ev) => {
         if (ev.target.closest('button,input,select,option,label')) return;
@@ -2626,8 +3224,8 @@
     add.dataset.fk = 'fence-add';
     add.setAttribute('role', 'button');
     add.className = 'fence-add-tile';
-    add.innerHTML = '<div class="plus">+</div><div class="label">新建分区</div>';
-    add.title = '框选新建分区';
+    add.innerHTML = '<div class="plus">+</div><div class="label">' + tx('fence_new') + '</div>';
+    add.title = tx('fence_new_title');
     add.addEventListener('click', () => post({ type: 'action', id: 'add' }));
     box.appendChild(add);
     renderGlobalStyle();
@@ -2732,7 +3330,7 @@
     if (large && Number(it && it.work_w) > 80 && Number(it && it.work_h) > 80) {
       const res = document.createElement('span');
       res.className = 'snap-preview-res';
-      res.textContent = '桌面 ' + it.work_w + ' × ' + it.work_h;
+      res.textContent = tx('snap_desktop_res', { w: it.work_w, h: it.work_h });
       thumbEl.appendChild(res);
     }
     const boxes = Array.isArray(it && it.preview) ? it.preview : [];
@@ -2753,12 +3351,12 @@
       const empty = document.createElement('div');
       empty.className = 'st-empty';
       const et = document.createElement('div');
-      et.textContent = large && multiPage ? '本页无分区' : '暂无预览';
+      et.textContent = tx(large && multiPage ? 'snap_no_fences_page' : 'snap_no_preview');
       empty.appendChild(et);
       if (large) {
         const es = document.createElement('div');
         es.className = 'st-empty-sub';
-        es.textContent = multiPage ? '切到其他页查看分区布局' : '这份快照没有可预览的分区';
+        es.textContent = tx(multiPage ? 'snap_switch_page' : 'snap_no_preview_fences');
         empty.appendChild(es);
       }
       thumbEl.appendChild(empty);
@@ -2919,7 +3517,7 @@
         const lab = document.createElement('span');
         lab.className = 'st-fence-title';
         lab.style.color = colors.text || '#fff';
-        lab.textContent = (b.title || '分区') + (b.collapsed ? ' · 已折叠' : '');
+        lab.textContent = (b.title || tx('common_fence')) + (b.collapsed ? tx('snap_collapsed_suffix') : '');
         head.appendChild(dot);
         head.appendChild(lab);
         el.appendChild(head);
@@ -2941,7 +3539,7 @@
       if (!(ic && ic.thumb)) return; // no blank white square for unresolved icons
       const wrap = document.createElement('span');
       wrap.className = 'st-float';
-      wrap.title = '浮标（分区外图标）';
+      wrap.title = tx('snap_float_title');
       const img = document.createElement('img');
       img.alt = '';
       img.draggable = false;
@@ -2977,7 +3575,7 @@
     const meta = document.getElementById('snap-preview-meta');
     const thumb = document.getElementById('snap-preview-thumb');
     const pagesEl = document.getElementById('snap-preview-pages');
-    if (title) title.textContent = it.name || '快照';
+    if (title) title.textContent = it.name || tx('common_snapshot');
     renderSnapMetaChips(meta, it.meta);
     const boxes = Array.isArray(it.preview) ? it.preview : [];
     const pageNames = Array.isArray(it.page_names) ? it.page_names : [];
@@ -3001,7 +3599,7 @@
         pagesEl.innerHTML = pageSet.map((p) => {
           const label = (pageNames[p] && String(pageNames[p]).trim())
             ? String(pageNames[p]).trim()
-            : ('第 ' + (p + 1) + ' 页');
+            : tx('snap_page_n', { n: p + 1 });
           return '<button type="button" data-page="' + p + '"' +
             (p === state._snap_preview_page ? ' class="on"' : '') +
             '>' + escHtml(label) + '</button>';
@@ -3050,7 +3648,7 @@
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'snap-empty';
-      empty.textContent = '暂无快照。点「保存当前布局」创建第一份。';
+      empty.textContent = tx('snap_empty');
       box.appendChild(empty);
       return;
     }
@@ -3064,12 +3662,12 @@
         '<div class="st-title"></div>' +
         '<div class="snap-meta-chips"></div>' +
         '<div class="st-acts">' +
-        '<button type="button" class="btn" data-snap-preview>预览</button>' +
-        '<button type="button" class="btn primary" data-snap-apply>应用</button>' +
-        '<button type="button" class="btn danger" data-snap-del>删除</button>' +
+        '<button type="button" class="btn" data-snap-preview>' + tx('common_preview') + '</button>' +
+        '<button type="button" class="btn primary" data-snap-apply>' + tx('common_apply') + '</button>' +
+        '<button type="button" class="btn danger" data-snap-del>' + tx('common_delete') + '</button>' +
         '</div>';
       paintSnapThumb(el.querySelector('.st-thumb'), it, false);
-      el.querySelector('.st-title').textContent = it.name || ('快照 ' + (i + 1));
+      el.querySelector('.st-title').textContent = it.name || tx('snap_n', { n: i + 1 });
       renderSnapMetaChips(el.querySelector('.snap-meta-chips'), it.meta);
       el.addEventListener('click', (ev) => {
         if (ev.target.closest('button')) return;
@@ -3142,7 +3740,7 @@
         if (devs.length === 0) {
           const opt = document.createElement('option');
           opt.value = '';
-          opt.textContent = '未检测到麦克风设备';
+          opt.textContent = tx('ext_no_mic');
           micSel.appendChild(opt);
         } else {
           devs.forEach((d) => {
@@ -3172,8 +3770,8 @@
       const el = document.getElementById(id);
       if (el) el.placeholder = v || fallback || '';
     };
-    ph('ext_notepad_folder', state.notepad_folder_default, '留空 = 安装目录\\笔记');
-    ph('ext_record_dir', state.record_dir_default, '留空 = 安装目录\\录屏');
+    ph('ext_notepad_folder', state.notepad_folder_default, tx('ext_notepad_folder_ph'));
+    ph('ext_record_dir', state.record_dir_default, tx('ext_record_dir_ph'));
     // Pet size: UI is percent 50–160; host stores float scale.
     const scaleEl = document.getElementById('ext_pet_scale');
     const scaleLbl = document.getElementById('ext_pet_scale_lbl');
@@ -3196,13 +3794,13 @@
     const totpLogin = state.totp_account_login || '';
     if (totpStatus) {
       if (totpLogin) {
-        totpStatus.textContent = '云同步账号：' + totpLogin + (state.totp_account_unlocked ? '（已解锁）' : '（需输入密码解锁）');
+        totpStatus.textContent = tx(state.totp_account_unlocked ? 'ext_totp_status_unlocked' : 'ext_totp_status_locked', { login: totpLogin });
       } else {
-        totpStatus.textContent = '云同步账号：未登录（仅本机加密保存）';
+        totpStatus.textContent = tx('ext_totp_status_signed_out');
       }
     }
     if (totpAcctBtn) {
-      totpAcctBtn.textContent = totpLogin ? (state.totp_account_unlocked ? '切换账号…' : '解锁 / 切换账号…') : '登录云同步…';
+      totpAcctBtn.textContent = tx(totpLogin ? (state.totp_account_unlocked ? 'ext_totp_switch' : 'ext_totp_unlock_switch') : 'ext_totp_login');
     }
     if (totpLogoutBtn) {
       totpLogoutBtn.hidden = !totpLogin;
@@ -3217,7 +3815,8 @@
       (themes || []).forEach((t) => {
         const opt = document.createElement('option');
         opt.value = t.id || '';
-        opt.textContent = t.name || t.id || '';
+        opt.textContent = (t.id === 'obsidian' || t.id === 'mica')
+          ? uiThemeName(t.id) : (t.name || t.id || '');
         if (opt.value === cur) opt.selected = true;
         themeSel.appendChild(opt);
       });
@@ -3226,10 +3825,10 @@
       // arrived yet. Use the built-in theme table so the control is always
       // usable, and select the normalised id.
       if (!themes || !themes.length) {
-        Object.keys(UI_THEME_NAMES).forEach((id) => {
+        ['obsidian', 'mica'].forEach((id) => {
           const opt = document.createElement('option');
           opt.value = id;
-          opt.textContent = UI_THEME_NAMES[id];
+          opt.textContent = uiThemeName(id);
           if (id === cur) opt.selected = true;
           themeSel.appendChild(opt);
         });
@@ -3257,10 +3856,10 @@
   function hotkeyStatusText(hk) {
     if (!hk || !hk.status) return '';
     if (hk.status === 'conflict') {
-      return '偏好 ' + (hk.preferred || '') + ' 被占用，未生效';
+      return tx('hk_conflict', { chord: hk.preferred || '' });
     }
     if (hk.status === 'fallback') {
-      return '偏好 ' + (hk.preferred || '') + ' 被占用，本机暂用所示组合';
+      return tx('hk_fallback', { chord: hk.preferred || '' });
     }
     return '';
   }
@@ -3269,11 +3868,9 @@
     document.querySelectorAll('#page-extensions [data-hk]').forEach((el) => {
       if (el.classList.contains('listening')) return;
       const hk = hotkeyRow(el.getAttribute('data-hk'));
-      el.value = (hk && hk.chord) || '未设置';
+      el.value = (hk && hk.chord) || tx('common_unset');
       const note = hotkeyStatusText(hk);
-      el.title = note
-        ? note + '；点击后按下组合键可改绑'
-        : '点击后按下组合键；Delete/Backspace 清空；Esc 取消';
+      el.title = note ? note + tx('hk_hint_rebind_suffix') : tx('hk_hint_click');
     });
   }
 
@@ -3283,7 +3880,7 @@
     if (!hkId) return;
     input.classList.add('listening');
     input.dataset.prev = input.value;
-    input.value = '按下组合键…';
+    input.value = tx('hk_press');
     input.focus();
   }
 
@@ -3291,15 +3888,15 @@
     document.querySelectorAll('#page-extensions [data-hk]').forEach((el) => {
       if (el.dataset.hkWired === '1') return;
       el.dataset.hkWired = '1';
-      el.title = '点击后按下组合键；Delete/Backspace 清空；Esc 取消';
+      el.title = tx('hk_hint_click');
       el.addEventListener('click', () => beginExtHotkeyListen(el));
       el.addEventListener('focus', () => {
         if (!el.classList.contains('listening')) beginExtHotkeyListen(el);
       });
       el.addEventListener('blur', () => {
         el.classList.remove('listening');
-        if (el.value === '按下组合键…') {
-          el.value = el.dataset.prev || hotkeyChord(el.getAttribute('data-hk')) || '未设置';
+        if (el.value === tx('hk_press')) {
+          el.value = el.dataset.prev || hotkeyChord(el.getAttribute('data-hk')) || tx('common_unset');
         }
       });
       el.addEventListener('keydown', (ev) => {
@@ -3315,7 +3912,7 @@
         if (ev.key === 'Delete' || ev.key === 'Backspace') {
           ev.preventDefault();
           ev.stopPropagation();
-          el.value = '未设置';
+          el.value = tx('common_unset');
           el.classList.remove('listening');
           post({ type: 'action', id: 'hotkey_set', key: el.getAttribute('data-hk'), chord: '' });
           el.blur();
@@ -3352,7 +3949,7 @@
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'pf-empty';
-      empty.textContent = '还没有快捷文件夹 — 添加后会出现在右侧灵动岛下方';
+      empty.textContent = tx('pf_empty');
       box.appendChild(empty);
       return;
     }
@@ -3361,12 +3958,11 @@
       row.className = 'pf-row';
       row.innerHTML =
         '<div class="pf-body"><div class="pf-name"></div><div class="pf-path"></div></div>' +
-        '<button type="button" class="icon-btn danger" data-pf-del title="删除">✕</button>';
-      row.querySelector('.pf-name').textContent = it.name || '文件夹';
+        '<button type="button" class="icon-btn danger" data-pf-del title="' + tx('common_delete') + '">✕</button>';
+      row.querySelector('.pf-name').textContent = it.name || tx('common_folder');
       row.querySelector('.pf-path').textContent = it.path || '';
       row.querySelector('[data-pf-del]').addEventListener('click', () => {
-        if (!confirm('确定移除快捷文件夹「' + (it.name || '文件夹') +
-                     '」？只移除灵动岛里的快捷入口，不会删除文件夹本身。')) return;
+        if (!confirm(tx('pf_remove_confirm', { name: it.name || tx('common_folder') }))) return;
         post({ type: 'action', id: 'folder_remove', index: i });
       });
       box.appendChild(row);
@@ -3381,7 +3977,7 @@
     setText('kpi-pending', String(pending));
     setText('kpi-organized', String(organized));
     setText('kpi-total', String(total));
-    setText('org-badge', '未归入 ' + pending);
+    setText('org-badge', tx('org_badge', { n: pending }));
 
     const files = Array.isArray(state.org_files) ? state.org_files : [];
     const empty = document.getElementById('files-empty');
@@ -3396,7 +3992,7 @@
     } else {
       if (empty) empty.classList.remove('on');
       if (wrap) wrap.style.display = '';
-      if (status) status.textContent = files.length + ' 项待整理';
+      if (status) status.textContent = tx('org_files_status', { n: files.length });
       files.forEach((f) => {
         const tr = document.createElement('tr');
         tr.innerHTML = '<td>' + escapeHtml(f.name || '') + '</td><td>' +
@@ -3412,15 +4008,15 @@
     const preview = Array.isArray(state.preview) ? state.preview : [];
     if (pins) pins.innerHTML = '';
     if (!preview.length) {
-      if (summary) summary.textContent = '尚未预览';
+      if (summary) summary.textContent = tx('org_no_preview');
       if (pins) pins.style.display = 'none';
       if (pinsLabel) pinsLabel.style.display = 'none';
       if (pinsEmpty) {
         pinsEmpty.style.display = '';
-        pinsEmpty.textContent = '点「预览」或「刷新」查看干跑结果';
+        pinsEmpty.textContent = tx('org_preview_empty');
       }
     } else {
-      if (summary) summary.textContent = '将钉入 ' + preview.length + ' 项 · 扫描 ' + total;
+      if (summary) summary.textContent = tx('org_will_pin_summary', { n: preview.length, total });
       if (pinsLabel) pinsLabel.style.display = '';
       if (pins) {
         pins.style.display = '';
@@ -3479,7 +4075,7 @@
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'wl-empty';
-      empty.textContent = '白名单为空';
+      empty.textContent = tx('rules_whitelist_empty');
       box.appendChild(empty);
       return;
     }
@@ -3518,17 +4114,17 @@
         chord.className = 'hk-chord';
         chord.tabIndex = 0;
         chord.dataset.fk = 'hk:' + hk.id;
-        chord.textContent = hk.chord || '（未绑定）';
-        chord.title = '点击后按下组合键；Delete/Backspace 清空；Esc 取消';
+        chord.textContent = hk.chord || tx('common_unbound');
+        chord.title = tx('hk_hint_click');
         chord.addEventListener('focus', () => {
           chord.classList.add('listening');
           chord.dataset.prev = chord.textContent;
-          chord.textContent = '按下组合键…';
+          chord.textContent = tx('hk_press');
         });
         chord.addEventListener('blur', () => {
           chord.classList.remove('listening');
-          if (chord.textContent === '按下组合键…') {
-            chord.textContent = chord.dataset.prev || hk.chord || '（未绑定）';
+          if (chord.textContent === tx('hk_press')) {
+            chord.textContent = chord.dataset.prev || hk.chord || tx('common_unbound');
           }
         });
         chord.addEventListener('keydown', (ev) => {
@@ -3541,7 +4137,7 @@
           if (ev.key === 'Delete' || ev.key === 'Backspace') {
             ev.preventDefault();
             ev.stopPropagation();
-            chord.textContent = '（未绑定）';
+            chord.textContent = tx('common_unbound');
             chord.classList.remove('listening');
             post({ type: 'action', id: 'hotkey_set', key: hk.id, chord: '' });
             chord.blur();
@@ -3635,7 +4231,7 @@
     const empty = document.createElement('div');
     empty.className = 'toc-empty';
     empty.id = 'toc-empty';
-    empty.textContent = '没有匹配的设置项';
+    empty.textContent = tx('toc_empty');
     empty.style.display = 'none';
     body.appendChild(empty);
   };
@@ -3736,13 +4332,13 @@
     const box = document.getElementById('admin-user-list');
     if (!box) return;
     if (!Array.isArray(rows) || !rows.length) {
-      box.innerHTML = '<p class="hint" style="margin:0">暂无账号</p>';
+      box.innerHTML = '<p class="hint" style="margin:0">' + tx('admin_none') + '</p>';
       return;
     }
     const head = '<div class="admin-row admin-head">' +
-      '<span>ID</span><span>用户名</span><span>昵称</span><span>角色</span><span>操作</span></div>';
+      '<span>ID</span><span>' + tx('admin_col_username') + '</span><span>' + tx('admin_col_nickname') + '</span><span>' + tx('admin_col_role') + '</span><span>' + tx('admin_col_actions') + '</span></div>';
     const body = rows.map((u) => {
-      const role = u.is_admin ? '管理员' : '普通用户';
+      const role = tx(u.is_admin ? 'admin_role_admin' : 'admin_role_user');
       const roleCls = u.is_admin ? 'admin-badge' : '';
       return '<div class="admin-row">' +
         '<span title="' + esc(u.id) + '">' + esc(u.id) + '</span>' +
@@ -3750,8 +4346,8 @@
         '<span title="' + esc(u.display_name || '—') + '">' + esc(u.display_name || '—') + '</span>' +
         '<span class="' + roleCls + '" title="' + role + '">' + role + '</span>' +
         '<span class="admin-ops">' +
-          '<button class="btn" type="button" data-admin-reset="' + esc(u.id) + '">重置密码</button>' +
-          '<button class="btn danger" type="button" data-admin-del="' + esc(u.id) + '">删除</button>' +
+          '<button class="btn" type="button" data-admin-reset="' + esc(u.id) + '">' + tx('admin_reset_password') + '</button>' +
+          '<button class="btn danger" type="button" data-admin-del="' + esc(u.id) + '">' + tx('common_delete') + '</button>' +
         '</span></div>';
     }).join('');
     box.innerHTML = head + body;
@@ -3759,12 +4355,9 @@
     box.querySelectorAll('[data-admin-reset]').forEach((b) => {
       b.addEventListener('click', () => {
         const id = b.getAttribute('data-admin-reset');
-        const pwd = prompt(
-          '为该账号设置新密码（至少 12 位）：\n\n' +
-          '⚠️ 该账号用旧密码加密的云端数据（笔记、凭据、验证器）\n' +
-          '将无法用新密码解密，需要在客户端重新录入。');
+        const pwd = prompt(tx('admin_reset_prompt'));
         if (!pwd) return;
-        if (pwd.length < 12) { alert('密码不能少于 12 位'); return; }
+        if (pwd.length < 12) { alert(tx('admin_password_short')); return; }
         // 载荷用 JSON 而非分隔符拼接：密码里可能含任何字符（包括竖线），
         // 用分隔符会被截断成错误密码且没有任何提示。
         post({ type: 'action', id: 'admin_reset',
@@ -3774,7 +4367,7 @@
     box.querySelectorAll('[data-admin-del]').forEach((b) => {
       b.addEventListener('click', () => {
         const id = b.getAttribute('data-admin-del');
-        if (!confirm('确定删除该账号？其云端笔记、凭据、验证器都会一并清除，无法恢复。')) return;
+        if (!confirm(tx('admin_delete_confirm'))) return;
         post({ type: 'action', id: 'admin_delete',
                payload: JSON.stringify({ id: Number(id) }) });
       });
@@ -3785,12 +4378,12 @@
   window.applyAdminUsers = function (ok, rowsJson, error) {
     const rows = (() => { try { return JSON.parse(rowsJson || '[]'); } catch (e) { return []; } })();
     renderAdminUsers(rows);
-    setAdminMsg('admin-list-msg', ok ? '' : (error || '获取失败'), !ok);
+    setAdminMsg('admin-list-msg', ok ? '' : (error || tx('admin_fetch_failed')), !ok);
   };
   // 后端推送：单次操作结果
   window.applyAdminAction = function (ok, error) {
-    setAdminMsg('admin-create-msg', ok ? '操作成功' : (error || '操作失败'), !ok);
-    if (!ok) setAdminMsg('admin-list-msg', error || '操作失败', true);
+    setAdminMsg('admin-create-msg', ok ? tx('admin_op_ok') : (error || tx('admin_op_failed')), !ok);
+    if (!ok) setAdminMsg('admin-list-msg', error || tx('admin_op_failed'), true);
   };
 
   // 入口按钮
@@ -3798,7 +4391,7 @@
     const t = ev.target;
     if (!t) return;
     if (t.id === 'admin-refresh-btn') {
-      setAdminMsg('admin-list-msg', '加载中…', false);
+      setAdminMsg('admin-list-msg', tx('common_loading'), false);
       post({ type: 'action', id: 'admin_list' });
       return;
     }
@@ -3807,8 +4400,8 @@
       const pass = (document.getElementById('admin-new-pass') || {}).value || '';
       const name = (document.getElementById('admin-new-name') || {}).value || '';
       const isAdmin = !!(document.getElementById('admin-new-isadmin') || {}).checked;
-      if (login.trim().length < 3) { setAdminMsg('admin-create-msg', '用户名不能少于 3 个字符', true); return; }
-      if (pass.length < 12) { setAdminMsg('admin-create-msg', '密码不能少于 12 位', true); return; }
+      if (login.trim().length < 3) { setAdminMsg('admin-create-msg', tx('admin_username_short'), true); return; }
+      if (pass.length < 12) { setAdminMsg('admin-create-msg', tx('admin_password_short'), true); return; }
       post({ type: 'action', id: 'admin_create',
              payload: JSON.stringify({
                login: login.trim(),
@@ -3839,32 +4432,46 @@
   const PET_META = {
     hoodie: {
       name: '贝贝',
-      blurb: '贝贝：摸摸、趴着打游戏、跌落、扔纸飞机；拖拽揪领，松开跌落'
+      blurb: '贝贝：摸摸、趴着打游戏、跌落、扔纸飞机；拖拽揪领，松开跌落',
+      nameEn: "Beibei",
+      blurbEn: "Beibei: petting, gaming lying down, falling, paper planes; drag by the collar, drop to tumble"
     },
 
     voyage: {
       name: '小美',
-      blurb: '小美：救生衣草帽造型；摸摸、抓蝴蝶、跌落、扔纸团；拖拽拎起'
+      blurb: '小美：救生衣草帽造型；摸摸、抓蝴蝶、跌落、扔纸团；拖拽拎起',
+      nameEn: "Xiaomei",
+      blurbEn: "Xiaomei: life vest and straw hat; petting, chasing butterflies, falling, paper balls; drag to lift"
     },
     xianjian: {
       name: '剑仙',
-      blurb: '剑仙：摸摸（颔首浅笑、衣袂轻扬）、倚树打盹、失足踉跄；拖拽拎起，松开从容落地'
+      blurb: '剑仙：摸摸（颔首浅笑、衣袂轻扬）、倚树打盹、失足踉跄；拖拽拎起，松开从容落地',
+      nameEn: "Jianxian",
+      blurbEn: "Jianxian: petting (a slight smile, sleeves fluttering), napping by a tree, a graceful stumble; drag to lift, lands calmly"
     },
     jiaojiao: {
       name: '蕉蕉',
-      blurb: '蕉蕉：黄铜护目镜的黄色胶囊小伙伴；摸摸叶子竖起、抱香蕉陶醉、跌落自己爬起来；拖拽拎着叶子呆毛，松开一屁股坐稳'
+      blurb: '蕉蕉：黄铜护目镜的黄色胶囊小伙伴；摸摸叶子竖起、抱香蕉陶醉、跌落自己爬起来；拖拽拎着叶子呆毛，松开一屁股坐稳',
+      nameEn: "Jiaojiao",
+      blurbEn: "Jiaojiao: yellow capsule pal with brass goggles; petting perks the leaf up, hugging a banana, falls and gets up; drag by the leaf tuft, lands seated"
     },
     blackcat: {
       name: '墨墨',
-      blurb: '墨墨：抱臂傲娇的黑猫，黄眼睛粉耳朵；摸摸嘴硬呼噜、坐着洗脸慢眨眼、跌落四脚稳稳落地装没事；拖拽拎后颈皮，松开划弧线落地'
+      blurb: '墨墨：抱臂傲娇的黑猫，黄眼睛粉耳朵；摸摸嘴硬呼噜、坐着洗脸慢眨眼、跌落四脚稳稳落地装没事；拖拽拎后颈皮，松开划弧线落地',
+      nameEn: "Momo",
+      blurbEn: "Momo: arms-crossed tsundere black cat, yellow eyes and pink ears; petting earns reluctant purrs, face-washing slow blinks, lands on all fours pretending nothing happened; drag by the scruff, arcs down on release"
     },
     philosopher: {
       name: '老哲',
-      blurb: '老哲：卷胡须戴月桂冠的希腊哲学家，蓝披风抱卷轴；摸摸胡须摸乱扶正月桂冠、展开卷轴研读捋须点头、跌坐接住飞起的卷轴；拖拽拎披风领口悬空抱紧卷轴，松开跌坐落地'
+      blurb: '老哲：卷胡须戴月桂冠的希腊哲学家，蓝披风抱卷轴；摸摸胡须摸乱扶正月桂冠、展开卷轴研读捋须点头、跌坐接住飞起的卷轴；拖拽拎披风领口悬空抱紧卷轴，松开跌坐落地',
+      nameEn: "Philosopher",
+      blurbEn: "Philosopher: curly-bearded Greek philosopher in a laurel wreath and blue cloak, scroll in arms; petting ruffles the beard before he straightens the wreath, unrolls the scroll to read, lands seated catching it; drag by the cloak collar, scroll clutched tight"
     },
     mech: {
       name: '布里茨',
-      blurb: '布里茨：绿色做旧装甲的魁梧机甲，单颗青色眼灯；摸摸眼灯弯成月牙开心小震、站岗扫描蒸汽阀泄压、重重砸地眼灯转圈再撑起；拖拽拎着圆脑袋悬空蹬腿，松开砸地落地'
+      blurb: '布里茨：绿色做旧装甲的魁梧机甲，单颗青色眼灯；摸摸眼灯弯成月牙开心小震、站岗扫描蒸汽阀泄压、重重砸地眼灯转圈再撑起；拖拽拎着圆脑袋悬空蹬腿，松开砸地落地',
+      nameEn: "Blitz",
+      blurbEn: "Blitz: burly mech in weathered green armor with one cyan eye-light; petting bends the eye-light into a happy crescent, sentry scans vent steam, heavy landings spin the eye-light; drag by the round head, legs kicking"
     }
   };
   function renderPetChars() {
@@ -3880,7 +4487,9 @@
     const fk = captureFocusKey(grid);
     grid.innerHTML = '';
     chars.forEach((id) => {
-      const meta = PET_META[id] || { name: id, blurb: '桌面小伙伴' };
+      const meta = PET_META[id] || { name: id, blurb: tx('pet_fallback_blurb') };
+      const metaName = state.lang === 'en' ? (meta.nameEn || meta.name) : meta.name;
+      const metaBlurb = state.lang === 'en' ? (meta.blurbEn || meta.blurb) : meta.blurb;
       const card = document.createElement('div');
       card.tabIndex = 0;
       card.dataset.fk = 'pet:' + id;
@@ -3891,8 +4500,8 @@
         '<div class="pc-top">' +
           '<img class="pc-preview" alt="" src="' + src + '" />' +
         '</div>' +
-        '<div class="pc-title">' + escHtml(meta.name) + '</div>' +
-        '<div class="pc-blurb">' + escHtml(meta.blurb) + '</div>';
+        '<div class="pc-title">' + escHtml(metaName) + '</div>' +
+        '<div class="pc-blurb">' + escHtml(metaBlurb) + '</div>';
       const img = card.querySelector('img');
       if (img) {
         img.addEventListener('error', () => { img.style.display = 'none'; });
@@ -3968,9 +4577,9 @@
     if (Array.isArray(msg.pages) && msg.pages.length) {
       state.pages = msg.pages.map((n, i) => {
         const s = String(n || '');
-        if (/^第\s*1\s*页$/.test(s) || s === '第1页') return '工作';
-        if (/^第\s*2\s*页$/.test(s) || s === '第2页') return '文档';
-        return s || (i === 0 ? '工作' : (i === 1 ? '文档' : ('页' + (i + 1))));
+        if (/^第\s*1\s*页$/.test(s) || s === '第1页') return tx('page_work');
+        if (/^第\s*2\s*页$/.test(s) || s === '第2页') return tx('page_docs');
+        return s || (i === 0 ? tx('page_work') : (i === 1 ? tx('page_docs') : tx('page_n', { n: i + 1 })));
       });
     }
     if (Array.isArray(msg.page_locked)) {
@@ -4039,7 +4648,7 @@
         (m, c) => Math.max(m, Number(c.page) || 0), 0);
       state.pages = [];
       for (let i = 0; i <= maxPage; i++) {
-        state.pages.push(i === 0 ? '工作' : (i === 1 ? '文档' : ('页' + (i + 1))));
+        state.pages.push(i === 0 ? tx('page_work') : (i === 1 ? tx('page_docs') : tx('page_n', { n: i + 1 })));
       }
     }
     // Empty [] is valid (deleted the last snapshot) — do not keep a stale card.
@@ -4093,7 +4702,7 @@
     }
     const verHint = document.getElementById('settings-app-ver');
     if (verHint && verLabel) {
-      verHint.textContent = '当前版本 ' + verLabel + (isDev ? '（源码开发版）' : '（正式版）');
+      verHint.textContent = tx(isDev ? 'set_version_dev' : 'set_version_release', { ver: verLabel });
     }
     if (typeof msg.focus_sub === 'string' && msg.focus_sub) {
       window.__desktidyFocusSub = msg.focus_sub;
@@ -4141,7 +4750,7 @@
       }
       if (btn.dataset.page === 'admin') {
         // 进入管理页时自动拉一次账号列表。
-        setAdminMsg('admin-list-msg', '加载中…', false);
+        setAdminMsg('admin-list-msg', tx('common_loading'), false);
         post({ type: 'action', id: 'admin_list' });
       }
     });
@@ -4153,7 +4762,7 @@
       // real result/progress into #settings-update-status when it lands.
       if (btn.dataset.act === 'updates') {
         const st = document.getElementById('settings-update-status');
-        if (st) st.textContent = '正在检查更新…';
+        if (st) st.textContent = tx('set_checking_updates');
       }
       post({ type: 'action', id: btn.dataset.act });
     });
@@ -4247,14 +4856,15 @@
   const rulesStatusEl = document.getElementById('rules-save-status');
   function rulesStatus(saved) {
     if (!rulesStatusEl) return;
-    const en = state.lang === 'en';
     if (saved) {
       const t = new Date();
       const pad = (n) => String(n).padStart(2, '0');
-      rulesStatusEl.textContent = (en ? 'Saved ✓ ' : '已保存 ✓ ') +
-        pad(t.getHours()) + ':' + pad(t.getMinutes()) + ':' + pad(t.getSeconds());
+      rulesStatusEl.textContent = tx('rules_saved', {
+        time: pad(t.getHours()) + ':' + pad(t.getMinutes()) + ':' +
+          pad(t.getSeconds())
+      });
     } else {
-      rulesStatusEl.textContent = en ? 'Unsaved changes…' : '有未保存的修改…';
+      rulesStatusEl.textContent = tx('rules_unsaved');
     }
   }
   const ruleFields = [
@@ -4365,8 +4975,9 @@
       if (state.whitelist_selected < 0) return;
       const wlName = (Array.isArray(state.whitelist) &&
                       state.whitelist[state.whitelist_selected]) || '';
-      if (!confirm('确定删除白名单项' + (wlName ? '「' + wlName + '」' : '') +
-                   '？删除后匹配的桌面项会重新参与一键整理。')) return;
+      if (!confirm(tx('rules_whitelist_delete_confirm', {
+        name: wlName ? tx('rules_whitelist_name_part', { name: wlName }) : ''
+      }))) return;
       post({ type: 'action', id: 'whitelist_remove',
              index: state.whitelist_selected });
       rulesStatus(true);

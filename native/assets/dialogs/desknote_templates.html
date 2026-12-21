@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-kXE2efvBOp5QoVPIvkJzBx9Z6y41ftwPDyhrIl/hoMI='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>新建</title>
 <style>
@@ -75,30 +76,136 @@
 </style>
 </head>
 <body>
-<div id="wrap" role="dialog" aria-label="新建，选择文件类型">
-  <h1>新建</h1>
-  <p class="hint">选择文件类型开始；方向键移动，Enter 创建，Esc 取消。取消不会创建空文件。</p>
+<div id="wrap" role="dialog" aria-label="新建，选择文件类型" data-i18n-aria="dialog_aria">
+  <h1 data-i18n="title">新建</h1>
+  <p class="hint" data-i18n="hint">选择文件类型开始；方向键移动，Enter 创建，Esc 取消。取消不会创建空文件。</p>
   <div id="tools">
-    <input id="search" type="text" placeholder="搜索类型，如 Word、表格、md…" aria-label="搜索类型" />
-    <button class="chip on" type="button" data-cat="all">全部</button>
-    <button class="chip" type="button" data-cat="office">办公文档</button>
-    <button class="chip" type="button" data-cat="note">笔记</button>
+    <input id="search" type="text" placeholder="搜索类型，如 Word、表格、md…" aria-label="搜索类型" data-i18n-placeholder="search_ph" data-i18n-aria="search_aria" />
+    <button class="chip on" type="button" data-cat="all" data-i18n="cat_all">全部</button>
+    <button class="chip" type="button" data-cat="office" data-i18n="cat_office">办公文档</button>
+    <button class="chip" type="button" data-cat="note" data-i18n="cat_note">笔记</button>
   </div>
   <div id="scroll">
     <div id="recent-sec" style="display:none">
-      <div class="sec">最近使用</div>
-      <div class="grid" id="recent-grid" role="listbox" aria-label="最近使用"></div>
+      <div class="sec" data-i18n="recent">最近使用</div>
+      <div class="grid" id="recent-grid" role="listbox" aria-label="最近使用" data-i18n-aria="recent"></div>
     </div>
-    <div class="sec" id="all-sec">全部类型</div>
-    <div class="grid" id="grid" role="listbox" aria-label="全部类型"></div>
-    <div id="empty">没有匹配的类型</div>
+    <div class="sec" id="all-sec" data-i18n="all_types">全部类型</div>
+    <div class="grid" id="grid" role="listbox" aria-label="全部类型" data-i18n-aria="all_types"></div>
+    <div id="empty" data-i18n="empty">没有匹配的类型</div>
   </div>
   <div class="foot">
-    <button class="btn" id="cancel" type="button">取消</button>
-    <button class="btn primary" id="create" type="button">创建</button>
+    <button class="btn" id="cancel" type="button" data-i18n="cancel">取消</button>
+    <button class="btn primary" id="create" type="button" data-i18n="create">创建</button>
   </div>
 </div>
 <script>
+  // i18n 第三批：宿主 state.lang 下发语言；静态文案 data-i18n
+  // （-title/-placeholder/-aria 为属性），动态文案 tx(key, vars)，
+  // {n} 等占位由 tx 替换。zh 为原文，en 缺失回退 zh，永不空白。
+  const I18N = {
+      "zh": {
+          "doc_title": "新建",
+          "dialog_aria": "新建，选择文件类型",
+          "title": "新建",
+          "hint": "选择文件类型开始；方向键移动，Enter 创建，Esc 取消。取消不会创建空文件。",
+          "search_ph": "搜索类型，如 Word、表格、md…",
+          "search_aria": "搜索类型",
+          "cat_all": "全部",
+          "cat_office": "办公文档",
+          "cat_note": "笔记",
+          "recent": "最近使用",
+          "all_types": "全部类型",
+          "empty": "没有匹配的类型",
+          "cancel": "取消",
+          "create": "创建",
+          "open_desknote": "DeskNote 打开",
+          "open_system": "系统关联程序打开",
+          "tpl_blank_name": "空白笔记",
+          "tpl_blank_desc": "从一张白纸开始写",
+          "tpl_word_name": "Word 文档",
+          "tpl_word_desc": "标题、正文与要点结构",
+          "tpl_excel_name": "Excel 表格",
+          "tpl_excel_desc": "表头、示例行与求和公式",
+          "tpl_ppt_name": "PowerPoint 演示",
+          "tpl_ppt_desc": "标题页 + 内容页，16:9",
+          "tpl_markdown_name": "Markdown 文档",
+          "tpl_markdown_desc": "带常用 Markdown 结构示例",
+          "tpl_text_name": "纯文本",
+          "tpl_text_desc": "无格式，哪里都能打开",
+          "tpl_csv_name": "CSV 数据表",
+          "tpl_csv_desc": "逗号分隔，Excel 可直接打开",
+          "tpl_rtf_name": "富文本",
+          "tpl_rtf_desc": "可加粗、改字号的文档",
+          "tpl_todo_name": "待办清单",
+          "tpl_todo_desc": "可勾选的任务清单",
+          "tpl_journal_name": "日记 / 日志",
+          "tpl_journal_desc": "自动填入今天日期"
+      },
+      "en": {
+          "doc_title": "New",
+          "dialog_aria": "New — choose a file type",
+          "title": "New",
+          "hint": "Pick a file type to start. Arrow keys move, Enter creates, Esc cancels. Cancelling creates no empty file.",
+          "search_ph": "Search types, e.g. Word, sheet, md…",
+          "search_aria": "Search types",
+          "cat_all": "All",
+          "cat_office": "Office",
+          "cat_note": "Notes",
+          "recent": "Recent",
+          "all_types": "All types",
+          "empty": "No matching types",
+          "cancel": "Cancel",
+          "create": "Create",
+          "open_desknote": "Opens in DeskNote",
+          "open_system": "Opens in the default app",
+          "tpl_blank_name": "Blank note",
+          "tpl_blank_desc": "Start from a blank page",
+          "tpl_word_name": "Word document",
+          "tpl_word_desc": "Headings, body and bullet structure",
+          "tpl_excel_name": "Excel sheet",
+          "tpl_excel_desc": "Headers, sample rows and a SUM formula",
+          "tpl_ppt_name": "PowerPoint deck",
+          "tpl_ppt_desc": "Title slide + content slide, 16:9",
+          "tpl_markdown_name": "Markdown document",
+          "tpl_markdown_desc": "With common Markdown structure examples",
+          "tpl_text_name": "Plain text",
+          "tpl_text_desc": "No formatting; opens anywhere",
+          "tpl_csv_name": "CSV table",
+          "tpl_csv_desc": "Comma-separated; opens in Excel",
+          "tpl_rtf_name": "Rich text",
+          "tpl_rtf_desc": "Bold and font sizes supported",
+          "tpl_todo_name": "To-do list",
+          "tpl_todo_desc": "Checkable task list",
+          "tpl_journal_name": "Journal / log",
+          "tpl_journal_desc": "Today's date filled in for you"
+      }
+  };
+  let lang = 'zh';
+  function tx(key, vars) {
+    const pack = I18N[lang === 'en' ? 'en' : 'zh'] || I18N.zh;
+    let s = pack[key] || I18N.zh[key] || key;
+    if (vars) {
+      Object.keys(vars).forEach((k) => {
+        s = s.split('{' + k + '}').join(String(vars[k]));
+      });
+    }
+    return s;
+  }
+  function applyLang(next) {
+    lang = next === 'en' ? 'en' : 'zh';
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    if (I18N.zh.doc_title) document.title = tx('doc_title');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = tx(el.getAttribute('data-i18n'));
+    });
+    [['data-i18n-title', 'title'], ['data-i18n-placeholder', 'placeholder'],
+     ['data-i18n-aria', 'aria-label']].forEach(([dataAttr, attr]) => {
+      document.querySelectorAll('[' + dataAttr + ']').forEach((el) => {
+        el.setAttribute(attr, tx(el.getAttribute(dataAttr)));
+      });
+    });
+  }
   // Self-drawn letter badges (no vendor logos).
   function badge(letter, color) {
     return '<svg viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="3" fill="' +
@@ -107,26 +214,28 @@
       letter + '</text></svg>';
   }
   var TEMPLATES = [
-    { id: 'blank',    name: '空白笔记',   ext: '.md',   cat: 'note',
-      desc: '从一张白纸开始写', open: 'DeskNote 打开', icon: badge('M', '#4F7EC4') },
-    { id: 'word',     name: 'Word 文档',  ext: '.docx', cat: 'office',
-      desc: '标题、正文与要点结构', open: '系统关联程序打开', icon: badge('W', '#2B579A') },
-    { id: 'excel',    name: 'Excel 表格', ext: '.xlsx', cat: 'office',
-      desc: '表头、示例行与求和公式', open: '系统关联程序打开', icon: badge('X', '#217346') },
-    { id: 'ppt',      name: 'PowerPoint 演示', ext: '.pptx', cat: 'office',
-      desc: '标题页 + 内容页，16:9', open: '系统关联程序打开', icon: badge('P', '#D24726') },
-    { id: 'markdown', name: 'Markdown 文档', ext: '.md', cat: 'note',
-      desc: '带常用 Markdown 结构示例', open: 'DeskNote 打开', icon: badge('M', '#4F7EC4') },
-    { id: 'text',     name: '纯文本',     ext: '.txt',  cat: 'note',
-      desc: '无格式，哪里都能打开', open: 'DeskNote 打开', icon: badge('T', '#8494A3') },
-    { id: 'csv',      name: 'CSV 数据表', ext: '.csv',  cat: 'office',
-      desc: '逗号分隔，Excel 可直接打开', open: 'DeskNote 打开', icon: badge('C', '#5C8A4D') },
-    { id: 'rtf',      name: '富文本',     ext: '.rtf',  cat: 'office',
-      desc: '可加粗、改字号的文档', open: 'DeskNote 打开', icon: badge('R', '#7A5CA8') },
-    { id: 'todo',     name: '待办清单',   ext: '.md',   cat: 'note',
-      desc: '可勾选的任务清单', open: 'DeskNote 打开', icon: badge('✓', '#4F7EC4') },
-    { id: 'journal',  name: '日记 / 日志', ext: '.md',  cat: 'note',
-      desc: '自动填入今天日期', open: 'DeskNote 打开', icon: badge('日', '#4F7EC4') }
+    // name/desc/open resolve through tx('tpl_<id>_name') etc. at render
+    // time; search matches both languages (see matches()).
+    { id: 'blank',    ext: '.md',   cat: 'note', open: 'open_desknote',
+      icon: badge('M', '#4F7EC4') },
+    { id: 'word',     ext: '.docx', cat: 'office', open: 'open_system',
+      icon: badge('W', '#2B579A') },
+    { id: 'excel',    ext: '.xlsx', cat: 'office', open: 'open_system',
+      icon: badge('X', '#217346') },
+    { id: 'ppt',      ext: '.pptx', cat: 'office', open: 'open_system',
+      icon: badge('P', '#D24726') },
+    { id: 'markdown', ext: '.md',   cat: 'note', open: 'open_desknote',
+      icon: badge('M', '#4F7EC4') },
+    { id: 'text',     ext: '.txt',  cat: 'note', open: 'open_desknote',
+      icon: badge('T', '#8494A3') },
+    { id: 'csv',      ext: '.csv',  cat: 'office', open: 'open_desknote',
+      icon: badge('C', '#5C8A4D') },
+    { id: 'rtf',      ext: '.rtf',  cat: 'office', open: 'open_desknote',
+      icon: badge('R', '#7A5CA8') },
+    { id: 'todo',     ext: '.md',   cat: 'note', open: 'open_desknote',
+      icon: badge('✓', '#4F7EC4') },
+    { id: 'journal',  ext: '.md',  cat: 'note', open: 'open_desknote',
+      icon: badge('日', '#4F7EC4') }
   ];
   var byId = {};
   TEMPLATES.forEach(function (t) { byId[t.id] = t; });
@@ -146,7 +255,10 @@
   function matches(t) {
     if (cat !== 'all' && t.cat !== cat) return false;
     if (!query) return true;
-    var hay = (t.name + ' ' + t.ext + ' ' + t.desc).toLowerCase();
+    var hay = (I18N.zh['tpl_' + t.id + '_name'] + ' ' +
+      I18N.en['tpl_' + t.id + '_name'] + ' ' + t.ext + ' ' +
+      I18N.zh['tpl_' + t.id + '_desc'] + ' ' +
+      I18N.en['tpl_' + t.id + '_desc']).toLowerCase();
     return hay.indexOf(query) >= 0;
   }
   function card(t, idx) {
@@ -155,13 +267,15 @@
     b.className = 'tpl' + (idx === sel ? ' sel' : '');
     b.setAttribute('role', 'option');
     b.setAttribute('aria-selected', idx === sel ? 'true' : 'false');
-    b.innerHTML = '<span class="icon">' + t.icon + '</span>' +
+    b.innerHTML = '<span class="icon">' +
+      (t.id === 'journal' && lang === 'en' ? badge('J', '#4F7EC4') : t.icon) +
+      '</span>' +
       '<span class="name"></span><span class="ext"></span>' +
       '<span class="desc"></span><span class="open"></span>';
-    b.querySelector('.name').textContent = t.name + ' ';
+    b.querySelector('.name').textContent = tx('tpl_' + t.id + '_name') + ' ';
     b.querySelector('.ext').textContent = t.ext;
-    b.querySelector('.desc').textContent = t.desc;
-    b.querySelector('.open').textContent = t.open;
+    b.querySelector('.desc').textContent = tx('tpl_' + t.id + '_desc');
+    b.querySelector('.open').textContent = tx(t.open);
     b.onclick = function () { select(idx, false); };
     b.ondblclick = function () { select(idx, false); confirm(); };
     return b;
@@ -235,6 +349,7 @@
     }
   });
   window.applyState = function (m) {
+    applyLang(m && m.lang);
     if (m && Array.isArray(m.recent)) {
       recent = m.recent.filter(function (id) { return byId[id]; });
     }

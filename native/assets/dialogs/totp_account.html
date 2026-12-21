@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-1hICvwoVrch9XXBeiegyETys7LbRwd7VCy1pY2RYi2A=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>验证器云同步账号</title>
 <style>
@@ -186,34 +187,34 @@
 <body>
 <div id="wrap">
   <div id="card" role="dialog" aria-modal="true" aria-labelledby="title">
-    <button id="close" type="button" aria-label="关闭" title="关闭">×</button>
+    <button id="close" type="button" aria-label="关闭" title="关闭" data-i18n-aria="close">×</button>
     <h2 class="head-title" id="title">云同步账号</h2>
     <p class="head-sub" id="sub">DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。</p>
 
     <div class="account-pill hidden" id="unlock-pill">
       <div>
-        <div class="acct-label">当前已登录账号</div>
+        <div class="acct-label" data-i18n="current_account">当前已登录账号</div>
         <div class="acct-name" id="acct-name"></div>
       </div>
-      <button class="link-btn" id="btn-switch" type="button">切换账号</button>
+      <button class="link-btn" id="btn-switch" type="button" data-i18n="switch_account">切换账号</button>
     </div>
 
     <div class="banner" id="status-box" role="status"></div>
     <div class="banner" id="error-box" role="alert"></div>
 
     <div class="field" id="f-login">
-      <label for="inp-login">账号（用户名或邮箱）</label>
-      <input id="inp-login" type="text" autocomplete="username" placeholder="请输入账号" />
+      <label for="inp-login" data-i18n="account_label">账号（用户名或邮箱）</label>
+      <input id="inp-login" type="text" autocomplete="username" placeholder="请输入账号" data-i18n-placeholder="account_ph" />
     </div>
     <div class="field" id="f-pass">
       <label for="inp-pass" id="lbl-pass">密码</label>
-      <input id="inp-pass" type="password" autocomplete="current-password" placeholder="请输入密码" />
+      <input id="inp-pass" type="password" autocomplete="current-password" placeholder="请输入密码" data-i18n-placeholder="password_ph" />
     </div>
 
     <details class="adv" id="adv-box">
-      <summary>高级：同步服务器地址（支持自建 HTTPS）</summary>
+      <summary data-i18n="adv_summary">高级：同步服务器地址（支持自建 HTTPS）</summary>
       <div class="field">
-        <input id="inp-api" type="text" aria-label="同步服务器地址"
+        <input id="inp-api" type="text" aria-label="同步服务器地址" data-i18n-aria="api_label"
                placeholder="https://your-server.example/api/" />
       </div>
     </details>
@@ -223,7 +224,7 @@
       <span id="submit-label">登录</span>
     </button>
     <div id="browser-block">
-      <div class="divider">或</div>
+      <div class="divider" data-i18n="or">或</div>
       <button id="browser-login" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
         <span id="browser-label">使用浏览器一键登录</span>
@@ -231,16 +232,110 @@
     </div>
 
     <div class="foot">
-      <button class="link-btn hidden" id="btn-local" type="button">仅使用本机模式</button>
-      <span class="hint" id="foot-hint">账号由站长开通</span>
+      <button class="link-btn hidden" id="btn-local" type="button" data-i18n="local_only">仅使用本机模式</button>
+      <span class="hint" id="foot-hint" data-i18n="foot_hint">账号由站长开通</span>
       <span class="spacer"></span>
-      <button class="btn-cancel" id="btn-cancel" type="button">取消</button>
+      <button class="btn-cancel" id="btn-cancel" type="button" data-i18n="cancel">取消</button>
     </div>
   </div>
 </div>
 <script>
 (() => {
   'use strict';
+  // i18n 第二批：宿主 state.lang 下发语言；静态文案 data-i18n，
+  // 动态文案 tx()。zh 为原文，en 缺失回退 zh。
+  const I18N = {
+    zh: {
+      "doc_title": "验证器云同步账号",
+      "close": "关闭",
+      "title_login": "云同步账号",
+      "title_unlock": "解锁桌面验证器",
+      "sub_login": "DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。",
+      "sub_unlock": "重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。",
+      "current_account": "当前已登录账号",
+      "switch_account": "切换账号",
+      "account_label": "账号（用户名或邮箱）",
+      "account_ph": "请输入账号",
+      "password_label": "密码",
+      "password_label_unlock": "账号密码",
+      "password_ph": "请输入密码",
+      "adv_summary": "高级：同步服务器地址（支持自建 HTTPS）",
+      "api_label": "同步服务器地址",
+      "login": "登录",
+      "unlock": "解锁",
+      "login_busy": "登录中…",
+      "unlock_busy": "解锁中…",
+      "or": "或",
+      "browser_login": "使用浏览器一键登录",
+      "browser_wait": "等待浏览器授权…",
+      "browser_status": "已打开浏览器，请在星航导航完成登录授权（90 秒内有效）…",
+      "local_only": "仅使用本机模式",
+      "foot_hint": "账号由站长开通",
+      "cancel": "取消",
+      "err_account": "请输入账号。",
+      "err_password": "请输入密码。",
+      "login_status": "正在登录，请稍候…",
+      "unlock_status": "正在解锁，请稍候…",
+      "busy_fallback": "正在处理，请稍候…",
+      "err_fallback": "操作失败，请重试。"
+    },
+    en: {
+      "doc_title": "Authenticator cloud account",
+      "close": "Close",
+      "title_login": "Cloud account",
+      "title_unlock": "Unlock desktop authenticator",
+      "sub_login": "DeskTidy and DeskNote share the sign-in; keys are end-to-end encrypted on this PC only.",
+      "sub_unlock": "After a restart, enter your password once to derive the decryption key in memory (the password is not saved on this PC).",
+      "current_account": "Signed-in account",
+      "switch_account": "Switch account",
+      "account_label": "Account (username or email)",
+      "account_ph": "Enter your account",
+      "password_label": "Password",
+      "password_label_unlock": "Account password",
+      "password_ph": "Enter your password",
+      "adv_summary": "Advanced: sync server URL (self-hosted HTTPS supported)",
+      "api_label": "Sync server URL",
+      "login": "Sign in",
+      "unlock": "Unlock",
+      "login_busy": "Signing in…",
+      "unlock_busy": "Unlocking…",
+      "or": "or",
+      "browser_login": "Sign in with browser",
+      "browser_wait": "Waiting for browser authorization…",
+      "browser_status": "Browser opened. Finish sign-in authorization in StarNav (valid for 90 seconds)…",
+      "local_only": "Use local mode only",
+      "foot_hint": "Accounts are created by the site admin",
+      "cancel": "Cancel",
+      "err_account": "Enter your account.",
+      "err_password": "Enter your password.",
+      "login_status": "Signing in, please wait…",
+      "unlock_status": "Unlocking, please wait…",
+      "busy_fallback": "Working, please wait…",
+      "err_fallback": "Operation failed. Try again."
+    }
+  };
+  let lang = 'zh';
+  function tx(key) {
+    const pack = I18N[lang === 'en' ? 'en' : 'zh'] || I18N.zh;
+    return pack[key] || I18N.zh[key] || key;
+  }
+  function applyLang(next) {
+    lang = next === 'en' ? 'en' : 'zh';
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    document.title = tx('doc_title');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = tx(el.getAttribute('data-i18n'));
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      el.setAttribute('placeholder',
+        tx(el.getAttribute('data-i18n-placeholder')));
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      const v = tx(el.getAttribute('data-i18n-aria'));
+      el.setAttribute('aria-label', v);
+      if (el.hasAttribute('title')) el.setAttribute('title', v);
+    });
+  }
   const post = obj => {
     try { window.chrome.webview.postMessage(JSON.stringify(obj)); } catch (e) {}
   };
@@ -277,12 +372,12 @@
     const btn = $('submit');
     btn.disabled = on;
     btn.classList.toggle('loading', on && busyKind !== 'browser');
-    $('submit-label').textContent = on && busyKind !== 'browser'
-      ? (mode === 'unlock' ? '解锁中…' : '登录中…')
-      : (mode === 'unlock' ? '解锁' : '登录');
+    $('submit-label').textContent = tx(on && busyKind !== 'browser'
+      ? (mode === 'unlock' ? 'unlock_busy' : 'login_busy')
+      : (mode === 'unlock' ? 'unlock' : 'login'));
     $('browser-login').disabled = on;
     $('browser-label').textContent =
-      (on && busyKind === 'browser') ? '等待浏览器授权…' : '使用浏览器一键登录';
+      tx(on && busyKind === 'browser' ? 'browser_wait' : 'browser_login');
     $('btn-cancel').disabled = on;
     $('close').disabled = on;
     $('btn-local').disabled = on;
@@ -315,12 +410,10 @@
     $('browser-block').classList.toggle('hidden', isUnlock);
     $('btn-local').classList.toggle('hidden', !allowLocal);
     $('foot-hint').classList.toggle('hidden', isUnlock || allowLocal);
-    $('title').textContent = isUnlock ? '解锁桌面验证器' : '云同步账号';
-    $('sub').textContent = isUnlock
-      ? '重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。'
-      : 'DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。';
-    $('lbl-pass').textContent = isUnlock ? '账号密码' : '密码';
-    $('submit-label').textContent = isUnlock ? '解锁' : '登录';
+    $('title').textContent = tx(isUnlock ? 'title_unlock' : 'title_login');
+    $('sub').textContent = tx(isUnlock ? 'sub_unlock' : 'sub_login');
+    $('lbl-pass').textContent = tx(isUnlock ? 'password_label_unlock' : 'password_label');
+    $('submit-label').textContent = tx(isUnlock ? 'unlock' : 'login');
     if (typeof loginName === 'string' && loginName) {
       $('acct-name').textContent = loginName;
       if (!$('inp-login').value) $('inp-login').value = loginName;
@@ -349,7 +442,7 @@
     if (busy) return;
     clearBanners();
     setBusy(true, 'browser');
-    showStatus('已打开浏览器，请在星航导航完成登录授权（90 秒内有效）…');
+    showStatus(tx('browser_status'));
     post({ type: 'action', id: 'browser_login',
            api_base: $('inp-api').value.trim() });
   });
@@ -365,17 +458,17 @@
     if (mode !== 'unlock' && !login) {
       $('inp-login').classList.add('error');
       $('inp-login').focus();
-      showError('请输入账号。');
+      showError(tx('err_account'));
       return;
     }
     if (!pass) {
       $('inp-pass').classList.add('error');
       $('inp-pass').focus();
-      showError('请输入密码。');
+      showError(tx('err_password'));
       return;
     }
     setBusy(true, mode);
-    showStatus(mode === 'unlock' ? '正在解锁，请稍候…' : '正在登录，请稍候…');
+    showStatus(tx(mode === 'unlock' ? 'unlock_status' : 'login_status'));
     post({ type: 'action', id: mode, login, password: pass,
            api_base: $('inp-api').value.trim() });
   }
@@ -400,6 +493,7 @@
     }
     if (!msg) return;
     if (msg.type === 'state') {
+      applyLang(msg.lang);
       allowLocal = !!msg.allow_local;
       if (typeof msg.api_base === 'string') $('inp-api').value = msg.api_base;
       applyMode(msg.mode || 'login', msg.login || '');
@@ -407,10 +501,10 @@
       // Argon2id 派生要跑几百毫秒到一秒：状态横幅（accent）明确告诉
       // 用户正在处理，不再借红色错误横幅。
       if (!busy) setBusy(true, mode);
-      showStatus(msg.message || '正在处理，请稍候…');
+      showStatus(msg.message || tx('busy_fallback'));
     } else if (msg.type === 'error') {
       setBusy(false);
-      showError(msg.message || '操作失败，请重试。');
+      showError(msg.message || tx('err_fallback'));
       $('inp-pass').select();
       $('inp-pass').focus();
     }
