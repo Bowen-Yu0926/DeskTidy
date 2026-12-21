@@ -47,7 +47,34 @@ struct SearchUiMsg {
   bool done = false;
   std::wstring status;
   std::vector<std::wstring> items;
+  std::vector<SearchWindow::ResultMeta> meta;  // 与 items 等长
 };
+
+// 在搜索线程 stat 一条结果（大小/修改时间/目录）。失败返回未知值，
+// 前端隐藏对应 meta，不阻塞结果展示。
+SearchWindow::ResultMeta StatResultMeta(const std::wstring& path) {
+  SearchWindow::ResultMeta m;
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+    return m;
+  }
+  m.is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  if (!m.is_dir) {
+    m.size = (static_cast<int64_t>(fad.nFileSizeHigh) << 32) |
+             static_cast<int64_t>(fad.nFileSizeLow);
+  }
+  const int64_t ft = (static_cast<int64_t>(fad.ftLastWriteTime.dwHighDateTime)
+                      << 32) |
+                     static_cast<int64_t>(fad.ftLastWriteTime.dwLowDateTime);
+  if (ft > 116444736000000000LL) {
+    m.mtime = (ft - 116444736000000000LL) / 10000000LL;
+  }
+  return m;
+}
+
+// items JSON：[{p,s,m,d}]，meta 缺失时 s=-1/m=0/d=false。
+std::wstring ItemsJson(const std::vector<std::wstring>& items,
+                       const std::vector<SearchWindow::ResultMeta>& meta);
 
 struct TypeGroup {
   const wchar_t* id;
@@ -489,6 +516,10 @@ std::unordered_map<std::string, std::string> SearchCssVars(
     const FenceStylePreset* preset) {
   auto vars = UiThemeCssVars(CurrentUiTheme());
   if (!preset) {
+    // 无预设回退也要补齐 A 精修变量，否则白字压浅 accent。
+    vars["on-accent"] = "#FFFFFF";
+    vars["mark-bg"] = "rgba(96, 140, 220, 0.28)";
+    vars["tile-mix"] = "100%";
     return vars;
   }
   const theme_surface::Palette pal = theme_surface::Derive(*preset);
@@ -523,6 +554,27 @@ std::unordered_map<std::string, std::string> SearchCssVars(
   vars["accent-deep"] = vars["accent"];
   vars["info"] = vars["accent"];
   vars["nav-active"] = vars["accent"];
+  // A 精修新增变量：primary 填充/on-accent 字、选中洗、关键词高亮、
+  // 行 hover 与芯片选中——全部由预设 accent/plate 派生，不写死蓝/黄。
+  vars["primary"] =
+      theme_surface::Hex(theme_surface::ButtonFill(pal.accent));
+  vars["primary-hover"] = vars["accent"];
+  vars["on-accent"] = theme_surface::Hex(pal.on_accent);
+  vars["accent-soft"] = theme_surface::Rgba(pal.accent, 36);
+  vars["accent-border"] = theme_surface::Rgba(pal.accent, 115);
+  vars["chip-on"] = theme_surface::Rgba(pal.accent, 64);
+  vars["chip-on-border"] = theme_surface::Rgba(pal.accent, 107);
+  vars["mark-bg"] = theme_surface::Rgba(pal.accent, 56);
+  vars["row-hover"] = theme_surface::Rgba(pal.accent, 28);
+  // 深色底上类型 tile 语义色向白提亮保对比度，浅色底保持原色。
+  vars["tile-mix"] =
+      theme_surface::Luminance(pal.bg_mid) < 0.18 ? "45%" : "100%";
+  vars["shadow-sm"] = "0 2px 8px " +
+                      theme_surface::Rgba(theme_surface::RgbOf(pal.shadow),
+                                          theme_surface::AlphaOf(pal.shadow));
+  vars["shadow-lg"] = "0 18px 48px " +
+                      theme_surface::Rgba(theme_surface::RgbOf(pal.shadow),
+                                          theme_surface::AlphaOf(pal.shadow));
   return vars;
 }
 
@@ -564,6 +616,29 @@ HBRUSH SearchThemeBrush(bool content, const FenceStylePreset* preset) {
     }
   }
   return content ? content_brush : window_brush;
+}
+
+std::wstring ItemsJson(const std::vector<std::wstring>& items,
+                       const std::vector<SearchWindow::ResultMeta>& meta) {
+  std::wstring json = L"[";
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (i) {
+      json += L',';
+    }
+    const SearchWindow::ResultMeta m =
+        i < meta.size() ? meta[i] : SearchWindow::ResultMeta{};
+    json += L"{\"p\":\"";
+    json += MistJsonEscape(items[i]);
+    json += L"\",\"s\":";
+    json += std::to_wstring(m.size);
+    json += L",\"m\":";
+    json += std::to_wstring(m.mtime);
+    json += L",\"d\":";
+    json += m.is_dir ? L"true" : L"false";
+    json += L'}';
+  }
+  json += L']';
+  return json;
 }
 
 }  // namespace
@@ -990,16 +1065,8 @@ void SearchWindow::PushProgress(int pct, const std::wstring& status,
   json += MistJsonEscape(status);
   json += L"\"";
   if (live_items) {
-    json += L",\"items\":[";
-    for (size_t i = 0; i < live_items->size(); ++i) {
-      if (i) {
-        json += L',';
-      }
-      json += L'"';
-      json += MistJsonEscape((*live_items)[i]);
-      json += L'"';
-    }
-    json += L']';
+    json += L",\"items\":";
+    json += ItemsJson(*live_items, results_meta_);
   }
   json += L'}';
   auto* web = static_cast<ICoreWebView2*>(webview_);
@@ -1057,16 +1124,9 @@ void SearchWindow::PushState(const std::wstring& status) {
                                                  : (std::to_wstring(results_.size()) +
                                                     L" 项"))
                              : status);
-  json += L"\",\"items\":[";
-  for (size_t i = 0; i < results_.size(); ++i) {
-    if (i) {
-      json += L',';
-    }
-    json += L'"';
-    json += MistJsonEscape(results_[i]);
-    json += L'"';
-  }
-  json += L"]}";
+  json += L"\",\"items\":";
+  json += ItemsJson(results_, results_meta_);
+  json += L"}";
   auto* web = static_cast<ICoreWebView2*>(webview_);
   // Single channel (ExecuteScript) — PostWebMessage drops under nested callbacks.
   std::wstring script =
@@ -1218,6 +1278,9 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
         const int cur = find_path_idx();
         if (cur >= 0) {
           results_[static_cast<size_t>(cur)] = dest;
+          if (cur < static_cast<int>(results_meta_.size())) {
+            results_meta_[static_cast<size_t>(cur)] = StatResultMeta(dest);
+          }
         }
         if (on_path_replaced_) {
           on_path_replaced_(path, dest);
@@ -1233,6 +1296,9 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
       const int cur = find_path_idx();
       if (cur >= 0) {
         results_.erase(results_.begin() + cur);
+        if (cur < static_cast<int>(results_meta_.size())) {
+          results_meta_.erase(results_meta_.begin() + cur);
+        }
       }
       if (on_removed_) {
         on_removed_(path);
@@ -1261,6 +1327,9 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
         const int cur2 = find_path_idx();
         if (cur2 >= 0) {
           results_[static_cast<size_t>(cur2)] = dest;
+          if (cur2 < static_cast<int>(results_meta_.size())) {
+            results_meta_[static_cast<size_t>(cur2)] = StatResultMeta(dest);
+          }
         }
         if (on_path_replaced_) {
           on_path_replaced_(path, dest);
@@ -1274,6 +1343,9 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
         const int cur2 = find_path_idx();
         if (cur2 >= 0) {
           results_.erase(results_.begin() + cur2);
+          if (cur2 < static_cast<int>(results_meta_.size())) {
+            results_meta_.erase(results_meta_.begin() + cur2);
+          }
         }
         if (on_removed_) {
           on_removed_(path);
@@ -1354,6 +1426,7 @@ std::vector<std::wstring> SearchWindow::BuildRoots() const {
 
 void SearchWindow::RunSearch(const std::wstring& raw_needle) {
   results_.clear();
+  results_meta_.clear();
   const unsigned gen = ++shared_state_->gen;
   const size_t first = raw_needle.find_first_not_of(L" \t\r\n");
   if (first == std::wstring::npos) {
@@ -1385,6 +1458,21 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
                exts, include_hidden, fd]() {
     std::vector<std::wstring> hits;
     hits.reserve(static_cast<size_t>(max_results));
+    // meta 在搜索线程 stat 并缓存：进度推送重复携带已 stat 的条目
+    // 不再重复 stat，UI 线程零 stat。
+    std::unordered_map<std::wstring, SearchWindow::ResultMeta> meta_cache;
+    auto meta_for = [&meta_cache](const std::vector<std::wstring>& paths) {
+      std::vector<SearchWindow::ResultMeta> out;
+      out.reserve(paths.size());
+      for (const auto& p : paths) {
+        auto it = meta_cache.find(p);
+        if (it == meta_cache.end()) {
+          it = meta_cache.emplace(p, StatResultMeta(p)).first;
+        }
+        out.push_back(it->second);
+      }
+      return out;
+    };
     std::unordered_set<std::wstring> allowed;
     for (const auto& e : exts) {
       allowed.insert(e);
@@ -1414,6 +1502,7 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
       prog->done = false;
       prog->status = L"正在搜索 " + label + L"…";
       prog->items = hits;
+      prog->meta = meta_for(hits);
       if (!PostMessageW(hwnd, kMsgSearchUi, 0,
                         reinterpret_cast<LPARAM>(prog))) {
         delete prog;
@@ -1471,6 +1560,7 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
     done->pct = 100;
     done->done = true;
     done->status = hits.empty() ? L"无结果" : (std::to_wstring(hits.size()) + L" 项");
+    done->meta = meta_for(hits);
     done->items = std::move(hits);
     if (!PostMessageW(hwnd, kMsgSearchUi, 0, reinterpret_cast<LPARAM>(done))) {
       delete done;
@@ -1518,11 +1608,13 @@ LRESULT SearchWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam,
       }
       if (own->done) {
         results_ = std::move(own->items);
+        results_meta_ = std::move(own->meta);
         searching_ = false;
         progress_pct_ = 100;
         PushState(own->status);
       } else {
         results_ = own->items;
+        results_meta_ = own->meta;
         progress_pct_ = own->pct;
         PushProgress(own->pct, own->status, &results_);
       }

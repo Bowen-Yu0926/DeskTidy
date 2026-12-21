@@ -29,6 +29,13 @@ class SearchWindow {
   // （底 alpha 下限 232 保可读），隐藏期切换下次 Show 读最新预设。
   void ApplyFenceStyle(const FenceStylePreset* preset);
   HWND Hwnd() const { return hwnd_; }
+  // 结果元数据（大小/修改时间/目录）：搜索线程 stat 后随结果下发，
+  // UI 线程不 stat，避免结果多时卡顿。size=-1/mtime=0 表示未知。
+  struct ResultMeta {
+    int64_t size = -1;
+    int64_t mtime = 0;  // Unix 秒
+    bool is_dir = false;
+  };
   struct Options {
     bool desktop = true;
     bool documents = true;
@@ -116,6 +123,7 @@ class SearchWindow {
   POINT win_origin_{};
   std::wstring query_;
   std::vector<std::wstring> results_;
+  std::vector<ResultMeta> results_meta_;  // 与 results_ 等长同步
   std::vector<std::wstring> type_filters_;
   // Drive letters without colon, e.g. L"C". Empty = user folders only.
   std::vector<std::wstring> selected_drives_;

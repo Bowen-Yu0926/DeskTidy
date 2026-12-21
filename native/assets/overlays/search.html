@@ -5,169 +5,221 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>文件搜索</title>
 <style>
+  /* A 精修克制：整卡一色+头部徽标（与验证器面板/灵动岛同一语言），
+     颜色全部走宿主注入的主题变量（SearchCssVars 六主题派生）；
+     :root 仅中性灰回退，注入失败也不与主题脱节成浅蓝。 */
   :root {
-    --bg: #F3F6F8;
+    color-scheme: light dark;
+    --bg: #F4F4F5;
     --card: #FFFFFF;
-    --border: #DCE3E9;
-    --text: #22303E;
-    --muted: #5C7185;
-    --accent: #4F7EC4;
-    --accent-soft: rgba(79, 126, 196, 0.10);
-    --accent-deep: #3D68AC;
-    --row: #EDF1F4;
-    --titlebar: #22303E;
-    --chip: #EDF1F4;
-    --chip-on: rgba(79, 126, 196, 0.14);
-    --chip-on-border: rgba(79, 126, 196, 0.42);
-    --danger-soft: #FDECEC;
-    --titlebar-text: #EAF0FA;
-    --titlebar-muted: #9AAFCB;
+    --border: #E2E2E6;
+    --text: #27272A;
+    --muted: #71717A;
+    --accent: #52525B;
+    --accent-soft: rgba(82, 82, 91, 0.12);
+    --accent-deep: #3F3F46;
+    --accent-border: rgba(82, 82, 91, 0.45);
+    --primary: #52525B;
+    --on-accent: #FFFFFF;
+    --row: rgba(82, 82, 91, 0.07);
+    --row-hover: rgba(82, 82, 91, 0.09);
+    --chip: rgba(82, 82, 91, 0.07);
+    --chip-on: rgba(82, 82, 91, 0.14);
+    --chip-on-border: rgba(82, 82, 91, 0.42);
+    --mark-bg: rgba(82, 82, 91, 0.18);
+    --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.14);
+    --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.18);
+    --radius-card: 18px;
+    --radius-row: 12px;
+    --radius-tile: 10px;
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; height: 100%; overflow: hidden;
     font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI", sans-serif;
-    background: transparent; color: var(--text); font-size: 13px; user-select: none;
+    /* 宿主窗体方角、卡片圆角：body 底与卡底同色（--bg≈宿主刷色），
+       四角不再露出异色宿主底。 */
+    background: var(--bg); color: var(--text); font-size: 13px; user-select: none;
   }
   #card {
     height: 100%; display: flex; flex-direction: column;
-    background: linear-gradient(180deg, var(--card, #FFFFFF) 0%, var(--hover, #EDF1F4) 100%);
-    border: 1px solid var(--border); border-radius: 18px;
-    overflow: hidden; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
+    background: linear-gradient(180deg, var(--card) 0%, var(--hover, var(--bg)) 55%, var(--bg) 100%);
+    border: 1px solid var(--border); border-radius: var(--radius-card);
+    overflow: hidden; box-shadow: var(--shadow-lg);
   }
+  /* 头部：无色带，徽标+标题+状态副行，整行可拖动 */
   #title {
-    display: flex; align-items: center; gap: 10px;
-    padding: 12px 14px 12px 16px; background: var(--titlebar); color: var(--titlebar-text, #EAF0FA);
-    cursor: move;
+    display: flex; align-items: center; gap: 12px;
+    padding: 16px 18px 4px; cursor: move;
   }
-  #title .t { font-weight: 700; font-size: 14px; letter-spacing: 0.2px; }
-  #title .hint { color: var(--titlebar-muted, #9AAFCB); font-size: 12px; flex: 1; text-align: right; }
+  #badge {
+    width: 38px; height: 38px; border-radius: 11px; flex: none;
+    background: linear-gradient(145deg, var(--accent), var(--accent-deep));
+    color: var(--on-accent); display: grid; place-items: center;
+    box-shadow: var(--shadow-sm);
+  }
+  #badge svg { width: 19px; height: 19px; }
+  #title .t { font-weight: 700; font-size: 16px; letter-spacing: 0.2px; line-height: 1.25; }
+  #status { color: var(--muted); font-size: 12px; line-height: 1.35; }
   #hide {
-    width: 28px; height: 28px; border: 0; border-radius: 50%;
-    background: rgba(255,255,255,0.08); color: var(--titlebar-muted, #D1D1D6); font-size: 16px; line-height: 1; cursor: pointer;
-    transition: background 0.14s ease, color 0.14s ease;
+    margin-left: auto; width: 30px; height: 30px; flex: none;
+    border: 1px solid var(--border); border-radius: 50%;
+    background: var(--row); color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
   }
-  #hide:hover { background: rgba(255,255,255,0.20); color: #fff; }
-  .body { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px 14px 0; gap: 10px; }
-  .toolbar { display: flex; gap: 8px; align-items: center; }
+  #hide:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
+  .body { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px 18px 0; gap: 10px; }
+  /* 胶囊搜索框：图标+输入+清除+内嵌搜索钮 */
+  .searchbox {
+    display: flex; align-items: center; gap: 8px; height: 46px;
+    padding: 0 5px 0 16px; border: 1px solid var(--border); border-radius: 999px;
+    background: var(--row); transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .searchbox:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .searchbox .mag { width: 17px; height: 17px; flex: none; color: var(--muted); }
   #q {
-    flex: 1; min-width: 0; height: 40px; padding: 0 14px;
-    border: 1px solid var(--border); border-radius: 12px; font: inherit;
-    background: var(--card, #fff); color: var(--text);
-    transition: all 140ms ease;
+    flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0;
+    background: transparent; color: var(--text); font: inherit; font-size: 14px;
   }
-  #q:focus { border-color: var(--accent); }
+  #q::placeholder { color: var(--muted); }
+  #clear {
+    display: none; width: 26px; height: 26px; flex: none; border: 0; border-radius: 50%;
+    background: var(--accent-soft); color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer;
+  }
+  #clear.show { display: block; }
+  #clear:hover { color: var(--text); }
   .btn {
-    border: 1px solid var(--border); background: var(--hover, #EDF1F4); color: var(--text); border-radius: 999px;
-    height: 34px; padding: 0 16px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
+    border: 1px solid var(--border); background: var(--row); color: var(--text); border-radius: 999px;
+    height: 36px; padding: 0 18px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
     transition: background .14s, border-color .14s, color .14s, box-shadow .14s, transform 140ms, opacity 140ms;
   }
-  .btn:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-deep); }
-  .btn:active { transform: scale(0.975); }
+  .btn:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent-border); }
+  .btn:active:not(:disabled) { transform: scale(0.975); }
   .btn.primary {
-    background: var(--accent); border-color: transparent; color: #fff;
-    box-shadow: 0 2px 8px rgba(79, 126, 196, 0.26);
+    background: linear-gradient(145deg, var(--primary, var(--accent)), var(--accent-deep));
+    border-color: transparent; color: var(--on-accent);
+    box-shadow: var(--shadow-sm);
   }
-  .btn.primary:hover { background: var(--accent-deep); color: #fff; box-shadow: 0 4px 12px rgba(79, 126, 196, 0.34); }
-  .btn:disabled { opacity: 0.55; cursor: default; }
-  .section-label {
-    font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em;
-    text-transform: uppercase; margin: 0 0 6px;
-  }
-  .chips {
-    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  .btn.primary:hover:not(:disabled) { background: var(--accent-deep); color: var(--on-accent); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  #go { height: 36px; }
+  /* 筛选合并一行：范围 chips | 类型 chips + 更多展开 */
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .filters .sep {
+    width: 1px; height: 18px; margin: 0 3px; flex: none;
+    background: var(--border);
   }
   .chip {
     display: inline-flex; align-items: center; gap: 5px;
-    border: 1px solid var(--border); background: var(--chip); color: var(--text);
-    border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 600;
-    cursor: pointer; user-select: none; position: relative;
-    transition: all 140ms ease;
+    border: 1px solid var(--border); background: var(--chip); color: var(--muted);
+    border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 600;
+    cursor: pointer; user-select: none; position: relative; font-family: inherit;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
   }
-  .chip:hover { border-color: var(--accent); background: var(--accent-soft); }
-  .chip.on { background: var(--chip-on); border-color: var(--chip-on-border); color: var(--accent-deep); }
-  .chip.ghost {
-    background: transparent; border-style: dashed; color: var(--muted); font-weight: 600;
+  .chip:hover { border-color: var(--accent-border); color: var(--text); }
+  .chip.on {
+    background: var(--chip-on); border-color: var(--chip-on-border);
+    color: var(--accent-deep); font-weight: 700;
   }
+  .chip.ghost { background: transparent; border-style: dashed; }
   .chip input { position: absolute; opacity: 0; width: 0; height: 0; }
-  .progress-wrap {
-    display: none; flex-direction: column; gap: 6px;
-  }
+  .filters .more-types { display: none; }
+  .filters.expanded .more-types { display: contents; }
+  .filter-note { display: none; width: 100%; font-size: 11px; color: var(--muted); }
+  .filters.expanded .filter-note { display: block; }
+  .progress-wrap { display: none; flex-direction: column; gap: 6px; }
   .progress-wrap.show { display: flex; }
-  .progress-meta {
-    display: flex; justify-content: space-between; gap: 8px;
-    font-size: 12px; color: var(--muted);
-  }
-  .bar {
-    height: 6px; border-radius: 999px; background: var(--hover, #EDF1F4); overflow: hidden;
-  }
+  .progress-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+  .bar { height: 6px; border-radius: 999px; background: var(--row); overflow: hidden; }
   .bar > i {
     display: block; height: 100%; width: 0%;
-    background: linear-gradient(90deg, var(--accent-border, #8FB0E3), var(--accent, #4F7EC4));
+    background: linear-gradient(90deg, var(--accent-border), var(--accent));
     border-radius: inherit; transition: width 140ms ease;
   }
-  .bar.indeterminate > i {
-    width: 36% !important;
-    animation: slide 1.1s ease-in-out infinite;
-  }
+  .bar.indeterminate > i { width: 36% !important; animation: slide 1.1s ease-in-out infinite; }
   @keyframes slide {
     0% { transform: translateX(-120%); }
     100% { transform: translateX(320%); }
   }
-  #list {
-    flex: 1; overflow: auto; padding: 2px 0 8px;
-    margin: 0 -2px; padding-left: 2px; padding-right: 2px;
-  }
+  /* 结果行：发丝分隔（内缩对齐文字区），无 plate/边框/色条三重装饰 */
+  #list { flex: 1; overflow: auto; padding: 2px 2px 10px; margin: 0 -2px; }
   .item {
-    padding: 10px 12px; border: 1px solid transparent; border-radius: 12px;
-    background: var(--row); margin-bottom: 6px; cursor: pointer;
-    border-left: 3px solid transparent;
-    transition: background 140ms, border-color 140ms;
+    display: flex; align-items: center; gap: 12px;
+    padding: 9px 10px; border: 1px solid transparent; border-radius: var(--radius-row);
+    cursor: pointer; position: relative;
+    transition: background 140ms ease, border-color 140ms ease;
   }
-  .item:hover { background: var(--accent-soft); border-color: var(--accent-border, #A9C3E8); }
-  .item.sel {
-    border-left-color: var(--accent); background: var(--accent-soft);
-    border-color: var(--accent-border, #A9C3E8);
+  .item + .item::before {
+    content: ""; position: absolute; left: 62px; right: 10px; top: -1px;
+    border-top: 1px solid var(--border); opacity: 0.65;
   }
-  .item .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item .path { font-size: 11px; color: var(--muted); margin-top: 3px; word-break: break-all; line-height: 1.35; }
-  mark.hit { background: #FEF08A; color: #152033; border-radius: 2px; padding: 0 2px; font-weight: 700; }
-  #empty { color: var(--muted); text-align: center; padding: 28px 16px; line-height: 1.6; }
+  .item:hover { background: var(--row-hover); }
+  .item:hover::before, .item.sel::before,
+  .item:hover + .item::before, .item.sel + .item::before { opacity: 0; }
+  .item.sel { background: var(--chip-on); border-color: var(--accent-border); }
+  .tile {
+    width: 40px; height: 40px; flex: none; border-radius: var(--radius-tile);
+    display: grid; place-items: center;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.4px;
+  }
+  .tile svg { width: 19px; height: 19px; }
+  .item .main { flex: 1; min-width: 0; }
+  .item .name {
+    font-weight: 650; font-size: 13.5px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .item .path {
+    font-size: 11.5px; color: var(--muted); margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .item .meta { flex: none; text-align: right; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+  .item .meta .sz { color: var(--text); font-weight: 600; font-size: 12px; }
+  mark.hit {
+    background: var(--mark-bg, var(--accent-soft)); color: inherit;
+    border-radius: 2px; padding: 0 1px; font-weight: 700;
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  /* 空状态：图标圆+主/次文案，初始/无结果分开 */
+  #empty {
+    height: 100%; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 6px; text-align: center; padding: 24px 32px;
+  }
+  #empty .ring {
+    width: 56px; height: 56px; border-radius: 50%; margin-bottom: 6px;
+    background: var(--row); border: 1px solid var(--border);
+    display: grid; place-items: center; color: var(--muted);
+  }
+  #empty .ring svg { width: 24px; height: 24px; }
+  #empty .h { font-weight: 700; font-size: 14px; }
+  #empty .s { color: var(--muted); font-size: 12px; line-height: 1.6; max-width: 380px; }
+  #empty .btn { margin-top: 10px; height: 32px; padding: 0 16px; }
   .foot {
-    display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--border);
-    background: var(--bg, rgba(255,255,255,0.72));
+    display: flex; align-items: center; gap: 8px; padding: 10px 18px 14px;
+    border-top: 1px solid var(--border);
   }
-
-  /* Batch-3 component spec: one focus ring (2px accent, 2px offset). */
-  button:focus-visible, input:focus-visible, select:focus-visible,
-  a:focus-visible, [tabindex]:focus-visible, .item:focus-visible,
-  .row:focus-visible {
-    outline: 2px solid var(--accent, #4F7EC4);
-    outline-offset: 2px;
+  .foot .keys { flex: 1; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+  .foot kbd {
+    font-family: inherit; font-size: 10.5px; padding: 1px 5px;
+    border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px;
+    background: var(--row); color: var(--text);
   }
-  .chip:focus-within {
-    outline: 2px solid var(--accent, #4F7EC4);
-    outline-offset: 2px;
+  button:focus-visible, input:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
   }
-
-  /* Batch-5 family details: selection, thin token scrollbars, reduced
-     motion. color-scheme lets UA chrome (scrollbars, form controls)
-     follow the injected theme; applyUiTheme pins it inline on push. */
-  :root { color-scheme: light dark; }
-  ::selection { background: var(--accent-soft, rgba(79, 126, 196, 0.18)); color: var(--text, inherit); }
+  .chip:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::selection { background: var(--accent-soft); color: var(--text); }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: var(--border-hover, var(--border-strong, #C3CFDA));
+    background: var(--border-hover, var(--border));
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
-  ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      transition: none !important; animation: none !important;
-      scroll-behavior: auto !important;
-    }
-    /* Indeterminate progress bar is functional feedback: keep it. */
+    *, *::before, *::after { transition: none !important; animation: none !important; }
     .bar.indeterminate > i { animation: slide 1.1s ease-in-out infinite !important; }
   }
 </style>
@@ -175,34 +227,43 @@
 <body>
 <div id="card">
   <div id="title">
-    <div class="t">文件搜索</div>
-    <div class="hint" id="status">输入文件名</div>
-    <button id="hide" title="关闭">×</button>
+    <div id="badge" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+    </div>
+    <div>
+      <div class="t">文件搜索</div>
+      <div id="status">输入文件名</div>
+    </div>
+    <button id="hide" title="关闭（Esc）">×</button>
   </div>
   <div class="body">
-    <div class="toolbar">
-      <input id="q" type="text" placeholder="文件名关键词，空格分隔多个词…" list="recentQueries" />
+    <div class="searchbox">
+      <svg class="mag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+      <input id="q" type="text" placeholder="文件名关键词，空格分隔多个词…" list="recentQueries" autocomplete="off" />
       <datalist id="recentQueries"></datalist>
+      <button id="clear" title="清除" tabindex="-1">×</button>
       <button class="btn primary" id="go">搜索</button>
     </div>
-    <div>
-      <div class="section-label">搜索范围</div>
-      <div class="chips" id="drives"></div>
-      <div style="margin-top:6px;font-size:11px;color:var(--muted)">
-        未选磁盘时，默认搜索全部磁盘；勾选则仅搜索指定磁盘。多个关键词用空格分隔（同时命中，顺序不限）
-      </div>
-    </div>
-    <div>
-      <div class="section-label">文件类型</div>
-      <div class="chips" id="types">
+    <div class="filters" id="filters">
+      <span id="drives" style="display:contents"></span>
+      <span class="sep" aria-hidden="true"></span>
+      <span id="types" style="display:contents">
         <label class="chip"><input type="checkbox" data-type="word" /> Word</label>
         <label class="chip"><input type="checkbox" data-type="excel" /> Excel</label>
         <label class="chip"><input type="checkbox" data-type="ppt" /> PPT</label>
         <label class="chip"><input type="checkbox" data-type="pdf" /> PDF</label>
-        <label class="chip"><input type="checkbox" data-type="md" /> Markdown</label>
-        <label class="chip"><input type="checkbox" data-type="image" /> 图片</label>
-        <label class="chip"><input type="checkbox" data-type="video" /> 视频</label>
-      </div>
+        <span class="more-types">
+          <label class="chip"><input type="checkbox" data-type="md" /> Markdown</label>
+          <label class="chip"><input type="checkbox" data-type="image" /> 图片</label>
+          <label class="chip"><input type="checkbox" data-type="video" /> 视频</label>
+        </span>
+      </span>
+      <button type="button" class="chip ghost" id="more">更多</button>
+      <span class="more-types">
+        <button type="button" class="chip ghost" id="drives-all">全选磁盘</button>
+        <button type="button" class="chip ghost" id="drives-none">清空磁盘</button>
+      </span>
+      <div class="filter-note">未选磁盘时默认搜索全部磁盘；勾选则仅搜索指定磁盘。多个关键词用空格分隔（同时命中，顺序不限）。</div>
     </div>
     <div class="progress-wrap" id="progress">
       <div class="progress-meta">
@@ -211,20 +272,24 @@
       </div>
       <div class="bar" id="bar"><i id="bar_fill"></i></div>
     </div>
-    <div id="list"></div>
+    <div id="list" role="listbox" aria-label="搜索结果"></div>
   </div>
   <div class="foot">
-    <button class="btn primary" id="open">打开</button>
-    <button class="btn" id="reveal">打开所在位置</button>
+    <div class="keys"><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 所在位置 · <kbd>Esc</kbd> 关闭</div>
+    <button class="btn" id="reveal" disabled>所在位置</button>
+    <button class="btn primary" id="open" disabled>打开</button>
   </div>
 </div>
 <script>
-  let items = [];
+  let items = [];        // [{p, s(size,-1未知), m(mtime unix秒,0未知), d(目录)}]
   let sel = -1;
   let dragging = false;
   let drives = [];          // available letters ["C","D"]
   let selectedDrives = [];  // default empty — no all-select
   let searching = false;
+  let hasSearched = false;  // 区分初始空状态与无结果
+  let lastQuery = '';
+  let searchedQuery = null; // Enter 判定：输入未变且有选中 → 打开
 
   function post(msg) {
     try { chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) {}
@@ -237,10 +302,14 @@
     const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
     return i >= 0 ? s.slice(i + 1) : s;
   }
+  function dirName(p) {
+    const s = String(p || '');
+    const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+    return i > 0 ? s.slice(0, i) : s;
+  }
   // Highlight query terms in a result label. The text is escaped FIRST, then
   // <mark> tags are inserted into the escaped string — no raw file-system text
   // ever reaches innerHTML, so a filename containing markup cannot inject.
-  let lastQuery = '';
   function highlight(text, query) {
     const raw = String(text || '');
     const terms = String(query || '').split(/[\s]+/).filter(Boolean);
@@ -254,6 +323,63 @@
       out += (i % 2 === 1) ? ('<mark class="hit">' + esc(parts[i]) + '</mark>') : esc(parts[i]);
     }
     return out;
+  }
+  // 类型 tile：扩展名映射软底色+同色字（文件类型语义色，不染主题，
+  // 与截图注色板同口径）；未知类型走主题 plate。
+  const TILE = {
+    doc:['DOC','#2B579A'], docx:['DOC','#2B579A'],
+    xls:['XLS','#217346'], xlsx:['XLS','#217346'], csv:['CSV','#217346'],
+    ppt:['PPT','#C43E1C'], pptx:['PPT','#C43E1C'],
+    pdf:['PDF','#B30B00'], md:['MD','#6D5BD0'], txt:['TXT','#64748B'],
+    png:['IMG','#0E7490'], jpg:['IMG','#0E7490'], jpeg:['IMG','#0E7490'],
+    gif:['IMG','#0E7490'], webp:['IMG','#0E7490'], bmp:['IMG','#0E7490'],
+    mp4:['VID','#9333EA'], mkv:['VID','#9333EA'], mov:['VID','#9333EA'], avi:['VID','#9333EA'],
+    zip:['ZIP','#A16207'], rar:['ZIP','#A16207'], '7z':['ZIP','#A16207'],
+    exe:['EXE','#475569'], msi:['EXE','#475569'],
+    mp3:['AUD','#DB2777'], wav:['AUD','#DB2777'], flac:['AUD','#DB2777']
+  };
+  function tileHtml(it) {
+    if (it.d) {
+      return `<div class="tile" style="background:var(--accent-soft);color:var(--accent-deep)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div>`;
+    }
+    const name = baseName(it.p);
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    const t = TILE[ext];
+    if (t) {
+      return `<div class="tile" style="background:${t[1]}22;color:color-mix(in srgb, ${t[1]} var(--tile-mix, 100%), white)">${t[0]}</div>`;
+    }
+    const label = ext ? ext.slice(0, 3).toUpperCase() : '—';
+    return `<div class="tile" style="background:var(--row);color:var(--muted)">${esc(label)}</div>`;
+  }
+  function fmtSize(n) {
+    if (n == null || n < 0) return '';
+    if (n < 1024) return n + ' B';
+    const u = ['KB', 'MB', 'GB', 'TB'];
+    let v = n / 1024, i = 0;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
+  }
+  function fmtDate(sec) {
+    if (!sec) return '';
+    const d = new Date(sec * 1000);
+    const now = new Date();
+    const pad = x => String(x).padStart(2, '0');
+    const hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+    if (d.toDateString() === now.toDateString()) return '今天 ' + hm;
+    const y = new Date(now); y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return '昨天 ' + hm;
+    return d.getFullYear() === now.getFullYear()
+      ? (d.getMonth() + 1) + '月' + d.getDate() + '日'
+      : d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+  function normalizeItems(list) {
+    return (Array.isArray(list) ? list : []).map(x =>
+      typeof x === 'string'
+        ? { p: x, s: -1, m: 0, d: false }
+        : { p: String(x.p || ''), s: (typeof x.s === 'number' ? x.s : -1),
+            m: x.m || 0, d: !!x.d });
   }
   function selectedTypes() {
     return Array.from(document.querySelectorAll('#types input[data-type]:checked'))
@@ -270,19 +396,25 @@
     document.querySelectorAll('#types input[data-type]').forEach(el => {
       el.closest('.chip').classList.toggle('on', el.checked);
     });
+    // 折叠区里有已勾选类型时在「更多」上标计数，避免不可见筛选。
+    const hiddenOn = document.querySelectorAll(
+      '.more-types input[data-type]:checked').length;
+    const more = document.getElementById('more');
+    const expanded = document.getElementById('filters')
+      .classList.contains('expanded');
+    more.textContent = expanded ? '收起'
+      : (hiddenOn ? ('更多 · ' + hiddenOn) : '更多');
+    more.classList.toggle('on', expanded || hiddenOn > 0);
   }
   function renderDrives() {
     const host = document.getElementById('drives');
     const letters = Array.isArray(drives) ? drives : [];
     const selSet = new Set(selectedDrives.map(x => String(x).toUpperCase()));
-    let html = letters.map(d => {
+    host.innerHTML = letters.map(d => {
       const L = String(d).toUpperCase();
       const on = selSet.has(L) ? ' on' : '';
       return `<button type="button" class="chip${on}" data-drive="${esc(L)}">${esc(L)}:</button>`;
     }).join('');
-    html += `<button type="button" class="chip ghost" data-act="all">全选</button>`;
-    html += `<button type="button" class="chip ghost" data-act="none">清空</button>`;
-    host.innerHTML = html;
     host.querySelectorAll('[data-drive]').forEach(btn => {
       btn.onclick = () => {
         const L = btn.dataset.drive;
@@ -290,19 +422,10 @@
         if (i >= 0) selectedDrives.splice(i, 1);
         else selectedDrives.push(L);
         renderDrives();
+        searchedQuery = null;  // 筛选变了，Enter 应按新筛选重搜而非打开旧结果
         post({ type: 'action', id: 'drives', drives: selectedDrives.slice() });
       };
     });
-    host.querySelector('[data-act="all"]').onclick = () => {
-      selectedDrives = letters.slice();
-      renderDrives();
-      post({ type: 'action', id: 'drives', drives: selectedDrives.slice() });
-    };
-    host.querySelector('[data-act="none"]').onclick = () => {
-      selectedDrives = [];
-      renderDrives();
-      post({ type: 'action', id: 'drives', drives: [] });
-    };
   }
   function setProgress(show, pct, text) {
     const wrap = document.getElementById('progress');
@@ -332,9 +455,14 @@
     dl.innerHTML = (list || []).filter(Boolean)
       .map(x => `<option value="${esc(x)}"></option>`).join('');
   }
+  function syncClear() {
+    document.getElementById('clear').classList.toggle(
+      'show', document.getElementById('q').value.length > 0);
+  }
   function doSearch() {
     const q = document.getElementById('q').value;
-    // Remember recent queries in this WebView profile (local convenience only).
+    searchedQuery = q;
+    hasSearched = q.trim().length > 0;
     try {
       const recent = JSON.parse(localStorage.getItem('desktidySearchRecent') || '[]');
       const next = [q, ...recent.filter(x => x !== q)].slice(0, 8);
@@ -349,40 +477,95 @@
       types: selectedTypes()
     });
   }
+  function updateButtons() {
+    const ok = sel >= 0 && sel < items.length;
+    document.getElementById('open').disabled = !ok;
+    document.getElementById('reveal').disabled = !ok;
+  }
+  function select(i, scroll) {
+    if (!items.length) { sel = -1; updateButtons(); return; }
+    sel = Math.max(0, Math.min(items.length - 1, i));
+    document.querySelectorAll('.item').forEach(n => {
+      const on = +n.dataset.i === sel;
+      n.classList.toggle('sel', on);
+      n.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on && scroll) n.scrollIntoView({ block: 'nearest' });
+    });
+    updateButtons();
+  }
+  function emptyHtml() {
+    const mag = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>`;
+    if (searching) {
+      return `<div id="empty"><div class="ring">${mag}</div>
+        <div class="h">正在搜索…</div>
+        <div class="s">结果会陆续出现，↑↓ 可先选已找到的项。</div></div>`;
+    }
+    if (!hasSearched) {
+      return `<div id="empty"><div class="ring">${mag}</div>
+        <div class="h">搜索全部磁盘的文件</div>
+        <div class="s">输入文件名关键词，空格分隔多个词（同时命中）。<br/>可用上方 chips 限定磁盘与文件类型。</div></div>`;
+    }
+    return `<div id="empty"><div class="ring">${mag}</div>
+      <div class="h">没找到「${esc(lastQuery)}」</div>
+      <div class="s">试试更短的关键词，或放宽磁盘与文件类型范围。</div>
+      <button class="btn" id="widen">放宽范围再搜</button></div>`;
+  }
   function render() {
     const list = document.getElementById('list');
     if (!items.length) {
-      list.innerHTML = '<div id="empty">无结果<br/><span style="font-size:12px">输入关键词后点搜索</span></div>';
+      sel = -1;
+      list.innerHTML = emptyHtml();
+      const w = document.getElementById('widen');
+      if (w) w.onclick = () => {
+        selectedDrives = [];
+        setTypes([]);
+        renderDrives();
+        post({ type: 'action', id: 'drives', drives: [] });
+        post({ type: 'action', id: 'types', types: [] });
+        doSearch();
+      };
+      updateButtons();
       return;
     }
-    list.innerHTML = items.map((p, i) =>
-      `<div class="item${i===sel?' sel':''}" data-i="${i}" tabindex="0" role="button">
-        <div class="name">${highlight(baseName(p), lastQuery)}</div>
-        <div class="path">${highlight(p, lastQuery)}</div>
-      </div>`).join('');
+    list.innerHTML = items.map((it, i) => {
+      const sz = it.d ? '文件夹' : fmtSize(it.s);
+      const dt = fmtDate(it.m);
+      const meta = (sz || dt)
+        ? `<div class="meta">${sz ? `<div class="sz">${esc(sz)}</div>` : ''}${dt ? `<div>${esc(dt)}</div>` : ''}</div>`
+        : '';
+      return `<div class="item${i===sel?' sel':''}" data-i="${i}" role="option" aria-selected="${i===sel}" title="${esc(it.p)}">
+        ${tileHtml(it)}
+        <div class="main">
+          <div class="name">${highlight(baseName(it.p), lastQuery)}</div>
+          <div class="path">${highlight(dirName(it.p), lastQuery)}</div>
+        </div>${meta}
+      </div>`;
+    }).join('');
     list.querySelectorAll('.item').forEach(el => {
-      // Single click → open containing folder and select the file.
+      // 单击只选中（通用预期）；双击/Enter 打开，Ctrl+Enter 所在位置。
       el.addEventListener('click', e => {
         e.preventDefault();
-        e.stopPropagation();
-        sel = +el.dataset.i;
-        document.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.i === sel));
-        post({ type: 'action', id: 'reveal', index: sel });
+        select(+el.dataset.i, false);
+      });
+      el.addEventListener('dblclick', e => {
+        e.preventDefault();
+        select(+el.dataset.i, false);
+        post({ type: 'action', id: 'open', index: sel });
       });
       el.oncontextmenu = e => {
         e.preventDefault();
-        sel = +el.dataset.i;
-        document.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.i === sel));
+        select(+el.dataset.i, false);
         post({ type: 'action', id: 'context', index: sel, x: e.screenX, y: e.screenY });
       };
     });
+    updateButtons();
   }
   window.applyState = function(m) {
     if (!m) return;
     if (m.type === 'progress') {
       setProgress(true, m.pct || 0, m.status || '搜索中…');
       if (Array.isArray(m.items)) {
-        items = m.items.slice();
+        items = normalizeItems(m.items);
         if (sel < 0 || sel >= items.length) sel = items.length ? 0 : -1;
         render();
       }
@@ -390,20 +573,23 @@
       return;
     }
     if (m.type !== 'state') return;
-    items = Array.isArray(m.items) ? m.items.slice() : [];
+    items = normalizeItems(m.items);
     if (typeof m.sel === 'number') sel = m.sel;
     if (sel < 0 || sel >= items.length) sel = items.length ? 0 : -1;
     if (Array.isArray(m.drives)) drives = m.drives.map(x => String(x).toUpperCase());
     if (Array.isArray(m.selected_drives)) {
-      // Never invent a default C:; only honor explicit host list (may be empty).
       selectedDrives = m.selected_drives
         .map(x => String(x).toUpperCase())
         .filter(x => /^[A-Z]$/.test(x));
     }
     if (Array.isArray(m.types)) setTypes(m.types);
-    if (typeof m.query === 'string') lastQuery = m.query;
-    if (typeof m.query === 'string' && document.activeElement !== document.getElementById('q')) {
-      document.getElementById('q').value = m.query;
+    if (typeof m.query === 'string') {
+      lastQuery = m.query;
+      if (m.query.trim()) hasSearched = true;
+      if (document.activeElement !== document.getElementById('q')) {
+        document.getElementById('q').value = m.query;
+        syncClear();
+      }
     }
     document.getElementById('status').textContent =
       m.status || (items.length ? (items.length + ' 项') : '输入文件名');
@@ -412,13 +598,34 @@
     render();
   };
   document.getElementById('go').onclick = () => doSearch();
-  document.getElementById('q').onkeydown = e => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') doSearch();
-    if (e.key === 'Escape') post({ type: 'action', id: 'hide' });
+  document.getElementById('clear').onclick = () => {
+    const q = document.getElementById('q');
+    q.value = '';
+    syncClear();
+    q.focus();
+    doSearch();
+  };
+  document.getElementById('q').addEventListener('input', syncClear);
+  document.getElementById('more').onclick = () => {
+    const f = document.getElementById('filters');
+    f.classList.toggle('expanded');
+    syncTypeChips();
+  };
+  document.getElementById('drives-all').onclick = () => {
+    selectedDrives = drives.slice();
+    searchedQuery = null;
+    renderDrives();
+    post({ type: 'action', id: 'drives', drives: selectedDrives.slice() });
+  };
+  document.getElementById('drives-none').onclick = () => {
+    selectedDrives = [];
+    searchedQuery = null;
+    renderDrives();
+    post({ type: 'action', id: 'drives', drives: [] });
   };
   document.querySelectorAll('#types input[data-type]').forEach(el => {
     el.onchange = () => {
+      searchedQuery = null;
       syncTypeChips();
       post({ type: 'action', id: 'types', types: selectedTypes() });
     };
@@ -426,13 +633,42 @@
   document.getElementById('open').onclick = () => { if (sel >= 0) post({ type: 'action', id: 'open', index: sel }); };
   document.getElementById('reveal').onclick = () => { if (sel >= 0) post({ type: 'action', id: 'reveal', index: sel }); };
   document.getElementById('hide').onclick = () => post({ type: 'action', id: 'hide' });
+  // 键盘流：↑↓ 选择（输入框内也生效），Enter 打开/搜索，
+  // Ctrl+Enter 所在位置，Esc 关闭。IME 组合中不拦截。
+  document.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const q = document.getElementById('q');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!items.length) return;
+      e.preventDefault();
+      select(sel + (e.key === 'ArrowDown' ? 1 : -1), true);
+    } else if (e.key === 'Enter' && e.ctrlKey) {
+      if (sel >= 0) { e.preventDefault(); post({ type: 'action', id: 'reveal', index: sel }); }
+    } else if (e.key === 'Enter' && e.target && e.target.tagName === 'BUTTON') {
+      return;  // 按钮聚焦时走原生激活，避免与下面打开逻辑双触发
+    } else if (e.key === 'Enter' && e.target && e.target.type === 'checkbox') {
+      e.preventDefault();
+      doSearch();  // 筛选 checkbox 上 Enter = 按新筛选搜索，不打开旧结果
+    } else if (e.key === 'Enter') {
+      if (document.activeElement === q && q.value !== searchedQuery) {
+        doSearch();
+      } else if (sel >= 0 && sel < items.length) {
+        e.preventDefault();
+        post({ type: 'action', id: 'open', index: sel });
+      } else if (document.activeElement === q) {
+        doSearch();
+      }
+    } else if (e.key === 'Escape') {
+      post({ type: 'action', id: 'hide' });
+    }
+  });
   const endDrag = () => {
     if (!dragging) return;
     dragging = false;
     post({ type: 'action', id: 'drag_end' });
   };
   document.getElementById('title').onmousedown = e => {
-    if (e.button !== 0 || e.target.id === 'hide') return;
+    if (e.button !== 0 || e.target.closest('button')) return;
     dragging = true;
     post({ type: 'action', id: 'drag_start', x: e.screenX, y: e.screenY });
   };
@@ -451,12 +687,13 @@
   } catch (e) {}
   syncTypeChips();
   try { fillRecent(JSON.parse(localStorage.getItem('desktidySearchRecent') || '[]')); } catch (e) {}
+  render();
   post({ type: 'action', id: 'ready' });
   setTimeout(() => document.getElementById('q').focus(), 80);
 </script>
 <script>
   // Host pushes {type:"ui_theme",theme,vars} (ui_theme.cpp UiThemePushScript);
-  // vars land on :root, overriding the light defaults above.
+  // vars land on :root, overriding the neutral defaults above.
   window.applyUiTheme = function (m) {
     try {
       var vars = (m && m.vars) || {};
@@ -468,18 +705,6 @@
       if (document.body) document.body.classList.toggle('theme-dark', dark);
     } catch (e) {}
   };
-</script>
-<script>
-  // Keyboard activation for tabindex="0" rows: Enter/Space -> click.
-  // Native controls keep their own activation; Space must not scroll.
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    const t = e.target;
-    if (!t || !t.hasAttribute || !t.hasAttribute('tabindex')) return;
-    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(t.tagName) || t.isContentEditable) return;
-    e.preventDefault();
-    t.click();
-  });
 </script>
 </body>
 </html>

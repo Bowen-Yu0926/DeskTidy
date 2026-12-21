@@ -2,6 +2,7 @@
 
 #include "i18n.h"
 #include "mist_msg.h"
+#include "theme_surface.h"
 
 #include <Shellapi.h>
 #include <ShlObj.h>
@@ -690,10 +691,23 @@ void PinnedImage::Paint(HDC hdc) {
     Gdiplus::Graphics g(mem_dc_);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 
-    // 精致微光边框：内圈半透明白，外圈微阴影
-    Gdiplus::Pen outer_pen(Gdiplus::Color(55, 0, 0, 0), 1.0f);
+    // A 精修：边框走主题派生（edge 外圈+accent 内微光），
+    // 无预设回退原黑白微光。
+    theme_surface::Palette pal;
+    const bool themed = theme_surface::CurrentPalette(&pal);
+    Gdiplus::Pen outer_pen(
+        themed ? Gdiplus::Color(static_cast<BYTE>(pal.edge >> 24),
+                                static_cast<BYTE>(pal.edge >> 16),
+                                static_cast<BYTE>(pal.edge >> 8),
+                                static_cast<BYTE>(pal.edge))
+               : Gdiplus::Color(55, 0, 0, 0),
+        1.0f);
     g.DrawRectangle(&outer_pen, 0, 0, w - 1, h - 1);
-    Gdiplus::Pen inner_pen(Gdiplus::Color(80, 255, 255, 255), 1.0f);
+    Gdiplus::Pen inner_pen(
+        themed ? Gdiplus::Color(90, GetRValue(pal.accent),
+                                GetGValue(pal.accent), GetBValue(pal.accent))
+               : Gdiplus::Color(80, 255, 255, 255),
+        1.0f);
     g.DrawRectangle(&inner_pen, 1, 1, w - 3, h - 3);
 
     // 右上角现代悬浮毛玻璃关闭按钮（根据 DPI 动态缩放）
@@ -704,13 +718,33 @@ void PinnedImage::Paint(HDC hdc) {
     const float bx = static_cast<float>(w - btn_sz - margin);
     const float by = static_cast<float>(margin);
 
-    Gdiplus::SolidBrush btn_bg(close_hover_
-        ? Gdiplus::Color(220, 239, 68, 68)     // hover 鲜艳红
-        : Gdiplus::Color(140, 15, 23, 42));    // 平时半透明深色磨砂
+    // 关闭钮平时主题底（bg_mid 半透明+ink ×），hover 语义红（跨主题恒定）。
+    Gdiplus::SolidBrush btn_bg(
+        close_hover_
+            ? Gdiplus::Color(220, 220, 53, 53)
+            : (themed ? Gdiplus::Color(205, GetRValue(pal.bg_mid),
+                                       GetGValue(pal.bg_mid),
+                                       GetBValue(pal.bg_mid))
+                      : Gdiplus::Color(140, 15, 23, 42)));
     g.FillEllipse(&btn_bg, bx, by, btn_w, btn_h);
+    if (!close_hover_) {
+      Gdiplus::Pen btn_edge(
+          themed ? Gdiplus::Color(static_cast<BYTE>(pal.edge >> 24),
+                                  static_cast<BYTE>(pal.edge >> 16),
+                                  static_cast<BYTE>(pal.edge >> 8),
+                                  static_cast<BYTE>(pal.edge))
+                 : Gdiplus::Color(90, 255, 255, 255),
+          1.0f);
+      g.DrawEllipse(&btn_edge, bx, by, btn_w, btn_h);
+    }
 
     const float pen_thick = (std::max)(1.4f, btn_w * 0.07f);
-    Gdiplus::Pen cross_pen(Gdiplus::Color(240, 255, 255, 255), pen_thick);
+    Gdiplus::Pen cross_pen(
+        close_hover_ || !themed
+            ? Gdiplus::Color(240, 255, 255, 255)
+            : Gdiplus::Color(240, GetRValue(pal.ink), GetGValue(pal.ink),
+                             GetBValue(pal.ink)),
+        pen_thick);
     cross_pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
     const float cx = bx + btn_w * 0.5f;
     const float cy = by + btn_h * 0.5f;

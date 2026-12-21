@@ -244,13 +244,19 @@ void InflatePaintRect(RECT* r) {
     return;
   }
   // 覆盖选框、8 方向拖拽手柄及上方/内部尺寸标签（即使选区很窄也不留残影）。
-  InflateRect(r, 12, 12);
-  r->top -= 36;
-  if (r->right < r->left + 160) {
-    r->right = r->left + 160;
+  // 尺寸徽标字号/内边距随 DPI 缩放，脏矩形扩边必须同口径，
+  // 否则 175%+ 徽标超出脏区残影/截断。
+  const int pad = TbSx(12);
+  InflateRect(r, pad, pad);
+  r->top -= TbSx(36);
+  if (r->right < r->left + TbSx(190)) {
+    r->right = r->left + TbSx(190);
   }
-  if (r->bottom < r->top + 80) {
-    r->bottom = r->top + 80;
+  if (r->left > r->right - TbSx(190)) {
+    r->left = r->right - TbSx(190);
+  }
+  if (r->bottom < r->top + TbSx(80)) {
+    r->bottom = r->top + TbSx(80);
   }
 }
 
@@ -554,7 +560,8 @@ TbGlyphFontCache& TbGlyphFonts(float cell) {
 }  // namespace
 
 void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
-                 COLORREF swatch, int width_value) {
+                 COLORREF swatch, int width_value, bool disabled = false,
+                 bool filled = false) {
   const Gdiplus::REAL cx =
       static_cast<Gdiplus::REAL>(r.left + r.right) * 0.5f;
   const Gdiplus::REAL cy =
@@ -565,18 +572,20 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
   const Gdiplus::REAL s = cell * 0.28f;
   const Gdiplus::REAL stroke =
       static_cast<Gdiplus::REAL>((std::max)(2, TbSx(kTbIconStroke96)));
-  // 选中工具 = 主题 accent，图标字 = title（标注色板本身不染）。
+  // A 精修：选中工具/完成钮 accent 填充，字形走 on_accent；
+  // 禁用（无标注撤销）muted 低 alpha；其余 ink（标注色板本身不染）。
   theme_surface::Palette pal;
   const bool themed = theme_surface::CurrentPalette(&pal);
+  auto gp = [](COLORREF c, BYTE a = 255) {
+    return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
+  };
   const Gdiplus::Color ink =
-      active ? (themed ? Gdiplus::Color(255, GetRValue(pal.accent),
-                                        GetGValue(pal.accent),
-                                        GetBValue(pal.accent))
-                       : Gdiplus::Color(255, 7, 193, 96))
-             : (themed ? Gdiplus::Color(255, GetRValue(pal.ink),
-                                        GetGValue(pal.ink),
-                                        GetBValue(pal.ink))
-                       : Gdiplus::Color(255, 45, 45, 45));
+      disabled ? (themed ? gp(pal.muted, 110)
+                         : Gdiplus::Color(110, 120, 120, 120))
+      : filled ? (themed ? gp(pal.on_accent)
+                         : Gdiplus::Color(255, 255, 255, 255))
+      : active ? (themed ? gp(pal.accent) : Gdiplus::Color(255, 7, 193, 96))
+               : (themed ? gp(pal.ink) : Gdiplus::Color(255, 45, 45, 45));
   Gdiplus::Pen pen(ink, stroke);
   pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound,
                  Gdiplus::DashCapRound);
@@ -650,25 +659,33 @@ void DrawTbGlyph(Gdiplus::Graphics& g, int id, const RECT& r, bool active,
       break;
     }
     case TbColor: {
-      const Gdiplus::REAL d = s * 1.55f;
+      // 当前色所见即所得：色点+双环（内环底色间隔、外环 ink），
+      // 黑/白在同色工具条上也分得清；点击仍循环切换（A 案不展开色板）。
+      const Gdiplus::REAL d = s * 1.5f;
       Gdiplus::SolidBrush fill(GpColor(swatch));
       g.FillEllipse(&fill, cx - d * 0.5f, cy - d * 0.5f, d, d);
-      Gdiplus::Pen rim(Gdiplus::Color(160, 120, 120, 120), 1.f);
-      g.DrawEllipse(&rim, cx - d * 0.5f, cy - d * 0.5f, d, d);
+      Gdiplus::Pen gap(themed ? gp(pal.bg_mid)
+                              : Gdiplus::Color(255, 250, 250, 250),
+                       2.f);
+      g.DrawEllipse(&gap, cx - d * 0.5f - 1.5f, cy - d * 0.5f - 1.5f,
+                    d + 3.f, d + 3.f);
+      Gdiplus::Pen ring(themed ? gp(pal.ink, 200)
+                               : Gdiplus::Color(200, 90, 90, 90),
+                        1.6f);
+      g.DrawEllipse(&ring, cx - d * 0.5f - 3.5f, cy - d * 0.5f - 3.5f,
+                    d + 7.f, d + 7.f);
       break;
     }
     case TbWidth: {
-      wchar_t buf[8];
-      swprintf_s(buf, L"%d", width_value);
-      const Gdiplus::Font* font = TbGlyphFonts(cell).width;
-      Gdiplus::StringFormat fmt;
-      fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-      fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-      Gdiplus::RectF box(static_cast<Gdiplus::REAL>(r.left),
-                         static_cast<Gdiplus::REAL>(r.top),
-                         static_cast<Gdiplus::REAL>(r.right - r.left),
-                         static_cast<Gdiplus::REAL>(r.bottom - r.top));
-      g.DrawString(buf, -1, font, box, &fmt, &br);
+      // 线宽预览代替数字：横线粗细即当前标注粗细（按 DPI 缩放，
+      // 上限钳在格内），颜色用当前标注色，所见即所得。
+      const Gdiplus::REAL lw = (std::min)(
+          cell * 0.30f,
+          static_cast<Gdiplus::REAL>((std::max)(2, TbSx(width_value))));
+      Gdiplus::Pen line(GpColor(swatch), lw);
+      line.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound,
+                      Gdiplus::DashCapRound);
+      g.DrawLine(&line, cx - s * 0.95f, cy, cx + s * 0.95f, cy);
       break;
     }
     case TbCopy: {
@@ -1129,6 +1146,7 @@ void CaptureOverlay::CreateToolbar() {
   if (!g_tb_reg) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
+    wc.style = CS_DROPSHADOW;  // A 精修：工具条浮起阴影（系统绘制）
     wc.lpfnWndProc = CaptureOverlay::ToolbarProc;
     wc.hInstance = instance_;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -1143,6 +1161,13 @@ void CaptureOverlay::CreateToolbar() {
       instance_, this);
   if (toolbar_) {
     SetWindowLongPtrW(toolbar_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    // 圆角 16 区域：四角不再露方角底，阴影沿区域走。
+    const int r = (std::max)(8, TbSx(16));
+    HRGN rgn = CreateRoundRectRgn(0, 0, ToolbarWidth() + 1,
+                                  ToolbarHeight() + 1, r * 2, r * 2);
+    if (rgn) {
+      SetWindowRgn(toolbar_, rgn, FALSE);  // 系统接管 rgn
+    }
   }
 }
 
@@ -1214,6 +1239,7 @@ void CaptureOverlay::ShowToolbarTip(int id) {
   if (!g_tip_reg) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
+    wc.style = CS_DROPSHADOW;
     wc.lpfnWndProc = CaptureTipProc;
     wc.hInstance = instance_;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -1237,6 +1263,11 @@ void CaptureOverlay::ShowToolbarTip(int id) {
     InvalidateRect(tip_hwnd_, nullptr, FALSE);
   }
   if (tip_hwnd_) {
+    // 胶囊圆角区域（尺寸随文案变，每次显示重设）。
+    HRGN rgn = CreateRoundRectRgn(0, 0, tw + 1, th + 1, th, th);
+    if (rgn) {
+      SetWindowRgn(tip_hwnd_, rgn, TRUE);
+    }
     ShowWindow(tip_hwnd_, SW_SHOWNOACTIVATE);
   }
 }
@@ -1367,6 +1398,9 @@ void CaptureOverlay::UndoAnnotation() {
   if (!annotations_.empty()) {
     annotations_.pop_back();
     RequestRepaint();
+    if (toolbar_) {
+      InvalidateRect(toolbar_, nullptr, FALSE);  // 撤销禁用态刷新
+    }
   }
 }
 
@@ -1437,6 +1471,9 @@ void CaptureOverlay::CommitDraft() {
   }
   if (valid) {
     annotations_.push_back(std::move(draft_));
+    if (toolbar_) {
+      InvalidateRect(toolbar_, nullptr, FALSE);  // 撤销禁用态刷新
+    }
   }
   has_draft_ = false;
   drawing_ = false;
@@ -1675,6 +1712,9 @@ void CaptureOverlay::CommitInlineText() {
   a.width = stroke_width_;
   a.text = std::move(text);
   annotations_.push_back(std::move(a));
+  if (toolbar_) {
+    InvalidateRect(toolbar_, nullptr, FALSE);  // 撤销禁用态刷新
+  }
   RequestRepaint();
 }
 
@@ -2156,9 +2196,10 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
 
-  // Soft card like WeChat capture bar.
+  // A 精修：圆角 16 与岛/面板一致；窗体圆角区域+类阴影在
+  // CreateToolbar/PlaceToolbar 处理，几何与命中不变。
   const Gdiplus::REAL radius =
-      static_cast<Gdiplus::REAL>((std::max)(6, TbSx(8)));
+      static_cast<Gdiplus::REAL>((std::max)(8, TbSx(16)));
   Gdiplus::GraphicsPath path;
   const Gdiplus::REAL w = static_cast<Gdiplus::REAL>(iw);
   const Gdiplus::REAL h = static_cast<Gdiplus::REAL>(ih);
@@ -2199,18 +2240,45 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
     g.DrawPath(&edge, &path);
   }
 
+  // 分组发丝分隔（工具 | 撤销/颜色/粗细 | 完成/另存/退出），
+  // 画在既有 sep 间距中央，不动几何。
+  {
+    auto sep_line = [&](int left_id, int right_id) {
+      const RECT a = TbButtonRect(left_id);
+      const RECT b = TbButtonRect(right_id);
+      const Gdiplus::REAL x =
+          static_cast<Gdiplus::REAL>(a.right + b.left) * 0.5f;
+      const Gdiplus::REAL y0 = static_cast<Gdiplus::REAL>(TbPad() + TbSx(6));
+      const Gdiplus::REAL y1 =
+          static_cast<Gdiplus::REAL>(TbPad() + TbBtn() - TbSx(6));
+      Gdiplus::Pen pen(
+          themed ? Gdiplus::Color(static_cast<BYTE>(pal.edge >> 24),
+                                  static_cast<BYTE>(pal.edge >> 16),
+                                  static_cast<BYTE>(pal.edge >> 8),
+                                  static_cast<BYTE>(pal.edge))
+                 : Gdiplus::Color(255, 210, 210, 210),
+          1.f);
+      g.DrawLine(&pen, x, y0, x, y1);
+    };
+    sep_line(TbText, TbUndo);
+    sep_line(TbWidth, TbCopy);
+  }
+
+  const bool can_undo = !annotations_.empty();
   auto paint_btn = [&](int id, bool active) {
     RECT r = TbButtonRect(id);
     const bool hover = (tb_hover_id_ == id);
-    if (active || hover) {
+    const bool disabled = (id == TbUndo && !can_undo);
+    // 选中工具与完成钮 accent 填充（层级最强），hover 淡洗一档。
+    const bool filled = active || id == TbCopy;
+    if (filled || (hover && !disabled)) {
+      auto gp = [](COLORREF c, BYTE a = 255) {
+        return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
+      };
       Gdiplus::SolidBrush hi(
-          active ? (themed ? Gdiplus::Color(55, GetRValue(pal.accent),
-                                            GetGValue(pal.accent),
-                                            GetBValue(pal.accent))
-                           : Gdiplus::Color(55, 7, 193, 96))
-                 : (themed ? Gdiplus::Color(40, GetRValue(pal.accent),
-                                            GetGValue(pal.accent),
-                                            GetBValue(pal.accent))
+          filled ? (themed ? gp(theme_surface::ButtonFill(pal.accent))
+                           : Gdiplus::Color(255, 7, 193, 96))
+                 : (themed ? gp(pal.accent, 40)
                            : Gdiplus::Color(40, 0, 0, 0)));
       Gdiplus::GraphicsPath cell;
       const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(r.left);
@@ -2220,7 +2288,7 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
       const Gdiplus::REAL bh =
           static_cast<Gdiplus::REAL>(r.bottom - r.top);
       const Gdiplus::REAL rad =
-          static_cast<Gdiplus::REAL>((std::max)(4, TbSx(6)));
+          static_cast<Gdiplus::REAL>((std::max)(6, TbSx(10)));
       cell.AddArc(x, y, rad * 2, rad * 2, 180.f, 90.f);
       cell.AddArc(x + bw - rad * 2, y, rad * 2, rad * 2, 270.f, 90.f);
       cell.AddArc(x + bw - rad * 2, y + bh - rad * 2, rad * 2, rad * 2, 0.f,
@@ -2229,7 +2297,8 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
       cell.CloseFigure();
       g.FillPath(&hi, &cell);
     }
-    DrawTbGlyph(g, id, r, active, stroke_color_, stroke_width_);
+    DrawTbGlyph(g, id, r, active, stroke_color_, stroke_width_, disabled,
+                filled);
   };
 
   paint_btn(TbRect, tool_ == Tool::Rect);
@@ -2452,9 +2521,15 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         const RECT old_hover = hover_;
         const bool old_ok = hover_ok_;
         if (UpdateHover(pt)) {
-          // Dirty union only — full-screen invalidate every move caused flicker.
-          RequestRepaintRects(old_ok ? &old_hover : nullptr,
-                              hover_ok_ ? &hover_ : nullptr);
+          if (old_ok != hover_ok_) {
+            // 提示胶囊在虚拟屏顶部，不在 hover 脏矩形内；跳变时
+            // 全屏重绘一次，否则胶囊残影或不出现。
+            RequestRepaint();
+          } else {
+            // Dirty union only — full-screen invalidate every move caused flicker.
+            RequestRepaintRects(old_ok ? &old_hover : nullptr,
+                                hover_ok_ ? &hover_ : nullptr);
+          }
         }
         return 0;
       }
@@ -2725,54 +2800,106 @@ void CaptureOverlay::PaintContent(HDC hdc, const RECT& clip) {
           {hole.left, hole.bottom - 1},
           {hole.right - 1, hole.bottom - 1},
       };
-      HBRUSH handle_br = CreateSolidBrush(sel_c);
-      HPEN handle_pen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-      HGDIOBJ old_hpen = SelectObject(hdc, handle_pen);
-      HGDIOBJ old_hbr = SelectObject(hdc, handle_br);
-      for (const POINT& c : corners) {
-        Rectangle(hdc, c.x - kHandle / 2, c.y - kHandle / 2,
-                  c.x + kHandle / 2 + 1, c.y + kHandle / 2 + 1);
-      }
-      // Mid-edge handles (WeChat 8-way resize).
+      // A 精修：圆角手柄（白底+accent 边），命中几何不变。
       const POINT mids[4] = {
           {(hole.left + hole.right) / 2, hole.top},
           {(hole.left + hole.right) / 2, hole.bottom - 1},
           {hole.left, (hole.top + hole.bottom) / 2},
           {hole.right - 1, (hole.top + hole.bottom) / 2},
       };
-      for (const POINT& c : mids) {
-        Rectangle(hdc, c.x - kHandle / 2, c.y - kHandle / 2,
-                  c.x + kHandle / 2 + 1, c.y + kHandle / 2 + 1);
+      {
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        const Gdiplus::REAL hs = static_cast<Gdiplus::REAL>(kHandle + 2);
+        const Gdiplus::REAL hr = 3.f;
+        Gdiplus::SolidBrush fill(Gdiplus::Color(255, 255, 255, 255));
+        Gdiplus::Pen edge(GpColor(sel_c), 1.6f);
+        auto draw_handle = [&](POINT c) {
+          const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(c.x) - hs * 0.5f;
+          const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(c.y) - hs * 0.5f;
+          Gdiplus::GraphicsPath p;
+          p.AddArc(x, y, hr * 2, hr * 2, 180.f, 90.f);
+          p.AddArc(x + hs - hr * 2, y, hr * 2, hr * 2, 270.f, 90.f);
+          p.AddArc(x + hs - hr * 2, y + hs - hr * 2, hr * 2, hr * 2, 0.f,
+                   90.f);
+          p.AddArc(x, y + hs - hr * 2, hr * 2, hr * 2, 90.f, 90.f);
+          p.CloseFigure();
+          g.FillPath(&fill, &p);
+          g.DrawPath(&edge, &p);
+        };
+        for (const POINT& c : corners) {
+          draw_handle(c);
+        }
+        for (const POINT& c : mids) {
+          draw_handle(c);
+        }
       }
-      SelectObject(hdc, old_hpen);
-      SelectObject(hdc, old_hbr);
-      DeleteObject(handle_pen);
-      DeleteObject(handle_br);
     }
 
     {
+      // A 精修：尺寸徽标改主题胶囊（bg_mid 底+ink 字+edge 边），
+      // 不再写死深色方角；绘制仍在选区脏矩形邻域内。
       const int w = hole.right - hole.left;
       const int h = hole.bottom - hole.top;
       wchar_t label[64];
       swprintf_s(label, L"%d × %d", w, h);
+      HFONT font = CreateFontW(
+          -TbSx(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+          CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+      HGDIOBJ old_font = font ? SelectObject(hdc, font) : nullptr;
       SIZE sz{};
       GetTextExtentPoint32W(hdc, label, static_cast<int>(wcslen(label)), &sz);
-      const int pad_x = 8;
-      const int pad_y = 4;
+      const int pad_x = TbSx(10);
+      const int pad_y = TbSx(4);
       const int bw = sz.cx + pad_x * 2;
       const int bh = sz.cy + pad_y * 2;
       int bx = hole.left;
-      int by = hole.top - bh - 4;
-      if (by < 0) {
-        by = hole.top + 4;
+      int by = hole.top - bh - TbSx(6);
+      if (by < rc.top) {
+        by = hole.top + TbSx(6);
+      }
+      if (bx + bw > rc.right) {
+        bx = rc.right - bw;
       }
       RECT badge{bx, by, bx + bw, by + bh};
-      HBRUSH badge_br = CreateSolidBrush(RGB(28, 28, 32));
-      FillRect(hdc, &badge, badge_br);
-      DeleteObject(badge_br);
+      {
+        Gdiplus::Graphics g(hdc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        const Gdiplus::REAL rad = static_cast<Gdiplus::REAL>(bh) * 0.5f;
+        Gdiplus::GraphicsPath p;
+        const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(bx);
+        const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(by);
+        const Gdiplus::REAL fw = static_cast<Gdiplus::REAL>(bw);
+        const Gdiplus::REAL fh = static_cast<Gdiplus::REAL>(bh);
+        p.AddArc(x, y, rad * 2, rad * 2, 180.f, 90.f);
+        p.AddArc(x + fw - rad * 2, y, rad * 2, rad * 2, 270.f, 90.f);
+        p.AddArc(x + fw - rad * 2, y + fh - rad * 2, rad * 2, rad * 2, 0.f,
+                 90.f);
+        p.AddArc(x, y + fh - rad * 2, rad * 2, rad * 2, 90.f, 90.f);
+        p.CloseFigure();
+        Gdiplus::SolidBrush fill(
+            themed ? GpColor(pal.bg_mid, 242)
+                   : Gdiplus::Color(242, 45, 45, 45));
+        g.FillPath(&fill, &p);
+        Gdiplus::Pen edge(
+            themed ? Gdiplus::Color(static_cast<BYTE>(pal.edge >> 24),
+                                    static_cast<BYTE>(pal.edge >> 16),
+                                    static_cast<BYTE>(pal.edge >> 8),
+                                    static_cast<BYTE>(pal.edge))
+                   : Gdiplus::Color(255, 90, 90, 90),
+            1.f);
+        g.DrawPath(&edge, &p);
+      }
       SetBkMode(hdc, TRANSPARENT);
-      SetTextColor(hdc, RGB(240, 240, 240));
+      SetTextColor(hdc, themed ? pal.ink : RGB(255, 255, 255));
       DrawTextW(hdc, label, -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      if (old_font) {
+        SelectObject(hdc, old_font);
+      }
+      if (font) {
+        DeleteObject(font);
+      }
     }
   }
 
@@ -2781,13 +2908,58 @@ void CaptureOverlay::PaintContent(HDC hdc, const RECT& clip) {
   }
 
   if (mode_ == Mode::Selecting && !dragging_ && !hover_ok_) {
+    // A 精修：提示改主题胶囊（裸白字在亮桌面上看不清）。
+    const wchar_t* text =
+        L"拖拽选区 · 悬停窗口单击 · 松手后标注 · Ctrl+C 复制 · Esc 取消";
+    theme_surface::Palette pal;
+    const bool themed = theme_surface::CurrentPalette(&pal);
+    HFONT font = CreateFontW(
+        -TbSx(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+    HGDIOBJ old_font = font ? SelectObject(hdc, font) : nullptr;
+    SIZE sz{};
+    GetTextExtentPoint32W(hdc, text, static_cast<int>(wcslen(text)), &sz);
+    const int bw = sz.cx + TbSx(36);
+    const int bh = sz.cy + TbSx(14);
+    const int bx = rc.left + ((rc.right - rc.left) - bw) / 2;
+    const int by = rc.top + TbSx(24);
+    RECT hint{bx, by, bx + bw, by + bh};
+    {
+      Gdiplus::Graphics g(hdc);
+      g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+      const Gdiplus::REAL rad = static_cast<Gdiplus::REAL>(bh) * 0.5f;
+      const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(bx);
+      const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(by);
+      const Gdiplus::REAL fw = static_cast<Gdiplus::REAL>(bw);
+      const Gdiplus::REAL fh = static_cast<Gdiplus::REAL>(bh);
+      Gdiplus::GraphicsPath p;
+      p.AddArc(x, y, rad * 2, rad * 2, 180.f, 90.f);
+      p.AddArc(x + fw - rad * 2, y, rad * 2, rad * 2, 270.f, 90.f);
+      p.AddArc(x + fw - rad * 2, y + fh - rad * 2, rad * 2, rad * 2, 0.f,
+               90.f);
+      p.AddArc(x, y + fh - rad * 2, rad * 2, rad * 2, 90.f, 90.f);
+      p.CloseFigure();
+      Gdiplus::SolidBrush fill(themed ? GpColor(pal.bg_mid, 238)
+                                      : Gdiplus::Color(238, 45, 45, 45));
+      g.FillPath(&fill, &p);
+      Gdiplus::Pen edge(
+          themed ? Gdiplus::Color(static_cast<BYTE>(pal.edge >> 24),
+                                  static_cast<BYTE>(pal.edge >> 16),
+                                  static_cast<BYTE>(pal.edge >> 8),
+                                  static_cast<BYTE>(pal.edge))
+                 : Gdiplus::Color(255, 90, 90, 90),
+          1.f);
+      g.DrawPath(&edge, &p);
+    }
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(255, 255, 255));
-    RECT hint = rc;
-    hint.top += 24;
-    hint.bottom = hint.top + 28;
-    DrawTextW(hdc,
-              L"拖拽选区 · 悬停窗口单击 · 松手后标注 · Ctrl+C 复制 · Esc 取消",
-              -1, &hint, DT_CENTER | DT_SINGLELINE);
+    SetTextColor(hdc, themed ? pal.ink : RGB(255, 255, 255));
+    DrawTextW(hdc, text, -1, &hint, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (old_font) {
+      SelectObject(hdc, old_font);
+    }
+    if (font) {
+      DeleteObject(font);
+    }
   }
 }
