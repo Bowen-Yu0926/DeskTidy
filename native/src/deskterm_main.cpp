@@ -1,0 +1,218 @@
+#include "app_prefs.h"
+#include "deskterm_launch.h"
+#include "desknote_launch.h"  // SetProcessAppUserModelId
+#include "i18n.h"
+#include "log.h"
+#include "paths_util.h"
+#include "ssh_terminal_window.h"
+#include "ui_theme.h"
+
+#include <Windows.h>
+#include <ole2.h>
+#include <shellapi.h>
+
+#include <string>
+
+// DeskTerm（SSH 终端）独立进程入口，仿 desknote_main：
+// 单实例互斥量 + 隐藏 IPC 消息窗口（WM_COPYDATA 转发 --focus /
+// --theme / 会话数查询 / 强制退出）。关终端窗即退出进程，释放全部
+// 内存与 ssh 子进程，不后台常驻；主程序未拉起时零开销。
+
+namespace {
+
+SshTerminalWindow* g_window = nullptr;
+HWND g_msg = nullptr;
+
+struct CmdParse {
+  std::string theme_id;
+  std::string ui_theme;
+};
+
+CmdParse ParseCmd() {
+  CmdParse out;
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv) return out;
+  for (int i = 1; i < argc; ++i) {
+    const std::wstring a = argv[i] ? argv[i] : L"";
+    const std::wstring theme_prefix = L"--theme-id=";
+    const std::wstring ui_prefix = L"--ui-theme=";
+    if (a.rfind(theme_prefix, 0) == 0) {
+      out.theme_id = NarrowUtf8(a.substr(theme_prefix.size()));
+    } else if (a.rfind(ui_prefix, 0) == 0) {
+      out.ui_theme = NarrowUtf8(a.substr(ui_prefix.size()));
+    }
+  }
+  LocalFree(argv);
+  return out;
+}
+
+void HandleAction(const std::wstring& action) {
+  if (!g_window) return;
+  if (action == L"--focus" || action.empty()) {
+    g_window->Present();
+    return;
+  }
+  if (action.rfind(L"--theme", 0) == 0) {
+    // --theme\n<theme_id>\n<ui_theme>
+    std::string theme_id;
+    std::string ui_theme;
+    size_t pos = action.find(L'\n');
+    if (pos != std::wstring::npos) {
+      const size_t next = action.find(L'\n', pos + 1);
+      theme_id = NarrowUtf8(action.substr(
+          pos + 1, next == std::wstring::npos ? std::wstring::npos
+                                              : next - pos - 1));
+      if (next != std::wstring::npos) {
+        ui_theme = NarrowUtf8(action.substr(next + 1));
+      }
+    }
+    g_window->SetTheme(theme_id, ui_theme);
+    return;
+  }
+  g_window->Present();
+}
+
+LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam,
+                            LPARAM lparam) {
+  if (msg == WM_COPYDATA) {
+    const auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lparam);
+    if (cds && cds->lpData && cds->cbData >= sizeof(wchar_t)) {
+      const size_t n = cds->cbData / sizeof(wchar_t);
+      std::wstring action(static_cast<const wchar_t*>(cds->lpData), n);
+      while (!action.empty() && action.back() == L'\0') action.pop_back();
+      if (cds->dwData == kDeskTermCliMsg) {
+        HandleAction(action);
+        return TRUE;
+      }
+      if (cds->dwData == kDeskTermQueryMsg) {
+        // 返回值即活跃会话数（主程序关开关两段式确认用）。
+        return g_window ? g_window->ActiveSessionCount() : 0;
+      }
+      if (cds->dwData == kDeskTermQuitMsg) {
+        if (g_window) g_window->ForceQuit();
+        return TRUE;
+      }
+    }
+    return FALSE;
+  }
+  if (msg == WM_DESTROY) {
+    PostQuitMessage(0);
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+bool CreateMsgWindow(HINSTANCE instance) {
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = MsgWndProc;
+  wc.hInstance = instance;
+  wc.lpszClassName = kDeskTermMsgClass;
+  RegisterClassExW(&wc);
+  g_msg = CreateWindowExW(0, kDeskTermMsgClass, kDeskTermMsgTitle, WS_POPUP,
+                          0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+  if (g_msg) {
+    ChangeWindowMessageFilterEx(g_msg, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+  }
+  return g_msg != nullptr;
+}
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+  LogInit();
+  SetProcessAppUserModelId(kDeskTermAumid);
+  using SetDpiCtxFn = BOOL(WINAPI*)(void*);
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  if (user32) {
+    auto set_ctx = reinterpret_cast<SetDpiCtxFn>(
+        GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+    if (set_ctx) {
+      set_ctx(reinterpret_cast<void*>(static_cast<INT_PTR>(-4)));
+    }
+  }
+
+  const CmdParse cmd = ParseCmd();
+  LogLineA("[deskTerm] boot");
+
+  bool lock_acquired = AcquireDeskTermInstanceLock();
+  if (!lock_acquired) {
+    // 已有实例：转发聚焦（含主题）后退出，不开第二个终端进程。
+    bool forwarded = false;
+    for (int i = 0; i < 40; ++i) {
+      if (ForwardToDeskTerm(L"--focus")) {
+        forwarded = true;
+        break;
+      }
+      if (AcquireDeskTermInstanceLock()) {
+        lock_acquired = true;
+        break;
+      }
+      Sleep(50);
+    }
+    if (!lock_acquired) {
+      LogShutdown();
+      return forwarded ? 0 : 1;
+    }
+  }
+
+  const HRESULT hr = OleInitialize(nullptr);
+  if (FAILED(hr) && hr != S_FALSE && hr != OLE_E_WRONGCOMPOBJ) {
+    ReleaseDeskTermInstanceLock();
+    LogShutdown();
+    return 1;
+  }
+
+  LoadLanguage();
+  if (!CreateMsgWindow(instance)) {
+    OleUninitialize();
+    ReleaseDeskTermInstanceLock();
+    LogShutdown();
+    return 1;
+  }
+
+  SshTerminalWindow window;
+  g_window = &window;
+  window.SetOnClosed([] {
+    if (g_msg) DestroyWindow(g_msg);
+  });
+  // 主题：拉起参数优先；缺省读共享 prefs 兜底（只读，不写回——
+  // 主程序是 prefs 的唯一写者，避免双进程覆盖）。
+  std::string theme_id = cmd.theme_id;
+  std::string ui_theme = cmd.ui_theme;
+  if (theme_id.empty() || ui_theme.empty()) {
+    const AppPrefs prefs = LoadAppPrefs();
+    if (theme_id.empty()) theme_id = prefs.theme_id;
+    if (ui_theme.empty()) ui_theme = prefs.ui_theme;
+  }
+  SetCurrentUiTheme(NormalizeUiTheme(ui_theme));
+  if (!window.Create(instance)) {
+    g_window = nullptr;
+    DestroyWindow(g_msg);
+    OleUninitialize();
+    ReleaseDeskTermInstanceLock();
+    LogShutdown();
+    return 1;
+  }
+  window.SetTheme(theme_id, ui_theme);
+  window.Present();
+
+  MSG msg{};
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+
+  g_window = nullptr;
+  window.Destroy();
+  if (g_msg) {
+    DestroyWindow(g_msg);
+    g_msg = nullptr;
+  }
+  OleUninitialize();
+  ReleaseDeskTermInstanceLock();
+  LogLineA("[deskTerm] exit");
+  LogShutdown();
+  return 0;
+}

@@ -1,0 +1,1845 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DeskTerm SSH 终端</title>
+<link rel="stylesheet" href="vendor/xterm.css">
+<style>
+  /* 颜色一律六主题派生：原生 ThemeJson() 推 CSS 变量覆盖以下兜底
+     （兜底仅供主题到达前的首帧，色相关系与派生口径一致）。
+     状态层级三档：静止透明 < hover --plate-soft < 选中 --plate
+     + --plate-edge 边；键盘焦点用 --accent 描边，与选中可区分。 */
+  :root{
+    --bg:#161a20; --panel:#1d232c; --panel2:#232b36; --ink:#e8edf4;
+    --muted:#93a1b3; --accent:#4f8cff; --accent-fill:#4f8cff;
+    --accent-ink:#10141a; --accent-text:#82acf9;
+    --plate:rgba(154,184,255,.27); --plate-soft:rgba(154,184,255,.14);
+    --plate-edge:rgba(154,184,255,.35);
+    --border:rgba(255,255,255,.09);
+    --danger:#e5534b; --warn:#d8a13a; --ok:#3fb68b; --term-bg:#10141a;
+    --shadow:rgba(0,0,0,.55); --radius-plate:8px; --radius-tab:10px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;
+    background:var(--bg); color:var(--ink); font-size:13px;
+    display:flex; overflow:hidden; user-select:none;
+  }
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+  input,select,textarea{
+    font:inherit;color:var(--ink);background:var(--panel2);
+    border:1px solid var(--border);border-radius:6px;padding:6px 8px;outline:none;
+  }
+  input:focus,textarea:focus{border-color:var(--accent)}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .btn{
+    padding:6px 12px;border-radius:7px;border:1px solid var(--border);
+    background:var(--panel2);white-space:nowrap;
+  }
+  .btn:hover{background:var(--plate-soft);border-color:var(--plate-edge)}
+  .btn:active{background:var(--plate)}
+  /* 主按钮：底/字由派生 ButtonFill+OnAccentInk 给（深色主题深墨字），
+     不写死白字。 */
+  .btn.primary{background:var(--accent-fill);color:var(--accent-ink);
+    border-color:transparent;font-weight:600}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.danger:hover{border-color:var(--danger);color:var(--danger);
+    background:color-mix(in srgb,var(--danger) 12%,transparent)}
+  .btn:disabled{opacity:.45;cursor:default}
+  .btn:disabled:hover{background:var(--panel2);border-color:var(--border)}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:var(--plate-soft);
+    border-radius:5px;border:2px solid transparent;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb:hover{background:var(--plate);
+    background-clip:padding-box}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  /* ---------- 左侧主机栏 ---------- */
+  #sidebar{
+    width:264px;flex:0 0 264px;display:flex;flex-direction:column;
+    background:var(--panel);border-right:1px solid var(--border);
+  }
+  body.sidebar-collapsed #sidebar{display:none}
+  #sidebar-head{padding:12px 12px 8px;display:flex;align-items:center;gap:8px}
+  #sidebar-head h1{font-size:14px;margin:0;font-weight:600;flex:1}
+  #search-wrap{position:relative;margin:0 12px 8px}
+  #host-search{width:100%;padding-right:28px}
+  #host-search-clear{
+    position:absolute;right:4px;top:50%;transform:translateY(-50%);
+    width:22px;height:22px;border-radius:5px;color:var(--muted);
+    display:none;align-items:center;justify-content:center;
+  }
+  #host-search-clear.show{display:flex}
+  #host-search-clear:hover{color:var(--ink);background:var(--plate-soft)}
+  #host-list{flex:1;overflow-y:auto;padding:2px 8px 12px}
+  .host-group{
+    padding:10px 10px 4px;color:var(--muted);font-size:11px;
+    letter-spacing:.08em;
+  }
+  .host-item{
+    padding:8px 10px;border-radius:var(--radius-plate);cursor:pointer;
+    margin-bottom:2px;border:1px solid transparent;position:relative;
+  }
+  .host-item:hover{background:var(--plate-soft)}
+  .host-item.selected{background:var(--plate);border-color:var(--plate-edge)}
+  .host-item.selected::before{
+    content:"";position:absolute;left:-1px;top:8px;bottom:8px;width:3px;
+    border-radius:2px;background:var(--accent);
+  }
+  .host-name{font-weight:600;display:flex;align-items:center;gap:7px;
+    min-width:0}
+  .host-name .label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .host-name .when{margin-left:auto;color:var(--muted);font-size:11px;
+    font-weight:400;white-space:nowrap;flex:0 0 auto}
+  /* 连接状态点：空心灰=未连接 / 琥珀=连接中 / 实心绿=已连接 /
+     空心红=已断开（形+色双编码，不只靠颜色）。 */
+  .dot{width:8px;height:8px;border-radius:50%;flex:0 0 8px;
+    border:1.5px solid var(--muted);background:transparent}
+  .dot.connecting{border-color:var(--warn);background:var(--warn);
+    animation:dot-pulse 1.2s ease-in-out infinite}
+  .dot.connected{border-color:var(--ok);background:var(--ok)}
+  .dot.exited{border-color:var(--danger)}
+  @keyframes dot-pulse{50%{opacity:.35}}
+  @media (prefers-reduced-motion:reduce){.dot.connecting{animation:none}}
+  .host-meta{color:var(--muted);font-size:12px;margin-top:2px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .host-note{color:var(--muted);font-size:12px;margin-top:2px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .host-actions{display:none;gap:6px;margin-top:8px}
+  .host-item.selected .host-actions,
+  .host-item:focus-within .host-actions{display:flex}
+  .host-actions .btn{padding:4px 10px;font-size:12px}
+  #sidebar-empty,#host-noresult{padding:20px 16px;color:var(--muted);
+    line-height:1.7}
+  #sidebar-foot{padding:10px 12px;border-top:1px solid var(--border);
+    display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  #sidebar-foot .spacer{flex:1}
+  /* 同步状态徽标（见 JS setSyncState/renderSync）：未开启时隐藏，
+     入口是侧栏底「同步」钮；徽标本身可点开同步弹窗。 */
+  #sync-badge{
+    display:none;align-items:center;gap:6px;padding:3px 9px;
+    border-radius:999px;border:1px solid var(--border);
+    color:var(--muted);font-size:12px;white-space:nowrap;
+  }
+  #sync-badge.show{display:inline-flex}
+  #sync-badge .dot{width:7px;height:7px;flex-basis:7px}
+  #sync-badge[data-state="synced"] .dot{border-color:var(--ok);background:var(--ok)}
+  #sync-badge[data-state="pending"] .dot{border-color:var(--warn);background:var(--warn)}
+  #sync-badge[data-state="conflict"]{color:var(--warn);border-color:var(--warn)}
+  #sync-badge[data-state="conflict"] .dot{border-color:var(--warn)}
+  #sync-badge[data-state="failed"]{color:var(--danger);border-color:var(--danger)}
+  #sync-badge[data-state="failed"] .dot{border-color:var(--danger)}
+  #sync-badge[data-state="locked"] .dot{border-color:var(--muted)}
+  #sync-badge[data-state="syncing"] .dot{border-color:var(--accent);
+    background:var(--accent);animation:dot-pulse 1.2s ease-in-out infinite}
+  @media (prefers-reduced-motion:reduce){
+    #sync-badge[data-state="syncing"] .dot{animation:none}}
+  #sync-badge{cursor:pointer;font:inherit}
+  #sync-badge:hover{background:var(--plate-soft);border-color:var(--plate-edge)}
+  /* 同步弹窗：开关/单选走 accent-color 派生色，不写死。 */
+  #sync-dialog .dialog{width:540px}
+  #sync-dialog h3{margin:16px 0 8px;font-size:13px}
+  .sync-row{display:flex;align-items:center;gap:8px;margin-top:12px;
+    flex-wrap:wrap;line-height:1.7}
+  .sync-row .spacer{flex:1}
+  #sync-enabled,#sync-dialog input[type="radio"]{accent-color:var(--accent);
+    width:16px;height:16px;flex:0 0 auto}
+  #sync-status-line{margin-top:12px;padding:9px 12px;line-height:1.7;
+    border-radius:var(--radius-plate);border:1px solid var(--border);
+    background:var(--panel2)}
+  #sync-status-line[data-state="synced"]{border-color:var(--ok)}
+  #sync-status-line[data-state="conflict"]{border-color:var(--warn)}
+  #sync-status-line[data-state="failed"]{border-color:var(--danger)}
+  .sync-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+  .conflict-opt{display:flex;gap:9px;align-items:flex-start;
+    padding:9px 11px;margin-top:8px;border-radius:var(--radius-plate);
+    border:1px solid var(--border);cursor:pointer;line-height:1.65}
+  .conflict-opt:hover{background:var(--plate-soft)}
+  .conflict-opt:has(input:checked){background:var(--plate);
+    border-color:var(--plate-edge)}
+  .conflict-opt input{margin-top:3px}
+  .conflict-opt .cap{font-weight:600}
+  .conflict-opt .desc{color:var(--muted);font-size:12px}
+
+  /* ---------- 主区 ---------- */
+  #main{flex:1;display:flex;flex-direction:column;min-width:0}
+  #banner{
+    display:none;padding:10px 14px;line-height:1.65;
+    background:color-mix(in srgb,var(--danger) 14%,var(--panel));
+    border-bottom:1px solid var(--border);
+  }
+  #banner.show{display:block}
+  #banner .btn{margin-left:10px}
+  #tabbar{
+    display:flex;align-items:stretch;gap:4px;padding:6px 8px 0;
+    background:var(--panel);border-bottom:1px solid var(--border);
+    overflow-x:auto;min-height:38px;
+  }
+  #btn-toggle-sidebar{
+    align-self:center;padding:4px 8px;border-radius:6px;color:var(--muted);
+    white-space:nowrap;
+  }
+  #btn-toggle-sidebar:hover{color:var(--ink);background:var(--plate-soft)}
+  /* 页签三档：静止透明+次级字 < hover plate-soft < 选中 term-bg
+     + 主字 + accent 顶线（与终端面连成一体）。 */
+  .tab{
+    display:flex;align-items:center;gap:7px;padding:6px 8px 6px 12px;
+    border:1px solid transparent;border-bottom:none;
+    border-radius:var(--radius-tab) var(--radius-tab) 0 0;
+    background:transparent;color:var(--muted);cursor:pointer;white-space:nowrap;
+    max-width:220px;
+  }
+  .tab:hover{background:var(--plate-soft);color:var(--ink)}
+  .tab.active{
+    background:var(--term-bg);color:var(--ink);border-color:var(--border);
+    box-shadow:inset 0 2px 0 var(--accent);
+  }
+  .tab .label{overflow:hidden;text-overflow:ellipsis}
+  .tab .close{padding:0 4px;border-radius:4px;color:var(--muted);flex:0 0 auto}
+  .tab .close:hover{color:var(--ink);background:var(--plate)}
+  #tabbar .spacer{flex:1}
+  #term-wrap{flex:1;position:relative;background:var(--term-bg);min-height:0}
+  .term-pane{position:absolute;inset:0;padding:6px 4px 4px 10px;display:none}
+  .term-pane.active{display:block}
+  .term-pane .xterm{height:100%}
+  #empty-state{
+    position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:12px;color:var(--muted);
+    text-align:center;padding:24px;line-height:1.8;
+  }
+  #empty-state .glyph{color:var(--accent-text);opacity:.85}
+  #empty-recent{display:none;flex-direction:column;gap:6px;align-items:center}
+  #empty-recent.show{display:flex}
+  #empty-recent .cap{font-size:12px;letter-spacing:.08em}
+  #empty-recent .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+  .pane-bar{
+    position:absolute;left:0;right:0;bottom:0;display:none;
+    align-items:center;gap:10px;padding:8px 14px;
+    background:color-mix(in srgb,var(--panel) 92%,transparent);
+    border-top:1px solid var(--border);
+  }
+  .pane-bar.show{display:flex}
+  #statusbar{
+    display:flex;align-items:center;gap:14px;padding:5px 12px;
+    background:var(--panel);border-top:1px solid var(--border);
+    color:var(--muted);font-size:12px;
+  }
+  #statusbar .spacer{flex:1}
+  #statusbar button{color:var(--muted);padding:2px 6px;border-radius:5px}
+  #statusbar button:hover{color:var(--ink);background:var(--plate-soft)}
+  #status-session{display:inline-flex;align-items:center;gap:7px}
+  #search-count{color:var(--muted);font-size:12px;min-width:44px;text-align:center}
+  #searchbar.nomatch input{border-color:var(--danger)}
+
+  /* ---------- 搜索条 ---------- */
+  #searchbar{
+    position:absolute;top:8px;right:14px;z-index:20;display:none;
+    align-items:center;gap:6px;padding:6px;background:var(--panel);
+    border:1px solid var(--border);border-radius:9px;
+    box-shadow:0 6px 24px var(--shadow);
+  }
+  #searchbar.show{display:flex}
+  #searchbar input{width:200px}
+
+  /* ---------- 弹窗 ---------- */
+  .overlay{
+    position:fixed;inset:0;z-index:50;display:none;
+    align-items:center;justify-content:center;
+    background:color-mix(in srgb,var(--shadow) 72%,transparent);
+  }
+  .overlay.show{display:flex}
+  .dialog{
+    width:520px;max-width:calc(100vw - 40px);max-height:calc(100vh - 40px);
+    overflow-y:auto;background:var(--panel);border:1px solid var(--border);
+    border-radius:14px;padding:20px 22px;
+    box-shadow:0 18px 50px var(--shadow);
+  }
+  .dialog h2{margin:0 0 14px;font-size:15px}
+  .form-grid{display:grid;grid-template-columns:104px 1fr;gap:10px 12px;
+    align-items:center}
+  .form-grid label{color:var(--muted);text-align:right}
+  .form-grid .row{display:flex;gap:8px}
+  .form-grid .row input{flex:1;min-width:0}
+  .form-grid .hint{grid-column:2;color:var(--muted);font-size:12px;line-height:1.6}
+  .form-error{display:none;color:var(--danger);margin-top:12px;line-height:1.6}
+  .form-error.show{display:block}
+  .dialog-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+  .check-row{display:flex;align-items:center;gap:8px;color:var(--ink)}
+  #f-startup{font-family:Consolas,"Cascadia Mono",monospace;font-size:12.5px;
+    line-height:1.6;resize:vertical;min-height:76px}
+  #f-startup:disabled{opacity:.45}
+  #btn-account{max-width:150px;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap}
+  #help-dialog .dialog{width:560px;line-height:1.9}
+  #help-dialog table{border-collapse:collapse;width:100%}
+  #help-dialog td{padding:2px 8px;vertical-align:top}
+  #help-dialog td:first-child{white-space:nowrap;color:var(--accent-text);
+    font-family:Consolas,monospace}
+  #s-preview{
+    grid-column:2;padding:10px 12px;border-radius:var(--radius-plate);
+    background:var(--term-bg);border:1px solid var(--border);
+    white-space:nowrap;overflow:hidden;
+  }
+  .dialog .note{color:var(--muted);font-size:12px;line-height:1.7;margin-top:12px}
+  /* 窄窗：先收窄侧栏，再允许折叠（折叠钮在页签栏，任意宽度可用）。 */
+  @media (max-width:860px){
+    #sidebar{width:212px;flex-basis:212px}
+    .host-note{display:none}
+    #searchbar input{width:140px}
+  }
+  @media (max-width:620px){
+    #sidebar{width:176px;flex-basis:176px}
+    #sidebar-head h1{display:none}
+    .form-grid{grid-template-columns:76px 1fr}
+    #statusbar{gap:8px}
+    #status-dims{display:none}
+  }
+  #toast{
+    position:fixed;left:50%;bottom:44px;transform:translateX(-50%);
+    z-index:60;display:none;max-width:80vw;padding:9px 16px;border-radius:9px;
+    background:var(--panel2);border:1px solid var(--border);
+    box-shadow:0 8px 28px var(--shadow);line-height:1.6;
+  }
+  #toast.show{display:block}
+</style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div id="sidebar-head">
+      <h1>SSH 主机</h1>
+      <button class="btn primary" id="btn-add-host">＋ 添加主机</button>
+    </div>
+    <div id="search-wrap">
+      <input id="host-search" type="text" placeholder="搜索名称 / 地址 / 用户 / 备注"
+             aria-label="搜索主机">
+      <button id="host-search-clear" aria-label="清空搜索" title="清空搜索">✕</button>
+    </div>
+    <div id="host-list" role="listbox" aria-label="主机列表"></div>
+    <div id="host-noresult" hidden>没有匹配的主机。<br>换个关键词，或清空搜索看全部。</div>
+    <div id="sidebar-empty" hidden>
+      还没有保存的主机。<br>
+      点「添加主机」填入服务器地址即可连接；密码不会被保存，
+      连接时在终端里输入，或使用密钥 / ssh-agent。<br>
+      换新设备时可先登录账号，再
+      <button class="btn" id="btn-restore-empty" style="margin-top:8px">
+        从云端恢复主机与私钥…</button>
+    </div>
+    <div id="sidebar-foot">
+      <button class="btn" id="btn-account" title="账号：未登录时主机与私钥仅存本机">登录</button>
+      <button class="btn" id="btn-settings">终端设置</button>
+      <button class="btn" id="btn-sync">同步</button>
+      <button class="btn" id="btn-help">快捷键</button>
+      <span class="spacer"></span>
+      <!-- 同步徽标：原生 sync_state/sync_status 驱动，见 JS setSyncState -->
+      <button id="sync-badge" type="button"><span class="dot"></span><span id="sync-badge-text"></span></button>
+      <span id="host-count" style="color:var(--muted);font-size:12px"></span>
+    </div>
+  </aside>
+
+  <section id="main">
+    <div id="banner"></div>
+    <div id="tabbar" role="tablist" aria-label="终端页签"></div>
+    <div id="term-wrap">
+      <div id="empty-state">
+        <svg class="glyph" width="44" height="44" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+             stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="3"/>
+          <path d="m7 9 3 3-3 3M12.5 15.5H17"/>
+        </svg>
+        <div style="font-size:15px;color:var(--ink)">DeskTerm SSH 终端</div>
+        <div>在左侧选择一台主机连接，或添加新主机。<br>
+        多页签可同时连接多台服务器；关掉窗口即退出进程并断开全部会话。</div>
+        <div id="empty-recent">
+          <div class="cap">最近连接</div>
+          <div class="row" id="empty-recent-row"></div>
+        </div>
+        <button class="btn primary" id="btn-empty-add">添加主机</button>
+      </div>
+      <div id="searchbar">
+        <input id="search-input" type="text" placeholder="在终端输出中查找"
+               aria-label="在终端输出中查找">
+        <span id="search-count" role="status"></span>
+        <button class="btn" id="search-prev" aria-label="上一个匹配">↑</button>
+        <button class="btn" id="search-next" aria-label="下一个匹配">↓</button>
+        <button class="btn" id="search-close" aria-label="关闭查找">✕</button>
+      </div>
+    </div>
+    <div id="statusbar">
+      <span id="status-session"><span class="dot" id="status-dot"></span><span id="status-text">未连接</span></span>
+      <span id="status-dims"></span>
+      <span>UTF-8</span>
+      <span class="spacer"></span>
+      <button id="btn-upload" title="上传文件到当前主机（scp）">上传文件…</button>
+      <button id="btn-download" title="从当前主机下载文件（scp）">下载文件…</button>
+      <button id="btn-search" title="Ctrl+Shift+F">查找</button>
+    </div>
+  </section>
+
+  <!-- 主机编辑 -->
+  <div class="overlay" id="host-dialog">
+    <div class="dialog">
+      <h2 id="host-dialog-title">添加主机</h2>
+      <div class="form-grid">
+        <label for="f-name">名称</label>
+        <input id="f-name" type="text" placeholder="例如：家里的小服务器">
+        <label for="f-host">主机地址</label>
+        <input id="f-host" type="text" placeholder="example.com 或 192.168.1.10">
+        <label for="f-port">端口</label>
+        <input id="f-port" type="number" min="1" max="65535" value="22">
+        <label for="f-user">用户名</label>
+        <input id="f-user" type="text" placeholder="留空 = 由 ssh 配置决定">
+        <label for="f-identity">密钥文件</label>
+        <div class="row">
+          <input id="f-identity" type="text" placeholder="留空 = 密码 / agent 登录">
+          <button class="btn" id="btn-pick-identity">浏览…</button>
+        </div>
+        <label for="f-jump">跳板机 -J</label>
+        <input id="f-jump" type="text" placeholder="可选，如 alice@bastion.example.com:2200">
+        <label for="f-local">本地转发 -L</label>
+        <input id="f-local" type="text" placeholder="可选，如 8080:localhost:80，多条用 ; 分隔">
+        <label for="f-remote">远程转发 -R</label>
+        <input id="f-remote" type="text" placeholder="可选，如 7000:localhost:7000，多条用 ; 分隔">
+        <label></label>
+        <label class="check-row" style="text-align:left">
+          <input id="f-agent" type="checkbox"> 转发 ssh-agent（-A）
+        </label>
+        <label for="f-upload-dir">上传目录</label>
+        <input id="f-upload-dir" type="text" placeholder="scp 上传目标，留空 = 远端 home">
+        <label for="f-note">备注</label>
+        <input id="f-note" type="text" placeholder="可选">
+        <label></label>
+        <label class="check-row" style="text-align:left">
+          <input id="f-startup-enabled" type="checkbox" checked>
+          连接后自动执行命令
+        </label>
+        <label for="f-startup">自动命令</label>
+        <textarea id="f-startup" rows="4" maxlength="8192"
+          spellcheck="false" autocomplete="off"
+          placeholder="每行一条，连接后按顺序自动执行，例如：&#10;cd /srv/app&#10;tmux attach || tmux new"></textarea>
+        <div class="hint">shell 就绪后逐行发送并回显，像手动输入一样；
+        每一行发送前都会检查：密码 / 验证码 / 指纹确认等提示出现时
+        暂停发送（例如第一行 sudo 要输密码），等你答完再继续；
+        长时间未答完或上一条命令长时间未结束，会放弃剩余命令并在
+        终端提示。
+        <strong>请勿填写密码类敏感命令</strong>（命令随主机配置加密保存，
+        开启同步后随加密包同步到账号）。最多 50 行、单行 1024 字节。</div>
+        <div class="hint">密码不保存、不落盘：连接时在终端里交互输入。
+        主机列表经 Windows DPAPI 加密保存在本机。首次连接会要求确认
+        服务器指纹（known_hosts），请核对后再输入 yes。</div>
+      </div>
+      <div class="form-error" id="form-error"></div>
+      <div class="dialog-foot">
+        <button class="btn" id="btn-host-cancel">取消</button>
+        <button class="btn primary" id="btn-host-save">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 字体设置 -->
+  <div class="overlay" id="settings-dialog">
+    <div class="dialog" style="width:420px">
+      <h2>终端设置</h2>
+      <div class="form-grid">
+        <label for="s-font">字体</label>
+        <input id="s-font" type="text" list="font-list"
+               placeholder="留空 = 默认等宽字体栈">
+        <datalist id="font-list">
+          <option value="Cascadia Mono"></option>
+          <option value="Cascadia Code"></option>
+          <option value="Consolas"></option>
+          <option value="JetBrains Mono"></option>
+          <option value="Sarasa Mono SC"></option>
+        </datalist>
+        <label>预览</label>
+        <div id="s-preview">AaBb 0123 中文预览 $ ssh example.com</div>
+        <label for="s-size">字号</label>
+        <div class="row">
+          <button class="btn" id="s-size-down">A−</button>
+          <input id="s-size" type="number" min="10" max="24" value="14">
+          <button class="btn" id="s-size-up">A＋</button>
+        </div>
+      </div>
+      <div class="note">界面配色随 DeskTidy 当前主题（六套预设）派生，
+        在主程序切换主题后重新打开本窗口生效；终端 ANSI 色同步派生。</div>
+      <div class="dialog-foot">
+        <button class="btn" id="btn-settings-cancel">取消</button>
+        <button class="btn primary" id="btn-settings-save">应用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 下载 -->
+  <div class="overlay" id="download-dialog">
+    <div class="dialog" style="width:460px">
+      <h2>从服务器下载</h2>
+      <div class="form-grid">
+        <label for="d-path">远端路径</label>
+        <input id="d-path" type="text" placeholder="例如 ~/backup.tar.gz 或 /var/log/app.log">
+        <div class="hint">随后选择本机保存文件夹，传输在新页签里以 scp
+        运行（可看进度、可 Ctrl+C 中止）。同名文件将被覆盖。</div>
+      </div>
+      <div class="form-error" id="download-error"></div>
+      <div class="dialog-foot">
+        <button class="btn" id="btn-download-cancel">取消</button>
+        <button class="btn primary" id="btn-download-go">选择文件夹并下载</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 确认 -->
+  <div class="overlay" id="confirm-dialog">
+    <div class="dialog" style="width:420px">
+      <h2 id="confirm-title">确认</h2>
+      <div id="confirm-body" style="line-height:1.8"></div>
+      <div class="dialog-foot">
+        <button class="btn" id="btn-confirm-no">取消</button>
+        <button class="btn primary" id="btn-confirm-yes">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主机与私钥同步（端到端加密） -->
+  <div class="overlay" id="sync-dialog">
+    <div class="dialog" role="dialog" aria-labelledby="sync-dialog-title">
+      <h2 id="sync-dialog-title">主机与私钥同步</h2>
+      <div class="note" style="margin-top:0">
+        主机配置与私钥文件先在本机用「同步口令」加密，再上传到你的
+        star-nav 账号；服务器只保存密文，无法解密。登录只证明账号
+        身份，同步口令与登录密码相互独立、永不上传。</div>
+      <div class="sync-row">
+        <span>账号：<strong id="sync-login-state">检测中…</strong></span>
+        <span class="spacer"></span>
+        <button class="btn primary" id="btn-account-login">登录</button>
+        <button class="btn" id="btn-account-logout" hidden>退出登录</button>
+        <button class="btn" id="btn-sync-recheck">重新检测</button>
+      </div>
+      <div class="note" id="sync-login-hint" hidden>
+        尚未登录：主机、私钥与自动命令仅加密保存在本机，功能完整可用。
+        点「登录」使用与 DeskTidy / DeskNote 相同的账号登录后，
+        可把它们同步到账号（自动同步默认关，开启前会明确确认）。</div>
+      <label class="sync-row" for="sync-enabled" style="cursor:pointer">
+        <input type="checkbox" id="sync-enabled">
+        <span><strong>自动同步</strong>（默认关；主机变更后约 5 秒
+        自动上传，离线时排队并自动补传。关闭会同时清除内存中的
+        同步口令）</span>
+      </label>
+      <div id="sync-status-line" role="status" aria-live="polite">
+        同步状态检测中…</div>
+
+      <div id="sync-pass-section">
+        <h3 id="sync-pass-title">同步口令</h3>
+        <div class="form-grid">
+          <label for="sync-pass">同步口令</label>
+          <input id="sync-pass" type="password" autocomplete="off"
+                 spellcheck="false"
+                 placeholder="至少 12 个字符，不要与登录密码相同">
+          <label for="sync-pass2">再次输入</label>
+          <input id="sync-pass2" type="password" autocomplete="off"
+                 spellcheck="false"
+                 placeholder="首次设置 / 更换口令时必填">
+          <div class="hint">
+            建议用一句长口令短语。遗忘同步口令将无法恢复云端数据
+            （本地主机与私钥不受影响，也无法找回）。口令只保存在
+            内存中，锁定或退出 DeskTerm 即清除，不落盘、不进日志。
+          </div>
+        </div>
+        <div class="form-error" id="sync-error"></div>
+        <div class="dialog-foot">
+          <button class="btn" id="btn-sync-pass-cancel" hidden>取消</button>
+          <button class="btn primary" id="btn-sync-unlock">解锁</button>
+        </div>
+      </div>
+
+      <div id="sync-conflict" hidden>
+        <h3>同步冲突：本地与云端都有修改</h3>
+        <div class="note" style="margin-top:0">
+          两份数据都已保留、未做任何覆盖：本地原地不动，云端密文
+          副本保存在本机。请选择处理方式：</div>
+        <label class="conflict-opt">
+          <input type="radio" name="sync-strategy" value="merge" checked>
+          <span><span class="cap">合并（推荐）</span><br>
+          <span class="desc">主机与私钥取两边并集，同名私钥都保留
+          （云端那把改名），合并结果同步回云端。</span></span>
+        </label>
+        <label class="conflict-opt">
+          <input type="radio" name="sync-strategy" value="local">
+          <span><span class="cap">保留本地</span><br>
+          <span class="desc">以本地为准上传覆盖云端；云端冲突副本
+          仍保留在本机磁盘，事后可找回。</span></span>
+        </label>
+        <label class="conflict-opt">
+          <input type="radio" name="sync-strategy" value="remote">
+          <span><span class="cap">保留远端</span><br>
+          <span class="desc">以云端为准恢复到本地；被覆盖的本地
+          私钥文件会先备份为 .conflict- 时间戳副本。</span></span>
+        </label>
+        <div class="dialog-foot">
+          <button class="btn primary" id="btn-sync-resolve">
+            按所选方式解决冲突</button>
+        </div>
+      </div>
+
+      <div class="sync-actions">
+        <button class="btn primary" id="btn-sync-now">立即同步</button>
+        <button class="btn" id="btn-sync-pull">从云端拉取恢复</button>
+        <button class="btn" id="btn-sync-change">更换同步口令…</button>
+        <button class="btn" id="btn-sync-lock">锁定（清除口令）</button>
+      </div>
+      <div class="note">
+        「立即同步」会先与云端核对版本再上传；发现冲突时保留两份
+        等你选择。「拉取恢复」以云端为准，本地有未同步修改时同样
+        先进入冲突选择，绝不静默覆盖。</div>
+      <div class="dialog-foot">
+        <button class="btn" id="btn-sync-close">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 快捷键帮助 -->
+  <div class="overlay" id="help-dialog">
+    <div class="dialog">
+      <h2>快捷键与复制粘贴口径</h2>
+      <table>
+        <tr><td>选中文本</td><td>自动复制到剪贴板</td></tr>
+        <tr><td>Ctrl+Shift+C</td><td>复制选中文本</td></tr>
+        <tr><td>Ctrl+Shift+V</td><td>粘贴（多行内容粘贴前会确认）</td></tr>
+        <tr><td>Ctrl+C</td><td>中断远端进程（不复制）</td></tr>
+        <tr><td>Ctrl+Shift+F</td><td>查找输出</td></tr>
+        <tr><td>Ctrl+PageUp / PageDown</td><td>切换页签</td></tr>
+        <tr><td>双击主机 / 主机上按 Enter</td><td>连接</td></tr>
+        <tr><td>主机列表 ↑ / ↓</td><td>移动选择（Space 仅选中）</td></tr>
+        <tr><td>Esc</td><td>关闭查找条 / 弹窗（确认框 = 取消）</td></tr>
+      </table>
+      <p style="color:var(--muted);line-height:1.8">
+        认证优先使用密钥或 ssh-agent；密码登录时在终端里直接输入，
+        DeskTidy 不保存、不记录密码。首次连接的服务器指纹确认走系统
+        OpenSSH 的 known_hosts 机制，不会被绕过。</p>
+      <div class="dialog-foot">
+        <button class="btn primary" id="btn-help-close">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+<script src="vendor/xterm.js"></script>
+<script src="vendor/addon-fit.js"></script>
+<script src="vendor/addon-search.js"></script>
+<script src="vendor/addon-web-links.js"></script>
+<script>
+'use strict';
+/* DeskTerm 页面逻辑。原生侧经 window.__deskterm(msg) 推状态/输出，
+   页面经 chrome.webview.postMessage(JSON) 回动作。主机字段一律
+   textContent 渲染，不拼 innerHTML。 */
+
+const $ = (id) => document.getElementById(id);
+const post = (obj) => {
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage(JSON.stringify(obj));
+  }
+};
+
+let hosts = [];
+let settings = { font_family: '', font_size: 14 };
+let env = { ssh_found: true, conpty_ok: true, store_ok: true,
+            store_recovered: false };
+let theme = null;
+let selectedHostId = null;
+let editingHostId = null;
+const sessions = new Map(); // id -> session record
+let activeSessionId = null;
+let confirmCallback = null;
+let toastTimer = 0;
+
+function toast(message) {
+  const el = $('toast');
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 4200);
+}
+
+function askConfirm(title, body, onYes) {
+  $('confirm-title').textContent = title;
+  $('confirm-body').textContent = body;
+  confirmCallback = onYes;
+  $('confirm-dialog').classList.add('show');
+}
+
+/* ---------------- 主机与私钥同步 ----------------
+   原生侧推送 sync_status（全量）/ sync_state（徽标兼容）：
+   state = none 未开启（徽标隐藏）/ locked 待解锁 / synced 已同步 /
+   pending 待同步 / syncing 同步中 / conflict 冲突 / failed 失败。
+   解锁后未经云端核对原生只报 pending，不谎报已同步。
+   同步口令只经 postMessage 交原生驻内存，提交后立即清空输入框，
+   不存页面状态、不落盘。 */
+const SYNC_STATES = {
+  synced: '已同步', pending: '待同步', syncing: '同步中',
+  locked: '待解锁', conflict: '同步冲突', failed: '同步失败',
+};
+let syncState = 'none';
+let syncInfo = { state: 'none', enabled: false, unlocked: false,
+                 dirty: false, busy: false, verified: false,
+                 logged_in: false, login: '', message: '',
+                 needs_reconfirm: false };
+let syncIntent = 'unlock';  // enable | pull | unlock
+let syncPassMode = 'unlock';  // unlock | change
+
+function setSyncState(state, detail) {
+  syncState = SYNC_STATES[state] ? state : 'none';
+  const badge = $('sync-badge');
+  badge.dataset.state = syncState;
+  badge.classList.toggle('show', syncState !== 'none');
+  $('sync-badge-text').textContent = SYNC_STATES[syncState] || '';
+  badge.title = detail || '';
+  badge.setAttribute('aria-label',
+    '同步状态：' + (SYNC_STATES[syncState] || '未开启') +
+    '，点击打开同步设置');
+}
+
+function syncStatusText() {
+  let text;
+  if (syncInfo.needs_reconfirm && syncInfo.logged_in &&
+      syncInfo.state !== 'conflict') {
+    // 换号/老状态未绑定当前账号：自动同步已关、不会自动上传，
+    // 确认账号后重新开启（或拉取恢复）才绑定当前账号。
+    text = '同步状态尚未绑定当前账号，自动同步已关闭、不会自动' +
+      '上传。请确认上方账号无误后，输入同步口令并重新开启自动' +
+      '同步；或从云端拉取恢复。';
+    if (syncInfo.message && !text.includes(syncInfo.message)) {
+      text += ' ' + syncInfo.message;
+    }
+    return text;
+  }
+  switch (syncInfo.state) {
+    case 'locked':
+      text = '自动同步已开启，等待输入同步口令解锁。';
+      break;
+    case 'pending':
+      text = syncInfo.dirty
+        ? '有本地变更待同步，将自动上传（离线时排队补传）。'
+        : '待与云端核对。';
+      break;
+    case 'syncing':
+      text = '同步进行中…加密与网络在后台进行，终端可继续使用。';
+      break;
+    case 'synced':
+      text = '已与云端同步。';
+      break;
+    case 'conflict':
+      text = '本地与云端都有修改，两份都已保留，请在下方选择处理方式。';
+      break;
+    case 'failed':
+      text = '同步失败，自动重试已停止。';
+      break;
+    default:
+      text = '自动同步未开启。' +
+        (syncInfo.unlocked ? '已解锁，可从云端拉取恢复。' : '');
+  }
+  if (syncInfo.message && !text.includes(syncInfo.message)) {
+    text += ' ' + syncInfo.message;
+  }
+  return text;
+}
+
+function maskLogin(login) {
+  if (!login) return '';
+  const at = login.indexOf('@');
+  if (at > 0) {
+    const name = login.slice(0, at);
+    return (name.length <= 2 ? name[0] + '*' : name.slice(0, 2) + '***') +
+      login.slice(at);
+  }
+  return login.length <= 2 ? login[0] + '*'
+    : login.slice(0, 2) + '***' + login.slice(-1);
+}
+
+function renderSync() {
+  setSyncState(syncInfo.state, syncInfo.message);
+  $('sync-login-state').textContent = syncInfo.logged_in
+    ? ('已登录' + (syncInfo.login ? '（' + maskLogin(syncInfo.login) + '）' : ''))
+    : '未登录（本地模式）';
+  $('sync-login-hint').hidden = syncInfo.logged_in;
+  $('btn-account-login').hidden = !!syncInfo.logged_in;
+  $('btn-account-logout').hidden = !syncInfo.logged_in;
+  const acct = $('btn-account');
+  acct.textContent = syncInfo.logged_in
+    ? maskLogin(syncInfo.login || '已登录') : '登录';
+  acct.title = syncInfo.logged_in
+    ? '已登录，点开同步与账号管理'
+    : '未登录：主机与私钥仅存本机；登录后可同步到账号';
+  const sw = $('sync-enabled');
+  sw.checked = !!syncInfo.enabled;
+  // 未登录不能开启，但已开启时登出后仍可关闭。
+  sw.disabled = syncInfo.busy || (!syncInfo.logged_in && !syncInfo.enabled);
+  const line = $('sync-status-line');
+  line.dataset.state = syncInfo.state;
+  line.textContent = syncStatusText();
+  const showPass = !syncInfo.unlocked || syncPassMode === 'change';
+  $('sync-pass-section').hidden = !showPass;
+  $('sync-pass-title').textContent = syncPassMode === 'change'
+    ? '更换同步口令（新口令重新加密上传，成功前旧口令仍有效）'
+    : '同步口令';
+  $('btn-sync-pass-cancel').hidden = syncPassMode !== 'change';
+  const unlockBtn = $('btn-sync-unlock');
+  unlockBtn.disabled = syncInfo.busy || !syncInfo.logged_in;
+  unlockBtn.textContent = syncInfo.busy ? '处理中…'
+    : syncPassMode === 'change' ? '确认更换并同步'
+    : syncIntent === 'enable' ? '解锁并开启同步'
+    : syncIntent === 'pull' ? '解锁并拉取恢复' : '解锁';
+  $('btn-sync-now').disabled =
+    syncInfo.busy || !syncInfo.enabled || !syncInfo.unlocked;
+  $('btn-sync-pull').disabled = syncInfo.busy || !syncInfo.logged_in;
+  $('btn-sync-change').disabled = syncInfo.busy ||
+    !syncInfo.enabled || !syncInfo.unlocked ||
+    syncInfo.state === 'conflict';
+  $('btn-sync-lock').disabled = syncInfo.busy || !syncInfo.unlocked;
+  $('btn-sync-resolve').disabled = syncInfo.busy;
+  $('sync-conflict').hidden = syncInfo.state !== 'conflict';
+}
+
+function clearSyncPass() {
+  $('sync-pass').value = '';
+  $('sync-pass2').value = '';
+}
+
+function syncFormError(message, focusId) {
+  const el = $('sync-error');
+  el.textContent = message || '';
+  el.classList.toggle('show', !!message);
+  if (message && focusId) $(focusId).focus();
+}
+
+function openSyncDialog(intent) {
+  if (intent) syncIntent = intent;
+  syncPassMode = 'unlock';
+  syncFormError('');
+  renderSync();
+  $('sync-dialog').classList.add('show');
+  if (!syncInfo.logged_in) $('btn-account-login').focus();
+  else if (!syncInfo.unlocked) $('sync-pass').focus();
+  else $('btn-sync-close').focus();
+}
+
+function closeSyncDialog() {
+  clearSyncPass();
+  syncPassMode = 'unlock';
+  syncFormError('');
+  $('sync-dialog').classList.remove('show');
+}
+
+function confirmPullThen(fn) {
+  if (!hosts.length) { fn(); return; }
+  askConfirm('从云端拉取恢复',
+    '本地已有 ' + hosts.length + ' 台主机。拉取将以云端数据为准；' +
+    '若本地有未同步修改，会先进入冲突选择保留两份，不会静默覆盖。' +
+    '确定继续吗？', fn);
+}
+
+function submitSyncPass() {
+  const pass = $('sync-pass').value;
+  const confirm = $('sync-pass2').value;
+  if ([...pass].length < 12) {
+    syncFormError('同步口令至少 12 个字符，建议用长口令短语，' +
+                  '且不要与登录密码相同。', 'sync-pass');
+    return;
+  }
+  if (syncPassMode === 'change' && !confirm) {
+    syncFormError('更换同步口令必须在「再次输入」里重复一遍确认。',
+                  'sync-pass2');
+    return;
+  }
+  if (confirm && confirm !== pass) {
+    syncFormError('两次输入的同步口令不一致。', 'sync-pass2');
+    return;
+  }
+  syncFormError('');
+  const send = () => {
+    if (syncPassMode === 'change') {
+      post({ type: 'sync_change_passphrase',
+             passphrase: pass, confirm });
+    } else {
+      post({ type: 'sync_unlock', passphrase: pass, confirm,
+             intent: syncIntent,
+             confirmed_overwrite: syncIntent === 'pull' });
+    }
+    // 输入保留到成功/关闭/Esc 时清（首次设置需补确认时免重打）；
+    // 不存页面变量之外的任何地方。
+  };
+  if (syncPassMode !== 'change' && syncIntent === 'pull') {
+    confirmPullThen(send);
+  } else {
+    send();
+  }
+}
+
+/* 连接状态：connecting = 会话已启动、尚无输出；首帧输出后
+   connected；exited = 已断开。主机点取该主机全部会话中最"活"的。 */
+function sessionState(s) {
+  return s.exited ? 'exited' : (s.gotOutput ? 'connected' : 'connecting');
+}
+const STATE_LABEL = { connecting: '连接中', connected: '已连接',
+                      exited: '已断开', none: '未连接' };
+function hostState(hostId) {
+  let best = 'none';
+  for (const s of sessions.values()) {
+    if (s.hostId !== hostId) continue;
+    const st = sessionState(s);
+    if (st === 'connected') return st;
+    if (st === 'connecting') best = st;
+    else if (best === 'none') best = st;
+  }
+  return best;
+}
+function relativeWhen(ts) {
+  if (!ts) return '';
+  const diff = Math.floor(Date.now() / 1000) - ts;
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+  if (diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+  if (diff < 172800) return '昨天';
+  if (diff < 2592000) return Math.floor(diff / 86400) + ' 天前';
+  const d = new Date(ts * 1000);
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
+/* ---------------- 主机列表 ---------------- */
+
+function hostById(id) { return hosts.find((h) => h.id === id) || null; }
+
+function renderHosts() {
+  const query = $('host-search').value.trim().toLowerCase();
+  $('host-search-clear').classList.toggle('show', !!query);
+  const list = $('host-list');
+  const focusedId = document.activeElement &&
+    document.activeElement.dataset
+    ? document.activeElement.dataset.hostId : null;
+  list.textContent = '';
+  const visible = hosts.filter((h) => {
+    if (!query) return true;
+    return [h.name, h.host, h.user, h.note]
+      .some((v) => (v || '').toLowerCase().includes(query));
+  });
+  $('sidebar-empty').hidden = hosts.length !== 0;
+  $('host-noresult').hidden = !(hosts.length && query && !visible.length);
+  $('host-count').textContent = !hosts.length ? ''
+    : (query ? visible.length + ' / ' + hosts.length + ' 台'
+             : hosts.length + ' 台主机');
+  // 无搜索时分区：最近连接（有 last_connected 的前 5 台，原生已按
+  // 最近优先排序）+ 其余主机；搜索时平铺结果不分区。
+  const groups = [];
+  if (query) {
+    groups.push({ title: '', items: visible });
+  } else {
+    const recent = visible.filter((h) => h.last_connected > 0).slice(0, 5);
+    const rest = visible.filter((h) => !recent.includes(h));
+    if (recent.length) groups.push({ title: '最近连接', items: recent });
+    if (rest.length) {
+      groups.push({ title: recent.length ? '全部主机' : '', items: rest });
+    }
+  }
+  for (const group of groups) {
+    if (group.title) {
+      const cap = document.createElement('div');
+      cap.className = 'host-group';
+      cap.textContent = group.title;
+      list.appendChild(cap);
+    }
+    for (const h of group.items) list.appendChild(hostItem(h));
+  }
+  if (focusedId) {
+    const el = list.querySelector('[data-host-id="' + focusedId + '"]');
+    if (el && document.activeElement === document.body) el.focus();
+  }
+  renderEmptyRecent();
+}
+
+function hostItem(h) {
+  const item = document.createElement('div');
+  item.className = 'host-item' + (h.id === selectedHostId ? ' selected' : '');
+  item.dataset.hostId = h.id;
+  item.tabIndex = 0;
+  item.setAttribute('role', 'option');
+  item.setAttribute('aria-selected', h.id === selectedHostId ? 'true' : 'false');
+  const st = hostState(h.id);
+  item.setAttribute('aria-label',
+    h.name + '，' + STATE_LABEL[st] + '，Enter 连接');
+  const name = document.createElement('div');
+  name.className = 'host-name';
+  const dot = document.createElement('span');
+  dot.className = 'dot' + (st === 'none' ? '' : ' ' + st);
+  dot.title = STATE_LABEL[st];
+  name.appendChild(dot);
+  const label = document.createElement('span');
+  label.className = 'label';
+  label.textContent = h.name;
+  name.appendChild(label);
+  if (h.last_connected) {
+    const when = document.createElement('span');
+    when.className = 'when';
+    when.textContent = relativeWhen(h.last_connected);
+    name.appendChild(when);
+  }
+  const meta = document.createElement('div');
+  meta.className = 'host-meta';
+  meta.textContent = (h.user ? h.user + '@' : '') + h.host +
+    (h.port && h.port !== 22 ? ':' + h.port : '');
+  meta.title = meta.textContent;
+  item.appendChild(name);
+  item.appendChild(meta);
+  if (h.note) {
+    const note = document.createElement('div');
+    note.className = 'host-note';
+    note.textContent = h.note;
+    note.title = h.note;
+    item.appendChild(note);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'host-actions';
+  const mkBtn = (text, cls, fn) => {
+    const b = document.createElement('button');
+    b.className = 'btn ' + cls;
+    b.textContent = text;
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
+    actions.appendChild(b);
+  };
+  mkBtn('连接', 'primary', () => connectHost(h.id));
+  mkBtn('编辑', '', () => openHostDialog(h));
+  mkBtn('删除', 'danger', () => {
+    askConfirm('删除主机', '确定删除「' + h.name + '」吗？此操作只删除本机保存的连接信息。',
+      () => post({ type: 'delete_host', id: h.id }));
+  });
+  item.appendChild(actions);
+  item.addEventListener('click', () => {
+    selectedHostId = h.id;
+    renderHosts();
+  });
+  item.addEventListener('dblclick', () => connectHost(h.id));
+  item.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      selectedHostId = h.id;
+      connectHost(h.id);
+    } else if (ev.key === ' ') {
+      ev.preventDefault();
+      selectedHostId = h.id;
+      renderHosts();
+      const el = $('host-list')
+        .querySelector('[data-host-id="' + h.id + '"]');
+      if (el) el.focus();
+    } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      const items = [...$('host-list').querySelectorAll('.host-item')];
+      const idx = items.indexOf(item);
+      const next = items[idx + (ev.key === 'ArrowDown' ? 1 : -1)];
+      if (next) {
+        selectedHostId = next.dataset.hostId;
+        renderHosts();
+        const el = $('host-list').querySelector(
+          '[data-host-id="' + selectedHostId + '"]');
+        if (el) el.focus();
+      }
+    }
+  });
+  return item;
+}
+
+// 空状态的最近连接快捷入口（无会话时显示，最多 3 台）。
+function renderEmptyRecent() {
+  const wrap = $('empty-recent');
+  const row = $('empty-recent-row');
+  row.textContent = '';
+  const recent = hosts.filter((h) => h.last_connected > 0).slice(0, 3);
+  wrap.classList.toggle('show', recent.length > 0);
+  for (const h of recent) {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    b.textContent = h.name;
+    b.title = '连接 ' + (h.user ? h.user + '@' : '') + h.host;
+    b.addEventListener('click', () => connectHost(h.id));
+    row.appendChild(b);
+  }
+}
+
+/* ---------------- 主机表单 ---------------- */
+
+function openHostDialog(host) {
+  editingHostId = host ? host.id : null;
+  $('host-dialog-title').textContent = host ? '编辑主机' : '添加主机';
+  $('f-name').value = host ? host.name : '';
+  $('f-host').value = host ? host.host : '';
+  $('f-port').value = host ? host.port : 22;
+  $('f-user').value = host ? host.user : '';
+  $('f-identity').value = host ? host.identity_file : '';
+  $('f-jump').value = host ? host.jump : '';
+  $('f-local').value = host ? host.local_forwards : '';
+  $('f-remote').value = host ? host.remote_forwards : '';
+  $('f-agent').checked = host ? !!host.agent_forward : false;
+  $('f-upload-dir').value = host ? host.upload_dir : '';
+  $('f-note').value = host ? host.note : '';
+  $('f-startup').value = host ? (host.startup_commands || '') : '';
+  $('f-startup-enabled').checked =
+    host ? host.startup_enabled !== false : true;
+  $('f-startup').disabled = !$('f-startup-enabled').checked;
+  $('form-error').classList.remove('show');
+  $('host-dialog').classList.add('show');
+  $('f-name').focus();
+}
+
+function saveHostFromForm() {
+  const host = {
+    id: editingHostId || '',
+    name: $('f-name').value.trim(),
+    host: $('f-host').value.trim(),
+    port: parseInt($('f-port').value, 10) || 0,
+    user: $('f-user').value.trim(),
+    identity_file: $('f-identity').value.trim(),
+    jump: $('f-jump').value.trim(),
+    local_forwards: $('f-local').value.trim(),
+    remote_forwards: $('f-remote').value.trim(),
+    agent_forward: $('f-agent').checked,
+    upload_dir: $('f-upload-dir').value.trim(),
+    note: $('f-note').value.trim(),
+    startup_commands: $('f-startup').value.replace(/\r\n/g, '\n'),
+    startup_enabled: $('f-startup-enabled').checked,
+  };
+  post({ type: 'save_host', host });
+}
+
+/* ---------------- 终端会话 ---------------- */
+
+function fontStack() {
+  const fam = (settings.font_family || '').trim();
+  const fallback = '"Cascadia Mono","Cascadia Code",Consolas,' +
+    '"Sarasa Mono SC","Microsoft YaHei UI",monospace';
+  return fam ? '"' + fam.replace(/"/g, '') + '",' + fallback : fallback;
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function bytesToB64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+function textToB64(text) {
+  return bytesToB64(new TextEncoder().encode(text));
+}
+
+function connectHost(hostId) {
+  const dims = measureDims();
+  post({ type: 'connect', host_id: hostId, cols: dims.cols, rows: dims.rows });
+}
+
+// 无会话时用隐藏的参考尺寸估算首帧行列，原生侧开 ConPTY 后页面
+// fit 再发 resize 校正。
+function measureDims() {
+  const active = sessions.get(activeSessionId);
+  if (active && active.term.cols > 0) {
+    return { cols: active.term.cols, rows: active.term.rows };
+  }
+  return { cols: 100, rows: 30 };
+}
+
+function createSession(msg) {
+  const pane = document.createElement('div');
+  pane.className = 'term-pane';
+  const bar = document.createElement('div');
+  bar.className = 'pane-bar';
+  const barText = document.createElement('span');
+  const btnReconnect = document.createElement('button');
+  btnReconnect.className = 'btn primary';
+  btnReconnect.textContent = '重新连接';
+  const btnClose = document.createElement('button');
+  btnClose.className = 'btn';
+  btnClose.textContent = '关闭页签';
+  bar.appendChild(barText);
+  bar.appendChild(btnReconnect);
+  bar.appendChild(btnClose);
+  pane.appendChild(bar);
+  $('term-wrap').appendChild(pane);
+
+  const term = new Terminal({
+    fontFamily: fontStack(),
+    fontSize: settings.font_size || 14,
+    lineHeight: 1.15,
+    cursorBlink: true,
+    scrollback: 10000,
+    allowProposedApi: true,
+    theme: theme && theme.xterm ? theme.xterm : undefined,
+  });
+  const fit = new FitAddon.FitAddon();
+  const search = new SearchAddon.SearchAddon();
+  term.loadAddon(fit);
+  term.loadAddon(search);
+  if (search.onDidChangeResults) {
+    search.onDidChangeResults(({ resultIndex, resultCount }) => {
+      const el = $('search-count');
+      el.textContent = resultCount
+        ? (resultIndex + 1) + ' / ' + resultCount : '无匹配';
+      $('searchbar').classList.toggle('nomatch', !resultCount);
+    });
+  }
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, uri) => {
+    post({ type: 'open_url', url: uri });
+  }));
+  term.open(pane);
+
+  const session = {
+    id: msg.session, hostId: msg.host_id, title: msg.title,
+    kind: msg.kind || 'ssh', term, fit, search, pane, bar, barText,
+    exited: false, exitCode: null, gotOutput: false,
+  };
+  sessions.set(session.id, session);
+
+  term.onData((data) => {
+    if (!session.exited) {
+      post({ type: 'input', session: session.id, data_b64: textToB64(data) });
+    }
+  });
+  term.onResize(({ cols, rows }) => {
+    post({ type: 'resize', session: session.id, cols, rows });
+    if (session.id === activeSessionId) updateStatus();
+  });
+  // 选中自动复制（定死口径，见帮助）。
+  let copyTimer = 0;
+  term.onSelectionChange(() => {
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      const sel = term.getSelection();
+      if (sel) post({ type: 'clipboard_write', text: sel });
+    }, 120);
+  });
+  term.attachCustomKeyEventHandler((ev) => {
+    if (ev.type !== 'keydown') return true;
+    if (ev.isComposing || ev.keyCode === 229) return true; // IME 组词中不拦截
+    const key = ev.key.toLowerCase();
+    if (ev.ctrlKey && ev.shiftKey && key === 'c') {
+      const sel = term.getSelection();
+      if (sel) post({ type: 'clipboard_write', text: sel });
+      return false;
+    }
+    if (ev.ctrlKey && ev.shiftKey && key === 'v') {
+      post({ type: 'clipboard_read', session: session.id });
+      return false;
+    }
+    if (ev.ctrlKey && ev.shiftKey && key === 'f') {
+      openSearch();
+      return false;
+    }
+    if (ev.ctrlKey && (key === 'pageup' || key === 'pagedown')) {
+      cycleTab(key === 'pagedown' ? 1 : -1);
+      return false;
+    }
+    // Ctrl+C 不拦截：xterm 正常发出 \x03 中断远端进程。
+    return true;
+  });
+
+  btnReconnect.addEventListener('click', () => {
+    const dims = { cols: term.cols, rows: term.rows };
+    post({ type: 'reconnect', session: session.id,
+           cols: dims.cols, rows: dims.rows });
+  });
+  btnClose.addEventListener('click', () => closeSession(session.id, true));
+
+  renderTabs();
+  activateSession(session.id);
+  requestAnimationFrame(() => { fitSession(session); term.focus(); });
+  renderHosts();
+  return session;
+}
+
+function fitSession(session) {
+  if (!session || session.id !== activeSessionId) return;
+  try { session.fit.fit(); } catch (e) { /* pane 尚未布局 */ }
+}
+
+function renderTabs() {
+  const bar = $('tabbar');
+  bar.textContent = '';
+  const toggle = document.createElement('button');
+  toggle.id = 'btn-toggle-sidebar';
+  toggle.textContent = document.body.classList.contains('sidebar-collapsed')
+    ? '主机 ›' : '‹ 主机';
+  toggle.title = '显示 / 隐藏主机列表';
+  toggle.setAttribute('aria-label', '显示或隐藏主机列表');
+  toggle.addEventListener('click', () => {
+    document.body.classList.toggle('sidebar-collapsed');
+    renderTabs();
+    const active = sessions.get(activeSessionId);
+    if (active) requestAnimationFrame(() => fitSession(active));
+  });
+  bar.appendChild(toggle);
+  for (const s of sessions.values()) {
+    const tab = document.createElement('div');
+    const st = sessionState(s);
+    tab.className = 'tab' + (s.id === activeSessionId ? ' active' : '');
+    tab.tabIndex = 0;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected',
+      s.id === activeSessionId ? 'true' : 'false');
+    tab.title = s.title + '（' + STATE_LABEL[st] + '）';
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + st;
+    const label = document.createElement('span');
+    label.className = 'label';
+    label.textContent = s.title;
+    const close = document.createElement('button');
+    close.className = 'close';
+    close.textContent = '✕';
+    close.title = '关闭页签';
+    close.setAttribute('aria-label', '关闭页签 ' + s.title);
+    close.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeSession(s.id, false);
+    });
+    tab.appendChild(dot);
+    tab.appendChild(label);
+    tab.appendChild(close);
+    tab.addEventListener('click', () => activateSession(s.id));
+    tab.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        activateSession(s.id);
+      } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        cycleTab(ev.key === 'ArrowRight' ? 1 : -1);
+      }
+    });
+    // 中键关闭页签（浏览器式习惯，仍走未断开确认）。
+    tab.addEventListener('auxclick', (ev) => {
+      if (ev.button === 1) closeSession(s.id, false);
+    });
+    bar.appendChild(tab);
+  }
+  const spacer = document.createElement('span');
+  spacer.className = 'spacer';
+  bar.appendChild(spacer);
+  $('empty-state').style.display = sessions.size ? 'none' : 'flex';
+  updateStatus();
+}
+
+function activateSession(id) {
+  activeSessionId = id;
+  for (const s of sessions.values()) {
+    s.pane.classList.toggle('active', s.id === id);
+  }
+  renderTabs();
+  const s = sessions.get(id);
+  if (s) {
+    requestAnimationFrame(() => { fitSession(s); s.term.focus(); });
+    selectedHostId = s.hostId;
+    renderHosts();
+  }
+}
+
+function cycleTab(dir) {
+  const ids = [...sessions.keys()];
+  if (!ids.length) return;
+  const idx = ids.indexOf(activeSessionId);
+  const next = ids[(idx + dir + ids.length) % ids.length];
+  activateSession(next);
+}
+
+function closeSession(id, alreadyExited) {
+  const s = sessions.get(id);
+  if (!s) return;
+  const doClose = () => {
+    post({ type: 'close_session', session: id });
+    s.term.dispose();
+    s.pane.remove();
+    sessions.delete(id);
+    if (activeSessionId === id) {
+      const rest = [...sessions.keys()];
+      activeSessionId = rest.length ? rest[rest.length - 1] : null;
+      if (activeSessionId !== null) {
+        activateSession(activeSessionId);
+        return;
+      }
+    }
+    renderTabs();
+    renderHosts();
+  };
+  if (!s.exited && !alreadyExited) {
+    askConfirm('关闭会话',
+      '「' + s.title + '」仍在连接中，关闭页签将断开该会话。确定关闭吗？',
+      doClose);
+  } else {
+    doClose();
+  }
+}
+
+function updateStatus() {
+  const s = sessions.get(activeSessionId);
+  const dot = $('status-dot');
+  if (!s) {
+    dot.className = 'dot';
+    $('status-text').textContent = '未连接';
+    $('status-dims').textContent = '';
+  } else {
+    const st = sessionState(s);
+    dot.className = 'dot ' + st;
+    $('status-text').textContent = s.title + ' · ' + STATE_LABEL[st];
+    $('status-dims').textContent = s.term.cols + ' × ' + s.term.rows;
+  }
+  const hasHost = !!(s && s.hostId);
+  $('btn-upload').disabled = !hasHost;
+  $('btn-download').disabled = !hasHost;
+}
+
+/* ---------------- 搜索 ---------------- */
+
+function openSearch() {
+  $('searchbar').classList.add('show');
+  $('search-input').focus();
+  $('search-input').select();
+}
+function closeSearch() {
+  $('searchbar').classList.remove('show');
+  const s = sessions.get(activeSessionId);
+  if (s) s.term.focus();
+}
+function doSearch(dir) {
+  const s = sessions.get(activeSessionId);
+  const q = $('search-input').value;
+  if (!s) return;
+  if (!q) {
+    $('search-count').textContent = '';
+    $('searchbar').classList.remove('nomatch');
+    return;
+  }
+  // 高亮色从派生变量取（warn 底 + accent 当前项），不写死金色。
+  const css = getComputedStyle(document.documentElement);
+  const warn = css.getPropertyValue('--warn').trim();
+  const accent = css.getPropertyValue('--accent').trim();
+  const opts = { decorations: {
+    matchBackground: warn, matchBorder: warn,
+    matchOverviewRuler: warn, activeMatchBackground: accent,
+    activeMatchBorder: accent, activeMatchColorOverviewRuler: accent,
+  } };
+  if (dir > 0) s.search.findNext(q, opts);
+  else s.search.findPrevious(q, opts);
+}
+
+/* ---------------- 主题 / 环境横幅 ---------------- */
+
+function applyTheme(t) {
+  if (!t) return;
+  theme = t;
+  const root = document.documentElement.style;
+  for (const [k, v] of Object.entries(t.css || {})) {
+    root.setProperty('--' + k, v);
+  }
+  for (const s of sessions.values()) {
+    if (t.xterm) s.term.options.theme = t.xterm;
+  }
+}
+
+function renderBanner() {
+  const banner = $('banner');
+  banner.textContent = '';
+  let text = '';
+  let action = null;
+  if (!env.conpty_ok) {
+    text = '当前 Windows 版本不支持 ConPTY 伪终端（需要 Windows 10 1809 ' +
+      '或更高版本），SSH 终端无法启动会话。';
+  } else if (!env.ssh_found) {
+    text = '未找到系统 OpenSSH 客户端（ssh.exe）。请在「设置 → 应用 → ' +
+      '可选功能」中安装「OpenSSH 客户端」后重试。';
+    action = { label: '打开可选功能设置', type: 'open_optional_features' };
+  } else if (!env.store_ok) {
+    text = '主机列表文件损坏或无法解密，已进入保护模式：可以连接已显示的' +
+      '主机，但保存将被拒绝以免覆盖磁盘原文。可从备份文件 ' +
+      'ssh_hosts.json.bak 手工恢复。';
+  } else if (env.store_recovered) {
+    text = '主机列表已从备份恢复，下次保存将修复主文件。';
+  }
+  if (!text) {
+    banner.classList.remove('show');
+    return;
+  }
+  banner.appendChild(document.createTextNode(text));
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    b.textContent = action.label;
+    b.addEventListener('click', () => post({ type: action.type }));
+    banner.appendChild(b);
+  }
+  banner.classList.add('show');
+}
+
+/* ---------------- 原生消息 ---------------- */
+
+window.__deskterm = (msg) => {
+  switch (msg.type) {
+    case 'state':
+      hosts = msg.hosts || [];
+      settings = msg.settings || settings;
+      env = msg.env || env;
+      applyTheme(msg.theme);
+      renderBanner();
+      renderHosts();
+      break;
+    case 'session_opened':
+      createSession(msg);
+      break;
+    case 'session_replaced': {
+      // 重连已开新页签：直接移除旧的已断开页签（原生侧已拆除）。
+      const s = sessions.get(msg.old);
+      if (s) {
+        s.term.dispose();
+        s.pane.remove();
+        sessions.delete(msg.old);
+        renderTabs();
+        renderHosts();
+      }
+      break;
+    }
+    case 'output': {
+      const s = sessions.get(msg.session);
+      if (s && msg.data_b64) {
+        s.term.write(b64ToBytes(msg.data_b64));
+        if (!s.gotOutput) {  // 连接中 → 已连接，刷新状态点
+          s.gotOutput = true;
+          renderTabs();
+          renderHosts();
+        }
+      }
+      break;
+    }
+    case 'session_exited': {
+      const s = sessions.get(msg.session);
+      if (s) {
+        s.exited = true;
+        s.exitCode = msg.exit_code;
+        s.barText.textContent = '会话已断开（退出码 ' + msg.exit_code + '）';
+        s.bar.classList.add('show');
+        renderTabs();
+        renderHosts();
+      }
+      break;
+    }
+    case 'session_error':
+      toast(msg.message || '连接失败');
+      break;
+    case 'form_error': {
+      const el = $('form-error');
+      el.textContent = msg.message || '保存失败';
+      el.classList.add('show');
+      break;
+    }
+    case 'host_saved':
+      $('host-dialog').classList.remove('show');
+      if (msg.id) selectedHostId = msg.id;
+      break;
+    case 'identity_picked':
+      if (msg.path) $('f-identity').value = msg.path;
+      break;
+    case 'clipboard_text': {
+      const s = sessions.get(msg.session);
+      if (s && !s.exited && msg.text) {
+        const sendPaste = () => post({ type: 'input', session: s.id,
+                                       data_b64: textToB64(msg.text) });
+        // 多行粘贴会在远端逐行执行，先确认（防误粘贴命令）。
+        if (/\n/.test(msg.text.replace(/\n$/, ''))) {
+          askConfirm('粘贴多行文本',
+            '剪贴板内容包含多行，粘贴后将在远端逐行执行。确定粘贴吗？',
+            sendPaste);
+        } else {
+          sendPaste();
+        }
+      }
+      break;
+    }
+    case 'sync_status':
+      syncInfo = Object.assign({}, syncInfo, msg);
+      if (syncInfo.unlocked && syncPassMode !== 'change') {
+        clearSyncPass();
+        syncIntent = 'unlock';
+      }
+      if (!syncInfo.busy && syncPassMode === 'change' &&
+          syncInfo.state === 'synced') {
+        syncPassMode = 'unlock';
+        clearSyncPass();
+      }
+      renderSync();
+      if (msg.need_confirm) {
+        syncFormError(msg.message || '请再次输入同步口令确认。',
+                      'sync-pass2');
+      }
+      break;
+    case 'sync_state':  // 徽标兼容消息，见 setSyncState
+      setSyncState(msg.state, msg.detail);
+      break;
+    case 'account_logged_in': {
+      // 首次登录本地已有数据：不静默上传/覆盖，引导明确选择。
+      if (hosts.length && !syncInfo.enabled) {
+        askConfirm('已登录',
+          '本地已有 ' + hosts.length + ' 台主机。登录本身不会上传' +
+          '任何数据。开启自动同步时会先与云端核对：云端为空则' +
+          '加密上传本地，云端也有数据则保留两份让你选择合并，' +
+          '不会静默覆盖。现在打开同步设置吗？',
+          () => openSyncDialog());
+      } else {
+        toast('已登录。可在「同步」中开启自动同步或从云端恢复。');
+      }
+      break;
+    }
+    case 'toast':
+      toast(msg.message || '');
+      break;
+    default:
+      break;
+  }
+};
+
+/* ---------------- 页面事件 ---------------- */
+
+$('btn-add-host').addEventListener('click', () => openHostDialog(null));
+$('btn-empty-add').addEventListener('click', () => openHostDialog(null));
+$('btn-host-cancel').addEventListener('click', () =>
+  $('host-dialog').classList.remove('show'));
+$('btn-host-save').addEventListener('click', saveHostFromForm);
+$('btn-pick-identity').addEventListener('click', () =>
+  post({ type: 'pick_identity' }));
+$('host-search').addEventListener('input', renderHosts);
+$('host-search').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && $('host-search').value) {
+    $('host-search').value = '';
+    renderHosts();
+  } else if (ev.key === 'ArrowDown') {
+    const first = $('host-list').querySelector('.host-item');
+    if (first) { ev.preventDefault(); first.focus(); }
+  }
+});
+$('host-search-clear').addEventListener('click', () => {
+  $('host-search').value = '';
+  renderHosts();
+  $('host-search').focus();
+});
+
+$('btn-help').addEventListener('click', () =>
+  $('help-dialog').classList.add('show'));
+$('btn-help-close').addEventListener('click', () =>
+  $('help-dialog').classList.remove('show'));
+
+function refreshSettingsPreview() {
+  const preview = $('s-preview');
+  const fam = $('s-font').value.trim();
+  preview.style.fontFamily = fam
+    ? '"' + fam.replace(/"/g, '') + '",Consolas,monospace'
+    : fontStack();
+  preview.style.fontSize =
+    Math.max(10, Math.min(24, parseInt($('s-size').value, 10) || 14)) + 'px';
+}
+$('btn-settings').addEventListener('click', () => {
+  $('s-font').value = settings.font_family || '';
+  $('s-size').value = settings.font_size || 14;
+  refreshSettingsPreview();
+  $('settings-dialog').classList.add('show');
+  $('s-font').focus();
+});
+$('s-font').addEventListener('input', refreshSettingsPreview);
+$('s-size').addEventListener('input', refreshSettingsPreview);
+$('btn-settings-cancel').addEventListener('click', () =>
+  $('settings-dialog').classList.remove('show'));
+$('s-size-down').addEventListener('click', () => {
+  $('s-size').value = Math.max(10, (parseInt($('s-size').value, 10) || 14) - 1);
+  refreshSettingsPreview();
+});
+$('s-size-up').addEventListener('click', () => {
+  $('s-size').value = Math.min(24, (parseInt($('s-size').value, 10) || 14) + 1);
+  refreshSettingsPreview();
+});
+$('btn-settings-save').addEventListener('click', () => {
+  settings.font_family = $('s-font').value.trim();
+  settings.font_size =
+    Math.max(10, Math.min(24, parseInt($('s-size').value, 10) || 14));
+  for (const s of sessions.values()) {
+    s.term.options.fontFamily = fontStack();
+    s.term.options.fontSize = settings.font_size;
+  }
+  const active = sessions.get(activeSessionId);
+  if (active) requestAnimationFrame(() => fitSession(active));
+  post({ type: 'save_settings', font_family: settings.font_family,
+         font_size: settings.font_size });
+  $('settings-dialog').classList.remove('show');
+});
+
+$('btn-upload').addEventListener('click', () => {
+  const s = sessions.get(activeSessionId);
+  if (s && s.hostId) post({ type: 'upload', host_id: s.hostId });
+});
+$('btn-download').addEventListener('click', () => {
+  $('download-error').classList.remove('show');
+  $('download-dialog').classList.add('show');
+  $('d-path').focus();
+});
+$('btn-download-cancel').addEventListener('click', () =>
+  $('download-dialog').classList.remove('show'));
+$('btn-download-go').addEventListener('click', () => {
+  const s = sessions.get(activeSessionId);
+  const path = $('d-path').value.trim();
+  if (!s || !s.hostId) return;
+  if (!path) {
+    const el = $('download-error');
+    el.textContent = '请填写远端路径';
+    el.classList.add('show');
+    return;
+  }
+  $('download-dialog').classList.remove('show');
+  post({ type: 'download', host_id: s.hostId, remote_path: path });
+});
+
+$('btn-confirm-no').addEventListener('click', () => {
+  confirmCallback = null;
+  $('confirm-dialog').classList.remove('show');
+});
+$('btn-confirm-yes').addEventListener('click', () => {
+  $('confirm-dialog').classList.remove('show');
+  const cb = confirmCallback;
+  confirmCallback = null;
+  if (cb) cb();
+});
+
+$('btn-search').addEventListener('click', openSearch);
+$('search-close').addEventListener('click', closeSearch);
+$('search-next').addEventListener('click', () => doSearch(1));
+$('search-prev').addEventListener('click', () => doSearch(-1));
+$('search-input').addEventListener('input', () => doSearch(1));
+$('search-input').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') doSearch(ev.shiftKey ? -1 : 1);
+  if (ev.key === 'Escape') closeSearch();
+});
+
+/* ---------------- 同步弹窗事件 ---------------- */
+
+$('btn-account').addEventListener('click', () => {
+  if (syncInfo.logged_in) openSyncDialog();
+  else post({ type: 'account_login' });
+});
+$('btn-account-login').addEventListener('click', () =>
+  post({ type: 'account_login' }));
+$('btn-account-logout').addEventListener('click', () => {
+  askConfirm('退出登录',
+    '退出将同时退出 DeskTidy / DeskNote 的共享账号，停止自动同步' +
+    '并清除内存中的同步口令。本地主机、私钥与自动命令保留，' +
+    '云端密文不受影响。确定退出吗？',
+    () => post({ type: 'account_logout' }));
+});
+$('f-startup-enabled').addEventListener('change', (ev) => {
+  $('f-startup').disabled = !ev.target.checked;
+});
+$('btn-sync').addEventListener('click', () => openSyncDialog());
+$('sync-badge').addEventListener('click', () => openSyncDialog());
+$('btn-restore-empty').addEventListener('click', () =>
+  openSyncDialog('pull'));
+$('btn-sync-close').addEventListener('click', closeSyncDialog);
+$('btn-sync-recheck').addEventListener('click', () =>
+  post({ type: 'sync_recheck' }));
+$('sync-enabled').addEventListener('change', (ev) => {
+  if (ev.target.checked) {
+    if (!syncInfo.logged_in) {
+      ev.target.checked = false;
+      syncFormError('请先点上方「登录」登录账号，再开启同步。');
+      return;
+    }
+    ev.target.checked = false;  // 确认/解锁成功后才真正开启
+    askConfirm('开启自动同步',
+      '开启后，主机配置、私钥文件与自动命令将用同步口令加密后' +
+      '上传到你的账号（服务器只存密文）。本地与云端都有数据时' +
+      '会保留两份让你选择合并，不会静默覆盖。确定开启吗？', () => {
+        if (!syncInfo.unlocked) {
+          syncIntent = 'enable';
+          syncPassMode = 'unlock';
+          renderSync();
+          $('sync-pass').focus();
+          return;
+        }
+        post({ type: 'sync_enable', enabled: true });
+      });
+    return;
+  } else {
+    post({ type: 'sync_enable', enabled: false });
+  }
+});
+$('btn-sync-unlock').addEventListener('click', submitSyncPass);
+for (const id of ['sync-pass', 'sync-pass2']) {
+  $(id).addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); submitSyncPass(); }
+  });
+}
+$('btn-sync-pass-cancel').addEventListener('click', () => {
+  syncPassMode = 'unlock';
+  clearSyncPass();
+  syncFormError('');
+  renderSync();
+});
+$('btn-sync-now').addEventListener('click', () =>
+  post({ type: 'sync_now' }));
+$('btn-sync-pull').addEventListener('click', () => {
+  if (!syncInfo.unlocked) {
+    syncIntent = 'pull';
+    syncPassMode = 'unlock';
+    renderSync();
+    $('sync-pass').focus();
+    return;
+  }
+  confirmPullThen(() =>
+    post({ type: 'sync_pull', confirmed_overwrite: true }));
+});
+$('btn-sync-change').addEventListener('click', () => {
+  syncPassMode = 'change';
+  syncFormError('');
+  renderSync();
+  $('sync-pass').focus();
+});
+$('btn-sync-lock').addEventListener('click', () =>
+  post({ type: 'sync_lock' }));
+$('btn-sync-resolve').addEventListener('click', () => {
+  const picked = document.querySelector(
+    'input[name="sync-strategy"]:checked');
+  post({ type: 'sync_resolve',
+         strategy: picked ? picked.value : 'merge' });
+});
+renderSync();
+
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    const s = sessions.get(activeSessionId);
+    if (s) fitSession(s);
+  }, 60);
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    for (const id of ['host-dialog', 'settings-dialog', 'download-dialog',
+                      'help-dialog']) {
+      $(id).classList.remove('show');
+    }
+    if ($('sync-dialog').classList.contains('show')) {
+      closeSyncDialog();  // Esc 取消并清口令输入，不中断后台同步
+    }
+    if ($('confirm-dialog').classList.contains('show')) {
+      confirmCallback = null;  // Esc = 取消，绝不误确认
+      $('confirm-dialog').classList.remove('show');
+    }
+  }
+});
+
+renderTabs();
+post({ type: 'ready' });
+</script>
+</body>
+</html>
