@@ -12,12 +12,12 @@ Native Win32 host — feature MVP map vs Python product.
 | Dock / public strip | done |
 | Pet + drop→Recycle (+ optional `pet.png`) | done |
 | Notes (save / save-as / font / template) | done |
-| Todo checklist (`[x]` / `[ ]`) | done |
+| Todo checklist (`[x]` / `[ ]`) | removed 2026-12-21 |
 | Snapshots list / apply / delete | done |
 | Peek / shell verbs | done |
 | Local DPAPI vault (+ export/import) | done (not cloud ZK) |
 | Wallpaper pick / library random / restore | removed 2026-12-10 |
-| Meeting minutes (dated `.md` + folder) | done |
+| Meeting minutes (dated `.md` + folder) | removed 2026-12-21 |
 | Region screenshot + pin (virtual screen) | done |
 | Fullscreen screenshot | done |
 | Record (ffmpeg discovery) | done |
@@ -50,7 +50,7 @@ Native Win32 host — feature MVP map vs Python product.
 | Region capture click-to-window | done |
 | Notes library text search | done |
 | Vault password generate + clipboard clear | done |
-| Hotkeys: record / fullscreen / organize / vault / todos | done |
+| Hotkeys: record / fullscreen / organize / vault | done |
 | Snapshot preview before apply/delete | done |
 | Rules filename globs (`Invoice*` / `name:…`) | done |
 | Calculator open-or-focus | done |
@@ -61,7 +61,7 @@ Native Win32 host — feature MVP map vs Python product.
 | Settings organize preview list | done |
 | Fence paste from shell clipboard | done |
 | Help center (local HTML) | done |
-| Minutes RTF + recent list | done |
+| Minutes RTF + recent list | removed 2026-12-21 |
 | Native uninstall cleanup | done |
 | Organize kind rules (kind:image/doc/…) | done |
 | Update check 6h cache | done |
@@ -69,8 +69,7 @@ Native Win32 host — feature MVP map vs Python product.
 | Display change layout heal | done |
 | Record pause / resume on badge | done |
 | Vault copy username | done |
-| Shell verbs + CLI (notes/search/shot/todos/peek) | done |
-| Todos clear completed | done |
+| Shell verbs + CLI (notes/search/shot/peek) | done |
 | Copy path (fence icon + tray data dir) | done |
 | Fence icon rename / recycle / properties | done |
 | Dock / public / search icon shell menu | done |
@@ -123,6 +122,6 @@ python scripts\release.py --bump     :: same, bump patch first
 | Ctrl+Alt+C | Calculator |
 | Ctrl+Shift+N | Notes |
 
-Config under `%LocalAppData%\DeskTidyNative\`: `layout.json`, `hotkeys.json`, `whitelist.json`, `minutes.json`, `todos.txt`, `app_prefs.json`, `snapshots\`.
+Config under `%LocalAppData%\DeskTidyNative\`: `layout.json`, `hotkeys.json`, `whitelist.json`, `app_prefs.json`, `snapshots\`.
 
 Helpers: `ffmpeg.exe` / `fd.exe` under assets or PATH. Pet sprites: `assets/pets/` (Python-compatible `hoodie_*.png` / `voyage_*.png`; build copies them next to the exe). Optional single `pet.png` fallback beside exe or in data dir.

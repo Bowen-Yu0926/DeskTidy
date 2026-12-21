@@ -179,11 +179,10 @@
           <li><a href="#manual-screenshot" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-screenshot')">区域截图</a></li>
           <li><a href="#manual-record" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-record')">桌面录屏</a></li>
           <li><a href="#manual-file_search" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-file_search')">文件搜索</a></li>
-          <li><a href="#manual-minutes" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-minutes')">会议纪要</a></li>
           <li><a href="#manual-calculator" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-calculator')">计算器</a></li>
-          <li><a href="#manual-todos" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-todos')">桌面待办</a></li>
           <li><a href="#manual-pet" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-pet')">桌面宠物</a></li>
           <li><a href="#manual-verifier" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-verifier')">验证器与保险箱</a></li>
+          <li><a href="#manual-ssh" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-ssh')">SSH 终端</a></li>
           <li><a href="#manual-folders" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-folders')">常用文件夹</a></li>
           <li><a href="#manual-settings" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-settings')">设置与备份</a></li>
           <li><a href="#manual-desknote-pointer" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-desknote-pointer')">DeskNote（独立帮助）</a></li>
@@ -212,7 +211,7 @@
 <tr><td>桌面分区 / 分页管理</td><td>主窗口「桌面分区」；桌面上点气泡簇或灵动岛的页名换页</td></tr>
 <tr><td>主题 / 换宠物</td><td>主窗口「设置」里切换（宠物右键菜单不换角色）</td></tr>
 <tr><td>布局快照</td><td>主窗口「布局快照」</td></tr>
-<tr><td>验证器 / 待办 / 纪要 / 计算器 / 常用文件夹</td><td>气泡簇或灵动岛上的工具钮；开关在主窗口「扩展功能」</td></tr>
+<tr><td>验证器 / 计算器 / 常用文件夹</td><td>气泡簇或灵动岛上的工具钮；开关在主窗口「扩展功能」</td></tr>
 <tr><td>区域截图</td><td>托盘「区域截图」/ 热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>，框选后用工具条复制 / 保存 / 贴图</td></tr>
 <tr><td>桌面录屏</td><td>托盘「录屏」/ 气泡簇或灵动岛「录屏」/ 热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>3</kbd></td></tr>
 <tr><td>文件搜索</td><td>热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>4</kbd>，<kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 打开</td></tr>
@@ -280,7 +279,7 @@
 <tr><th>操作 / 入口</th><th>作用</th></tr>
 <tr><td>气泡簇 / 灵动岛 · 单击页名</td><td>切换到该分页。</td></tr>
 <tr><td>气泡簇 / 灵动岛 · 右键页名</td><td>在该分页新建分区。</td></tr>
-<tr><td>工具钮（录屏 / 纪要 / 计算器 / 待办 / 验证器 / 文件夹）</td><td>单击打开对应工具；用法见各功能章，开关在「扩展功能」。</td></tr>
+<tr><td>工具钮（录屏 / 计算器 / 验证器 / 文件夹）</td><td>单击打开对应工具；用法见各功能章，开关在「扩展功能」。</td></tr>
 <tr><td>主窗口 · 桌面分区</td><td>管理分页与分区（左栏分页卡片、右栏分区卡片）。</td></tr>
 <tr><td>未归入分区的新文件</td><td>出现在<strong>当前分页</strong>的桌面上。</td></tr>
 <tr><td>快捷键</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> 上一页 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>→</kbd> 下一页</td></tr>
@@ -290,7 +289,7 @@
 <article class="manual-chapter" id="manual-themes">
 <h2>主题</h2>
 <p class="purpose">六套成套主题预设——<strong>云白、曜石、青瓷、暮金、深海、琉璃</strong>——外加<strong>跟随壁纸</strong>。
-选一套，整套界面一起换装：分区、气泡簇 / 灵动岛、菜单、待办、验证器等联动表面都从同一套预设取色，
+选一套，整套界面一起换装：分区、气泡簇 / 灵动岛、菜单、验证器等联动表面都从同一套预设取色，
 不会出现一半新一半旧。</p>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
@@ -376,17 +375,6 @@
 </table></div>
 </article>
 
-<article class="manual-chapter" id="manual-minutes">
-<h2>会议纪要</h2>
-<p class="purpose">在指定文件夹生成 Word（.docx）格式纪要，便于会后整理。默认保存在安装目录下的「纪要」文件夹。</p>
-<div class="manual-table-scroll"><table class="op-table">
-<tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td>气泡簇 / 灵动岛「纪要」· 单击</td><td>打开或新建纪要文档。</td></tr>
-<tr><td>气泡簇 / 灵动岛「纪要」· 右键</td><td>打开纪要所在文件夹。</td></tr>
-<tr><td>扩展功能 · 会议纪要</td><td>开关入口；留空保存目录则使用安装目录「纪要」，也可自定义。</td></tr>
-</table></div>
-</article>
-
 <article class="manual-chapter" id="manual-calculator">
 <h2>计算器</h2>
 <p class="purpose">调用系统计算器；再次操作可收起。快捷键始终可用。</p>
@@ -395,19 +383,6 @@
 <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd></td><td>打开或收起系统计算器。</td></tr>
 <tr><td>气泡簇 / 灵动岛「计算器」· 单击</td><td>同上。</td></tr>
 <tr><td>扩展功能 · 计算器</td><td>开关气泡簇 / 灵动岛上的入口。</td></tr>
-</table></div>
-</article>
-
-<article class="manual-chapter" id="manual-todos">
-<h2>桌面待办</h2>
-<p class="purpose">桌面上的悬浮待办便签：添加、勾选完成、删除；可拖动标题栏移动。
-打开时会自动<strong>避开分区</strong>选位，不压住你的图标；<strong>钉住</strong>后固定在当前位置，不再自动避让。</p>
-<div class="manual-table-scroll"><table class="op-table">
-<tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td>气泡簇 / 灵动岛「待办」· 单击</td><td>显示或置顶待办面板。</td></tr>
-<tr><td>面板内 · 添加 / 勾选 / 删除</td><td>维护待办列表。</td></tr>
-<tr><td>钉住开关</td><td>钉住 = 固定当前位置，下次打开不自动避让；解除后下次打开恢复避分区选位。亲手拖动过的位置会自动钉住。</td></tr>
-<tr><td>扩展功能 · 桌面待办</td><td>开关气泡簇 / 灵动岛上的入口。</td></tr>
 </table></div>
 </article>
 
@@ -476,6 +451,49 @@
 </table></div>
 <p class="warn"><strong>安全警告：</strong>导出的二维码图片等同于你的验证码密钥——任何人拿到图片都能生成你的验证码。
 请只保存在自己可控的位置（如加密的备份盘），不要发给他人、不要存进公共网盘或聊天记录。</p>
+</article>
+
+<article class="manual-chapter" id="manual-ssh">
+<h2>SSH 终端</h2>
+<p class="purpose">多页签 SSH 终端，连接自己的服务器（例如 <code>alice@example.com</code>）。
+终端是独立进程，关掉窗口即断开全部会话并退出，不在后台常驻；不打开时不占内存。</p>
+
+<h3>启用与连接</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>扩展功能 · SSH 终端开关</td><td>默认关闭。启用后气泡簇 / 灵动岛出现「终端」工具钮；关闭时若有会话连接中，会先提示确认断开。</td></tr>
+<tr><td>添加主机</td><td>填名称、主机地址、端口、用户名，可选密钥文件、跳板机（-J）、端口转发（-L/-R）、agent 转发与备注。</td></tr>
+<tr><td>连接后自动执行命令</td><td>编辑主机时可填写，每行一条（如 <code>cd /srv/app</code>、<code>tmux attach || tmux new</code>），可开关停用。连接后 shell 就绪时按顺序自动发送并回显；密码 / 指纹确认提示出现时不会发送，等你答完再执行。重连会重新执行。请勿填写密码类敏感命令。</td></tr>
+<tr><td>账号登录（左下角「登录」）</td><td>与 DeskTidy / DeskNote 同一账号。不登录时主机、私钥与自动命令仅加密保存在本机，功能完整；登录后可在「同步」中开启自动同步，把它们用同步口令加密后同步到账号（默认关，开启前明确确认；同步口令与登录密码独立）。退出登录停止同步、本地数据保留。</td></tr>
+<tr><td>双击主机 /「连接」</td><td>在新页签打开会话；可同时连接多台服务器，主机列表按最近连接排序，可搜索。</td></tr>
+<tr><td>断开后「重新连接」</td><td>页签底部出现断开提示，一键按原配置重连。</td></tr>
+</table></div>
+
+<h3>认证与安全口径</h3>
+<ul>
+<li><strong>密码不保存</strong>：优先密钥或 ssh-agent；密码登录时在终端里直接输入，DeskTidy 不保存、不记录。</li>
+<li><strong>主机列表本机加密</strong>：经 Windows DPAPI 加密保存在这台电脑上，仅当前用户可读。</li>
+<li><strong>指纹确认不绕过</strong>：首次连接走系统 OpenSSH 的 known_hosts 机制，请核对服务器指纹后再输入 <code>yes</code>。</li>
+<li>需要系统 <strong>OpenSSH 客户端</strong>（Windows「设置 → 应用 → 可选功能」可安装）；未安装时终端窗口会给出引导。</li>
+</ul>
+
+<h3>复制粘贴与快捷键</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作</th><th>作用</th></tr>
+<tr><td>选中文本</td><td>自动复制到剪贴板</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>V</kbd></td><td>复制选中文本 / 粘贴</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd></td><td>中断远端进程（不复制）</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>在终端输出中查找</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>PageUp</kbd> / <kbd>PageDown</kbd></td><td>切换页签</td></tr>
+</table></div>
+
+<h3>文件传输（scp）</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>状态栏「上传文件…」</td><td>选择本机文件，上传到当前主机的上传目录（未设置则为远端 home）；传输在新页签运行，可看进度。</td></tr>
+<tr><td>状态栏「下载文件…」</td><td>填远端路径（如 <code>~/backup.tar.gz</code>）并选择本机保存文件夹；同名文件将被覆盖。</td></tr>
+</table></div>
+<p class="tip">终端配色随 DeskTidy 六套主题派生，切换主题即时生效；字体与字号在终端左下角「字体」里调整。</p>
 </article>
 
 <article class="manual-chapter" id="manual-folders">
