@@ -2,6 +2,7 @@
 #include "deskterm_launch.h"
 #include "desknote_launch.h"  // SetProcessAppUserModelId
 #include "i18n.h"
+#include "ipc_guard.h"
 #include "log.h"
 #include "paths_util.h"
 #include "ssh_terminal_window.h"
@@ -77,22 +78,35 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                             LPARAM lparam) {
   if (msg == WM_COPYDATA) {
     const auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lparam);
-    if (cds && cds->lpData && cds->cbData >= sizeof(wchar_t)) {
-      const size_t n = cds->cbData / sizeof(wchar_t);
-      std::wstring action(static_cast<const wchar_t*>(cds->lpData), n);
-      while (!action.empty() && action.back() == L'\0') action.pop_back();
-      if (cds->dwData == kDeskTermCliMsg) {
+    if (cds && cds->lpData) {
+      std::wstring action;
+      if (cds->dwData == kDeskTermCliMsg &&
+          ipcguard::DecodeAuthenticatedAction(
+              L"deskterm", cds->lpData, cds->cbData,
+              secguard::IsAllowedDeskTermCliAction, &action)) {
         HandleAction(action);
         return TRUE;
       }
-      if (cds->dwData == kDeskTermQueryMsg) {
+      if (cds->dwData == kDeskTermQueryMsg &&
+          ipcguard::DecodeAuthenticatedAction(
+              L"deskterm", cds->lpData, cds->cbData,
+              [](const std::wstring& a) { return a == L"--query-sessions"; },
+              &action)) {
         // 返回值即活跃会话数（主程序关开关两段式确认用）。
         return g_window ? g_window->ActiveSessionCount() : 0;
       }
-      if (cds->dwData == kDeskTermQuitMsg) {
+      if (cds->dwData == kDeskTermQuitMsg &&
+          ipcguard::DecodeAuthenticatedAction(
+              L"deskterm", cds->lpData, cds->cbData,
+              [](const std::wstring& a) { return a == L"--quit-force"; },
+              &action)) {
         if (g_window) g_window->ForceQuit();
         return TRUE;
       }
+      LogLineA("[ipc] rejected unauthenticated/invalid DeskTerm payload");
+      // Query channel: -1 = no trustworthy answer (never fake "0 sessions",
+      // which would skip the disconnect confirmation).
+      if (cds->dwData == kDeskTermQueryMsg) return -1;
     }
     return FALSE;
   }
@@ -104,6 +118,9 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam,
 }
 
 bool CreateMsgWindow(HINSTANCE instance) {
+  if (!ipcguard::PublishToken(L"deskterm")) {
+    LogLineA("[ipc] failed to publish DeskTerm IPC token; forwarding disabled");
+  }
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = MsgWndProc;

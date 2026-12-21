@@ -1,6 +1,7 @@
 #include "ssh_terminal_window.h"
 
 #include "brand_mark.h"
+#include "i18n.h"
 #include "fence_style.h"
 #include "log.h"
 #include "mist_msg.h"
@@ -12,6 +13,7 @@
 #include "theme_surface.h"
 #include "ui_theme.h"
 #include "vault_http.h"  // star-nav 登录态（共享会话）
+#include "webview_guard.h"
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -422,7 +424,8 @@ struct SshTerminalWindow::Impl {
   void PushState() {
     std::vector<sshcore::SshHost> hosts = store.data.hosts;
     sshcore::SortHostsRecentFirst(&hosts);
-    std::wstring json = L"{\"type\":\"state\",\"hosts\":[";
+    std::wstring json = L"{\"type\":\"state\",\"lang\":" +
+                        JsonStr(CurrentLang()) + L",\"hosts\":[";
     bool first = true;
     for (const sshcore::SshHost& h : hosts) {
       if (!first) json += L",";
@@ -1572,6 +1575,9 @@ bool SshTerminalWindow::Impl::CreateWebView() {
                         settings->put_IsStatusBarEnabled(FALSE);
                         settings->put_AreBrowserAcceleratorKeysEnabled(FALSE);
                       }
+                      webguard::HardenSettings(web);
+                      webguard::InstallNavigationGuards(
+                          web, /*allow_app_desknote=*/false);
                       ctrl->put_IsVisible(TRUE);
                       ResizeWebView();
                       EventRegistrationToken token{};
@@ -1583,13 +1589,13 @@ bool SshTerminalWindow::Impl::CreateWebView() {
                                       ICoreWebView2WebMessageReceivedEventArgs*
                                           args) -> HRESULT {
                                     if (!*alive_flag) return S_OK;
-                                    LPWSTR raw = nullptr;
-                                    if (SUCCEEDED(
-                                            args->TryGetWebMessageAsString(
-                                                &raw)) &&
-                                        raw) {
-                                      OnWebMessage(raw);
-                                      CoTaskMemFree(raw);
+                                    std::wstring message;
+                                    if (webguard::AcceptWebMessage(
+                                            args,
+                                            /*allow_app_desknote=*/false,
+                                            /*max_chars=*/8u << 20,
+                                            &message)) {
+                                      OnWebMessage(message);
                                     }
                                     return S_OK;
                                   })
@@ -1601,16 +1607,17 @@ bool SshTerminalWindow::Impl::CreateWebView() {
                           MistFindAssetHtml(L"ssh\\terminal.html");
                       if (html.empty()) {
                         web->NavigateToString(
-                            L"<!DOCTYPE html><html><body style='font-family:"
+                            L"<!DOCTYPE html><html><head><meta "
+                            L"http-equiv=\"Content-Security-Policy\" "
+                            L"content=\"default-src 'none'; style-src "
+                            L"'unsafe-inline'\"></head><body "
+                            L"style='font-family:"
                             L"Microsoft YaHei UI;padding:24px'>"
                             L"<h2>DeskTerm</h2><p>终端页面资产缺失"
                             L"（assets/ssh/terminal.html），请重新安装或"
                             L"重新编译。</p></body></html>");
                       } else {
-                        std::wstring url = L"file:///";
-                        for (wchar_t c : html) {
-                          url.push_back(c == L'\\' ? L'/' : c);
-                        }
+                        std::wstring url = webguard::FileUrlFromPath(html);
                         WIN32_FILE_ATTRIBUTE_DATA fad{};
                         if (GetFileAttributesExW(html.c_str(),
                                                 GetFileExInfoStandard,
@@ -1794,7 +1801,7 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
   const std::wstring html =
       MistFindAssetHtml(L"dialogs\\account_login.html");
   if (html.empty()) {
-    PushToast(L"未找到登录页面资产，请在 DeskTidy 主程序登录。");
+    PushToast(Tr("login_asset_missing"));
     return;
   }
   struct AuthState {
@@ -1811,7 +1818,9 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
   dlg.user_data_subdir = L"webview2-mist-account-login";
   dlg.html_path = html;
   dlg.build_state = []() -> std::wstring {
-    return L"{\"type\":\"state\",\"mode\":\"login\"}";
+    return std::wstring(
+               L"{\"type\":\"state\",\"mode\":\"login\",\"lang\":\"") +
+           MistJsonEscape(WidenUtf8(CurrentLang())) + L"\"}";
   };
   dlg.on_message = [&, auth](const std::wstring& json) -> bool {
     const std::wstring type = MistJsonStringField(json, L"type");
@@ -1828,8 +1837,8 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
     if (id == L"register") {
       MistWebDialogPostJson(
           &dlg,
-          L"{\"type\":\"result\",\"ok\":false,"
-          L"\"error\":\"注册已关闭，请联系站长开通账号。\"}");
+          std::wstring(L"{\"type\":\"result\",\"ok\":false,\"error\":\"") +
+              MistJsonEscape(Tr("login_register_closed")) + L"\"}");
       return false;
     }
     if (id != L"login" && id != L"browser_login") return false;
@@ -1851,7 +1860,7 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
         if (!ok) {
           reply = L"{\"type\":\"result\",\"ok\":false,\"error\":\"" +
                   MistJsonEscape(err.empty()
-                                     ? L"浏览器一键登录失败或已取消，请重试。"
+                                     ? Tr("login_browser_failed_cancel")
                                      : err) +
                   L"\"}";
         }
@@ -1861,12 +1870,12 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
         if (ok) {
           VaultHttpUnlock(pass);  // 与 DeskNote 同口径派生主密钥
         } else {
-          const wchar_t* reason =
+          const std::wstring reason = Tr(
               lerr == VaultLoginError::Network
-                  ? L"无法连接服务器，请检查网络后重试。"
+                  ? "login_err_network"
                   : (lerr == VaultLoginError::Empty
-                         ? L"请填写用户名和密码。"
-                         : L"用户名或密码错误。");
+                         ? "login_err_empty"
+                         : "login_err_credentials"));
           reply = L"{\"type\":\"result\",\"ok\":false,\"error\":\"" +
                   MistJsonEscape(reason) + L"\"}";
         }
@@ -1895,7 +1904,8 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
     if (!reply.empty()) MistWebDialogPostJson(&dlg, reply);
     if (close_after) MistWebDialogClose(&dlg);
   };
-  MistWebDialogRun(&dlg, L"账号登录", 400, 425);
+  const std::wstring login_title = Tr("login_title_account");
+  MistWebDialogRun(&dlg, login_title.c_str(), 400, 425);
   bool changed = false, switched = false, token_changed = false;
   RefreshLoginState(&changed, &switched, &token_changed);
   if (sync_logged_in) {

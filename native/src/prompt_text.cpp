@@ -1,5 +1,6 @@
 #include "prompt_text.h"
 
+#include "i18n.h"
 #include "mist_msg.h"
 
 #include <Windowsx.h>
@@ -122,12 +123,12 @@ LRESULT CALLBACK PromptProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
           pad + label_h + gap / 2, (std::max)(40, cw - pad * 2), edit_h, hwnd,
           reinterpret_cast<HMENU>(1001), GetModuleHandleW(nullptr), nullptr);
       const int by = pad + label_h + gap / 2 + edit_h + gap;
-      CreateWindowExW(0, L"BUTTON", L"取消",
+      CreateWindowExW(0, L"BUTTON", Tr("cancel").c_str(),
                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                       cw - pad - btn_w * 2 - gap, by, btn_w, btn_h, hwnd,
                       reinterpret_cast<HMENU>(IDCANCEL),
                       GetModuleHandleW(nullptr), nullptr);
-      CreateWindowExW(0, L"BUTTON", L"确定",
+      CreateWindowExW(0, L"BUTTON", Tr("ok").c_str(),
                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                       cw - pad - btn_w, by, btn_w, btn_h, hwnd,
                       reinterpret_cast<HMENU>(IDOK), GetModuleHandleW(nullptr),
@@ -206,7 +207,7 @@ std::wstring PromptTextWin32(HWND owner, const wchar_t* title,
   }
 
   PromptCtx ctx;
-  ctx.label = label && label[0] ? label : L"请输入：";
+  ctx.label = label && label[0] ? label : Tr("prompt_default_label");
   ctx.initial = initial;
   ctx.owner = owner && IsWindow(owner) ? owner : nullptr;
 
@@ -241,7 +242,8 @@ std::wstring PromptTextWin32(HWND owner, const wchar_t* title,
   }
 
   HWND hwnd = CreateWindowExW(
-      WS_EX_DLGMODALFRAME, kClass, title && title[0] ? title : L"输入",
+      WS_EX_DLGMODALFRAME, kClass,
+      title && title[0] ? title : Tr("prompt_default_title").c_str(),
       WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_CLIPCHILDREN, x, y, width, height,
       ctx.owner, nullptr, GetModuleHandleW(nullptr), &ctx);
   if (!hwnd) {

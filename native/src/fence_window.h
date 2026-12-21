@@ -338,6 +338,9 @@ class FenceWindow {
   void FinishInlineRename(bool commit, bool focus_loss = false);
   // Explorer: Tab / Shift+Tab after rename → next / previous icon.
   void CommitRenameAndAdvance(int delta);
+  // Rename EDIT is a WS_POPUP (layered host hides children), so it does not
+  // follow the fence on move/scroll/resize — re-seat it on the label rect.
+  void RepositionRenameEdit();
   // Fences: blank-menu「重命名」→ title-bar inline EDIT (not Mist dialog).
   void BeginTitleInlineRename();
   // Explorer/Fences: type letter prefix to jump to matching icon.
@@ -557,6 +560,11 @@ class FenceWindow {
   RECT resize_start_rc_{};
   POINT resize_start_pt_{};
   int scroll_y_ = 0;
+  // High-precision wheels emit sub-notch deltas (< WHEEL_DELTA, even < 2);
+  // carry the remainder so small deltas accumulate instead of being
+  // truncated away by integer division (AUDIT2/3 P2 滚轮无累积).
+  int wheel_scroll_rem_ = 0;
+  int wheel_zoom_rem_ = 0;
   int content_h_ = 0;
   std::string id_;
   std::wstring title_;

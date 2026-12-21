@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #pragma comment(lib, "gdiplus.lib")
 
@@ -199,6 +200,14 @@ FenceStylePreset& ChameleonPreset() {
 }
 
 bool g_chameleon_ready = false;
+// Last sampled wallpaper identity (path + size + mtime). ImmersiveColorSet /
+// repeat WM_SETTINGCHANGE notifications re-ran the full-image GDI+ decode
+// even when the wallpaper file had not changed.
+std::wstring g_wallpaper_cache_key;
+double g_wallpaper_hue = 210.0;
+double g_wallpaper_value = 0.25;
+bool g_wallpaper_has_chroma = false;
+bool g_wallpaper_ok = false;
 
 // RGB → HSV. Hue in [0,360), saturation/value in [0,1].
 void RgbToHsv(int r, int g, int b, double* h, double* s, double* v) {
@@ -263,6 +272,36 @@ void SampleWallpaperHue(double* hue, double* value, bool* has_chroma, bool* ok) 
   *value = 0.25;
   *ok = false;
 
+  // Cache by wallpaper file identity: unchanged file (or unchanged solid
+  // desktop colour) returns the previous sample without re-decoding.
+  wchar_t cache_path[MAX_PATH] = {};
+  SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, cache_path, 0);
+  std::wstring cache_key = cache_path;
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (cache_path[0] &&
+      GetFileAttributesExW(cache_path, GetFileExInfoStandard, &fad)) {
+    cache_key += L"|" + std::to_wstring(fad.nFileSizeHigh) + L":" +
+                 std::to_wstring(fad.nFileSizeLow) + L":" +
+                 std::to_wstring(fad.ftLastWriteTime.dwHighDateTime) + L":" +
+                 std::to_wstring(fad.ftLastWriteTime.dwLowDateTime);
+  } else {
+    cache_key += L"|solid:" + std::to_wstring(GetSysColor(COLOR_DESKTOP));
+  }
+  if (!g_wallpaper_cache_key.empty() && cache_key == g_wallpaper_cache_key) {
+    *hue = g_wallpaper_hue;
+    *value = g_wallpaper_value;
+    *has_chroma = g_wallpaper_has_chroma;
+    *ok = g_wallpaper_ok;
+    return;
+  }
+  auto store_cache = [&]() {
+    g_wallpaper_cache_key = cache_key;
+    g_wallpaper_hue = *hue;
+    g_wallpaper_value = *value;
+    g_wallpaper_has_chroma = *has_chroma;
+    g_wallpaper_ok = *ok;
+  };
+
   // Hue histogram: 24 buckets × 15°. Saturation-weighted so a big grey field
   // does not drown the actual coloured content.
   double bucket_w[24] = {};
@@ -317,6 +356,7 @@ void SampleWallpaperHue(double* hue, double* value, bool* has_chroma, bool* ok) 
       *hue = hh;
       *has_chroma = true;
     }
+    store_cache();
     return;
   }
   *value = (lum_sum / samples) / 255.0;
@@ -333,8 +373,10 @@ void SampleWallpaperHue(double* hue, double* value, bool* has_chroma, bool* ok) 
   if (best >= 0 && best_w > 0.0) {
     *hue = best * 15.0 + 7.5;
     *has_chroma = true;
+    store_cache();
     return;
   }
+  store_cache();
   // No saturated content: keep the neutral default hue but still honour the
   // wallpaper's lightness so a white desktop gets a light fence.
 }
@@ -445,3 +487,9 @@ void RefreshChameleonPalette() {
 }
 
 bool ChameleonPaletteReady() { return g_chameleon_ready; }
+
+void InvalidateChameleonPalette() {
+  // Keep the file-identity cache: if the wallpaper turns out unchanged the
+  // lazy re-sample is a cache hit, not a decode.
+  g_chameleon_ready = false;
+}

@@ -2,6 +2,7 @@
 
 #include "app_prefs.h"
 #include "capture_overlay.h"
+#include "desktop_refresh_guard.h"
 #include "fence_region_overlay.h"
 #include "desktop_watch.h"
 #include "dock_window.h"
@@ -307,8 +308,38 @@ class App {
   DWORD HandleIncomingPaths(FenceWindow* fence,
                             const std::vector<std::wstring>& paths, bool paste,
                             bool move, DWORD proposed_effect = DROPEFFECT_NONE);
-  void RebuildDockItems();
+  // pre_scanned: reuse the caller's desktop enumeration instead of
+  // re-scanning (warm-cache copy) for the legacy dock fallback.
+  void RebuildDockItems(const std::vector<DesktopItem>* pre_scanned = nullptr);
   void WireFence(FenceWindow* fence);
+  // Non-critical boot work deferred past the first frame (autostart
+  // migration/default, first-run guide, startup organize, orphan-record
+  // reclaim, degraded-store toast) — same relative order as the old
+  // synchronous Init tail, run from kTimerBootDeferred.
+  void RunDeferredBootTasks();
+  // Background enumeration for shell-notify/watch refreshes: the FS walk
+  // (desktop + portals + rules reload) runs on a worker, only the apply
+  // (fence/public/dock SetItems) touches the UI thread. Explicit user
+  // mutations keep using synchronous RefreshDesktopIcons().
+  struct DesktopScanResult {
+    uint64_t token = 0;
+    std::vector<DesktopItem> items;
+    std::unordered_map<std::wstring, std::vector<DesktopItem>> portal_items;
+    RuleMap rules;
+  };
+  void StartDesktopContentScan();
+  void ApplyDesktopScanResult(DesktopScanResult* result);
+  void AfterDesktopContentRefresh();
+  // Shared refresh body. pre_items/pre_portal (moved-from when set) let
+  // the background scan hand its enumeration to the UI apply; nullptr
+  // scans synchronously as before.
+  void RefreshDesktopIconsImpl(
+      std::vector<DesktopItem>* pre_items,
+      std::unordered_map<std::wstring, std::vector<DesktopItem>>* pre_portal);
+  // Drop incremental-apply caches (fence set rebuilt / public cleared by
+  // a path other than the refresh apply, so cached membership may no
+  // longer describe what is on screen).
+  void InvalidateDesktopApplyCaches();
   // heal_geometry: true after display change; false when applying a snapshot
   // (keep exact fence sizes/positions from the saved layout).
   void ReloadFencesFromState(const AppState& state, bool heal_geometry = true,
@@ -430,6 +461,34 @@ class App {
   AppPrefs prefs_;
   // Last dock membership — skip SetItems/icon reload when unchanged.
   std::vector<DesktopItem> last_dock_items_;
+  // Background desktop-scan coalescing (one in flight + one queued rerun;
+  // a synchronous RefreshDesktopIcons invalidates the in-flight result).
+  desktop_refresh::ScanCoalescer desktop_scan_coalescer_;
+  // Start of the current shell-notify debounce burst (max-wait cap).
+  ULONGLONG desktop_refresh_first_pending_ms_ = 0;
+  bool boot_deferred_done_ = false;
+  // Incremental fence apply: last membership pushed to each fence (by id,
+  // guarded by object identity + icon size/DPI/sort/pin-order/portal key).
+  // A refresh whose computed membership is identical skips SetItems —
+  // the fence's own early-out still paid all_items_ + snapshot copies.
+  struct FenceApplyCacheEntry {
+    const FenceWindow* fence_ptr = nullptr;
+    int icon_px = 0;
+    int dpi = 0;
+    uint64_t pin_order_hash = 0;
+    std::string sort_by;
+    bool sort_desc = false;
+    std::wstring portal_key;
+    std::vector<DesktopItem> items;
+  };
+  std::unordered_map<std::string, FenceApplyCacheEntry> fence_apply_cache_;
+  // Incremental public-float apply: last list/blocked-rects/fingerprint
+  // pushed to public_host_; identical recomputes skip the three setters
+  // + SetItems rebuild.
+  std::vector<DesktopItem> last_public_items_;
+  std::vector<RECT> last_public_blocked_;
+  uint64_t last_public_fp_ = 0;
+  bool public_apply_cache_valid_ = false;
   std::string display_fp_;
   // Throttle the 2s watch-tick fingerprint recompute (EnumDisplayMonitors +
   // per-monitor CreateDCW/GetDeviceCaps) — WM_DISPLAYCHANGE already converges

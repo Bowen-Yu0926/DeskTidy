@@ -1,8 +1,10 @@
 #include "mist_webview.h"
 
 #include "display_geom.h"
+#include "i18n.h"
 #include "paths_util.h"
 #include "ui_theme.h"
+#include "webview_guard.h"
 
 #include <dwmapi.h>
 #include <objbase.h>
@@ -62,13 +64,7 @@ bool PathExists(const std::wstring& path) {
 }
 
 std::wstring FileUrlFromPath(const std::wstring& path) {
-  std::wstring abs = path;
-  for (auto& c : abs) {
-    if (c == L'\\') {
-      c = L'/';
-    }
-  }
-  return L"file:///" + abs;
+  return webguard::FileUrlFromPath(path);
 }
 
 void MistFocusDialog(MistWebDialog* dlg) {
@@ -96,9 +92,11 @@ void MistFocusDialog(MistWebDialog* dlg) {
 //  - Only suspend a ready page: suspending mid-navigation can stall
 //    the init watchdog into closing a dialog that was merely hidden
 //    during startup.
-//  - TrySuspend requires the controller to be invisible first; the
-//    completion handler is fire-and-forget (a failed suspend just
-//    leaves the page running hidden, as before this change).
+//  - The suspend/resume state machine is shared with the persistent
+//    settings/search/notes hosts (webview_guard.h): TrySuspend needs
+//    the controller invisible first, a failed suspend just leaves the
+//    page running hidden, and a suspend that completes after a re-show
+//    resumes itself instead of freezing a visible dialog.
 //  - Show resumes before making visible, re-applies bounds (the
 //    window may have been resized while hidden) and restores focus
 //    through the same MistFocusDialog path as first show, so JS
@@ -108,31 +106,13 @@ void MistSetWebVisible(MistWebDialog* dlg, bool visible) {
     return;
   }
   auto* controller = static_cast<ICoreWebView2Controller*>(dlg->controller);
+  auto* web = static_cast<ICoreWebView2*>(dlg->webview);
   if (!visible) {
-    controller->put_IsVisible(FALSE);
-    if (dlg->web_ready && dlg->webview && !dlg->web_suspended) {
-      ComPtr<ICoreWebView2_3> web3;
-      if (SUCCEEDED(static_cast<ICoreWebView2*>(dlg->webview)
-                        ->QueryInterface(IID_PPV_ARGS(&web3))) &&
-          web3) {
-        dlg->web_suspended = true;
-        web3->TrySuspend(
-            Callback<ICoreWebView2TrySuspendCompletedHandler>(
-                [](HRESULT, BOOL) -> HRESULT { return S_OK; })
-                .Get());
-      }
-    }
+    webguard::SuspendOnHide(dlg->suspend_state, controller, web,
+                            dlg->web_ready);
     return;
   }
-  if (dlg->web_suspended && dlg->webview) {
-    ComPtr<ICoreWebView2_3> web3;
-    if (SUCCEEDED(static_cast<ICoreWebView2*>(dlg->webview)
-                      ->QueryInterface(IID_PPV_ARGS(&web3))) &&
-        web3) {
-      web3->Resume();
-    }
-    dlg->web_suspended = false;
-  }
+  webguard::ResumeOnShow(dlg->suspend_state, web);
   controller->put_IsVisible(TRUE);
 }
 
@@ -288,6 +268,9 @@ void CreateWeb(MistWebDialog* dlg) {
                       controller->put_IsVisible(
                           IsWindowVisible(dlg->hwnd) ? TRUE : FALSE);
                       MistFocusDialog(dlg);
+                      webguard::HardenSettings(web);
+                      webguard::InstallNavigationGuards(
+                          web, /*allow_app_desknote=*/false);
                       web->add_WebMessageReceived(
                           Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                               [dlg, alive](
@@ -298,16 +281,14 @@ void CreateWeb(MistWebDialog* dlg) {
                                     !IsWindow(dlg->hwnd)) {
                                   return S_OK;
                                 }
-                                LPWSTR raw = nullptr;
-                                if (SUCCEEDED(args->TryGetWebMessageAsString(
-                                        &raw)) &&
-                                    raw) {
-                                  if (dlg->on_message) {
-                                    if (dlg->on_message(raw)) {
-                                      MistWebDialogClose(dlg);
-                                    }
+                                std::wstring message;
+                                if (webguard::AcceptWebMessage(
+                                        args, /*allow_app_desknote=*/false,
+                                        /*max_chars=*/1u << 20, &message) &&
+                                    dlg->on_message) {
+                                  if (dlg->on_message(message)) {
+                                    MistWebDialogClose(dlg);
                                   }
-                                  CoTaskMemFree(raw);
                                 }
                                 return S_OK;
                               })
@@ -387,7 +368,7 @@ void DestroyWeb(MistWebDialog* dlg) {
   }
   dlg->web_available = false;
   dlg->web_ready = false;
-  dlg->web_suspended = false;
+  webguard::ResetSuspendState(dlg->suspend_state);
 }
 
 LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -454,7 +435,9 @@ LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       // pair suspends/resumes the page (MistSetWebVisible).
       if (dlg) {
         const bool shown = wparam != FALSE;
-        const bool was_suspended = dlg->web_suspended;
+        const bool was_suspended =
+            dlg->suspend_state &&
+            dlg->suspend_state->phase != secguard::SuspendPhase::kNone;
         MistSetWebVisible(dlg, shown);
         if (shown && was_suspended) {
           ResizeWeb(dlg);
@@ -685,9 +668,13 @@ void MistWebDialogPostJson(MistWebDialog* dlg, const std::wstring& json) {
     return;
   }
   auto* web = static_cast<ICoreWebView2*>(dlg->webview);
+  // i18n: every dialog state carries the UI language; pages that
+  // already set m.lang keep theirs.
   std::wstring script =
       L"(function(){try{var m=" + json +
-      L";if(m&&m.type==='dir_picked'){"
+      L";if(m&&m.type==='state'&&!m.lang){m.lang='" +
+      WidenUtf8(CurrentLang()) +
+      L"';}if(m&&m.type==='dir_picked'){"
       L"if(document.getElementById('dir')){"
       L"document.getElementById('dir').value=m.path||'';}"
       L"}else if(typeof window.applyState==='function'){window.applyState(m);}"

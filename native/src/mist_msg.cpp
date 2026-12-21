@@ -154,6 +154,10 @@ MistMsgResult MistMessage(HWND owner, const wchar_t* title,
     json += MistJsonEscape(Tr("no"));
     json += L"\",\"cancel_label\":\"";
     json += MistJsonEscape(Tr("cancel"));
+    json += L"\",\"close_label\":\"";
+    json += MistJsonEscape(Tr("dlg_close"));
+    json += L"\",\"lang\":\"";
+    json += MistJsonEscape(WidenUtf8(CurrentLang()));
     json += L"\"}";
     return json;
   };
@@ -225,6 +229,10 @@ std::wstring MistPromptText(HWND owner, const wchar_t* title,
     json += MistJsonEscape(Tr("ok"));
     json += L"\",\"cancel_label\":\"";
     json += MistJsonEscape(Tr("cancel"));
+    json += L"\",\"close_label\":\"";
+    json += MistJsonEscape(Tr("dlg_close"));
+    json += L"\",\"lang\":\"";
+    json += MistJsonEscape(WidenUtf8(CurrentLang()));
     json += L"\"}";
     return json;
   };

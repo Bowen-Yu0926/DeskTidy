@@ -283,6 +283,7 @@ class TotpWidget {
   int copied_row_ = -1;
   ULONGLONG copied_tick_ = 0;
   int scroll_offset_ = 0;
+  int wheel_rem_ = 0;  // sub-notch wheel remainder (high-precision wheels)
   std::wstring search_query_;
   size_t search_caret_ = 0;
   bool search_focused_ = false;

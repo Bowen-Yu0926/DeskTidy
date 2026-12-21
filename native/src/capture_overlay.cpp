@@ -287,14 +287,18 @@ HWND PickHighlightWindow(HWND leaf) {
   return root ? root : leaf;
 }
 
-void CopyBitmapToClipboardDib(HBITMAP bmp) {
+// Returns false on any failure WITHOUT having emptied the clipboard first:
+// the HGLOBAL is allocated and filled before Open/EmptyClipboard, so an
+// allocation or lock failure leaves the user's previous clipboard intact
+// (AUDIT2/3 P2 剪贴板失败静默且先清空). Caller surfaces the failure.
+bool CopyBitmapToClipboardDib(HBITMAP bmp) {
   if (!bmp) {
-    return;
+    return false;
   }
   BITMAP bm{};
   if (!GetObjectW(bmp, sizeof(bm), &bm) || bm.bmWidth <= 0 ||
       bm.bmHeight <= 0) {
-    return;
+    return false;
   }
   const int width = bm.bmWidth;
   const int height = bm.bmHeight;
@@ -313,7 +317,7 @@ void CopyBitmapToClipboardDib(HBITMAP bmp) {
 
   HDC screen = GetDC(nullptr);
   if (!screen) {
-    return;
+    return false;
   }
   std::vector<BYTE> bits(img_size);
   const int got =
@@ -321,30 +325,44 @@ void CopyBitmapToClipboardDib(HBITMAP bmp) {
                 reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS);
   ReleaseDC(nullptr, screen);
   if (!got) {
-    return;
+    return false;
   }
-  if (!OpenClipboard(nullptr)) {
-    return;
-  }
-  EmptyClipboard();
+  // Allocate + fill BEFORE touching the clipboard.
   const DWORD total = sizeof(bi) + img_size;
   HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, total);
-  if (h) {
-    void* dst = GlobalLock(h);
-    if (dst) {
-      memcpy(dst, &bi, sizeof(bi));
-      memcpy(reinterpret_cast<BYTE*>(dst) + sizeof(bi), bits.data(), img_size);
-      GlobalUnlock(h);
-      // Once SetClipboardData succeeds the system owns the HGLOBAL; on failure
-      // (e.g. clipboard held by another app) nobody frees it, so free it here.
-      if (!SetClipboardData(CF_DIB, h)) {
-        GlobalFree(h);
-      }
-    } else {
-      GlobalFree(h);
+  if (!h) {
+    return false;
+  }
+  void* dst = GlobalLock(h);
+  if (!dst) {
+    GlobalFree(h);
+    return false;
+  }
+  memcpy(dst, &bi, sizeof(bi));
+  memcpy(reinterpret_cast<BYTE*>(dst) + sizeof(bi), bits.data(), img_size);
+  GlobalUnlock(h);
+  // Another app may hold the clipboard briefly; retry instead of failing
+  // the whole copy on first contention.
+  bool opened = false;
+  for (int i = 0; i < 5 && !opened; ++i) {
+    opened = OpenClipboard(nullptr) != FALSE;
+    if (!opened) {
+      Sleep(20);
     }
   }
+  if (!opened) {
+    GlobalFree(h);
+    return false;
+  }
+  EmptyClipboard();
+  // Once SetClipboardData succeeds the system owns the HGLOBAL; on failure
+  // nobody frees it, so free it here.
+  const bool ok = SetClipboardData(CF_DIB, h) != nullptr;
+  if (!ok) {
+    GlobalFree(h);
+  }
   CloseClipboard();
+  return ok;
 }
 
 bool SaveBitmapToFile(HBITMAP bmp, const std::wstring& path) {
@@ -2113,10 +2131,19 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
       return false;
     }
   }
-  CopyBitmapToClipboardDib(bmp);
+  const bool copied = CopyBitmapToClipboardDib(bmp);
   DeleteObject(bmp);
   if (on_done_) {
     on_done_(path);
+  }
+  if (!copied) {
+    // The file is saved (recent-shot stack / chosen path); only the
+    // clipboard copy failed — say so instead of silently leaving the
+    // previous clipboard content to be pasted by mistake.
+    MistAlert(nullptr, L"区域截图",
+              L"截图已保存，但复制到剪贴板失败（剪贴板可能被其他程序占用）。"
+              L"可从截图历史重新复制。",
+              MistMsgTone::Warn);
   }
   return true;
 }

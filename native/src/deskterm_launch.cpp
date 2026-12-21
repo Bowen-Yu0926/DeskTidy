@@ -1,5 +1,6 @@
 #include "deskterm_launch.h"
 
+#include "ipc_guard.h"
 #include "paths_util.h"
 #include "ssh_core.h"
 
@@ -30,10 +31,14 @@ bool SendToDeskTerm(UINT dw_data, const std::wstring& payload,
   if (!hwnd) {
     return false;
   }
+  const std::wstring wrapped = ipcguard::Wrap(L"deskterm", payload);
+  if (wrapped.empty()) {
+    return false;
+  }
   COPYDATASTRUCT cds{};
   cds.dwData = dw_data;
-  cds.cbData = static_cast<DWORD>((payload.size() + 1) * sizeof(wchar_t));
-  cds.lpData = const_cast<wchar_t*>(payload.c_str());
+  cds.cbData = static_cast<DWORD>((wrapped.size() + 1) * sizeof(wchar_t));
+  cds.lpData = const_cast<wchar_t*>(wrapped.c_str());
   DWORD_PTR res = 0;
   const LRESULT ok = SendMessageTimeoutW(
       hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),

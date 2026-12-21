@@ -3046,7 +3046,12 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       BuildDisplayRows(nullptr, &total_h);
       if (total_h > MaxBodyHeight()) {
         const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
-        const int step = (delta > 0) ? -S(48) : S(48);
+        // Proportional to delta with remainder accumulation: a full notch
+        // (120) still steps S(48), sub-notch deltas add up instead of each
+        // jumping a full step (AUDIT2/3 P2 滚轮无累积).
+        const int total = wheel_rem_ - delta * S(48);
+        const int step = total / WHEEL_DELTA;
+        wheel_rem_ = total - step * WHEEL_DELTA;
         const int prev = scroll_offset_;
         scroll_offset_ += step;
         ClampScrollOffset();

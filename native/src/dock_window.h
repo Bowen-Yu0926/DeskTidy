@@ -1,6 +1,7 @@
 #pragma once
 
 #include "desktop_items.h"
+#include "theme_surface.h"
 #include <cstdint>
 
 #include <Windows.h>
@@ -69,7 +70,14 @@ class DockWindow {
 
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
-  void Paint(HDC hdc);
+  // Static capsule (fill/sheen/edges) is cached in a reused DIB keyed by
+  // size+theme+opacity; per hover-animation frame only the glow + icons
+  // are redrawn over a memcpy of the cached background. Previously every
+  // 16ms frame rebuilt ~10 GDI+ path/brush/pen objects and rescanned
+  // the whole surface for premultiplication.
+  void PaintBackground(HDC hdc, int w, int h);
+  void PaintForeground(HDC hdc, int w, int h);
+  const theme_surface::Palette& Palette();
   void Present();
   void LayoutSlots();
   void ApplyVisibility();
@@ -85,6 +93,8 @@ class DockWindow {
   // Reused ULW back-buffer — avoid CreateDIBSection churn each Present.
   void ReleaseLayerBuffer();
   bool EnsureLayerBuffer(int w, int h);
+  void ReleaseBgBuffer();
+  bool EnsureBgBuffer(int w, int h);
   void KickHoverAnim();
   void TickHoverAnim();
 
@@ -110,6 +120,19 @@ class DockWindow {
   void* layer_bits_ = nullptr;
   int layer_buf_w_ = 0;
   int layer_buf_h_ = 0;
+  // Cached static background (premultiplied) + its validity key.
+  HDC bg_dc_ = nullptr;
+  HBITMAP bg_dib_ = nullptr;
+  HGDIOBJ bg_old_ = nullptr;
+  void* bg_bits_ = nullptr;
+  int bg_buf_w_ = 0;
+  int bg_buf_h_ = 0;
+  uint64_t bg_key_ = 0;
+  bool bg_valid_ = false;
+  // Derived palette cache (recomputed only when the preset changes).
+  theme_surface::Palette pal_{};
+  uint32_t pal_fp_ = 0;
+  bool pal_valid_ = false;
 };
 
 // P1-10: split a comma-separated path list (settings "ext_dock_items" input),

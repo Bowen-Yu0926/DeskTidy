@@ -260,7 +260,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
   // Installer-driven headless cleanup: 按独立参数 token 精确匹配，防止文件路径劫持
   if (HasCliFlag(cli_args, L"--uninstall-cleanup")) {
     LogLineA("[uninstall] handling --uninstall-cleanup");
-    const int rc = RunUninstallCleanup();
+    const int rc =
+        RunUninstallCleanup(HasCliFlag(cli_args, L"--wipe-all-data"));
     LogLine(L"[uninstall] cleanup finished rc=%d", rc);
     LogLine(L"[boot] exit (uninstall-cleanup)");
     LogShutdown();

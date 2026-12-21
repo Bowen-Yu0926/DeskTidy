@@ -256,15 +256,25 @@ bool EncodeCodePage(UINT cp, const std::wstring& text, std::string* out) {
     out->clear();
     return true;
   }
-  const int n = WideCharToMultiByte(cp, 0, text.c_str(),
+  // WC_NO_BEST_FIT_CHARS + usedDefault: a character the code page cannot
+  // represent must fail the encode, not silently become '?' (or a best-fit
+  // lookalike) in the saved file (AUDIT2/3 ACP 写回变 ?). Both flags are
+  // invalid for CP_UTF8, where every wchar is representable anyway.
+  const DWORD flags = (cp == CP_UTF8) ? 0 : WC_NO_BEST_FIT_CHARS;
+  BOOL used_default = FALSE;
+  const int n = WideCharToMultiByte(cp, flags, text.c_str(),
                                     static_cast<int>(text.size()), nullptr, 0,
-                                    nullptr, nullptr);
-  if (n <= 0) {
+                                    nullptr,
+                                    (cp == CP_UTF8) ? nullptr : &used_default);
+  if (n <= 0 || used_default) {
     return false;
   }
   out->assign(static_cast<size_t>(n), '\0');
-  return WideCharToMultiByte(cp, 0, text.c_str(), static_cast<int>(text.size()),
-                             out->data(), n, nullptr, nullptr) > 0;
+  used_default = FALSE;
+  const int written = WideCharToMultiByte(
+      cp, flags, text.c_str(), static_cast<int>(text.size()), out->data(), n,
+      nullptr, (cp == CP_UTF8) ? nullptr : &used_default);
+  return written > 0 && !used_default;
 }
 
 }  // namespace
@@ -318,6 +328,41 @@ bool DecodeTextFileBytes(const std::string& raw, std::wstring* out,
       *detected = enc;
     }
     return true;
+  }
+  // BOM-less UTF-16 (AUDIT2/3): must be claimed before UTF-8/ACP, both of
+  // which would "succeed" with NUL bytes mixed into the text. Saving then
+  // rewrote the file in the misdetected encoding and destroyed the
+  // original. Ambiguous NUL-bearing bytes fail the decode outright so the
+  // caller's lossy-decode guard refuses to overwrite. Writing back uses
+  // Utf16Le/Be, which adds the BOM the file was missing — the text is
+  // preserved and the encoding becomes explicit.
+  switch (DetectBomlessUtf16(raw)) {
+    case BomlessUtf16::Le: {
+      const size_t n = raw.size() / 2;
+      out->resize(n);
+      std::memcpy(out->data(), raw.data(), n * sizeof(wchar_t));
+      if (detected) {
+        *detected = TextFileEncoding::Utf16Le;
+      }
+      return true;
+    }
+    case BomlessUtf16::Be: {
+      const size_t n = raw.size() / 2;
+      out->resize(n);
+      for (size_t i = 0; i < n; ++i) {
+        const unsigned char hi = static_cast<unsigned char>(raw[i * 2]);
+        const unsigned char lo = static_cast<unsigned char>(raw[i * 2 + 1]);
+        (*out)[i] = static_cast<wchar_t>((hi << 8) | lo);
+      }
+      if (detected) {
+        *detected = TextFileEncoding::Utf16Be;
+      }
+      return true;
+    }
+    case BomlessUtf16::AmbiguousNul:
+      return false;
+    case BomlessUtf16::None:
+      break;
   }
   if (DecodeCodePage(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
                      static_cast<int>(raw.size()), out)) {

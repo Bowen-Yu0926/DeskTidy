@@ -2,6 +2,8 @@
 
 #include <Windows.h>
 
+#include "security_guards.h"
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -351,6 +353,10 @@ class SettingsWindow {
   void* webview_ = nullptr;
   bool web_ready_ = false;
   bool web_available_ = false;
+  // Hide/minimize TrySuspend state (webview_guard.h); shared so the
+  // async suspend completion can outlive this window object.
+  std::shared_ptr<secguard::WebSuspendState> suspend_state_ =
+      std::make_shared<secguard::WebSuspendState>();
   bool web_creating_ = false;
   bool push_pending_ = false;
   bool ready_handling_ = false;

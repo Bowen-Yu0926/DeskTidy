@@ -29,6 +29,7 @@
 #include "mist_webview.h"
 #include "prompt_text.h"
 #include "cli_ipc.h"
+#include "ipc_guard.h"
 #include "fence_keys.h"
 #include "fence_style.h"
 #include "theme_surface.h"
@@ -63,6 +64,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <functional>
 #include <memory>
@@ -132,6 +134,10 @@ constexpr UINT kTimerOverlayRefresh = 57;
 // After fence→desktop unpin: Present must run off the OLE stack (see Reveal).
 constexpr UINT kTimerRevealPublic = 58;
 constexpr UINT kTimerClipboard = 59;
+// Deferred non-critical boot tail, fired just after Init returns so the
+// first frame (fences/island/pet) paints before autostart COM queries,
+// the first-run guide and startup organize run.
+constexpr UINT kTimerBootDeferred = 60;
 constexpr UINT kMsgOrganizeDone = WM_APP + 49;
 constexpr UINT kMsgDesktopBlankDown = WM_APP + 50;
 constexpr UINT kMsgDesktopPaste = WM_APP + 51;
@@ -148,6 +154,9 @@ constexpr UINT kMsgDesktopBlankRClick = WM_APP + 58;
 // Hook-driven desktop marquee (the overlay must not SetCapture).
 constexpr UINT kMsgDesktopRubberMove = WM_APP + 59;
 constexpr UINT kMsgDesktopRubberUp = WM_APP + 61;
+// Background desktop enumeration done (LPARAM = DesktopScanResult*).
+// +62 is kMsgPrunePins (pinned_image.h), handled by the same window.
+constexpr UINT kMsgDesktopScanDone = WM_APP + 63;
 constexpr UINT kMsgTotpShowUnlock = WM_APP + 162;
 // Esc closes the TOTP card (it is WS_EX_NOACTIVATE and never gets keys).
 constexpr UINT kMsgTotpHide = WM_APP + 164;
@@ -485,25 +494,22 @@ void NotifyDegradedStoresOnce() {
       return;
     }
     if (!names.empty()) {
-      names += L"、";
+      names += Tr("toast_list_sep");
     }
     names += label;
   };
-  add(AppPrefsLoadedOk(), L"设置");
-  add(LayoutLoadedOk(), L"布局");
-  add(PinsLoadedOk(), L"图标钉选");
-  add(FloatPlacementsLoadedOk(), L"浮动图标位置");
-  add(HotkeysLoadedOk(), L"快捷键");
-  add(RulesLoadedOk(), L"整理规则");
+  add(AppPrefsLoadedOk(), Tr("toast_store_settings").c_str());
+  add(LayoutLoadedOk(), Tr("toast_store_layout").c_str());
+  add(PinsLoadedOk(), Tr("toast_store_pins").c_str());
+  add(FloatPlacementsLoadedOk(), Tr("toast_store_floats").c_str());
+  add(HotkeysLoadedOk(), Tr("toast_store_hotkeys").c_str());
+  add(RulesLoadedOk(), Tr("toast_store_rules").c_str());
   if (names.empty()) {
     return;
   }
   notified = true;
   LogLine(L"[store] degraded config(s) not saved over: %s", names.c_str());
-  ShowToastTimed(L"部分配置文件损坏（" + names +
-                     L"），为免覆盖原文件，相关修改暂不保存；"
-                     L"请检查数据目录中的 .bak 备份",
-                 8000);
+  ShowToastTimed(TrFmt("toast_config_damaged", names), 8000);
 }
 }  // namespace
 
@@ -952,8 +958,8 @@ void App::WireFence(FenceWindow* fence) {
           // (shortcuts already materialized).
           HandleIncomingPaths(f, landed, /*paste=*/true, /*move=*/false);
           SchedulePersistLayouts();
-          ShowToast(L"已创建快捷方式 " + std::to_wstring(landed.size()) +
-                    L" 项");
+          ShowToast(TrFmt("toast_shortcuts_created",
+                          std::to_wstring(landed.size())));
           return DROPEFFECT_LINK;
         }
         if (f && f->PortalPath().empty()) {
@@ -1016,7 +1022,7 @@ void App::WireFence(FenceWindow* fence) {
       return;
     }
     if (PageLockedForFences(page) || PageLockedForFences(f->Page())) {
-      ShowToast(L"该页面已锁定，无法移动分区");
+      ShowToast(Tr("toast_page_locked_move_fence"));
       return;
     }
     if (!f->TabGroup().empty()) {
@@ -1158,6 +1164,12 @@ bool App::Init(HINSTANCE instance) {
   wc.lpszClassName = kMsgClass;
   RegisterClassExW(&wc);
 
+  // Rotate the IPC token before the message window exists so no sender can
+  // race a stale/planted token; failure leaves IPC fail-closed (Unwrap
+  // rejects everything) while the app itself still runs.
+  if (!ipcguard::PublishToken(L"main")) {
+    LogLineA("[ipc] failed to publish main IPC token; CLI forwarding disabled");
+  }
   message_hwnd_ =
       CreateWindowExW(0, kMsgClass, L"DeskTidyNative", WS_POPUP, 0, 0, 0, 0,
                       nullptr, nullptr, instance, this);
@@ -1427,10 +1439,10 @@ bool App::Init(HINSTANCE instance) {
           }
         }
       } else if (totp_export_in_progress_) {
-        ShowToast(L"正在导出验证器，完成后可关闭");
+        ShowToast(Tr("toast_totp_exporting_close"));
         PushExtensionSettings();
       } else if (totp_widget_.Importing()) {
-        ShowToast(L"正在导入验证器，完成后可关闭");
+        ShowToast(Tr("toast_totp_importing_close"));
         PushExtensionSettings();
       } else {
         prefs_.totp_widget_enabled = false;
@@ -1556,7 +1568,7 @@ bool App::Init(HINSTANCE instance) {
       // back if the UI ever re-sent the current value).
       const std::string lang = (value == L"en") ? "en" : "zh";
       SetLanguage(lang.c_str());
-      ShowToast(lang == "en" ? L"Language: English" : L"语言：中文");
+      ShowToast(Tr("toast_language_set"));
       PushHotkeyState();
       PushExtensionSettings();
       return;
@@ -1712,7 +1724,7 @@ bool App::Init(HINSTANCE instance) {
       RefreshDesktopIcons();
     }
     if (!ok) {
-      ShowToast(L"部分或全部项移入回收站失败");
+      ShowToast(Tr("toast_recycle_failed"));
     }
     return ok;
   });
@@ -1721,19 +1733,19 @@ bool App::Init(HINSTANCE instance) {
   auto activate_float_tool = [this](const std::wstring& id) {
     if (id == L"record") {
       if (!prefs_.record_enabled && !IsScreenRecording()) {
-        ShowToast(L"录屏未启用 — 请在设置 → 扩展功能中打开");
+        ShowToast(Tr("toast_record_disabled"));
         return;
       }
       StartScreenRecord(settings_.Hwnd());
     } else if (id == L"calculator") {
       if (!prefs_.calculator_enabled) {
-        ShowToast(L"计算器未启用 — 请在设置 → 扩展功能中打开");
+        ShowToast(Tr("toast_calculator_disabled"));
         return;
       }
       OpenCalculator();
     } else if (id == L"note") {
       if (!prefs_.notepad_enabled) {
-        ShowToast(L"DeskNote 未启用 — 请在设置 → 扩展功能中打开");
+        ShowToast(Tr("toast_desknote_disabled"));
         return;
       }
       OpenNotes();
@@ -2026,25 +2038,36 @@ bool App::Init(HINSTANCE instance) {
       fence->SetPinOrder(std::move(cleaned));
     }
   }
-  PersistLayouts();
+  // Reconciled pin_order only needs eventual persistence (recomputed on
+  // the next boot if we die first; Shutdown persists regardless) — keep
+  // the layout.json write off the first-frame path.
+  SchedulePersistLayouts();
   // Match Python: host This PC / Recycle Bin as fence pins before first paint.
   if (EnsureHostedSystemNamespaceIcons(&pins_) > 0) {
     SavePins(pins_);
   }
-  RefreshDesktopIcons();
-  RefreshSettingsList();
-  settings_.SetToggles(dock_visible_, pet_visible_, IsNativeAutostartEnabled());
-  settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup);
-  // 启动时将持久化分页显示模式（宠物气泡 vs 右侧灵动岛）同步到宠物，
-  // 防止 pet.json 旧的 show_page_bubbles=true 导致灵动岛与宠物 Dock 同时出现。
-  pet_.SetShowPageBubbles(prefs_.page_display_mode == "pet");
-  SyncPageChrome();
   // Organized mode is the product default: Explorer icons hidden, fences shown.
   // This must be set BEFORE ApplyPageVisibility(), which skips every fence when
   // icons_visible_intent_ is true (its member initialiser). Booting with that
   // default left the fences unmapped until the first band restore, which is
   // exactly why the very first Win+D looked like "fences don't show".
+  // Set it before the first RefreshDesktopIcons too: the refresh then
+  // builds fences + dock + public floats in one enumeration, instead of
+  // clearing the floats (intent still true) and paying a second
+  // RebuildDockItems/RebuildPublicItems pass after flipping the flag.
   icons_visible_intent_ = false;
+  RefreshDesktopIcons();
+  RefreshSettingsList();
+  // Autostart state is a Task Scheduler COM query — deferred with the
+  // migration below (RunDeferredBootTasks refreshes the toggle, as does
+  // settings OnReady). The placeholder only lives until first frame +
+  // ~30ms, before the settings WebView can be interacted with.
+  settings_.SetToggles(dock_visible_, pet_visible_, false);
+  settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup);
+  // 启动时将持久化分页显示模式（宠物气泡 vs 右侧灵动岛）同步到宠物，
+  // 防止 pet.json 旧的 show_page_bubbles=true 导致灵动岛与宠物 Dock 同时出现。
+  pet_.SetShowPageBubbles(prefs_.page_display_mode == "pet");
+  SyncPageChrome();
   SyncFenceTabGroups();
   ApplyPageVisibility();
   InstallFenceKeyHook();
@@ -2059,9 +2082,15 @@ bool App::Init(HINSTANCE instance) {
   // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
   dynamic_island_.SetVisible(IslandShouldShow());
   pet_.SetVisible(pet_visible_);
-  public_host_.SetVisible(public_visible_);
-  RebuildDockItems();
-  RebuildPublicItems();
+  // Dock + public floats were already built by the RefreshDesktopIcons
+  // above (intent flipped before it). The old trailing
+  // RebuildDockItems/RebuildPublicItems re-enumerated the desktop and
+  // rebuilt both surfaces a second time on every boot. What the early
+  // refresh could not see is the now-visible pet/island/dock rects for
+  // float placement — a blocked-rect reflow (no scan, no SetItems)
+  // covers exactly that.
+  public_host_.SetVisible(public_visible_ && public_host_.HasItems());
+  ReflowPublicFloats();
   desktop_watch_.Reset();
   StartDesktopShellNotify();
   // 文件关联、右键菜单注册表与 DeskNote 快捷方式均为幂等外围集成，移至后台线程执行，
@@ -2115,15 +2144,15 @@ bool App::Init(HINSTANCE instance) {
   // (AdoptOrphanScreenRecord always returns false — async contract).
   RecoverInterruptedRecording();
   StartForegroundHook();
-  // One-binary Win10/Win11 profile (Fences-class runtime branch, not split builds).
-  LogDesktopShellCompatProfile();
+  // Compat-profile logging (window enumeration) is deferred past the
+  // first frame — see RunDeferredBootTasks.
   StartDesktopDblClickMonitor(message_hwnd_, kMsgDesktopDblClick,
                               kMsgDesktopBlankDown, kMsgDesktopPaste,
                               kMsgDesktopBlankRClick, kMsgDesktopRubberMove,
                               kMsgDesktopRubberUp);
   settings_.SetOnHideToTray([this]() {
     // P2-1: tray balloon (Shell_NotifyIcon NIF_INFO), not the custom toast.
-    ShowTrayBalloon(L"DeskTidy", L"程序已最小化到系统托盘，继续在后台运行。");
+    ShowTrayBalloon(L"DeskTidy", Tr("tray_minimized"));
     TrimMemory();
   });
   settings_.SetOnReady([this]() {
@@ -2151,6 +2180,27 @@ bool App::Init(HINSTANCE instance) {
   // first; the first ready push still carries live pages / fence_cards.
   PushHotkeyState();
   ScheduleDesktopBandRestore();
+  // Non-critical boot tail (autostart migration/default + COM query,
+  // first-run guide, startup organize, orphan-record reclaim, compat
+  // log, degraded-store toast) runs just after the first frame instead
+  // of blocking Init. Relative order inside RunDeferredBootTasks is
+  // unchanged; quitting within the ~30ms window simply retries the
+  // one-shot markers next boot (none are consumed before they run).
+  if (message_hwnd_) {
+    SetTimer(message_hwnd_, kTimerBootDeferred, 30, nullptr);
+  }
+  boot_lap("Init done (deferred tail armed)");
+  return true;
+}
+
+void App::RunDeferredBootTasks() {
+  if (boot_deferred_done_) {
+    return;
+  }
+  boot_deferred_done_ = true;
+  const ULONGLONG t0 = GetTickCount64();
+  // One-binary Win10/Win11 profile (Fences-class runtime branch, not split builds).
+  LogDesktopShellCompatProfile();
   MigratePythonAutostartOnce();
   // Product default: start with Windows. One-shot (marker) so the default
   // is applied at most once and never re-forced after the user turns it
@@ -2162,6 +2212,8 @@ bool App::Init(HINSTANCE instance) {
   // on first launch. So only apply the default when no installer choice
   // exists: an existing profile predating this default (one-shot
   // migration), or a portable first run. Dev builds never touch it.
+  bool autostart_enabled = false;
+  bool autostart_known = false;
   {
     const std::wstring marker =
         JoinPath(NativeDataDir(), L"autostart_default_on.done");
@@ -2174,12 +2226,17 @@ bool App::Init(HINSTANCE instance) {
               INVALID_FILE_ATTRIBUTES;
       const bool apply_default =
           !IsDevRuntime() && (existing_profile || IsPortableMode());
-      if (apply_default && !IsNativeAutostartEnabled()) {
-        SetNativeAutostart(true);
+      // One Task Scheduler query for the whole block (the boot path used
+      // to pay it up to three times: initial SetToggles, here, and the
+      // trailing SetToggles).
+      autostart_enabled = IsNativeAutostartEnabled();
+      autostart_known = true;
+      if (apply_default && !autostart_enabled) {
+        autostart_enabled = SetNativeAutostart(true);
       } else if (!apply_default) {
         LogLine(L"[autostart] first launch: keeping installer-set state "
                 L"(enabled=%d)",
-                IsNativeAutostartEnabled() ? 1 : 0);
+                autostart_enabled ? 1 : 0);
       }
       HANDLE h = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr,
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -2189,10 +2246,13 @@ bool App::Init(HINSTANCE instance) {
         WriteFile(h, ok, 2, &w, nullptr);
         CloseHandle(h);
       }
-      settings_.SetToggles(dock_visible_, pet_visible_,
-                          IsNativeAutostartEnabled());
     }
   }
+  if (!autostart_known) {
+    autostart_enabled = IsNativeAutostartEnabled();
+  }
+  // Correct the boot-time placeholder toggle with the real state.
+  settings_.SetToggles(dock_visible_, pet_visible_, autostart_enabled);
   MaybeShowFirstRun(settings_.Hwnd());
   // 同步引导写入的标记字段到内存 prefs_，避免后续 SaveAppPrefs 写回旧值导致重复弹窗。
   {
@@ -2218,13 +2278,11 @@ bool App::Init(HINSTANCE instance) {
   }
   // U6: one-time first-run organize (independent of auto_organize_on_startup).
   // 监视桌面变化恒开启；startup auto-organize 只看 auto_organize_on_startup。
-  boot_lap("before first_organize check");
   const bool first_organize = !prefs_.first_run_organize_done;
   if (first_organize) {
     OrganizeVirtual(true);
     prefs_.first_run_organize_done = true;
     SavePrefsChecked();
-    boot_lap("first_organize done");
   } else if (prefs_.auto_organize_on_startup) {
     OrganizeVirtual(true);
   }
@@ -2236,8 +2294,8 @@ bool App::Init(HINSTANCE instance) {
   }
   // 开机保存若被降级守卫拦截，一次性提示用户（不刷屏）。
   NotifyDegradedStoresOnce();
-  boot_lap("Init done");
-  return true;
+  LogLine(L"[boot] deferred tail: %llu ms",
+          static_cast<unsigned long long>(GetTickCount64() - t0));
 }
 
 std::vector<std::wstring> App::ReregisterHotkeys() {
@@ -2305,9 +2363,8 @@ std::vector<std::wstring> App::ReregisterHotkeys() {
     } else if (!live_chord.empty()) {
       live_hotkeys_[i].modifiers = live_m;
       live_hotkeys_[i].vk = live_v;
-      conflicts.push_back(k.label + L"（偏好 " +
-                          FormatHotkey(k.modifiers, k.vk) + L" 被占用，本机暂用 " +
-                          live_chord + L"）");
+      conflicts.push_back(TrFmt("toast_hotkey_fallback", k.label,
+                                FormatHotkey(k.modifiers, k.vk), live_chord));
     }
   }
   // LL 钩子与提权中继统一使用运行时实际生效的 live_hotkeys_（不抢被占用的主键）。
@@ -2316,7 +2373,7 @@ std::vector<std::wstring> App::ReregisterHotkeys() {
   PushHotkeyState();
   SyncHotkeyRelay();
   if (!conflicts.empty()) {
-    std::wstring msg = L"以下快捷键未按偏好生效（可能被其他程序占用）：\n";
+    std::wstring msg = Tr("toast_hotkey_conflict_head");
     for (const auto& c : conflicts) {
       msg += L"• " + c + L"\n";
     }
@@ -2460,8 +2517,7 @@ void App::SetIconsVisible(bool visible, bool toast) {
     SetTimer(message_hwnd_, kTimerIconsRefresh, 400, nullptr);
   }
   if (toast) {
-    ShowToast(visible ? L"已显示桌面图标（库存桌面）"
-                      : L"已隐藏桌面图标（整理桌面）");
+    ShowToast(Tr(visible ? "toast_icons_shown" : "toast_icons_hidden"));
   }
 }
 
@@ -2529,7 +2585,7 @@ void App::DispatchHotkey(const std::string& id) {
     // 3. 若所有历史截图均已贴出或无可用截图
     if (!pinned_one) {
       if (pins_img_.empty()) {
-        ShowToast(L"剪贴板中无图片，请先截图或复制图片 (F2贴图)");
+        ShowToast(Tr("toast_no_clipboard_image"));
         return;
       } else {
         // 桌面已有贴图且历史截图均已在屏幕上：置顶聚焦当前所有贴图并提示
@@ -2538,20 +2594,21 @@ void App::DispatchHotkey(const std::string& id) {
             p->Show();
           }
         }
-        ShowToast(L"所有截图均已贴出 (" +
-                  std::to_wstring(static_cast<int>(pins_img_.size())) + L"/" +
-                  std::to_wstring(max_pins) + L" 张)");
+        ShowToast(TrFmt(
+            "toast_all_screenshots_pinned",
+            std::to_wstring(static_cast<int>(pins_img_.size())),
+            std::to_wstring(max_pins)));
         return;
       }
     }
 
     // 贴出成功：PinImage() 内部已将新贴图 Show() 置顶并激活，无需重复抢焦
-    ShowToast(L"已贴图 " +
-              std::to_wstring(static_cast<int>(pins_img_.size())) + L"/" +
-              std::to_wstring(max_pins) + L" 张");
+    ShowToast(TrFmt("toast_screenshots_pinned",
+                    std::to_wstring(static_cast<int>(pins_img_.size())),
+                    std::to_wstring(max_pins)));
   } else if (id == "screen_record" || id == "record") {
     if (!prefs_.record_enabled && !IsScreenRecording()) {
-      ShowToast(L"录屏未启用 — 请在设置 → 扩展功能中打开");
+      ShowToast(Tr("toast_record_disabled"));
       return;
     }
     StartScreenRecord(settings_.Hwnd());
@@ -2559,7 +2616,7 @@ void App::DispatchHotkey(const std::string& id) {
     OpenSearch();
   } else if (id == "calculator") {
     if (!prefs_.calculator_enabled) {
-      ShowToast(L"计算器未启用 — 请在设置 → 扩展功能中打开");
+      ShowToast(Tr("toast_calculator_disabled"));
       return;
     }
     OpenCalculator();
@@ -2615,7 +2672,7 @@ void App::CaptureHotkey(const std::wstring& key_id) {
   // A conflict toast from ReregisterHotkeys must stay visible; a success
   // toast here would overwrite it and claim the chord took effect.
   if (conflicts.empty()) {
-    ShowToast(target->label + L" → " + FormatHotkey(mods, vk));
+    ShowToast(TrFmt("toast_hotkey_set", target->label, FormatHotkey(mods, vk)));
   }
 }
 
@@ -2641,12 +2698,12 @@ void App::ApplyHotkeyChord(const std::wstring& key_id,
     const auto conflicts = ReregisterHotkeys();
     PushHotkeyState();
     if (conflicts.empty()) {
-      ShowToast(target->label + L" → （未绑定）");
+      ShowToast(TrFmt("toast_hotkey_set", target->label, Tr("hk_unbound")));
     }
     return;
   }
   if (!ParseHotkey(chord, &mods, &vk) || vk == 0) {
-    ShowToast(L"无效快捷键");
+    ShowToast(Tr("toast_hotkey_invalid"));
     return;
   }
   target->modifiers = mods;
@@ -2657,7 +2714,7 @@ void App::ApplyHotkeyChord(const std::wstring& key_id,
   hotkey_suppress_until_[id] = GetTickCount64() + 550;
   // See CaptureHotkey: never overwrite the conflict toast with success.
   if (conflicts.empty()) {
-    ShowToast(target->label + L" → " + FormatHotkey(mods, vk));
+    ShowToast(TrFmt("toast_hotkey_set", target->label, FormatHotkey(mods, vk)));
   }
 }
 
@@ -2736,6 +2793,7 @@ void App::Shutdown() {
       KillTimer(message_hwnd_, kTimerOverlayRefresh);
       KillTimer(message_hwnd_, kTimerRevealPublic);
       KillTimer(message_hwnd_, kTimerClipboard);
+      KillTimer(message_hwnd_, kTimerBootDeferred);
       restore_timer_ = pet_timer_ = watch_timer_ = 0;
     }
   });
@@ -3244,7 +3302,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
           ReloadFencesFromState(state, /*heal_geometry=*/false,
                                 /*apply_dock_visibility=*/true);
           RestoreSnapshotShellIcons(item.path);
-          ShowToast(L"已恢复所选快照");
+          ShowToast(Tr("toast_snapshot_restored"));
           PushExtensionSettings();
         } else {
           MistAlert(owner, L"布局快照",
@@ -3271,7 +3329,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       if (MistConfirm(owner, L"删除快照", ask.c_str(), MistMsgTone::Danger)) {
         if (DeleteSnapshot(item.path) ||
             GetFileAttributesW(item.path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-          ShowToast(L"已删除快照");
+          ShowToast(Tr("toast_snapshot_deleted"));
           PushExtensionSettings();
         } else {
           MistAlert(owner, L"布局快照", L"删除失败。", MistMsgTone::Warn);
@@ -3299,7 +3357,8 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       f->SetPositionLocked(!f->IsPositionLocked());
       PersistLayouts();
       PushExtensionSettings();
-      ShowToast(f->IsPositionLocked() ? L"已锁定分区位置" : L"已解锁分区位置");
+      ShowToast(Tr(f->IsPositionLocked() ? "toast_fence_pos_locked"
+                                        : "toast_fence_pos_unlocked"));
     }
     return;
   }
@@ -3311,7 +3370,8 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       f->SetContentLocked(!f->IsContentLocked());
       PersistLayouts();
       PushExtensionSettings();
-      ShowToast(f->IsContentLocked() ? L"已锁定分区内容" : L"已解锁分区内容");
+      ShowToast(Tr(f->IsContentLocked() ? "toast_fence_content_locked"
+                                       : "toast_fence_content_unlocked"));
     }
     return;
   }
@@ -3323,7 +3383,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       const bool now_vis = f->VisibleOnPage(f->Page());
       if (now_vis) {
         f->Hide();
-        ShowToast(L"已隐藏分区");
+        ShowToast(Tr("toast_fence_hidden"));
       } else {
         // Restore persist flag; ApplyPageVisibility seats HWND only on
         // the current page (other pages stay soft-parked until switch).
@@ -3331,14 +3391,14 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
         // seat with its siblings, so showing it would stack two panels.
         if (!f->TabGroup().empty()) {
           ActivateFenceTab(f->Id());
-          ShowToast(L"已切换到该标签");
+          ShowToast(Tr("toast_tab_switched"));
           PushExtensionSettings();
           return;
         }
         f->Show();
         PersistLayouts();
         ApplyPageVisibility();
-        ShowToast(L"已显示分区");
+        ShowToast(Tr("toast_fence_shown"));
       }
       PushExtensionSettings();
     }
@@ -3439,7 +3499,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     OpenTotpAccountDialog(VaultHttpLoggedIn() && !VaultHttpHasMasterKey());
   } else if (id == L"totp_enable_flow") {
     if (totp_widget_.Importing()) {
-      ShowToast(L"正在导入验证器，完成后可切换账号");
+      ShowToast(Tr("toast_totp_importing_switch"));
       PushExtensionSettings();
       return;
     }
@@ -3510,7 +3570,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       }
     }
     PushExtensionSettings();
-    ShowToast(L"液态玻璃参数已恢复默认");
+    ShowToast(Tr("toast_glass_reset"));
   } else if (id == L"peek") {
     TogglePeek();
   } else if (id == L"toggle_fences") {
@@ -3531,7 +3591,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     RunNativeCleanup(owner);
   } else if (id == L"copy_data") {
     if (ClipboardSetText(owner, NativeDataDir())) {
-      ShowToast(L"数据目录路径已复制");
+      ShowToast(Tr("toast_data_path_copied"));
     }
   } else if (id == L"add_page") {
     AddPage();
@@ -3561,6 +3621,12 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
 }
 
 void App::HandleCliAction(const std::wstring& action) {
+  // Defense in depth: IPC callers are already authenticated + whitelisted,
+  // and the first-launch argv path only produces these shapes.
+  if (!secguard::IsAllowedMainCliAction(action)) {
+    LogLineA("[ipc] dropped non-whitelisted CLI action");
+    return;
+  }
   if (action == L"--settings" || action == L"--options") {
     OpenSettings();
   } else if (action == L"--refresh-fences") {
@@ -3568,7 +3634,7 @@ void App::HandleCliAction(const std::wstring& action) {
     HealLayoutsNow(false);
     NudgePetClearOfFences(pet_, fences_, current_page_);
     RestoreDesktopChrome();
-    ShowToast(L"已刷新分区");
+    ShowToast(Tr("toast_fence_refreshed"));
   } else if (action == L"--refresh") {
     RefreshDesktopIcons();
   } else if (action == L"--organize") {
@@ -3790,16 +3856,16 @@ void App::SaveLayoutSnapshot() {
         L"」，确定覆盖它吗？\n取消则不保存本次快照。";
     if (!MistConfirm(settings_.Hwnd(), L"保存快照", ask.c_str(),
                      MistMsgTone::Warn)) {
-      ShowToast(L"已取消保存快照");
+      ShowToast(Tr("toast_snapshot_save_cancelled"));
       return;
     }
     overwrite = true;
   }
   if (SaveSnapshotWithIcons(state, name, overwrite)) {
-    ShowToast(std::wstring(L"已保存快照：") + name);
+    ShowToast(TrFmt("toast_snapshot_saved", name));
     PushExtensionSettings();
   } else {
-    ShowToast(L"快照保存失败，请检查磁盘空间后重试");
+    ShowToast(Tr("toast_snapshot_save_failed"));
   }
 }
 
@@ -3817,11 +3883,14 @@ void App::RestoreLayoutSnapshot() {
   if (!applied_path.empty()) {
     RestoreSnapshotShellIcons(applied_path);
   }
-  ShowToast(L"已恢复所选快照");
+  ShowToast(Tr("toast_snapshot_restored"));
 }
 
 void App::ReloadFencesFromState(const AppState& state, bool heal_geometry,
                                 bool apply_dock_visibility) {
+  // Fence objects are recreated below; cached membership must not be
+  // mistaken for what the new (empty) fences display.
+  InvalidateDesktopApplyCaches();
   for (auto& f : fences_) {
     if (f) {
       f->Destroy();
@@ -3880,7 +3949,7 @@ void App::HealLayoutsNow(bool toast) {
   n += HealFenceLayouts(&layouts);
   if (n <= 0) {
     if (toast) {
-      ShowToast(L"布局正常，无需修复");
+      ShowToast(Tr("toast_layout_ok"));
     }
     return;
   }
@@ -3899,7 +3968,7 @@ void App::HealLayoutsNow(bool toast) {
   }
   PersistLayouts();
   if (toast) {
-    ShowToast(L"已修复 " + std::to_wstring(n) + L" 个分区位置");
+    ShowToast(TrFmt("toast_fences_repaired", std::to_wstring(n)));
   }
 }
 
@@ -3926,7 +3995,7 @@ void App::OnDisplayTopologyMaybeChanged() {
   AppState state = LoadAppState();
   HealFenceLayouts(&state.fences);
   ReloadFencesFromState(state);
-  ShowToast(L"显示器变化：已按配置恢复分区");
+  ShowToast(Tr("toast_display_restored"));
 }
 
 void App::ConvergeDisplayChange() {
@@ -3939,7 +4008,7 @@ void App::ConvergeDisplayChange() {
   ReloadFencesFromState(LoadAppState());
   display_work_ = PrimaryWorkArea();
   display_fp_ = DisplayFingerprint();
-  ShowToast(L"显示器变化：已按配置恢复分区");
+  ShowToast(Tr("toast_display_restored"));
 }
 
 void App::OnDisplayChangeTimerFired() {
@@ -3992,8 +4061,9 @@ void App::TogglePageLock(int page) {
   page_locked_[static_cast<size_t>(page)] = !page_locked_[static_cast<size_t>(page)];
   PersistLayouts();
   SyncPageChrome();
-  ShowToast(page_locked_[static_cast<size_t>(page)] ? L"已锁定页面"
-                                                    : L"已解锁页面");
+  ShowToast(Tr(page_locked_[static_cast<size_t>(page)]
+                   ? "toast_page_locked"
+                   : "toast_page_unlocked"));
 }
 
 void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
@@ -4145,11 +4215,62 @@ void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
     push_hwnd_block(dock_.Hwnd(), 4);
   }
   // AIGC END
-  public_host_.SetCurrentPage(current_page_);
-  public_host_.SetPlacements(float_placements_);
-  public_host_.SetBlockedRects(std::move(blocked));
   const bool no_floats = pub.empty();
-  public_host_.SetItems(std::move(pub));
+  // Incremental apply: identical float list + blocked rects + placement
+  // fingerprint (placements, page, sharing, zoom, display topology)
+  // means SetPlacements/SetBlockedRects/SetItems would rebuild the
+  // same slots — skip them, keep only the visibility sync. Any path
+  // that mutates the host outside this function invalidates the cache
+  // (ReflowPublicFloats, the icons-visible clear in the refresh body).
+  uint64_t fp = desktop_refresh::kFnvSeed;
+  fp = desktop_refresh::MixInt(fp, current_page_);
+  fp = desktop_refresh::MixInt(fp, shared ? 1 : 0);
+  fp = desktop_refresh::MixInt(fp, public_visible_ ? 1 : 0);
+  fp = desktop_refresh::MixInt(fp, prefs_.public_icon_zoom);
+  {
+    const IconGridMetrics grid = QueryIconGridMetrics();
+    fp = desktop_refresh::MixInt(fp, grid.cell_w);
+    fp = desktop_refresh::MixInt(fp, grid.cell_h);
+    fp = desktop_refresh::MixInt(fp, grid.icon_size);
+    fp = desktop_refresh::MixInt(fp, grid.caption_lines);
+  }
+  fp = desktop_refresh::MixBytes(fp, display_fp_.data(), display_fp_.size());
+  fp = desktop_refresh::MixInt(
+      fp, static_cast<long long>(float_placements_.size()));
+  for (const auto& kv : float_placements_) {
+    fp = desktop_refresh::MixWide(fp, kv.first);
+    fp = desktop_refresh::MixWide(fp, kv.second.path);
+    fp = desktop_refresh::MixInt(fp, kv.second.page);
+    fp = desktop_refresh::MixInt(fp, kv.second.has_pos ? 1 : 0);
+    fp = desktop_refresh::MixInt(fp, kv.second.page_local ? 1 : 0);
+    fp = desktop_refresh::MixInt(fp, kv.second.ox);
+    fp = desktop_refresh::MixInt(fp, kv.second.oy);
+    fp = desktop_refresh::MixInt(fp, kv.second.has_origin ? 1 : 0);
+    fp = desktop_refresh::MixBytes(fp, &kv.second.rx, sizeof(kv.second.rx));
+    fp = desktop_refresh::MixBytes(fp, &kv.second.ry, sizeof(kv.second.ry));
+  }
+  bool same = public_apply_cache_valid_ && fp == last_public_fp_ &&
+              blocked.size() == last_public_blocked_.size() &&
+              pub.size() == last_public_items_.size();
+  for (size_t i = 0; same && i < blocked.size(); ++i) {
+    same = EqualRect(&blocked[i], &last_public_blocked_[i]) != FALSE;
+  }
+  for (size_t i = 0; same && i < pub.size(); ++i) {
+    same = last_public_items_[i].is_link == pub[i].is_link &&
+           last_public_items_[i].name == pub[i].name &&
+           desktop_refresh::PathIdentityEqual(last_public_items_[i].path,
+                                              pub[i].path);
+  }
+  if (!same) {
+    last_public_items_ = pub;
+    last_public_blocked_ = blocked;
+    last_public_fp_ = fp;
+    public_apply_cache_valid_ = true;
+    public_host_.SetCurrentPage(current_page_);
+    public_host_.SetPlacements(float_placements_);
+    public_host_.SetBlockedRects(std::move(blocked));
+    public_host_.SetItems(std::move(pub));
+  }
   if (no_floats) {
     public_host_.Hide();
   } else if (public_visible_) {
@@ -4200,8 +4321,8 @@ void App::PushHotkeyState() {
 void App::ApplyUiLanguage() {
   ToggleLanguage();
   const char* lang = CurrentLang();
-  ShowToast(std::strcmp(lang, "en") == 0 ? L"Language: English"
-                                         : L"语言：中文");
+  (void)lang;
+  ShowToast(Tr("toast_language_set"));
   PushHotkeyState();
   PushExtensionSettings();
 }
@@ -4506,7 +4627,7 @@ void App::SetFenceStyleAt(int index, const std::wstring& style_id) {
   fences_[index]->SetStyleId(id);
   PersistLayouts();
   PushExtensionSettings();
-  ShowToast(L"已更新分区样式");
+  ShowToast(Tr("toast_fence_style_updated"));
 }
 
 void App::SetAllFenceStyle(const std::wstring& style_id) {
@@ -4526,9 +4647,9 @@ void App::SetAllFenceStyle(const std::wstring& style_id) {
   PushExtensionSettings();
   const auto* opt = FenceStyleById(id);
   if (opt) {
-    ShowToast(std::wstring(L"已应用分区样式：") + opt->name);
+    ShowToast(TrFmt("toast_fence_style_applied", opt->name));
   } else {
-    ShowToast(L"已更新所有分区样式");
+    ShowToast(Tr("toast_all_fence_style_updated"));
   }
 }
 
@@ -4538,9 +4659,9 @@ void App::SetPageBarStyle(const std::wstring& style_id) {
   SavePrefsChecked();
   const auto* opt = FenceStyleById(id);
   if (opt) {
-    ShowToast(std::wstring(L"已更新页签颜色：") + opt->name);
+    ShowToast(TrFmt("toast_tab_color_updated_named", opt->name));
   } else {
-    ShowToast(L"已更新页签颜色");
+    ShowToast(Tr("toast_tab_color_updated"));
   }
   PushExtensionSettings();
 }
@@ -4593,7 +4714,7 @@ void App::SetFenceColorsAt(int index, bool enabled, const std::wstring& bg,
   PersistLayouts();
   PushExtensionSettings();
   if (enabled) {
-    ShowToast(L"已应用自定义配色");
+    ShowToast(Tr("toast_custom_colors_applied"));
   }
 }
 
@@ -4892,7 +5013,7 @@ void App::OnDesktopPaste(bool as_link) {
   std::vector<std::wstring> clip;
   bool cut = false;
   if (!ClipboardGetFilesWithEffect(&clip, &cut) || clip.empty()) {
-    ShowToast(L"剪贴板里没有文件");
+    ShowToast(Tr("toast_clipboard_no_files"));
     return;
   }
   // Explorer: single selected float folder → paste into it (not Desktop root).
@@ -4918,10 +5039,10 @@ void App::OnDesktopPaste(bool as_link) {
       }
     }
     if (n <= 0) {
-      ShowToast(L"无法粘贴到所选文件夹");
+      ShowToast(Tr("toast_paste_folder_failed"));
       return;
     }
-    ShowToast(L"已粘贴 " + std::to_wstring(n) + L" 项");
+    ShowToast(TrFmt("toast_pasted_items", std::to_wstring(n)));
     InvalidateDesktopScanCache();
     RefreshDesktopIcons();
     return;
@@ -4938,7 +5059,7 @@ void App::OnDesktopPaste(bool as_link) {
     n = PasteClipboardToDesktopFolder(owner, &landed);
   }
   if (n <= 0) {
-    ShowToast(L"剪贴板里没有文件");
+    ShowToast(Tr("toast_clipboard_no_files"));
     return;
   }
   // Explorer / Fences: seat new floats near the cursor (or recent blank RMB).
@@ -4977,7 +5098,7 @@ void App::OnDesktopPaste(bool as_link) {
     InvalidateDesktopScanCache();
     RefreshDesktopIcons();
     public_host_.SelectPaths(landed);
-    ShowToast(L"已创建快捷方式 " + std::to_wstring(n) + L" 项");
+    ShowToast(TrFmt("toast_shortcuts_created", std::to_wstring(n)));
     return;
   }
   if (cut) {
@@ -5008,7 +5129,7 @@ void App::OnDesktopPaste(bool as_link) {
       ClipboardConsumeCut();
       last_manual_refresh_ = GetTickCount64();
       g_paste_rescan_deadline = last_manual_refresh_ + kPasteRescanSuppressMs;
-      ShowToast(L"已粘贴 " + std::to_wstring(n) + L" 项到桌面");
+      ShowToast(TrFmt("toast_pasted_desktop", std::to_wstring(n)));
       return;
     }
   }
@@ -5034,7 +5155,7 @@ void App::OnDesktopPaste(bool as_link) {
   last_manual_refresh_ = GetTickCount64();  // mark the immediate manual rescan
   g_paste_rescan_deadline = last_manual_refresh_ + kPasteRescanSuppressMs;
   public_host_.SelectPaths(landed);
-  ShowToast(L"已粘贴 " + std::to_wstring(n) + L" 项到桌面");
+  ShowToast(TrFmt("toast_pasted_desktop", std::to_wstring(n)));
 }
 
 DWORD App::OnDesktopDropPaths(const std::vector<std::wstring>& paths) {
@@ -5099,17 +5220,17 @@ DWORD App::OnDesktopDropPaths(const std::vector<std::wstring>& paths) {
   InvalidateDesktopScanCache();
   RefreshDesktopIcons();
   if (want_link) {
-    ShowToast(L"已创建快捷方式 " + std::to_wstring(ok) + L" 项");
+    ShowToast(TrFmt("toast_shortcuts_created", std::to_wstring(ok)));
     return DROPEFFECT_LINK;
   }
   if (moved == ok) {
-    ShowToast(L"已移动到桌面 " + std::to_wstring(ok) + L" 项");
+    ShowToast(TrFmt("toast_moved_desktop", std::to_wstring(ok)));
     return DROPEFFECT_MOVE;
   }
   if (moved == 0) {
-    ShowToast(L"已复制到桌面 " + std::to_wstring(ok) + L" 项");
+    ShowToast(TrFmt("toast_copied_desktop", std::to_wstring(ok)));
   } else {
-    ShowToast(L"已放入桌面 " + std::to_wstring(ok) + L" 项");
+    ShowToast(TrFmt("toast_placed_desktop", std::to_wstring(ok)));
   }
   return DROPEFFECT_COPY;
 }
@@ -5148,8 +5269,7 @@ bool App::SavePrefsChecked() {
   const ULONGLONG now = GetTickCount64();
   if (now - last_toast_tick >= 60000) {
     last_toast_tick = now;
-    ShowToast(L"设置未能保存（配置文件异常或磁盘不可写），"
-              L"本次修改重启后可能丢失");
+    ShowToast(Tr("toast_settings_save_failed"));
   }
   return false;
 }
@@ -5483,7 +5603,7 @@ void App::ExportPrefs() {
               MistMsgTone::Warn);
     return;
   }
-  ShowToast(std::wstring(L"配置已导出到 ") + path);
+  ShowToast(TrFmt("toast_config_exported", path));
 }
 
 void App::ImportPrefs() {
@@ -5753,6 +5873,9 @@ void App::SchedulePersistLayouts() {
 }
 
 void App::ReflowPublicFloats() {
+  // Blocked rects are pushed outside RebuildPublicItems here, so its
+  // incremental-apply cache no longer describes the host state.
+  public_apply_cache_valid_ = false;
   if (!public_visible_) {
     return;
   }
@@ -5910,7 +6033,7 @@ void App::OnUpdateCheckDone(UpdateCheckResult* r) {
   const std::wstring latest = r->latest;
   const std::wstring current = r->current;
   const std::wstring html = r->html_url;
-  ShowActionToast(L"发现新版本 " + latest + L" — 点击更新",
+  ShowActionToast(TrFmt("toast_update_available", latest),
                   [this, latest, current, html]() {
                     PromptAvailableUpdate(latest, current, html);
                   });
@@ -5926,9 +6049,9 @@ void App::OnUpdateInstallDone(UpdateInstallResult* r) {
           r->error.c_str());
   update_progress_last_pct_ = -1;
   if (!r->ok) {
-    std::wstring msg = r->error.empty() ? L"更新安装失败" : r->error;
+    std::wstring msg = r->error.empty() ? Tr("toast_update_install_failed") : r->error;
     if (!r->path.empty()) {
-      msg += L"\n安装包保留于：\n" + r->path;
+      msg += TrFmt("toast_installer_kept", r->path);
     }
     ShowToast(msg);
     return;
@@ -5957,8 +6080,8 @@ void App::OnUpdateInstallLaunched(UpdateInstallResult* r) {
   }
   std::unique_ptr<UpdateInstallResult> own(r);
   if (!r->ok) {
-    std::wstring msg = r->error.empty() ? L"启动安装程序失败" : r->error;
-    ShowToast(msg + L"\n安装包路径：" + r->path);
+    std::wstring msg = r->error.empty() ? Tr("toast_installer_launch_failed") : r->error;
+    ShowToast(msg + TrFmt("toast_installer_path", r->path));
     return;
   }
   settings_.SetUpdateStatus(L"正在安装新版本，请稍候…");
@@ -6005,6 +6128,18 @@ void App::ApplyChromeTheme() {
   totp_widget_.SetFenceStyle(style);   // TOTP 面板
   search_.ApplyFenceStyle(style);      // 搜索框
   RefreshToastTheme();                 // toast（可见时）
+  // Already-open surfaces that read theme_surface in Paint but had no
+  // invalidate on switch (AUDIT2/3 P2 主题联动遗漏): pinned images, REC
+  // badge/border, layout editor, fence-region overlay. Colours stay
+  // palette-derived; this only schedules the repaint.
+  for (auto& pin : pins_img_) {
+    if (pin) {
+      pin->RefreshTheme();
+    }
+  }
+  RefreshScreenRecordTheme();
+  RefreshLayoutEditorTheme();
+  fence_region_.RefreshTheme();
   settings_.ApplyStyle(style->background, style->accent, style->title);
   // 设置页/对话框 accent 注入：底维持 mist/obsidian，仅 accent 链
   // 跟预设（UiThemeCssVars 读全局槽）；设置窗开着切换时即时生效。
@@ -6103,14 +6238,14 @@ void App::SyncPageChrome() {
 
 void App::AddPage() {
   if (page_names_.size() >= 12) {
-    ShowToast(L"最多 12 页");
+    ShowToast(Tr("toast_max_pages"));
     return;
   }
   page_names_.push_back(NextPageName(page_names_.size() + 1));
   page_locked_.resize(page_names_.size(), false);
   SyncPageChrome();
   SetPage(static_cast<int>(page_names_.size()) - 1);
-  ShowToast(L"已添加页面");
+  ShowToast(Tr("toast_page_added"));
 }
 
 void App::RemoveCurrentPage() {
@@ -6135,7 +6270,7 @@ void App::CreateFenceOnPage(int page, bool switch_to_page) {
     page = (std::min)(max_page, current_page_);
   }
   if (PageLockedForFences(page)) {
-    ShowToast(L"该页面已锁定，无法新建分区");
+    ShowToast(Tr("toast_page_locked_new_fence"));
     return;
   }
   const RECT work = PrimaryWorkArea();
@@ -6192,7 +6327,7 @@ void App::EnsureOrganizeFencesForEmptyPages() {
 
 void App::DeletePageAt(int page) {
   if (page == 0 || page == 1) {
-    ShowToast(L"系统页面不可删除");
+    ShowToast(Tr("toast_system_page_no_delete"));
     return;
   }
   if (page < 0 || page >= static_cast<int>(page_names_.size())) {
@@ -6201,11 +6336,11 @@ void App::DeletePageAt(int page) {
   // A locked page must not be deleted — otherwise the lock means nothing.
   if (page < static_cast<int>(page_locked_.size()) &&
       page_locked_[static_cast<size_t>(page)]) {
-    ShowToast(L"该页面已锁定，请先解锁再删除");
+    ShowToast(Tr("layout_page_locked"));
     return;
   }
   if (page_names_.size() <= 2) {
-    ShowToast(L"至少保留系统页");
+    ShowToast(Tr("toast_keep_system_page"));
     return;
   }
   int content = 0;
@@ -6262,12 +6397,12 @@ void App::DeletePageAt(int page) {
   RefreshDesktopIcons();
   LogLine(L"[page_bar] delete page %d (remaining=%d)", page,
           static_cast<int>(page_names_.size()));
-  ShowToast(L"已删除页面");
+  ShowToast(Tr("toast_page_deleted"));
 }
 
 void App::RenamePageAt(int page) {
   if (page == 0 || page == 1) {
-    ShowToast(L"系统页面不可重命名");
+    ShowToast(Tr("toast_system_page_no_rename"));
     return;
   }
   if (page < 0 || page >= static_cast<int>(page_names_.size())) {
@@ -6285,7 +6420,7 @@ void App::RenamePageAt(int page) {
   }
   for (int i = 0; i < static_cast<int>(page_names_.size()); ++i) {
     if (i != page && page_names_[static_cast<size_t>(i)] == name) {
-      ShowToast(L"页面名称已存在");
+      ShowToast(Tr("toast_page_name_exists"));
       return;
     }
   }
@@ -6295,7 +6430,7 @@ void App::RenamePageAt(int page) {
   settings_.SetPageNames(page_names_, false);
   PushExtensionSettings();
   LogLine(L"[page_bar] rename page %d -> %s", page, name.c_str());
-  ShowToast(L"页面已重命名");
+  ShowToast(Tr("toast_page_renamed"));
 }
 
 void App::OpenLayoutEditor() {
@@ -6352,7 +6487,7 @@ void App::OpenLayoutEditor() {
   RefreshDesktopIcons();
   ApplyPageVisibility();
   RefreshSettingsList();
-  ShowToast(L"布局已应用");
+  ShowToast(Tr("toast_layout_applied"));
 }
 
 void App::ApplyUiThemeId(const std::string& ui_theme) {
@@ -6367,7 +6502,7 @@ void App::ApplyUiThemeId(const std::string& ui_theme) {
   ApplyTrayThemeIcon();
   ApplyChromeTheme();
   PushExtensionSettings();
-  ShowToast(L"已切换主题");
+  ShowToast(Tr("toast_theme_switched"));
 }
 
 COLORREF App::TrayAccentColor() const {
@@ -6555,10 +6690,10 @@ void App::OnPathsPasted(FenceWindow* fence,
         landed.push_back(dest);
       }
       if (landed.empty()) {
-        ShowToast(L"无法创建快捷方式");
+        ShowToast(Tr("toast_shortcut_failed"));
         return;
       }
-      ShowToast(L"已创建快捷方式 " + std::to_wstring(landed.size()) + L" 项");
+      ShowToast(TrFmt("toast_shortcuts_created", std::to_wstring(landed.size())));
     } else {
       for (const auto& src : paths) {
         std::wstring dest;
@@ -6570,13 +6705,13 @@ void App::OnPathsPasted(FenceWindow* fence,
         landed.push_back(dest);
       }
       if (landed.empty()) {
-        ShowToast(L"无法粘贴到所选文件夹");
+        ShowToast(Tr("toast_paste_folder_failed"));
         return;
       }
       if (move) {
         ClipboardConsumeCut();
       }
-      ShowToast(L"已粘贴 " + std::to_wstring(landed.size()) + L" 项");
+      ShowToast(TrFmt("toast_pasted_items", std::to_wstring(landed.size())));
     }
     // Contents live inside the folder — do not pin each child into the fence.
     // Portal may be browsing the destination (or its parent) — force rescan.
@@ -6598,7 +6733,7 @@ void App::OnPathsPasted(FenceWindow* fence,
       }
     }
     if (dest_dir.empty()) {
-      ShowToast(L"无法创建快捷方式");
+      ShowToast(Tr("toast_shortcut_failed"));
       return;
     }
     std::vector<std::wstring> landed;
@@ -6612,7 +6747,7 @@ void App::OnPathsPasted(FenceWindow* fence,
       landed.push_back(dest);
     }
     if (landed.empty()) {
-      ShowToast(L"无法创建快捷方式");
+      ShowToast(Tr("toast_shortcut_failed"));
       return;
     }
     if (fence->PortalPath().empty()) {
@@ -6627,7 +6762,7 @@ void App::OnPathsPasted(FenceWindow* fence,
       RefreshDesktopIcons();
       fence->SelectPaths(landed);
     }
-    ShowToast(L"已创建快捷方式 " + std::to_wstring(landed.size()) + L" 项");
+    ShowToast(TrFmt("toast_shortcuts_created", std::to_wstring(landed.size())));
     return;
   }
   // Portal: real import into mirrored folder (HandleIncomingPaths).
@@ -6713,7 +6848,7 @@ void App::OnPathsPasted(FenceWindow* fence,
     landed.push_back(dest);
   }
   if (landed.empty()) {
-    ShowToast(L"无法粘贴到分区");
+    ShowToast(Tr("toast_paste_fence_failed"));
     return;
   }
   // Match New / DropAt: paste appends seats and switches to manual so
@@ -6809,7 +6944,7 @@ DWORD App::HandleIncomingPaths(FenceWindow* fence,
     RefreshDesktopIcons();
     if (want_link) {
       PersistLayouts();
-      ShowToast(L"已创建快捷方式 " + std::to_wstring(to_pin.size()) + L" 项");
+      ShowToast(TrFmt("toast_shortcuts_created", std::to_wstring(to_pin.size())));
       return DROPEFFECT_LINK;
     }
     if (land_eff == DROPEFFECT_MOVE || land_eff == DROPEFFECT_COPY) {
@@ -6924,11 +7059,11 @@ DWORD App::HandleIncomingPaths(FenceWindow* fence,
   RefreshDesktopIcons();
 
   if (failed.empty()) {
-    const wchar_t* verb = want_link ? L"已创建快捷方式"
-                                    : (paste ? (move ? L"已移动" : L"已复制")
-                                             : L"已导入");
-    ShowToast(std::wstring(verb) + L" " + std::to_wstring(landed.size()) +
-              L" 项");
+    const char* verb_key =
+        want_link ? "toast_shortcuts_created"
+                  : (paste ? (move ? "toast_moved_items" : "toast_copied_items")
+                           : "toast_imported_items");
+    ShowToast(TrFmt(verb_key, std::to_wstring(landed.size())));
   } else {
     std::wstring msg = L"成功 " + std::to_wstring(landed.size()) + L" 项，失败 " +
                        std::to_wstring(failed.size()) + L" 项：\n";
@@ -7280,7 +7415,7 @@ bool App::TransferPins(const std::wstring& src, const std::wstring& dst,
   // Dragging icons between fences changes BOTH sets: the source loses members
   // and the target gains them, so either lock must block the transfer.
   if (src_fence->IsContentLocked() || dst_fence->IsContentLocked()) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("toast_fence_content_locked_unlock"));
     return false;
   }
 
@@ -7462,7 +7597,7 @@ void App::MoveDesktopItemsToFence(const std::vector<std::wstring>& paths,
   // A content-locked fence must not accept new members from any entry point —
   // the menu path is as much a membership change as a drag-drop.
   if (target->IsContentLocked()) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("toast_fence_content_locked_unlock"));
     return;
   }
   // Fences Folder Portal: 「移动到分区」= MOVE into the mirrored folder.
@@ -7503,7 +7638,7 @@ void App::MoveDesktopItemsToFence(const std::vector<std::wstring>& paths,
     moved.push_back(p);
   }
   if (skipped_locked) {
-    ShowToast(L"部分项目所在分区已锁定内容，已跳过");
+    ShowToast(Tr("toast_locked_items_skipped"));
   }
   if (moved.empty()) {
     return;
@@ -7549,7 +7684,7 @@ void App::MoveDesktopItemsToPage(const std::vector<std::wstring>& paths,
     SetFloatPage(&float_placements_, p, page_index, /*page_local=*/true);
   }
   if (skipped_locked) {
-    ShowToast(L"部分项目所在分区已锁定内容，已跳过");
+    ShowToast(Tr("toast_locked_items_skipped"));
   }
   if (pins_changed) {
     BumpPinsEpoch();
@@ -7846,9 +7981,22 @@ void App::PruneStickyMissingPins() {
 }
 
 void App::RefreshDesktopIcons() {
-  // Coalescing (audit #32, low-risk slice — the full rebuild stays on
-  // the UI thread; worker-ising it means splitting scan/apply across
-  // pins_/fences_/public_host_ and is a separate, larger change):
+  // Synchronous entry (explicit user mutations: pin/unpin/paste/delete/
+  // organize tail). Any background scan still in flight predates this
+  // state — invalidate it so its result cannot overwrite this refresh.
+  desktop_scan_coalescer_.Invalidate();
+  RefreshDesktopIconsImpl(nullptr, nullptr);
+}
+
+void App::InvalidateDesktopApplyCaches() {
+  fence_apply_cache_.clear();
+  public_apply_cache_valid_ = false;
+}
+
+void App::RefreshDesktopIconsImpl(
+    std::vector<DesktopItem>* pre_items,
+    std::unordered_map<std::wstring, std::vector<DesktopItem>>* pre_portal) {
+  // Coalescing (audit #32):
   //  1. Re-entrant calls (a SetItems/Present callback asking for a
   //     refresh mid-refresh) merge into at most 2 reruns after the
   //     current pass instead of nesting full rebuilds.
@@ -7871,13 +8019,19 @@ void App::RefreshDesktopIcons() {
   }
   in_refresh = true;
   int reruns = 0;
+  // The pre-scanned enumeration (background shell-notify scan) is
+  // consumed by the first pass only; a re-entrant rerun rescans
+  // synchronously so it cannot apply the same stale snapshot twice.
+  bool use_pre_items = pre_items != nullptr;
 refresh_body:
   pending = false;
   {
-  // Owning snapshot: RebuildDockItems may scan again, and the organize worker
-  // can invalidate the cache underneath — a reference would dangle.
-  // Still one scan (2.5s cache); RebuildPublicItems reuses &items (no 2nd scan).
-  const std::vector<DesktopItem> items = ScanDesktopItems();
+  // Owning snapshot: the organize worker can invalidate the scan cache
+  // underneath — a reference would dangle. RebuildDockItems and
+  // RebuildPublicItems reuse &items (no 2nd/3rd scan or cache copy).
+  std::vector<DesktopItem> items =
+      use_pre_items ? std::move(*pre_items) : ScanDesktopItems();
+  use_pre_items = false;
   // Keep the synchronous readers' flag correct even on a skipped pass.
   public_visible_ = !icons_visible_intent_;
   {
@@ -8064,6 +8218,72 @@ refresh_body:
     excludes = DefaultExcludePatterns();
   }
   std::vector<std::pair<std::wstring, int>> icon_jobs;
+  // Prune apply-cache entries for fences that no longer exist.
+  for (auto cit = fence_apply_cache_.begin();
+       cit != fence_apply_cache_.end();) {
+    bool alive = false;
+    for (const auto& f : fences_) {
+      if (f && f.get() == cit->second.fence_ptr) {
+        alive = true;
+        break;
+      }
+    }
+    cit = alive ? std::next(cit) : fence_apply_cache_.erase(cit);
+  }
+  // Incremental fence apply: when the computed membership and every
+  // input SetItems' result depends on (icon size, DPI, sort, pin order,
+  // portal target) are identical to the last push, skip SetItems — its
+  // own early-out still copied all_items_ and an item snapshot per
+  // fence per refresh. A dirty layer never skips, so a needed Present
+  // cannot be swallowed. Icon jobs are enqueued either way (cold icons
+  // may still be filling; the preload worker dedupes cached ones).
+  auto apply_fence_items = [this, &icon_jobs](
+                               FenceWindow* fence,
+                               std::vector<DesktopItem> next,
+                               const std::wstring& portal_key) {
+    const int sz = fence->IconSizePx();
+    for (const auto& item : next) {
+      icon_jobs.emplace_back(item.path, sz);
+    }
+    if (fence->Id().empty()) {
+      fence->SetItems(std::move(next));
+      return;
+    }
+    uint64_t pin_hash = desktop_refresh::kFnvSeed;
+    for (const auto& p : fence->PinOrder()) {
+      pin_hash = desktop_refresh::MixWide(pin_hash, p);
+    }
+    auto cit = fence_apply_cache_.find(fence->Id());
+    if (cit != fence_apply_cache_.end() && !fence->LayerDirty()) {
+      const FenceApplyCacheEntry& e = cit->second;
+      bool same = e.fence_ptr == fence && e.icon_px == sz &&
+                  e.dpi == app_dpi_ && e.pin_order_hash == pin_hash &&
+                  e.sort_by == fence->SortBy() &&
+                  e.sort_desc == fence->SortDescending() &&
+                  e.portal_key == portal_key &&
+                  e.items.size() == next.size();
+      for (size_t i = 0; same && i < next.size(); ++i) {
+        same = e.items[i].is_link == next[i].is_link &&
+               e.items[i].name == next[i].name &&
+               desktop_refresh::PathIdentityEqual(e.items[i].path,
+                                                  next[i].path);
+      }
+      if (same) {
+        return;  // membership unchanged: no SetItems rebuild
+      }
+    }
+    FenceApplyCacheEntry entry;
+    entry.fence_ptr = fence;
+    entry.icon_px = sz;
+    entry.dpi = app_dpi_;
+    entry.pin_order_hash = pin_hash;
+    entry.sort_by = fence->SortBy();
+    entry.sort_desc = fence->SortDescending();
+    entry.portal_key = portal_key;
+    entry.items = next;
+    fence_apply_cache_[fence->Id()] = std::move(entry);
+    fence->SetItems(std::move(next));
+  };
   for (auto& fence : fences_) {
     if (!fence) {
       continue;
@@ -8083,27 +8303,31 @@ refresh_body:
     if (portal_ok) {
       // Browse cwd when drilled into a subfolder (Fences Folder Portal).
       const std::wstring browse = fence->PortalBrowsePath();
-      auto portal_items = ScanPortalItems(
-          browse.empty() ? portal : browse, excludes);
-      const int sz = fence->IconSizePx();
-      for (const auto& item : portal_items) {
-        icon_jobs.emplace_back(item.path, sz);
+      const std::wstring& scan_dir = browse.empty() ? portal : browse;
+      std::vector<DesktopItem> portal_items;
+      auto pit = pre_portal ? pre_portal->find(scan_dir)
+                            : std::unordered_map<
+                                  std::wstring,
+                                  std::vector<DesktopItem>>::iterator{};
+      if (pre_portal && pit != pre_portal->end()) {
+        portal_items = std::move(pit->second);
+        pre_portal->erase(pit);
+      } else {
+        // No background enumeration for this portal (appeared after the
+        // snapshot, or synchronous refresh): scan here as before.
+        portal_items = ScanPortalItems(scan_dir, excludes);
       }
-      fence->SetItems(std::move(portal_items));
+      apply_fence_items(fence.get(), std::move(portal_items), scan_dir);
       continue;
     }
     auto it = by_fence.find(fence->Id());
     if (it != by_fence.end()) {
-      const int sz = fence->IconSizePx();
-      for (const auto& item : it->second) {
-        icon_jobs.emplace_back(item.path, sz);
-      }
-      fence->SetItems(std::move(it->second));
+      apply_fence_items(fence.get(), std::move(it->second), L"");
     } else {
-      fence->SetItems({});
+      apply_fence_items(fence.get(), {}, L"");
     }
   }
-  RebuildDockItems();
+  RebuildDockItems(&items);
   // One icon truth: floats only when Explorer icons are hidden (Fences).
   // enable_public_desktop controls cross-page sharing inside RebuildPublicItems.
   const bool want_floats = !icons_visible_intent_;
@@ -8121,6 +8345,7 @@ refresh_body:
   } else {
     public_host_.SetItems({});
     public_host_.Hide();
+    public_apply_cache_valid_ = false;
   }
   // STA worker fills cold icons after fence+public SetItems (UI stays snappy).
   if (message_hwnd_) {
@@ -8178,7 +8403,7 @@ void App::RefreshOverlays() {
   }
 }
 
-void App::RebuildDockItems() {
+void App::RebuildDockItems(const std::vector<DesktopItem>* pre_scanned) {
   std::vector<DesktopItem> dock_items;
   // P1-10: prefer prefs_.dock_items (Python dock.items); legacy pin scan fallback.
   if (!prefs_.dock_items.empty()) {
@@ -8217,8 +8442,15 @@ void App::RebuildDockItems() {
       dock_items.push_back(std::move(it));
     }
   } else {
-    const auto items = ScanDesktopItems();
-    for (const auto& it : items) {
+    // Reuse the caller's enumeration when present: ScanDesktopItems()
+    // here was a warm-cache whole-list copy on every refresh.
+    std::vector<DesktopItem> owned;
+    const std::vector<DesktopItem>* items_ptr = pre_scanned;
+    if (!items_ptr) {
+      owned = ScanDesktopItems();
+      items_ptr = &owned;
+    }
+    for (const auto& it : *items_ptr) {
       if (!it.is_link) {
         continue;
       }
@@ -8327,7 +8559,7 @@ void App::JoinFenceTabGroup(FenceWindow* fence) {
     labels.push_back(f->Title());
   }
   if (candidate_ids.empty()) {
-    ShowToast(L"没有可合并的其他分区（需在同一分页）");
+    ShowToast(Tr("toast_no_merge_fence"));
     return;
   }
 
@@ -8337,7 +8569,7 @@ void App::JoinFenceTabGroup(FenceWindow* fence) {
   dlg.user_data_subdir = L"webview2-tabgroup";
   dlg.html_path = MistFindAssetHtml(L"dialogs\\pick_list.html");
   if (dlg.html_path.empty()) {
-    ShowToast(L"找不到选择列表组件");
+    ShowToast(Tr("toast_pick_list_missing"));
     return;
   }
   dlg.build_state = [&]() {
@@ -8848,21 +9080,104 @@ void App::ScheduleDesktopContentRefresh() {
   }
   // Coalesce multi-file CREATE/UPDATEDIR bursts from a folder→Desktop drop
   // (Fences-style: one rescan after the shell settles, not per-item).
+  // Max-wait cap: a continuous churn (large copy) must not starve the
+  // refresh forever by perpetually re-arming the trailing debounce.
+  if (desktop_refresh_first_pending_ms_ == 0) {
+    desktop_refresh_first_pending_ms_ = now;
+  }
+  const uint64_t delay = desktop_refresh::DebounceDelayMs(
+      now, desktop_refresh_first_pending_ms_, 750, 2000);
   KillTimer(message_hwnd_, kTimerDesktopShell);
-  SetTimer(message_hwnd_, kTimerDesktopShell, 750, nullptr);
+  SetTimer(message_hwnd_, kTimerDesktopShell,
+           static_cast<UINT>(delay == 0 ? 1 : delay), nullptr);
 }
 
 void App::OnDesktopContentRefresh() {
-  rules_ = LoadRules();
-  InvalidateDesktopScanCache();
-  InvalidatePortalScanCache();
-  // Always refresh first (Fences / Explorer): portal & desktop icons must
-  // update even when the organize worker is still busy.
+  desktop_refresh_first_pending_ms_ = 0;
+  // Enumeration (desktop + portal FS walks, rules reload) runs on a
+  // worker; only the apply touches the UI thread. Previously the whole
+  // scan+rebuild ran synchronously here, hitching the UI on every
+  // shell-notify burst. Explicit mutations still refresh synchronously
+  // via RefreshDesktopIcons(), which also invalidates any in-flight
+  // background result so it cannot overwrite fresher state.
   //
   // 这里刻意**不**调用 OrganizeVirtual：规则（分类映射 / 扩展名 / 分区 kind）
   // 只在用户主动点「一键整理」「重新整理」时生效。监视桌面变化只负责让新图标
   // 出现，不替用户决定它属于哪个分区（监视恒开启，但永不自动套规则）。
-  RefreshDesktopIcons();
+  StartDesktopContentScan();
+}
+
+void App::StartDesktopContentScan() {
+  const uint64_t token = desktop_scan_coalescer_.Request();
+  if (token == 0) {
+    return;  // scan in flight; this request is queued as one rerun
+  }
+  // Snapshot the enumeration inputs on the UI thread (portal dirs +
+  // excludes); the worker only walks the filesystem.
+  std::vector<std::wstring> portal_dirs;
+  for (const auto& fence : fences_) {
+    if (!fence || fence->PortalPath().empty()) {
+      continue;
+    }
+    const std::wstring browse = fence->PortalBrowsePath();
+    const std::wstring dir = browse.empty() ? fence->PortalPath() : browse;
+    if (std::find(portal_dirs.begin(), portal_dirs.end(), dir) ==
+        portal_dirs.end()) {
+      portal_dirs.push_back(dir);
+    }
+  }
+  std::vector<std::wstring> excludes = prefs_.exclude_patterns;
+  if (excludes.empty()) {
+    excludes = DefaultExcludePatterns();
+  }
+  InvalidateDesktopScanCache();
+  InvalidatePortalScanCache();
+  auto* result = new DesktopScanResult{};
+  result->token = token;
+  HWND msg_hwnd = message_hwnd_;
+  ReapFinishedWorkers();
+  workers_.emplace_back([result, portal_dirs = std::move(portal_dirs),
+                         excludes = std::move(excludes), msg_hwnd]() {
+    // STA: shell display-name resolution may touch shell extensions.
+    const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    result->rules = LoadRules();
+    result->items = ScanDesktopItems();
+    for (const auto& dir : portal_dirs) {
+      result->portal_items.emplace(dir, ScanPortalItems(dir, excludes));
+    }
+    if (hr == S_OK || hr == S_FALSE) {
+      CoUninitialize();
+    }
+    if (!msg_hwnd ||
+        !PostMessageW(msg_hwnd, kMsgDesktopScanDone, 0,
+                      reinterpret_cast<LPARAM>(result))) {
+      delete result;
+    }
+  });
+}
+
+void App::ApplyDesktopScanResult(DesktopScanResult* result) {
+  if (!result) {
+    return;
+  }
+  const auto done = desktop_scan_coalescer_.Complete(result->token);
+  // Rules reload is independent of the scan snapshot: apply it even when
+  // the enumeration is dropped as stale, so an external rules edit that
+  // triggered this refresh is never lost to a racing sync refresh.
+  rules_ = std::move(result->rules);
+  if (done.apply) {
+    RefreshDesktopIconsImpl(&result->items, &result->portal_items);
+  }
+  // else: a synchronous refresh already applied newer state; drop this
+  // enumeration instead of overwriting it with an older snapshot.
+  delete result;
+  AfterDesktopContentRefresh();
+  if (done.rerun) {
+    StartDesktopContentScan();
+  }
+}
+
+void App::AfterDesktopContentRefresh() {
   // Folder→Desktop copy churn can leave a mapped fence with an empty layered
   // buffer or buried under DefView. Only re-Present when dirty / buried —
   // SetItems already blitted membership changes (same-seat skip is the common
@@ -9206,7 +9521,7 @@ void App::OrganizeVirtual(bool quiet, bool reassign) {
       g_organize_pending_quiet = false;
     }
     if (!quiet) {
-      ShowToast(L"正在整理，请稍候…");
+      ShowToast(Tr("toast_organizing_wait"));
     }
     return;
   }
@@ -9218,7 +9533,7 @@ void App::OrganizeVirtual(bool quiet, bool reassign) {
   g_organize_pending_quiet = true;
   g_organize_pending_reassign = false;
   if (!quiet) {
-    ShowToast(L"正在整理…");
+    ShowToast(Tr("toast_organizing"));
   }
   // Namespace hosting touches the shell — keep on the UI thread.
   const int hosted = EnsureHostedSystemNamespaceIcons(&pins_);
@@ -9315,7 +9630,7 @@ void App::OnOrganizeDone(OrganizeJobResult* job) {
       LogLine(L"[organize] reassign aborted (pins edited mid-job)");
       delete job;
       RefreshDesktopIcons();
-      ShowToast(L"整理期间钉选有变动，请重试");
+      ShowToast(Tr("toast_organize_pins_changed"));
       drain_pending();
       return;
     }
@@ -9408,16 +9723,12 @@ void App::OnOrganizeDone(OrganizeJobResult* job) {
   PushOrganizePage(&settings_, pins_, rules_, fences_, current_page_);
   if (quiet) {
     if (applied > 0) {
-      ShowToast(L"已自动钉选 " + std::to_wstring(applied) + L" 项");
+      ShowToast(TrFmt("toast_auto_pinned", std::to_wstring(applied)));
     }
   } else {
-    wchar_t buf[160];
-    if (reassign) {
-      swprintf_s(buf, L"重新整理完成：%d 项按规则换了分区。", applied);
-    } else {
-      swprintf_s(buf, L"虚拟整理完成：写入 %d 条钉选。", applied);
-    }
-    ShowToast(buf);
+    ShowToast(TrFmt(reassign ? "toast_reorganize_done"
+                             : "toast_virtual_organize_done",
+                    std::to_wstring(applied)));
   }
   // Drain coalesced organize requests that arrived while this job ran.
   drain_pending();
@@ -9485,12 +9796,12 @@ void App::EditRules() {
   // at shutdown. LoadRules has a .bak fallback for a torn file.
   EditRulesDialog(settings_.Hwnd(), &rules_, hints);
   rules_ = LoadRules();
-  ShowToast(L"整理规则已保存");
+  ShowToast(Tr("toast_rules_saved"));
 }
 
 void App::AddFence() {
   if (PageLockedForFences(current_page_)) {
-    ShowToast(L"该页面已锁定，无法新建分区");
+    ShowToast(Tr("toast_page_locked_new_fence"));
     return;
   }
   if (!fence_region_.Begin(instance_, [this](const RECT& screen) {
@@ -9507,7 +9818,7 @@ void App::AddFence() {
 
 void App::AddFenceAtRect(const RECT& screen) {
   if (PageLockedForFences(current_page_)) {
-    ShowToast(L"该页面已锁定，无法新建分区");
+    ShowToast(Tr("toast_page_locked_new_fence"));
     return;
   }
   FenceLayout layout;
@@ -9649,7 +9960,7 @@ void App::DissolveFence(FenceWindow* fence) {
     return;
   }
   if (PageLockedForFences(fence->Page())) {
-    ShowToast(L"该页面已锁定，无法删除分区");
+    ShowToast(Tr("toast_page_locked_delete_fence"));
     return;
   }
   const std::wstring tip =
@@ -9659,6 +9970,9 @@ void App::DissolveFence(FenceWindow* fence) {
                    MistMsgTone::Danger)) {
     return;
   }
+  // A recreated fence may reuse this object's address; drop its
+  // incremental-apply entry so the new fence cannot inherit a skip.
+  fence_apply_cache_.erase(id);
   // Find and remove this fence from the live list by stable id.
   for (size_t i = 0; i < fences_.size(); ++i) {
     if (!fences_[i] || fences_[i]->Id() != id) {
@@ -9724,7 +10038,7 @@ void App::SetFencePageAt(int index, int page) {
     return;
   }
   if (PageLockedForFences(page) || PageLockedForFences(f->Page())) {
-    ShowToast(L"该页面已锁定，无法移动分区");
+    ShowToast(Tr("toast_page_locked_move_fence"));
     return;
   }
   if (!f->TabGroup().empty()) {
@@ -10011,7 +10325,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     case kMsgTotpEnableFlow: {
       if (self->totp_widget_.Importing()) {
-        ShowToast(L"正在导入验证器，完成后可切换账号");
+        ShowToast(Tr("toast_totp_importing_switch"));
         return 0;
       }
       HWND owner = self->settings_.IsOpen() ? self->settings_.Hwnd() : nullptr;
@@ -10062,6 +10376,10 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       return 0;
     case kMsgDesktopBlankRClick:
       self->OnDesktopBlankRightClick(lparam);
+      return 0;
+    case kMsgDesktopScanDone:
+      self->ApplyDesktopScanResult(
+          reinterpret_cast<DesktopScanResult*>(lparam));
       return 0;
     case kDeskTidyMsgIconsPreloaded:
       for (auto& fence : self->fences_) {
@@ -10272,6 +10590,11 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (wparam == kTimerDesktopShell) {
         KillTimer(hwnd, kTimerDesktopShell);
         self->OnDesktopContentRefresh();
+        return 0;
+      }
+      if (wparam == kTimerBootDeferred) {
+        KillTimer(hwnd, kTimerBootDeferred);
+        self->RunDeferredBootTasks();
         return 0;
       }
       if (wparam == kTimerUpdate) {
@@ -10644,7 +10967,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         SetWindowPos(hwnd, nullptr, rr.left, rr.top, rr.right - rr.left,
                      rr.bottom - rr.top, SWP_NOZORDER | SWP_NOACTIVATE);
       };
-      maybe_rescale(self->pet_.Hwnd());
+      // Pet handles its own WM_DPICHANGED (suggested rect + ScaledW/H);
+      // rescaling it here too double-scaled size and absolute position
+      // depending on message order (AUDIT2/3 P2 双重 DPI 缩放).
       maybe_rescale(self->public_host_.Hwnd());
       // Caption font + icon bitmaps are baked at the old DPI; drop them so the
       // next paint (RebuildPublicItems below) rebuilds at the new one.
@@ -10691,15 +11016,29 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           (lparam &&
            _wcsicmp(reinterpret_cast<LPCWSTR>(lparam), L"ImmersiveColorSet") ==
                0)) {
-        RefreshChameleonPalette();
+        bool chameleon_in_use =
+            self->prefs_.page_bar_style == kChameleonStyleId ||
+            self->prefs_.theme_id == kChameleonStyleId;
         for (auto& fence : self->fences_) {
           if (fence && fence->StyleId() == kChameleonStyleId) {
-            fence->RefreshStyleFromPreset();
+            chameleon_in_use = true;
           }
         }
-        if (self->prefs_.page_bar_style == kChameleonStyleId ||
-            self->prefs_.theme_id == kChameleonStyleId) {
-          self->ApplyChromeTheme();
+        if (chameleon_in_use) {
+          RefreshChameleonPalette();
+          for (auto& fence : self->fences_) {
+            if (fence && fence->StyleId() == kChameleonStyleId) {
+              fence->RefreshStyleFromPreset();
+            }
+          }
+          if (self->prefs_.page_bar_style == kChameleonStyleId ||
+              self->prefs_.theme_id == kChameleonStyleId) {
+            self->ApplyChromeTheme();
+          }
+        } else {
+          // Nobody shows chameleon: don't decode the wallpaper on the UI
+          // thread now; the next chameleon lookup re-samples lazily.
+          InvalidateChameleonPalette();
         }
         self->PushExtensionSettings();
       }
@@ -10768,11 +11107,18 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     case WM_COPYDATA: {
       const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
-      if (cds && cds->dwData == kCliActionMsg && cds->lpData &&
-          cds->cbData >= sizeof(wchar_t)) {
-        const auto* text = static_cast<const wchar_t*>(cds->lpData);
-        self->HandleCliAction(text);
-        return TRUE;
+      if (cds && cds->dwData == kCliActionMsg && cds->lpData) {
+        // cbData-bounded decode + token auth + command whitelist. The
+        // payload is sender-controlled: never treat it as NUL-terminated.
+        std::wstring action;
+        if (ipcguard::DecodeAuthenticatedAction(
+                L"main", cds->lpData, cds->cbData,
+                secguard::IsAllowedMainCliAction, &action)) {
+          self->HandleCliAction(action);
+          return TRUE;
+        }
+        LogLineA("[ipc] rejected unauthenticated/invalid main CLI payload");
+        return FALSE;
       }
       break;
     }
@@ -10929,7 +11275,7 @@ void App::ExportSystemLog(HWND owner) {
   const std::wstring dst = file_buf;
   FILE* f = nullptr;
   if (_wfopen_s(&f, dst.c_str(), L"wb") != 0 || !f) {
-    ShowToast(L"导出失败：无法写入文件");
+    ShowToast(Tr("toast_export_write_failed"));
     return;
   }
 
@@ -10941,7 +11287,7 @@ void App::ExportSystemLog(HWND owner) {
   fclose(f);
 
   if (ok) {
-    ShowToast(L"系统日志已导出：\n" + dst);
+    ShowToast(TrFmt("toast_log_exported", dst));
     // 顺手用资源管理器定位到文件，省得用户去找
     PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(dst.c_str());
     if (pidl) {
@@ -10949,7 +11295,7 @@ void App::ExportSystemLog(HWND owner) {
       ILFree(pidl);
     }
   } else {
-    ShowToast(L"导出失败：写入过程中出错");
+    ShowToast(Tr("toast_export_write_error"));
   }
 }
 
@@ -10976,11 +11322,11 @@ std::vector<BYTE> App::EnsureTotpMasterKey() {
 
 void App::OpenTotpAccountDialog(bool unlock_mode) {
   if (totp_export_in_progress_) {
-    ShowToast(L"正在导出验证器，完成后可切换账号");
+    ShowToast(Tr("toast_totp_exporting_switch"));
     return;
   }
   if (totp_widget_.Importing()) {
-    ShowToast(L"正在导入验证器，完成后可切换账号");
+    ShowToast(Tr("toast_totp_importing_switch"));
     return;
   }
   HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
@@ -10992,18 +11338,18 @@ void App::OpenTotpAccountDialog(bool unlock_mode) {
     if (!key.empty()) {
       SecureZeroMemory(key.data(), key.size());
     }
-    ShowToast(L"验证器账号已就绪");
+    ShowToast(Tr("toast_totp_account_ready"));
   }
   PushExtensionSettings();
 }
 
 void App::LogoutTotpAccount() {
   if (totp_export_in_progress_) {
-    ShowToast(L"正在导出验证器，完成后可退出登录");
+    ShowToast(Tr("toast_totp_exporting_logout"));
     return;
   }
   if (totp_widget_.Importing()) {
-    ShowToast(L"正在导入验证器，完成后可退出登录");
+    ShowToast(Tr("toast_totp_importing_logout"));
     return;
   }
   // VaultHttpLogout 内部清在线笔记待上传队列镜像与磁盘缓存正文
@@ -11019,12 +11365,12 @@ void App::LogoutTotpAccount() {
   prefs_.totp_panel_open = false;
   SavePrefsChecked();
   PushExtensionSettings();
-  ShowToast(L"已退出云同步账号");
+  ShowToast(Tr("toast_cloud_signed_out"));
 }
 
 void App::OpenSshTerminal() {
   if (!prefs_.ssh_terminal_enabled) {
-    ShowToast(L"SSH 终端未启用 — 请在设置 → 扩展功能中打开");
+    ShowToast(Tr("toast_ssh_disabled"));
     return;
   }
   if (!LaunchOrFocusDeskTerm(prefs_.theme_id, prefs_.ui_theme)) {
@@ -11055,7 +11401,7 @@ void App::ToggleTotpWidget() {
 
   if (totp_widget_.IsVisible()) {
     if (totp_export_in_progress_) {
-      ShowToast(L"正在导出验证器，完成后可收起面板");
+      ShowToast(Tr("toast_totp_exporting_hide"));
       return;
     }
     totp_widget_.Hide();
@@ -11091,7 +11437,7 @@ void App::OpenTotpAddDialog() {
     return;
   }
   if (totp_export_in_progress_) {
-    ShowToast(L"正在导出验证器，稍后再添加");
+    ShowToast(Tr("toast_totp_exporting_add_later"));
     return;
   }
 
@@ -11105,7 +11451,7 @@ void App::OpenTotpAddDialog() {
   if (key.empty()) {
     if (totp_widget_.Importing()) {
       // 导入在途且主密钥已被清（外部登出等）：不弹可换号的账号窗。
-      ShowToast(L"正在导入验证器，完成后可添加");
+      ShowToast(Tr("toast_totp_importing_add"));
       return;
     }
     bool local_only = false;
@@ -11139,7 +11485,7 @@ void App::OpenTotpAddDialog() {
   PushExtensionSettings();
   SyncPageChrome();
   if (cloud) {
-    ShowToast(L"正在导入 " + std::to_wstring(total) + L" 个验证器…");
+    ShowToast(TrFmt("toast_totp_importing_n", std::to_wstring(total)));
   }
 
   totp_widget_.AddEntriesAsync(
@@ -11164,7 +11510,7 @@ void App::OpenTotpAddDialog() {
                       MB_ICONINFORMATION | MB_OK);
           return;
         }
-        ShowToast(L"已添加 " + std::to_wstring(saved) + L" 个验证器");
+        ShowToast(TrFmt("toast_totp_added_n", std::to_wstring(saved)));
       });
   if (!key.empty()) {
     SecureZeroMemory(key.data(), key.size());
@@ -11173,7 +11519,7 @@ void App::OpenTotpAddDialog() {
 
 void App::ExportTotpQr(HWND owner_hint) {
   if (totp_export_in_progress_) {
-    ShowToast(L"验证器导出正在进行中…");
+    ShowToast(Tr("toast_totp_export_busy"));
     return;
   }
   if (!totp_widget_.Hwnd()) return;
@@ -11192,7 +11538,7 @@ void App::ExportTotpQr(HWND owner_hint) {
   std::vector<BYTE> key = VaultHttpGetMasterKey();
   bool local_only = false;
   if (key.empty() && totp_widget_.Importing()) {
-    ShowToast(L"正在导入验证器，完成后可导出");
+    ShowToast(Tr("toast_totp_importing_export"));
     totp_export_in_progress_ = false;
     totp_widget_.SetExporting(false);
     return;
@@ -11221,7 +11567,7 @@ void App::ExportTotpQr(HWND owner_hint) {
   const std::wstring source_label =
       cloud ? L"云端 + 本机"
             : (VaultHttpLoggedIn() ? L"仅本机（不含云端）" : L"仅本机");
-  if (cloud) ShowToast(L"正在拉取最新验证器账号…");
+  if (cloud) ShowToast(Tr("toast_totp_pulling"));
 
   // 每次导出都重新拉取合并，后续新增的账号自动包含在内；
   // 云端拉取在后台线程，不冻 UI。
@@ -11327,13 +11673,13 @@ void App::ExportTotpQr(HWND owner_hint) {
             return;
           }
           if (res.files.size() > 1) {
-            ShowToast(L"已导出 " + std::to_wstring(res.exported) +
-                      L" 个验证器二维码（共 " +
-                      std::to_wstring(res.files.size()) + L" 张）到 " +
-                      res.files.front());
+            ShowToast(TrFmt("toast_totp_qr_exported_multi",
+                            std::to_wstring(res.exported),
+                            std::to_wstring(res.files.size()),
+                            res.files.front()));
           } else {
-            ShowToast(L"已导出 " + std::to_wstring(res.exported) +
-                      L" 个验证器二维码到 " + res.files.front());
+            ShowToast(TrFmt("toast_totp_qr_exported",
+                            std::to_wstring(res.exported), res.files.front()));
           }
         };
         run();
@@ -11349,7 +11695,7 @@ void App::ExportTotpQr(HWND owner_hint) {
   if (!started) {
     totp_export_in_progress_ = false;
       totp_widget_.SetExporting(false);
-    ShowToast(L"验证器正忙（导入或导出进行中），稍后再试");
+    ShowToast(Tr("toast_totp_busy"));
   }
 }
 

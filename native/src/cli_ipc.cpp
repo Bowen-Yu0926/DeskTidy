@@ -1,6 +1,7 @@
 #include "cli_ipc.h"
 
 #include "instance_lock.h"
+#include "ipc_guard.h"
 
 #include <Windows.h>
 #include <string>
@@ -29,7 +30,8 @@ bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
     }
   }
   bool ok = false;
-  if (hwnd) {
+  const std::wstring wrapped = ipcguard::Wrap(L"main", action);
+  if (hwnd && !wrapped.empty()) {
     if (out_pid) {
       DWORD pid = 0;
       GetWindowThreadProcessId(hwnd, &pid);
@@ -37,8 +39,8 @@ bool ForwardCliToRunningInstance(const std::wstring& action, DWORD* out_pid) {
     }
     COPYDATASTRUCT cds{};
     cds.dwData = kCliActionMsg;
-    cds.cbData = static_cast<DWORD>((action.size() + 1) * sizeof(wchar_t));
-    cds.lpData = const_cast<wchar_t*>(action.c_str());
+    cds.cbData = static_cast<DWORD>((wrapped.size() + 1) * sizeof(wchar_t));
+    cds.lpData = const_cast<wchar_t*>(wrapped.c_str());
     DWORD_PTR res = 0;
     ok = SendMessageTimeoutW(hwnd, WM_COPYDATA, 0,
                              reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG,

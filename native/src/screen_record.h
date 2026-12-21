@@ -16,6 +16,10 @@ bool ScreenRecordSessionLive();
 bool IsScreenRecordPaused();
 void PauseScreenRecord(bool pause);
 void StopScreenRecord();
+// Theme linkage: repaint open REC badge/border windows with the current
+// six-theme palette (they read theme_surface in Paint but nothing
+// invalidated them on a theme switch).
+void RefreshScreenRecordTheme();
 // P1-25 + audit #16: after a crash, recover an orphan recording from
 // screen_record_state.json (terminate a still-live orphan ffmpeg, then
 // remux/merge its segments). ASYNC: the ffmpeg waits run on a background

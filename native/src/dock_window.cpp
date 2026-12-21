@@ -48,6 +48,35 @@ void AddRoundRect(Gdiplus::GraphicsPath* path, int w, int h, int radius) {
   path->AddArc(0, rh - rr, rr, rr, 90, 90);
   path->CloseFigure();
 }
+
+// Straight-alpha -> premultiplied fix-up for ULW, only where a channel
+// exceeds alpha (GDI+ output is already premultiplied; re-multiplying
+// it would double-darken). Runs once per cached background, not per
+// hover-animation frame.
+void PremultiplySurface(void* bits, int w, int h) {
+  if (!bits || w <= 0 || h <= 0) {
+    return;
+  }
+  auto* px = static_cast<uint32_t*>(bits);
+  const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
+  for (size_t i = 0; i < total; ++i) {
+    const uint32_t c = px[i];
+    const uint32_t a = (c >> 24) & 0xFFu;
+    if (a == 0) {
+      px[i] = 0;
+    } else if (a < 255) {
+      uint32_t r = (c >> 16) & 0xFFu;
+      uint32_t g_ch = (c >> 8) & 0xFFu;
+      uint32_t b = c & 0xFFu;
+      if (r > a || g_ch > a || b > a) {
+        r = (r * a + 127u) / 255u;
+        g_ch = (g_ch * a + 127u) / 255u;
+        b = (b * a + 127u) / 255u;
+        px[i] = (a << 24) | (r << 16) | (g_ch << 8) | b;
+      }
+    }
+  }
+}
 }  // namespace
 
 std::vector<std::wstring> SplitDockCsv(const std::wstring& csv) {
@@ -131,6 +160,7 @@ void DockWindow::Destroy() {
     hwnd_ = nullptr;
   }
   ReleaseLayerBuffer();
+  ReleaseBgBuffer();
 }
 
 void DockWindow::EnsureTooltip() {
@@ -364,6 +394,7 @@ void DockWindow::SetOpacity(float opacity) {
     opacity = 1.0f;
   }
   fill_alpha_ = static_cast<BYTE>(opacity * 255.f + 0.5f);
+  bg_valid_ = false;
   Present();
 }
 
@@ -374,6 +405,8 @@ void DockWindow::SetFenceStyle(const FenceStylePreset* preset) {
     return;  // SyncPageChrome 重推同一预设不重绘
   }
   preset_fp_ = fp;
+  bg_valid_ = false;
+  pal_valid_ = false;
   Present();
 }
 
@@ -795,6 +828,7 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       slots_.clear();
       ReleaseLayerBuffer();
+      ReleaseBgBuffer();
       tip_ = nullptr;
       return 0;
     default:
@@ -803,15 +837,18 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   return DefWindowProcW(hwnd_, msg, wparam, lparam);
 }
 
-void DockWindow::Paint(HDC hdc) {
-  RECT rc{};
-  GetClientRect(hwnd_, &rc);
-  const int w = (std::max)(1, static_cast<int>(rc.right));
-  const int h = (std::max)(1, static_cast<int>(rc.bottom));
+const theme_surface::Palette& DockWindow::Palette() {
+  if (!pal_valid_ || pal_fp_ != preset_fp_) {
+    pal_ = preset_ ? theme_surface::Derive(*preset_)
+                   : theme_surface::Palette{};
+    pal_fp_ = preset_fp_;
+    pal_valid_ = true;
+  }
+  return pal_;
+}
+
+void DockWindow::PaintBackground(HDC hdc, int w, int h) {
   const int radius = (std::max)(4, metrics_.radius);
-  const int btn = (std::max)(24, metrics_.btn);
-  const int icon = (std::max)(16, metrics_.icon);
-  const int glow = (std::max)(2, metrics_.glow);
   const int pill_rad = (std::min)(
       (std::max)(radius, (std::min)(w - 1, h - 1) / 2),
       (std::min)(w - 1, h - 1) / 2);
@@ -824,11 +861,8 @@ void DockWindow::Paint(HDC hdc) {
     // 成套主题派生：三停靠渐变，alpha = dock_alpha × 用户不透明度
     // （fill_alpha_/255）；边 edge_color + 内 plate_edge，光
     // sheen_color。无预设时回退原深色玻璃。
-    theme_surface::Palette pal;
+    const theme_surface::Palette& pal = Palette();
     const bool themed = preset_ != nullptr;
-    if (themed) {
-      pal = theme_surface::Derive(*preset_);
-    }
     auto cr = [](COLORREF c, int a) {
       return Gdiplus::Color(
           static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
@@ -925,6 +959,32 @@ void DockWindow::Paint(HDC hdc) {
       }
     }
 
+  }
+}
+
+void DockWindow::PaintForeground(HDC hdc, int w, int h) {
+  const int btn = (std::max)(24, metrics_.btn);
+  const int icon = (std::max)(16, metrics_.icon);
+  bool any_glow = false;
+  for (const auto& s : slots_) {
+    if (s.anim_t > 0.02f) {
+      any_glow = true;
+      break;
+    }
+  }
+  if (any_glow) {
+    // Glow composites over the cached premultiplied background — GDI+'s
+    // native PARGB source-over, same result as the old draw-then-scan.
+    const theme_surface::Palette& pal = Palette();
+    const bool themed = preset_ != nullptr;
+    auto cr = [](COLORREF c, int a) {
+      return Gdiplus::Color(
+          static_cast<BYTE>((std::max)(0, (std::min)(255, a))),
+          GetRValue(c), GetGValue(c), GetBValue(c));
+    };
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     for (size_t i = 0; i < slots_.size(); ++i) {
       const float t = slots_[i].anim_t;
       if (t > 0.02f) {
@@ -932,7 +992,6 @@ void DockWindow::Paint(HDC hdc) {
         const int icon_pad = (std::max)(0, (btn - icon) / 2);
         const int hx = s.bounds.left - icon_pad;
         const int hy = s.bounds.top - icon_pad;
-        (void)glow;
         const int hr = (std::max)(10, btn / 3);
         const int hrr = (std::min)(hr * 2, btn);
         Gdiplus::GraphicsPath hpath;
@@ -960,28 +1019,6 @@ void DockWindow::Paint(HDC hdc) {
                                  : Gdiplus::Color(a_rim, 255, 255, 255),
                           1.0f);
         g.DrawPath(&hrim, &hpath);
-      }
-    }
-  }
-  if (layer_bits_ && layer_buf_w_ == w && layer_buf_h_ == h) {
-    auto* px = static_cast<uint32_t*>(layer_bits_);
-    const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
-    for (size_t i = 0; i < total; ++i) {
-      const uint32_t c = px[i];
-      const uint32_t a = (c >> 24) & 0xFFu;
-      if (a == 0) {
-        px[i] = 0;
-      } else if (a < 255) {
-        uint32_t r = (c >> 16) & 0xFFu;
-        uint32_t g_ch = (c >> 8) & 0xFFu;
-        uint32_t b = c & 0xFFu;
-        // 仅在通道大于 alpha（直通像素）时做预乘，避免对 GDI+ 已预乘像素二次压暗发黑。
-        if (r > a || g_ch > a || b > a) {
-          r = (r * a + 127u) / 255u;
-          g_ch = (g_ch * a + 127u) / 255u;
-          b = (b * a + 127u) / 255u;
-          px[i] = (a << 24) | (r << 16) | (g_ch << 8) | b;
-        }
       }
     }
   }
@@ -1062,13 +1099,33 @@ void DockWindow::Present() {
   GetWindowRect(hwnd_, &wr);
   const int w = (std::max)(1, static_cast<int>(wr.right - wr.left));
   const int h = (std::max)(1, static_cast<int>(wr.bottom - wr.top));
-  if (!EnsureLayerBuffer(w, h)) {
+  if (!EnsureLayerBuffer(w, h) || !EnsureBgBuffer(w, h)) {
     return;
   }
   HDC mem = layer_dc_;
-  void* bits = layer_bits_;
-  std::memset(bits, 0, static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-  Paint(mem);
+  // Static background cache: re-render only when size/theme/opacity/
+  // radius change. Hover frames then cost one memcpy + glow + icons
+  // instead of the full GDI+ capsule + whole-surface premultiply scan.
+  uint64_t bg_key = 1469598103934665603ull;
+  auto mix = [&bg_key](uint64_t v) {
+    bg_key ^= v + 0x9e3779b97f4a7c15ull + (bg_key << 6) + (bg_key >> 2);
+  };
+  mix(static_cast<uint64_t>(w));
+  mix(static_cast<uint64_t>(h));
+  mix(preset_fp_);
+  mix(fill_alpha_);
+  mix(static_cast<uint64_t>(metrics_.radius));
+  mix(preset_ ? 1 : 0);
+  const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+  if (!bg_valid_ || bg_key != bg_key_) {
+    std::memset(bg_bits_, 0, bytes);
+    PaintBackground(bg_dc_, w, h);
+    PremultiplySurface(bg_bits_, w, h);
+    bg_key_ = bg_key;
+    bg_valid_ = true;
+  }
+  std::memcpy(layer_bits_, bg_bits_, bytes);
+  PaintForeground(mem, w, h);
   HDC screen = GetDC(nullptr);
   if (!screen) {
     return;
@@ -1091,33 +1148,35 @@ void DockWindow::RefreshLayer() {
   }
 }
 
-void DockWindow::ReleaseLayerBuffer() {
-  if (layer_dc_ && layer_old_) {
-    SelectObject(layer_dc_, layer_old_);
-    layer_old_ = nullptr;
+namespace {
+void ReleaseDibBuffer(HDC* dc, HBITMAP* dib, HGDIOBJ* old, void** bits,
+                      int* buf_w, int* buf_h) {
+  if (*dc && *old) {
+    SelectObject(*dc, *old);
+    *old = nullptr;
   }
-  if (layer_dib_) {
-    DeleteObject(layer_dib_);
-    layer_dib_ = nullptr;
+  if (*dib) {
+    DeleteObject(*dib);
+    *dib = nullptr;
   }
-  if (layer_dc_) {
-    DeleteDC(layer_dc_);
-    layer_dc_ = nullptr;
+  if (*dc) {
+    DeleteDC(*dc);
+    *dc = nullptr;
   }
-  layer_bits_ = nullptr;
-  layer_buf_w_ = 0;
-  layer_buf_h_ = 0;
+  *bits = nullptr;
+  *buf_w = 0;
+  *buf_h = 0;
 }
 
-bool DockWindow::EnsureLayerBuffer(int w, int h) {
+bool EnsureDibBuffer(HDC* dc, HBITMAP* dib, HGDIOBJ* old, void** bits,
+                     int* buf_w, int* buf_h, int w, int h) {
   if (w <= 0 || h <= 0) {
     return false;
   }
-  if (layer_dc_ && layer_dib_ && layer_bits_ && layer_buf_w_ == w &&
-      layer_buf_h_ == h) {
+  if (*dc && *dib && *bits && *buf_w == w && *buf_h == h) {
     return true;
   }
-  ReleaseLayerBuffer();
+  ReleaseDibBuffer(dc, dib, old, bits, buf_w, buf_h);
   HDC screen = GetDC(nullptr);
   if (!screen) {
     return false;
@@ -1130,23 +1189,49 @@ bool DockWindow::EnsureLayerBuffer(int w, int h) {
   bmi.bmiHeader.biPlanes = 1;
   bmi.bmiHeader.biBitCount = 32;
   bmi.bmiHeader.biCompression = BI_RGB;
-  void* bits = nullptr;
-  HBITMAP dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  void* new_bits = nullptr;
+  HBITMAP new_dib =
+      CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &new_bits, nullptr, 0);
   ReleaseDC(nullptr, screen);
-  if (!mem || !dib || !bits) {
-    if (dib) {
-      DeleteObject(dib);
+  if (!mem || !new_dib || !new_bits) {
+    if (new_dib) {
+      DeleteObject(new_dib);
     }
     if (mem) {
       DeleteDC(mem);
     }
     return false;
   }
-  layer_old_ = SelectObject(mem, dib);
-  layer_dc_ = mem;
-  layer_dib_ = dib;
-  layer_bits_ = bits;
-  layer_buf_w_ = w;
-  layer_buf_h_ = h;
+  *old = SelectObject(mem, new_dib);
+  *dc = mem;
+  *dib = new_dib;
+  *bits = new_bits;
+  *buf_w = w;
+  *buf_h = h;
   return true;
+}
+}  // namespace
+
+void DockWindow::ReleaseLayerBuffer() {
+  ReleaseDibBuffer(&layer_dc_, &layer_dib_, &layer_old_, &layer_bits_,
+                   &layer_buf_w_, &layer_buf_h_);
+}
+
+bool DockWindow::EnsureLayerBuffer(int w, int h) {
+  return EnsureDibBuffer(&layer_dc_, &layer_dib_, &layer_old_, &layer_bits_,
+                         &layer_buf_w_, &layer_buf_h_, w, h);
+}
+
+void DockWindow::ReleaseBgBuffer() {
+  ReleaseDibBuffer(&bg_dc_, &bg_dib_, &bg_old_, &bg_bits_, &bg_buf_w_,
+                   &bg_buf_h_);
+  bg_valid_ = false;
+}
+
+bool DockWindow::EnsureBgBuffer(int w, int h) {
+  if (bg_buf_w_ != w || bg_buf_h_ != h) {
+    bg_valid_ = false;
+  }
+  return EnsureDibBuffer(&bg_dc_, &bg_dib_, &bg_old_, &bg_bits_, &bg_buf_w_,
+                         &bg_buf_h_, w, h);
 }

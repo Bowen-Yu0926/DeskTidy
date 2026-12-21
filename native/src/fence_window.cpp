@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cwstdio>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -625,6 +626,12 @@ const std::unordered_set<std::wstring>& CutPathSet() {
 // runs per cell inside hit-test and paint loops.
 int FenceWindow::S(int px) const {
   if (dpi_ <= 0) {
+    if (!hwnd_) {
+      // No window yet: FenceDpi falls back to the system DPI, which may be
+      // another monitor's. Use it for this call only — caching it poisoned
+      // every later S() until the next WM_DPICHANGED (AUDIT2/3 P2).
+      return MulDiv(px, FenceDpi(nullptr), 96);
+    }
     dpi_ = FenceDpi(hwnd_);
   }
   return MulDiv(px, dpi_, 96);
@@ -2498,8 +2505,11 @@ void FenceWindow::ApplyZoomWheel(int delta) {
   if (view_mode_ == "list" || delta == 0) {
     return;
   }
-  // Python: 0.15 step per notch → 15 percentage points.
-  const int notches = delta / WHEEL_DELTA;
+  // Python: 0.15 step per notch → 15 percentage points. Accumulate
+  // sub-notch deltas from high-precision wheels instead of dropping them.
+  const int total = wheel_zoom_rem_ + delta;
+  const int notches = total / WHEEL_DELTA;
+  wheel_zoom_rem_ = total - notches * WHEEL_DELTA;
   if (notches == 0) {
     return;
   }
@@ -6741,6 +6751,14 @@ LRESULT CALLBACK RenameEditProc(HWND hwnd, UINT msg, WPARAM wparam,
 void FenceWindow::CommitRenameAndAdvance(int delta) {
   const int from = rename_index_;
   FinishInlineRename(true);
+  if (rename_edit_) {
+    // Invalid/duplicate name: FinishInlineRename kept the EDIT open with the
+    // user's text (toast shown). Advancing would BeginInlineRename on the
+    // next cell, whose FinishInlineRename(false) silently discarded that
+    // text (AUDIT2/3 P2 Tab 非法名丢弃). Stay and let the user fix it.
+    SetFocus(rename_edit_);
+    return;
+  }
   if (from < 0 || cells_.empty() || delta == 0) {
     return;
   }
@@ -6784,9 +6802,14 @@ void FenceWindow::BeginInlineRename() {
   if (index < 0 || cells_[static_cast<size_t>(index)].item.path.empty()) {
     return;
   }
+  if (rename_edit_ && rename_index_ >= 0) {
+    // Already renaming an icon: refocus instead of discarding the text.
+    SetFocus(rename_edit_);
+    return;
+  }
   SelectOnly(index);
   if (rename_edit_) {
-    FinishInlineRename(false);
+    FinishInlineRename(false);  // title rename in progress: switch target
   }
   rename_index_ = index;
   RECT label{};
@@ -6841,6 +6864,10 @@ void FenceWindow::BeginTitleInlineRename() {
   if (!hwnd_ || !show_title_) {
     return;
   }
+  if (rename_edit_ && rename_index_ == -2) {
+    SetFocus(rename_edit_);
+    return;
+  }
   if (rename_edit_) {
     FinishInlineRename(false);
   }
@@ -6881,6 +6908,42 @@ void FenceWindow::BeginTitleInlineRename() {
   SetWindowLongPtrW(rename_edit_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
   SendMessageW(rename_edit_, EM_SETSEL, 0, -1);
   SetFocus(rename_edit_);
+}
+
+void FenceWindow::RepositionRenameEdit() {
+  if (!rename_edit_ || !hwnd_ || rename_finishing_) {
+    return;
+  }
+  RECT label{};
+  if (rename_index_ == -2) {
+    if (!TitleLabelRect(&label)) {
+      return;
+    }
+  } else if (rename_index_ >= 0 &&
+             rename_index_ < static_cast<int>(cells_.size())) {
+    if (!IconLabelRect(static_cast<size_t>(rename_index_), &label)) {
+      label = cells_[static_cast<size_t>(rename_index_)].bounds;
+    }
+  } else {
+    return;
+  }
+  POINT origin{label.left, label.top};
+  ClientToScreen(hwnd_, &origin);
+  RECT edit_rc{};
+  GetWindowRect(rename_edit_, &edit_rc);
+  const int edit_w = edit_rc.right - edit_rc.left;
+  const int edit_h = edit_rc.bottom - edit_rc.top;
+  const RECT work = WorkAreaAtPoint(origin);
+  const int rx = (std::max)(static_cast<int>(work.left),
+                            (std::min)(static_cast<int>(origin.x),
+                                       static_cast<int>(work.right) - edit_w));
+  const int ry = (std::max)(static_cast<int>(work.top),
+                            (std::min)(static_cast<int>(origin.y),
+                                       static_cast<int>(work.bottom) - edit_h));
+  if (rx != edit_rc.left || ry != edit_rc.top) {
+    SetWindowPos(rename_edit_, HWND_TOPMOST, rx, ry, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE);
+  }
 }
 
 void FenceWindow::FinishInlineRename(bool commit, bool focus_loss) {
@@ -7006,6 +7069,10 @@ void FenceWindow::PasteClipboardFiles(bool as_link) {
 void FenceWindow::ShowFenceMenu(POINT screen) {
   // Host Explorer's folder-background menu with DeskTidy cascading extras
   // (Sort / View / Opacity / Pages / Style / Portal) — Fences blank-menu parity.
+  // A style hover preview must never outlive its menu (AUDIT2/3 A2): if a
+  // previous menu ended without committing or reverting, roll back now so
+  // the previewed style cannot become the snapshot baseline for this menu.
+  RevertStylePreview();
   if (hwnd_) {
     KillTimer(hwnd_, kTimerAutoHide);
   }
@@ -7089,8 +7156,8 @@ void FenceWindow::ShowFenceMenu(POINT screen) {
               !position_locked_),
       leaf(Tr("fence_refresh"), kExtFenceRefresh),
       leaf(Tr("fence_filter"), kExtFenceFilter),
-      leaf(L"锁定位置", kExtFenceLock, position_locked_),
-      leaf(L"锁定内容", kExtFenceLockContent, content_locked_),
+      leaf(Tr("fence_lock_position"), kExtFenceLock, position_locked_),
+      leaf(Tr("fence_lock_content"), kExtFenceLockContent, content_locked_),
       leaf(Tr("fence_hide"), kExtFenceHide),
       leaf(Tr("fence_dissolve"), kExtFenceDissolve),
       leaf(portal_path_.empty() ? Tr("fence_portal_set")
@@ -7274,7 +7341,8 @@ if (!position_locked_) {
     } else if (rc == kExtFencePortalSet) {
       BROWSEINFOW bi{};
       bi.hwndOwner = hwnd_;
-      bi.lpszTitle = L"选择要镜像的文件夹";
+      const std::wstring portal_pick_title = Tr("fence_portal_pick_title");
+      bi.lpszTitle = portal_pick_title.c_str();
       bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
       PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
       if (pidl) {
@@ -7381,6 +7449,16 @@ if (!position_locked_) {
     rearm_auto_hide();
     return;
   }
+  // AUDIT2/3 A2: picking a non-style command (rename/collapse/page/…) used
+  // to keep the hover-previewed style and leave style_preview_active_ set,
+  // so the next menu snapshotted the polluted style as its baseline. Only
+  // an explicit style pick commits the preview; everything else reverts
+  // first, then runs its command on the restored fence.
+  const bool picked_style =
+      cmd >= 100 && cmd < 100 + static_cast<int>(all.size());
+  if (!picked_style) {
+    RevertStylePreview();
+  }
   if (cmd == 17) {
     if (on_open_settings_) {
       on_open_settings_();
@@ -7408,7 +7486,8 @@ if (!position_locked_) {
     } else {
       BROWSEINFOW bi{};
       bi.hwndOwner = hwnd_;
-      bi.lpszTitle = L"选择要镜像的文件夹";
+      const std::wstring portal_pick_title = Tr("fence_portal_pick_title");
+      bi.lpszTitle = portal_pick_title.c_str();
       bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
       PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
       if (pidl) {
@@ -7469,8 +7548,9 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     return 0;
   }
   if (msg == WM_DPICHANGED) {
-    // Drop the cached DPI so S() re-queries on the new monitor.
-    dpi_ = 0;
+    // Adopt the DPI the message carries (LOWORD = X DPI); 0 = re-query.
+    const int new_dpi = static_cast<int>(LOWORD(wparam));
+    dpi_ = new_dpi > 0 ? new_dpi : 0;
     InvalidatePanelChromeCache();
     if (hwnd_ && collapsed_) {
       RECT rc{};
@@ -7478,8 +7558,11 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       SetOverlayScreenPos(hwnd_, rc.left, rc.top, rc.right - rc.left,
                           S(kCollapsedH0), SWP_NOZORDER);
     }
-    LayoutCells();
-    PresentLayered();
+    // Icon HICONs / premultiplied cache were built at the old DPI size;
+    // reload at the new IconSizePx instead of stretching stale bitmaps
+    // (AUDIT2/3 P2 DPI 变化不重载图标). Also layouts + presents.
+    RebuildIconsForZoom();
+    RepositionRenameEdit();
   }
   if (msg == WM_APP + 60) {
     const int vk = static_cast<int>(wparam);
@@ -7508,6 +7591,13 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     // resize, collapse, page geometry, band raises — so the drop shadow
     // follows from this one seat instead of chasing each call site.
     SyncShadow();
+    // The rename popup EDIT is not a child; keep it glued to its label.
+    RepositionRenameEdit();
+  }
+  if (msg == WM_SHOWWINDOW && !wparam && rename_edit_) {
+    // Page switch / hide: a floating rename box over another page would
+    // edit an invisible icon. Commit like focus loss (invalid reverts).
+    FinishInlineRename(true, /*focus_loss=*/true);
   }
   switch (msg) {
     case WM_NCHITTEST: {
@@ -7573,20 +7663,34 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         ApplyZoomWheel(delta);
         return 0;
       }
-      scroll_y_ -= delta / 2;
+      // Accumulate sub-notch deltas: delta/2 alone swallowed |delta| < 2
+      // from high-precision wheels entirely (AUDIT2/3 P2).
+      const int total = wheel_scroll_rem_ + delta;
+      const int step = total / 2;
+      wheel_scroll_rem_ = total - step * 2;
+      if (step == 0) {
+        return 0;
+      }
+      scroll_y_ -= step;
       ClampScroll();
       LayoutCells();
       PresentLayered();
+      RepositionRenameEdit();
       return 0;
     }
     case WM_MENUSELECT: {
-      // F8: hover over a style item previews it (reverted on cancel).
+      // F8: hover over a style item previews it (reverted on cancel, on
+      // picking a non-style command, and when the hover leaves the style
+      // submenu for another item — AUDIT2/3 A2).
       if (style_menu_open_ && !(HIWORD(wparam) & MF_POPUP)) {
         const UINT id = LOWORD(wparam);
         const auto all = AllFenceStyles();
         if (id >= 100 && id < 100 + all.size()) {
           PreviewStyleId(all[id - 100]->id);
           return 0;
+        }
+        if (id != 0xFFFF) {  // 0xFFFF = menu closed, handled by caller
+          RevertStylePreview();
         }
       }
       break;
@@ -9349,10 +9453,12 @@ void FenceWindow::Paint(HDC hdc) {
     const int body_h = clip_bottom - header;
     if (!any_filled && !icon_dragging_ && !drop_preview_ &&
         (rc.right - rc.left) >= S(120) && body_h >= S(40)) {
-      const wchar_t* hint = FilterActive() ? L"没有匹配的图标"
-                            : !portal_path_.empty() ? L"此文件夹为空"
-                            : content_locked_ ? L"内容已锁定"
-                                              : L"将图标拖到这里";
+      const std::wstring hint_text =
+          Tr(FilterActive() ? "fence_empty_no_match"
+             : !portal_path_.empty() ? "fence_empty_portal"
+             : content_locked_ ? "fence_empty_locked"
+                               : "fence_empty_drop");
+      const wchar_t* hint = hint_text.c_str();
       Gdiplus::SolidBrush hint_brush(Gdiplus::Color(
           115, GetRValue(caption_color_), GetGValue(caption_color_),
           GetBValue(caption_color_)));
@@ -9526,7 +9632,12 @@ void FenceWindow::Paint(HDC hdc) {
     const int fy = rc.bottom - footer_h - S(4);
     std::wstring footer;
     if (GetTickCount() < footer_zoom_hint_until_) {
-      footer = L"图标大小 " + std::to_wstring(icon_zoom_percent_) + L"%";
+      {
+        wchar_t buf[64];
+        swprintf_s(buf, Tr("fence_footer_icon_size").c_str(),
+                   icon_zoom_percent_);
+        footer = buf;
+      }
     } else {
       int filled = 0;
       int sel_cnt = 0;
@@ -9540,10 +9651,16 @@ void FenceWindow::Paint(HDC hdc) {
       }
       if (filled > 0) {
         if (sel_cnt > 0) {
-          footer = L"已选 " + std::to_wstring(sel_cnt) + L" / 共 " +
-                   std::to_wstring(filled) + L" 项";
+          wchar_t buf[64];
+          swprintf_s(buf, Tr("fence_footer_selected").c_str(), sel_cnt,
+                     filled);
+          footer = buf;
         } else {
-          footer = L"共 " + std::to_wstring(filled) + L" 项";
+          {
+            wchar_t buf[64];
+            swprintf_s(buf, Tr("fence_footer_total").c_str(), filled);
+            footer = buf;
+          }
         }
       }
     }

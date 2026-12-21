@@ -4,6 +4,7 @@
 #include "paths_util.h"
 #include "rule_store.h"
 #include "ui_theme.h"
+#include "webview_guard.h"
 
 #include <objbase.h>
 #ifndef interface
@@ -285,13 +286,7 @@ std::wstring FindSettingsHtml() {
 }
 
 std::wstring FileUrlFromPath(const std::wstring& path) {
-  std::wstring abs = path;
-  for (auto& c : abs) {
-    if (c == L'\\') {
-      c = L'/';
-    }
-  }
-  return L"file:///" + abs;
+  return webguard::FileUrlFromPath(path);
 }
 
 // 宿主底色随界面主题（深色不再白闪）：窗口/宿主类画刷不写死浅色，
@@ -505,6 +500,9 @@ bool SettingsWindow::CreateWebView() {
                               .Get());
                       controller->put_IsVisible(TRUE);
                       ResizeWebView();
+                      webguard::HardenSettings(web);
+                      webguard::InstallNavigationGuards(
+                          web, /*allow_app_desknote=*/false);
                       EventRegistrationToken token{};
                       if (SUCCEEDED(web->add_WebMessageReceived(
                               Callback<ICoreWebView2WebMessageReceivedEventHandler>(
@@ -512,12 +510,13 @@ bool SettingsWindow::CreateWebView() {
                                                 ICoreWebView2WebMessageReceivedEventArgs*
                                                     args) -> HRESULT {
                                     if (!alive || !*alive) return S_OK;
-                                    LPWSTR raw = nullptr;
-                                    if (SUCCEEDED(args->TryGetWebMessageAsString(
-                                            &raw)) &&
-                                        raw) {
-                                      OnWebMessage(raw);
-                                      CoTaskMemFree(raw);
+                                    std::wstring message;
+                                    if (webguard::AcceptWebMessage(
+                                            args,
+                                            /*allow_app_desknote=*/false,
+                                            /*max_chars=*/4u << 20,
+                                            &message)) {
+                                      OnWebMessage(message);
                                     }
                                     return S_OK;
                                   })
@@ -580,7 +579,10 @@ void SettingsWindow::NavigateFallback() {
              rgb.r, rgb.g, rgb.b,
              CurrentUiThemeIsDark() ? L"#EEF2F7" : L"#1A2332");
   const std::wstring html =
-      L"<!DOCTYPE html><html><body style='" + std::wstring(style) +
+      L"<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-"
+      L"Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+      L"</head><body style='" +
+      std::wstring(style) +
       L"'>"
       L"<h2>DeskTidy \u8bbe\u7f6e</h2>"
       L"<p>\u8bbe\u7f6e\u9875\u52a0\u8f7d\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5 "
@@ -650,6 +652,7 @@ void SettingsWindow::DestroyWebView() {
   web_available_ = false;
   web_creating_ = false;
   web_ready_ = false;
+  webguard::ResetSuspendState(suspend_state_);
 }
 
 void SettingsWindow::ResizeWebView() {
@@ -1144,6 +1147,7 @@ void SettingsWindow::PushAdminUsers(bool ok, const std::wstring& rows_json,
                                     const std::wstring& error) {
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !web_ready_) return;
+  webguard::ResumeForHostCall(suspend_state_, web);
 
   const std::wstring script =
       L"(function(){try{"
@@ -1162,6 +1166,7 @@ void SettingsWindow::PushAdminUsers(bool ok, const std::wstring& rows_json,
 void SettingsWindow::PushAdminAction(bool ok, const std::wstring& error) {
   auto* web = static_cast<ICoreWebView2*>(webview_);
   if (!web || !web_ready_) return;
+  webguard::ResumeForHostCall(suspend_state_, web);
 
   const std::wstring script =
       L"(function(){try{"
@@ -1188,6 +1193,7 @@ void SettingsWindow::PushState() {
     return;
   }
   push_pending_ = false;
+  webguard::ResumeForHostCall(suspend_state_, web);
   std::wstring json = BuildStateJson();
   focus_sub_.clear();  // one-shot navigation hint
 
@@ -1207,6 +1213,7 @@ void SettingsWindow::SetUpdateStatus(const std::wstring& text) {
   if (!web || !web_ready_) {
     return;
   }
+  webguard::ResumeForHostCall(suspend_state_, web);
   const std::wstring script =
       L"(function(){try{if(typeof window.applyUpdateStatus==='function'){"
       L"window.applyUpdateStatus(\"" +
@@ -1276,6 +1283,7 @@ void SettingsWindow::ApplyUiThemeVars(
   }
   json += L"}}";
   auto* web = static_cast<ICoreWebView2*>(webview_);
+  webguard::ResumeForHostCall(suspend_state_, web);
   std::wstring script =
       L"(function(){try{var m=" + json +
       L";if(typeof window.applyUiTheme==='function'){window.applyUiTheme(m);}"
@@ -1634,6 +1642,10 @@ void SettingsWindow::Show() {
     CreateWebView();
   }
   ResizeWebView();
+  // Resume a hide/minimize-suspended page before revealing it; JS
+  // state (inputs, scroll, subpage) survives the round trip.
+  webguard::ResumeOnShow(suspend_state_,
+                         static_cast<ICoreWebView2*>(webview_));
   if (controller_) {
     static_cast<ICoreWebView2Controller*>(controller_)->put_IsVisible(TRUE);
   }
@@ -1651,6 +1663,13 @@ void SettingsWindow::Hide() {
   if (hwnd_) {
     ShowWindow(hwnd_, SW_HIDE);
   }
+  // Tray-resident window: suspend the page while hidden (state kept,
+  // timers/rendering paused); Show() resumes. A failed suspend just
+  // leaves it running hidden, as before.
+  webguard::SuspendOnHide(
+      suspend_state_,
+      static_cast<ICoreWebView2Controller*>(controller_),
+      static_cast<ICoreWebView2*>(webview_), web_ready_);
 }
 
 bool SettingsWindow::IsOpen() const {
@@ -1935,6 +1954,19 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 1;
     case WM_SIZE:
       ResizeWebView();
+      if (wparam == SIZE_MINIMIZED) {
+        webguard::SuspendOnHide(
+            suspend_state_,
+            static_cast<ICoreWebView2Controller*>(controller_),
+            static_cast<ICoreWebView2*>(webview_), web_ready_);
+      } else if (IsWindowVisible(hwnd_)) {
+        webguard::ResumeOnShow(suspend_state_,
+                               static_cast<ICoreWebView2*>(webview_));
+        if (controller_) {
+          static_cast<ICoreWebView2Controller*>(controller_)
+              ->put_IsVisible(TRUE);
+        }
+      }
       return 0;
     case WM_CLOSE:
       // 关闭设置窗恒驻留系统托盘（无开关）；真正退出走托盘菜单「退出」。

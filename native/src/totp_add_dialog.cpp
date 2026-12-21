@@ -1,4 +1,6 @@
 #include "totp_add_dialog.h"
+
+#include "i18n.h"
 #include "paths_util.h"
 
 #include <commctrl.h>
@@ -813,7 +815,9 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       json += MistJsonEscape(VaultHttpGetApiBase());
       json += L"\",\"allow_local\":";
       json += (local_only != nullptr) ? L"true" : L"false";
-      json += L"}";
+      json += L"\",\"lang\":\"";
+      json += MistJsonEscape(WidenUtf8(CurrentLang()));
+      json += L"\"}";
       return json;
     };
     dlg.on_message = [&](const std::wstring& json) -> bool {
@@ -888,8 +892,8 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
             api_base.rfind(L"http://127.0.0.1", 0) == 0;
         if (!ok_scheme) {
           MistWebDialogPostJson(
-              &dlg,
-              L"{\"type\":\"error\",\"message\":\"同步服务器地址必须使用 https://（仅本地调试允许 localhost）。\"}");
+              &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
+                        MistJsonEscape(Tr("login_err_api_base")) + L"\"}");
           return false;
         }
         VaultHttpSetApiBase(api_base);
@@ -909,7 +913,8 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
           unlock->busy = true;
         }
         MistWebDialogPostJson(
-            &dlg, L"{\"type\":\"busy\",\"message\":\"正在解锁，请稍候…\"}");
+            &dlg, std::wstring(L"{\"type\":\"busy\",\"message\":\"") +
+                      MistJsonEscape(Tr("login_busy_unlock")) + L"\"}");
 
         HWND hwnd = dlg.hwnd;
         std::thread([unlock, pass, hwnd]() mutable {
@@ -953,7 +958,8 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
           unlock->busy = true;
         }
         MistWebDialogPostJson(
-            &dlg, L"{\"type\":\"busy\",\"message\":\"正在登录，请稍候…\"}");
+            &dlg, std::wstring(L"{\"type\":\"busy\",\"message\":\"") +
+                      MistJsonEscape(Tr("login_busy_login")) + L"\"}");
 
         HWND hwnd = dlg.hwnd;
         std::thread([unlock, login, pass, hwnd]() mutable {
@@ -992,8 +998,8 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
           unlock->busy = true;
         }
         MistWebDialogPostJson(
-            &dlg,
-            L"{\"type\":\"busy\",\"message\":\"已打开浏览器，请在星航导航完成登录授权（90 秒内有效）…\"}");
+            &dlg, std::wstring(L"{\"type\":\"busy\",\"message\":\"") +
+                      MistJsonEscape(Tr("login_busy_browser")) + L"\"}");
 
         HWND hwnd = dlg.hwnd;
         std::thread([unlock, hwnd]() mutable {
@@ -1020,8 +1026,8 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         // 保留这个分支只为给越界调用一个明确答复，而不是静默失败。
         clear_pass();
         MistWebDialogPostJson(
-            &dlg,
-            L"{\"type\":\"error\",\"message\":\"注册已关闭，请联系站长开通账号。\"}");
+            &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
+                      MistJsonEscape(Tr("login_register_closed")) + L"\"}");
         return false;
       }
 
@@ -1050,25 +1056,24 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       }
       if (op == 3) {
         const std::wstring msg =
-            err_msg.empty() ? L"浏览器一键登录失败，请重试。" : err_msg;
+            err_msg.empty() ? Tr("login_browser_failed") : err_msg;
         MistWebDialogPostJson(
             &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
                       MistJsonEscape(msg) + L"\"}");
         return;
       }
       if (op == 2) {
-        const wchar_t* msg =
-            (login_err == VaultLoginError::Network)
-                ? L"无法连接到同步服务器，请检查网络或服务器地址。"
-                : L"账号或密码不正确，请重试。";
+        const std::wstring msg = Tr(login_err == VaultLoginError::Network
+                                         ? "login_err_network_sync"
+                                         : "login_err_credentials_retry");
         MistWebDialogPostJson(
-            &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") + msg +
-                      L"\"}");
+            &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
+                      MistJsonEscape(msg) + L"\"}");
         return;
       }
       MistWebDialogPostJson(
-          &dlg,
-          L"{\"type\":\"error\",\"message\":\"密码不正确，或该账号尚未启用金库加密。\"}");
+          &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
+                    MistJsonEscape(Tr("login_err_unlock")) + L"\"}");
     };
 
     // Alt+F4 / × 走 WM_CLOSE，不经前端 cancel：busy 时同样否决关窗，
@@ -1079,9 +1084,11 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       return !unlock->busy;
     };
 
-    MistWebDialogRun(&dlg,
-                     start_unlock ? L"解锁桌面验证器" : L"云同步账号",
-                     412, start_unlock ? 368 : 512);
+    const std::wstring account_title =
+        Tr(start_unlock ? "login_title_unlock_totp"
+                        : "login_title_cloud_account");
+    MistWebDialogRun(&dlg, account_title.c_str(), 412,
+                     start_unlock ? 368 : 512);
     if (mist_ui_ok) {
       return succeeded;
     }

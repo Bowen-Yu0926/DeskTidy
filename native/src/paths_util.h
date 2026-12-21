@@ -17,11 +17,95 @@ enum class TextFileEncoding {
   Utf16Be,
 };
 
-// Decode file bytes → UTF-16. Tries utf-8-sig, utf-8, ACP, utf-16. Returns
-// false only when every codec fails (caller should refuse to overwrite).
+// BOM-less UTF-16 detection (AUDIT2/3 数据丢失批). A UTF-16LE/BE file with
+// no BOM used to "successfully" decode as UTF-8/ACP with NUL bytes mixed in,
+// and saving then rewrote the original in the misdetected encoding. Pure
+// logic, headless-testable. Deliberately conservative: it only claims
+// UTF-16 when NUL bytes sit on one consistent side of every pair *and* the
+// resulting code points look like text (ASCII structure chars are the
+// strongest signal). Pure-CJK UTF-16 with no ASCII at all is
+// indistinguishable from GBK byte pairs, so it is not claimed here.
+//   None         — no NUL bytes; not BOM-less UTF-16 (normal UTF-8/ACP path)
+//   Le / Be      — confident BOM-less UTF-16
+//   AmbiguousNul — NUL bytes present but no confident reading: binary or
+//                  corrupt text. Decode must fail so callers refuse to
+//                  overwrite the original instead of saving mojibake.
+enum class BomlessUtf16 { None, Le, Be, AmbiguousNul };
+
+inline BomlessUtf16 DetectBomlessUtf16(const std::string& raw) {
+  bool has_nul = false;
+  for (char c : raw) {
+    if (c == '\0') {
+      has_nul = true;
+      break;
+    }
+  }
+  if (!has_nul) {
+    return BomlessUtf16::None;
+  }
+  if (raw.size() < 2 || (raw.size() % 2) != 0) {
+    return BomlessUtf16::AmbiguousNul;
+  }
+  const size_t pairs = raw.size() / 2;
+  auto plausible = [](unsigned cp) {
+    return cp == 0x09 || cp == 0x0A || cp == 0x0D ||
+           (cp >= 0x20 && cp <= 0x7E) ||          // ASCII printable
+           (cp >= 0x2000 && cp <= 0x206F) ||      // general punctuation
+           (cp >= 0x3000 && cp <= 0x30FF) ||      // CJK punct / kana
+           (cp >= 0x3400 && cp <= 0x9FFF) ||      // CJK unified
+           (cp >= 0xAC00 && cp <= 0xD7A3) ||      // Hangul syllables
+           (cp >= 0xF900 && cp <= 0xFAFF) ||      // CJK compat ideographs
+           (cp >= 0xFF00 && cp <= 0xFF65);        // fullwidth forms
+  };
+  size_t le_ascii = 0, be_ascii = 0;    // pair decodes to ASCII printable/ws
+  size_t le_struct = 0, be_struct = 0;  // pair decodes to \t \r \n
+  size_t le_plausible = 0, be_plausible = 0;
+  for (size_t i = 0; i < pairs; ++i) {
+    const unsigned b0 = static_cast<unsigned char>(raw[i * 2]);
+    const unsigned b1 = static_cast<unsigned char>(raw[i * 2 + 1]);
+    const unsigned le = b0 | (b1 << 8);
+    const unsigned be = (b0 << 8) | b1;
+    if (plausible(le)) ++le_plausible;
+    if (plausible(be)) ++be_plausible;
+    if (b1 == 0 && plausible(b0) && b0 < 0x80) ++le_ascii;
+    if (b0 == 0 && plausible(b1) && b1 < 0x80) ++be_ascii;
+    if (le == 0x09 || le == 0x0A || le == 0x0D) ++le_struct;
+    if (be == 0x09 || be == 0x0A || be == 0x0D) ++be_struct;
+  }
+  // Surrogate pairs (emoji etc.) count as implausible above; allow a small
+  // implausible share so an emoji-bearing note still detects.
+  auto mostly_plausible = [pairs](size_t n) {
+    return n * 10 >= pairs * 9;  // >= 90%
+  };
+  // A structural char (\n) on one side is near-conclusive: the byte-swapped
+  // reading would need a U+0A00-style code point at every line break.
+  if (le_struct >= 1 && be_struct == 0 && mostly_plausible(le_plausible)) {
+    return BomlessUtf16::Le;
+  }
+  if (be_struct >= 1 && le_struct == 0 && mostly_plausible(be_plausible)) {
+    return BomlessUtf16::Be;
+  }
+  // No line breaks (single-line file): require several ASCII pairs all on
+  // one side and none on the other (a stray U+xx00 ideograph like 一 can
+  // fake one ASCII pair on the wrong side, hence >= 2 and strictly more).
+  if (le_ascii >= 2 && le_ascii > be_ascii && mostly_plausible(le_plausible)) {
+    return BomlessUtf16::Le;
+  }
+  if (be_ascii >= 2 && be_ascii > le_ascii && mostly_plausible(be_plausible)) {
+    return BomlessUtf16::Be;
+  }
+  return BomlessUtf16::AmbiguousNul;
+}
+
+// Decode file bytes → UTF-16. Tries utf-8-sig, utf-16 (BOM or BOM-less),
+// utf-8, ACP. Returns false when no codec can read the bytes faithfully
+// (incl. NUL-bearing bytes with no confident UTF-16 reading); callers must
+// refuse to overwrite the original in that case.
 bool DecodeTextFileBytes(const std::string& raw, std::wstring* out,
                          TextFileEncoding* detected);
-// Encode UTF-16 → bytes using *enc* (ACP uses CP_ACP).
+// Encode UTF-16 → bytes using *enc* (ACP uses CP_ACP). Returns false when
+// the target encoding cannot represent some character (e.g. emoji into a
+// GBK/ACP file) instead of silently substituting '?' (AUDIT2 ACP 变 ?).
 bool EncodeTextFileBytes(const std::wstring& text, TextFileEncoding enc,
                          std::string* out);
 

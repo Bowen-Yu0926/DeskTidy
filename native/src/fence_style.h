@@ -184,5 +184,10 @@ constexpr char kLiquidGlassStyleId[] = "liquid_glass";
 // Recompute the cached chameleon palette from the current wallpaper. Call
 // after a wallpaper change so the next paint picks up the new colours.
 void RefreshChameleonPalette();
+// Mark the cached palette stale without sampling: the next chameleon lookup
+// re-samples lazily. Used when nothing on screen uses chameleon, so a
+// wallpaper change does not decode the full image on the UI thread for a
+// palette nobody is showing (AUDIT2/3 P2 壁纸采样 UI 线程全图解码).
+void InvalidateChameleonPalette();
 // True when the chameleon palette has been resolved at least once.
 bool ChameleonPaletteReady();

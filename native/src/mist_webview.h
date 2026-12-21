@@ -2,6 +2,10 @@
 
 #include <Windows.h>
 
+#include "security_guards.h"
+
+#include <memory>
+
 #include <functional>
 #include <string>
 
@@ -16,10 +20,12 @@ struct MistWebDialog {
   void* webview = nullptr;     // ICoreWebView2*
   bool done = false;
   bool web_ready = false;
-  // True after a hide-driven TrySuspend (see MistSetWebVisible in the
-  // .cpp); cleared on show/resume. Mist dialogs are modal and normally
-  // never hidden while alive — this covers programmatic hides only.
-  bool web_suspended = false;
+  // Hide-driven TrySuspend state (see MistSetWebVisible in the .cpp;
+  // state machine shared with settings/search/notes via
+  // webview_guard.h). Mist dialogs are modal and normally never hidden
+  // while alive — this covers programmatic hides only.
+  std::shared_ptr<secguard::WebSuspendState> suspend_state =
+      std::make_shared<secguard::WebSuspendState>();
   bool web_available = false;
   // When false, owner stays enabled so the user can edit while the dialog is
   // open (DeskNote find/replace — Python setModal(False)).

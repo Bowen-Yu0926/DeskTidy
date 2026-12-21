@@ -12,6 +12,8 @@ class FenceRegionOverlay {
   ~FenceRegionOverlay() { Cancel(); }
   bool Begin(HINSTANCE instance, DoneFn on_done);
   void Cancel();
+  // Theme linkage: repaint an open overlay with the current palette.
+  void RefreshTheme();
 
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);

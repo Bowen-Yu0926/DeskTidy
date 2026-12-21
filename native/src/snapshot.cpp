@@ -5,6 +5,7 @@
 #include "display_geom.h"
 #include "float_placements.h"
 #include "log.h"
+#include "i18n.h"
 #include "paths_util.h"
 #include "pin_store.h"
 #include "shell_icons.h"
@@ -671,14 +672,16 @@ SnapshotCardData BuildSnapshotCard(const SnapshotInfo& info,
   // Refresh meta: 「壳图标」→ only unpinned floats actually drawn.
   {
     std::wstring meta = std::to_wstring(static_cast<int>(card.boxes.size())) +
-                        L" 分区 / " + std::to_wstring(static_cast<int>(pins.size())) +
-                        L" 钉选";
+                        Tr("snap_meta_fences") + L" / " +
+                        std::to_wstring(static_cast<int>(pins.size())) +
+                        Tr("snap_meta_pins");
     if (!card.icons.empty()) {
       meta += L" / " + std::to_wstring(static_cast<int>(card.icons.size())) +
-              L" 浮标";
+              Tr("snap_meta_floats");
     }
     if (!st.page_names.empty()) {
-      meta += L" · " + std::to_wstring(st.page_names.size()) + L" 页";
+      meta += L" · " + std::to_wstring(st.page_names.size()) +
+              Tr("snap_meta_pages");
     }
     card.meta = std::move(meta);
   }

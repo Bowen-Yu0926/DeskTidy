@@ -57,6 +57,12 @@ void FenceRegionOverlay::Cancel() {
   }
 }
 
+void FenceRegionOverlay::RefreshTheme() {
+  if (hwnd_ && IsWindow(hwnd_)) {
+    InvalidateRect(hwnd_, nullptr, FALSE);
+  }
+}
+
 void FenceRegionOverlay::Finish() {
   RECT sel{(std::min)(start_.x, end_.x), (std::min)(start_.y, end_.y),
            (std::max)(start_.x, end_.x), (std::max)(start_.y, end_.y)};

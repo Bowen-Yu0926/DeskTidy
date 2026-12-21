@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Windows.h>
+
+#include "security_guards.h"
 #include <cstdint>
 
 #include <atomic>
@@ -144,6 +146,9 @@ class SearchWindow {
   POINT pending_ctx_pt_{};
   bool web_available_ = false;
   bool web_ready_ = false;
+  // Hide/minimize TrySuspend state (webview_guard.h).
+  std::shared_ptr<secguard::WebSuspendState> suspend_state_ =
+      std::make_shared<secguard::WebSuspendState>();
   // Set while the async WebView2 environment/controller creation is in flight,
   // so a second Show() does not start a duplicate init and leak the first.
   bool web_init_in_flight_ = false;

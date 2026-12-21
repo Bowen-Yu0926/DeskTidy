@@ -83,11 +83,24 @@ void RemoveDesktopShortcuts() {
   }
   const std::wstring folder = desk;
   CoTaskMemFree(desk);
+  // DeskNote.lnk is (re)created at runtime by SyncDeskNoteShortcuts,
+  // so Inno's icon tracking alone can leave it behind when the
+  // installer task was unchecked (AUDIT3 P1-4).
   const wchar_t* names[] = {L"DeskTidy.lnk", L"DeskTidy Native.lnk",
-                            L"Desktidy.lnk"};
+                            L"Desktidy.lnk", L"DeskNote.lnk"};
   for (const wchar_t* name : names) {
     const std::wstring path = folder + L"\\" + name;
     DeleteFileW(path.c_str());
+  }
+  PWSTR programs = nullptr;
+  if (SUCCEEDED(
+          SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &programs)) &&
+      programs) {
+    const std::wstring prog = programs;
+    CoTaskMemFree(programs);
+    DeleteFileW(JoinPath(JoinPath(prog, L"DeskTidy"), L"DeskNote.lnk")
+                    .c_str());
+    DeleteFileW(JoinPath(prog, L"DeskNote.lnk").c_str());
   }
 }
 
@@ -456,7 +469,17 @@ void DeleteDirExceptFile(const std::wstring& dir,
 // (wallpapers/ + wallpaper.json below are legacy leftovers of the wallpaper
 // feature removed 2026-12-10; purging them here is the only remaining use.)
 // documents (笔记 / 录屏 / notes).
-void CleanNativeDataDir() {
+//
+// AUDIT3 P1-3: sensitive material is ALWAYS purged on uninstall, even
+// when the user declines the full data wipe — SSH hosts/keys/sync
+// state, vault + TOTP sessions, the local TOTP store, note sync
+// queues/caches (they mirror note bodies) and the downloaded FFmpeg
+// (~80MB) must not survive to resurrect a login on reinstall or leak
+// on a shared/resold machine. wipe_all additionally removes the
+// remaining known data-dir content (note snapshots/backups, UI state,
+// update staging); it is the fallback when the whole-directory wipe
+// in RunUninstallCleanup cannot run (wallpaper rescue failure).
+void CleanNativeDataDir(bool wipe_all = false) {
   const std::wstring base = NativeDataDir();
   // P2-2: portable mode uses `<exe>\data` (no DeskTidyNative in path).
   if (base.empty() ||
@@ -472,6 +495,31 @@ void CleanNativeDataDir() {
                            L"pets"};
   for (const wchar_t* d : dirs) {
     DeleteDirBestEffort(JoinPath(base, d));
+  }
+  // Sensitive directories: always purged (see header comment).
+  // ssh_keys holds synced private keys; online_note_cache mirrors
+  // cloud note bodies; ffmpeg is the ~80MB runtime download.
+  const wchar_t* sensitive_dirs[] = {L"ssh_keys", L"online_note_cache",
+                                     L"ffmpeg"};
+  for (const wchar_t* d : sensitive_dirs) {
+    DeleteDirBestEffort(JoinPath(base, d));
+  }
+  if (wipe_all) {
+    const wchar_t* extra_dirs[] = {L"note_snapshots", L"replace_backups",
+                                   L"updates", L"pins"};
+    for (const wchar_t* d : extra_dirs) {
+      DeleteDirBestEffort(JoinPath(base, d));
+    }
+  }
+  {
+    // Legacy FFmpeg fetch cache under %USERPROFILE%\.desktidy\ffmpeg
+    // (pre-portable download location, still probed by tool_paths).
+    wchar_t profile[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"USERPROFILE", profile,
+                                static_cast<DWORD>(std::size(profile))) > 0) {
+      DeleteDirBestEffort(
+          JoinPath(JoinPath(profile, L".desktidy"), L"ffmpeg"));
+    }
   }
   {
     // Legacy wallpaper cache: never delete the in-use wallpaper.
@@ -522,11 +570,51 @@ void CleanNativeDataDir() {
       L"todos.txt",
       L"pet.json",
       L"pet.png",
+      // Sensitive files: always purged (see header comment). The
+      // .bak sibling is removed by the loop below as well.
+      L"ssh_hosts.json",
+      L"ssh_sync_state.json",
+      L"ssh_sync_conflict_remote.json",
+      L"account_vault_session.json",
+      L"desktidy_totp_session.json",
+      L"totp_local.json",
+      L"notes_cloud_sync.json",
+      L"notes_push_pending.json",
+      L"screen_record_state.json",
+      L"DeskTidy_manual.html",
+      L"autostart_default_on.done",
   };
   for (const wchar_t* f : files) {
     const std::wstring p = JoinPath(base, f);
     DeleteFileBestEffort(p);
     DeleteFileBestEffort(p + L".bak");
+  }
+  if (wipe_all) {
+    const wchar_t* extra_files[] = {
+        L"notes_ui.json",      L"notes_tabs.json",
+        L"notes_sidebar_order.json", L"desktop_icons_state.json",
+        L"organize_categories.json",
+    };
+    for (const wchar_t* f : extra_files) {
+      const std::wstring p = JoinPath(base, f);
+      DeleteFileBestEffort(p);
+      DeleteFileBestEffort(p + L".bak");
+    }
+  }
+  {
+    // Generated note previews (preview_note_<...>.html) can contain
+    // full note bodies.
+    WIN32_FIND_DATAW pfd{};
+    const HANDLE ph =
+        FindFirstFileW((base + L"\\preview_note_*.html").c_str(), &pfd);
+    if (ph != INVALID_HANDLE_VALUE) {
+      do {
+        if (!(pfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+          DeleteFileBestEffort(base + L"\\" + pfd.cFileName);
+        }
+      } while (FindNextFileW(ph, &pfd));
+      FindClose(ph);
+    }
   }
   LogLine(L"[cleanup] 已清理数据目录（保留 笔记/录屏 等用户文档）：%s",
           base.c_str());
@@ -638,8 +726,9 @@ void RunNativeCleanup(HWND owner) {
   }
 }
 
-int RunUninstallCleanup() {
-  LogLineA("[uninstall] cleanup started");
+int RunUninstallCleanup(bool wipe_all_data) {
+  LogLineA(wipe_all_data ? "[uninstall] cleanup started (wipe all data)"
+                         : "[uninstall] cleanup started");
   KillOtherNativeInstances();
   LogLineA("[uninstall] other instances stopped");
   SetDesktopIconsVisible(true);
@@ -656,7 +745,33 @@ int RunUninstallCleanup() {
   LogLineA("[uninstall] Run registry values removed");
   RemoveDesktopShortcuts();
   LogLineA("[uninstall] desktop shortcuts removed");
-  CleanNativeDataDir();
+  if (wipe_all_data) {
+    // User explicitly chose full data deletion in the uninstaller:
+    // send the whole data dir to the Recycle Bin (recoverable),
+    // rescuing an in-use wallpaper first. If either step cannot
+    // run, fall back to the expanded selective purge so sensitive
+    // material is still gone. 笔记/录屏 beside the exe are outside
+    // the data dir and are never touched here.
+    LogShutdown();
+    std::wstring keep;
+    const bool wallpaper_safe =
+        RescueWallpaperFromDir(NativeDataDir(), &keep) !=
+        WallpaperGuard::kFailed;
+    bool wiped = false;
+    if (wallpaper_safe) {
+      wiped = WipeDirectory(NativeDataDir());
+    }
+    if (!wiped) {
+      CleanNativeDataDir(/*wipe_all=*/true);
+    }
+    LogLineA(wiped ? "[uninstall] data dir wiped (recycle bin)"
+                   : "[uninstall] selective purge (wipe fallback)");
+  } else {
+    // Default: config/cache + all sensitive material (SSH, sessions,
+    // TOTP store, sync queues, FFmpeg) purged; note snapshots and
+    // other non-sensitive leftovers stay for a future reinstall.
+    CleanNativeDataDir();
+  }
   LogLineA("[uninstall] cleanup finished");
   return 0;
 }

@@ -10,6 +10,7 @@
 #include "fence_style.h"
 #include "theme_surface.h"
 #include "tool_paths.h"
+#include "webview_guard.h"
 
 #include <ShlObj.h>
 #include <Shellapi.h>
@@ -793,6 +794,9 @@ bool SearchWindow::CreateWebView() {
                       }
                       webview_ = web;
                       web_available_ = true;
+                      webguard::HardenSettings(web);
+                      webguard::InstallNavigationGuards(
+                          web, /*allow_app_desknote=*/false);
                       ApplyHostTheme();
                       RefreshThemePreInject();
                       ResizeWebView();
@@ -806,12 +810,13 @@ bool SearchWindow::CreateWebView() {
                                     if (!state || !state->alive.load()) {
                                       return S_OK;
                                     }
-                                    LPWSTR raw = nullptr;
-                                    if (SUCCEEDED(args->TryGetWebMessageAsString(
-                                            &raw)) &&
-                                        raw) {
-                                      OnWebMessage(raw);
-                                      CoTaskMemFree(raw);
+                                    std::wstring message;
+                                    if (webguard::AcceptWebMessage(
+                                            args,
+                                            /*allow_app_desknote=*/false,
+                                            /*max_chars=*/1u << 20,
+                                            &message)) {
+                                      OnWebMessage(message);
                                     }
                                     return S_OK;
                                   })
@@ -892,6 +897,7 @@ void SearchWindow::DestroyWebView() {
   }
   web_available_ = false;
   web_ready_ = false;
+  webguard::ResetSuspendState(suspend_state_);
 }
 
 void SearchWindow::ResizeWebView() {
@@ -915,13 +921,8 @@ void SearchWindow::NavigateHome() {
   if (html.empty()) {
     return;
   }
-  std::wstring url = html;
-  for (auto& c : url) {
-    if (c == L'\\') {
-      c = L'/';
-    }
-  }
-  static_cast<ICoreWebView2*>(webview_)->Navigate((L"file:///" + url).c_str());
+  static_cast<ICoreWebView2*>(webview_)
+      ->Navigate(webguard::FileUrlFromPath(html).c_str());
 }
 
 void SearchWindow::ParseTypesFromJson(const std::wstring& json) {
@@ -1052,6 +1053,8 @@ void SearchWindow::ApplyUiTheme(const std::string& ui_theme) {
   if (!webview_ || !web_ready_) {
     return;
   }
+  webguard::ResumeForHostCall(suspend_state_,
+                              static_cast<ICoreWebView2*>(webview_));
   static_cast<ICoreWebView2*>(webview_)
       ->ExecuteScript(UiThemePushScriptFor(SearchCssVars(preset_),
                                            CurrentUiTheme())
@@ -1074,6 +1077,8 @@ void SearchWindow::ApplyFenceStyle(const FenceStylePreset* preset) {
     return;
   }
   preset_pushed_ = true;
+  webguard::ResumeForHostCall(suspend_state_,
+                              static_cast<ICoreWebView2*>(webview_));
   static_cast<ICoreWebView2*>(webview_)
       ->ExecuteScript(UiThemePushScriptFor(SearchCssVars(preset_),
                                            CurrentUiTheme())
@@ -1098,6 +1103,7 @@ void SearchWindow::PushProgress(int pct, const std::wstring& status,
   }
   json += L'}';
   auto* web = static_cast<ICoreWebView2*>(webview_);
+  webguard::ResumeForHostCall(suspend_state_, web);
   // Single channel (ExecuteScript) — PostWebMessage drops under nested callbacks.
   std::wstring script =
       L"(function(){try{var m=" + json +
@@ -1156,6 +1162,7 @@ void SearchWindow::PushState(const std::wstring& status) {
   json += ItemsJson(results_, results_meta_);
   json += L"}";
   auto* web = static_cast<ICoreWebView2*>(webview_);
+  webguard::ResumeForHostCall(suspend_state_, web);
   // Single channel (ExecuteScript) — PostWebMessage drops under nested callbacks.
   std::wstring script =
       L"(function(){try{var m=" + json +
@@ -1419,6 +1426,13 @@ void SearchWindow::Show() {
   SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
   SetForegroundWindow(hwnd_);
+  // Resume a hide-suspended page (query/results state kept) and make
+  // the controller visible again — Hide() set it invisible to suspend.
+  webguard::ResumeOnShow(suspend_state_,
+                         static_cast<ICoreWebView2*>(webview_));
+  if (controller_) {
+    static_cast<ICoreWebView2Controller*>(controller_)->put_IsVisible(TRUE);
+  }
   PushState();
 }
 
@@ -1433,6 +1447,12 @@ void SearchWindow::Hide() {
   }
   searching_ = false;
   progress_pct_ = 0;
+  // Suspend the page while hidden; Show() resumes with the query and
+  // last results intact. Failed suspend = keeps running hidden.
+  webguard::SuspendOnHide(
+      suspend_state_,
+      static_cast<ICoreWebView2Controller*>(controller_),
+      static_cast<ICoreWebView2*>(webview_), web_ready_);
 }
 
 std::vector<std::wstring> SearchWindow::BuildRoots() const {
@@ -1702,6 +1722,19 @@ LRESULT SearchWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam,
       break;
     case WM_SIZE:
       ResizeWebView();
+      if (wparam == SIZE_MINIMIZED) {
+        webguard::SuspendOnHide(
+            suspend_state_,
+            static_cast<ICoreWebView2Controller*>(controller_),
+            static_cast<ICoreWebView2*>(webview_), web_ready_);
+      } else if (IsWindowVisible(hwnd_)) {
+        webguard::ResumeOnShow(suspend_state_,
+                               static_cast<ICoreWebView2*>(webview_));
+        if (controller_) {
+          static_cast<ICoreWebView2Controller*>(controller_)
+              ->put_IsVisible(TRUE);
+        }
+      }
       return 0;
     case WM_KEYDOWN:
       if (wparam == VK_ESCAPE) {

@@ -268,22 +268,51 @@ void PinnedImage::SaveAs() {
 
   EnsureGdiplus();
   CLSID clsid{};
+  bool saved = false;
   if (GetGdiplusEncoderClsid(mime, &clsid) >= 0 && bmp_) {
     Gdiplus::Bitmap gbmp(bmp_, nullptr);
-    gbmp.Save(dest.c_str(), &clsid, nullptr);
+    saved = gbmp.Save(dest.c_str(), &clsid, nullptr) == Gdiplus::Ok;
+  }
+  if (!saved && alive && *alive) {
+    MistAlert(hwnd_, L"贴图", L"另存失败，请检查路径或磁盘空间。",
+              MistMsgTone::Danger);
+  }
+}
+
+void PinnedImage::RefreshTheme() {
+  if (hwnd_ && IsWindow(hwnd_)) {
+    InvalidateRect(hwnd_, nullptr, FALSE);
   }
 }
 
 void PinnedImage::CopyToClipboard() {
-  if (!bmp_ || !OpenClipboard(hwnd_)) return;
-  EmptyClipboard();
-  HBITMAP copy = static_cast<HBITMAP>(CopyImage(bmp_, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
-  if (copy) {
-    if (!SetClipboardData(CF_BITMAP, copy)) {
-      DeleteObject(copy);
+  // Copy the bitmap BEFORE opening/emptying the clipboard, so a failure
+  // leaves the previous clipboard content intact; report failure instead
+  // of silently keeping stale content (AUDIT2/3 P2 剪贴板先清空).
+  HBITMAP copy = bmp_ ? static_cast<HBITMAP>(CopyImage(
+                            bmp_, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION))
+                      : nullptr;
+  bool opened = false;
+  for (int i = 0; copy && i < 5 && !opened; ++i) {
+    opened = OpenClipboard(hwnd_) != FALSE;
+    if (!opened) {
+      Sleep(20);
     }
   }
-  CloseClipboard();
+  bool ok = false;
+  if (opened) {
+    EmptyClipboard();
+    ok = SetClipboardData(CF_BITMAP, copy) != nullptr;
+    CloseClipboard();
+  }
+  if (!ok) {
+    if (copy) {
+      DeleteObject(copy);
+    }
+    MistAlert(hwnd_, L"贴图",
+              L"复制到剪贴板失败（剪贴板可能被其他程序占用）。",
+              MistMsgTone::Warn);
+  }
 }
 
 void PinnedImage::ShowContextMenu(POINT screen) {
@@ -381,17 +410,25 @@ LRESULT PinnedImage::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_MOUSEWHEEL: {
       const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
       if (GetKeyState(VK_CONTROL) & 0x8000) {
-        // Ctrl + 滚轮：无级调节透明度 (30 ~ 255)
-        int na = static_cast<int>(alpha_) + (delta > 0 ? 25 : -25);
-        if (na < 35) na = 35;
-        if (na > 255) na = 255;
-        alpha_ = static_cast<BYTE>(na);
-        ApplyAlpha();
+        // Ctrl + 滚轮：无级调节透明度 (30 ~ 255)，按 delta 比例并累积
+        // 高精度滚轮的小步进（整格 120 = ±25，与旧手感一致）。
+        const int total = wheel_alpha_rem_ + delta * 25;
+        const int step = total / WHEEL_DELTA;
+        wheel_alpha_rem_ = total - step * WHEEL_DELTA;
+        if (step != 0) {
+          int na = static_cast<int>(alpha_) + step;
+          if (na < 35) na = 35;
+          if (na > 255) na = 255;
+          alpha_ = static_cast<BYTE>(na);
+          ApplyAlpha();
+        }
       } else {
-        // 滚轮：自由无级平滑缩放
+        // 滚轮：自由无级平滑缩放，按 delta 比例（整格 = ×1.12，旧手感；
+        // 高精度小 delta 不再整格跳变）。
         POINT pt{};
         GetCursorPos(&pt);
-        const float factor = delta > 0 ? 1.12f : 0.88f;
+        const float factor = static_cast<float>(
+            std::pow(1.12, delta / static_cast<double>(WHEEL_DELTA)));
         Zoom(factor, pt);
       }
       return 0;

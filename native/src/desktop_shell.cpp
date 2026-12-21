@@ -867,7 +867,14 @@ bool FilterDesktopChromeWindowPosChanging(WINDOWPOS* wp) {
     return false;
   }
   if (!(wp->flags & SWP_NOMOVE) && (wp->x <= -16000 || wp->y <= -16000)) {
+    // Block the off-screen park (Win+D minimize) — and strip SWP_SHOWWINDOW
+    // with it (AUDIT2/3 A1): WarmLayerOffscreen shows a hidden fence at
+    // -32000 to warm its layered surface, and with the move blocked the
+    // show landed at the real seat, making a hidden fence visible. The
+    // warm-up's own "still off-screen ⇒ hide again" rollback then never
+    // fired because the position had not changed.
     wp->flags |= SWP_NOMOVE | SWP_NOSIZE;
+    wp->flags &= ~static_cast<UINT>(SWP_SHOWWINDOW);
     return true;
   }
   return false;

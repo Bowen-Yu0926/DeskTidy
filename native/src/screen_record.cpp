@@ -2130,6 +2130,19 @@ bool StartRecording(HWND owner) {
 
 }  // namespace
 
+void RefreshScreenRecordTheme() {
+  for (HWND h : g_badges) {
+    if (h && IsWindow(h)) {
+      InvalidateRect(h, nullptr, TRUE);
+    }
+  }
+  for (HWND h : g_borders) {
+    if (h && IsWindow(h)) {
+      InvalidateRect(h, nullptr, TRUE);
+    }
+  }
+}
+
 std::vector<std::wstring> ListAudioCaptureDevices() {
   std::vector<std::wstring> out;
   ICreateDevEnum* dev_enum = nullptr;

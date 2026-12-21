@@ -10,6 +10,7 @@
 #include "paths_util.h"
 #include "prompt_text.h"
 #include "screen_record.h"
+#include "security_guards.h"
 #include "toast.h"
 #include "tool_paths.h"
 #include "update_check.h"
@@ -322,15 +323,83 @@ void OpenUpdatePage(HWND owner) { CheckForUpdates(owner); }
 
 bool SendPathsToRecycleBin(const std::vector<std::wstring>& raw_paths,
                            HWND owner) {
-  std::vector<std::wstring> paths;
-  paths.reserve(raw_paths.size());
-  for (const auto& p : raw_paths) {
-    if (!p.empty()) {
-      paths.push_back(p);
+  // Pet drag-to-trash guardrails (AUDIT3 P1-6): protected paths are
+  // refused, anything that cannot reach the Recycle Bin (network shares,
+  // removable media, UNC) is refused rather than permanently deleted,
+  // and batch/folder drops ask first. A single local file goes straight
+  // to the bin (recoverable) to keep the pet interaction fluid.
+  if (raw_paths.size() > 256) {
+    MistAlert(owner, L"移到回收站",
+              L"一次拖入的项目太多（超过 256 项），已取消。", MistMsgTone::Warn);
+    return false;
+  }
+  std::vector<std::wstring> system_dirs;
+  {
+    wchar_t win[MAX_PATH] = {};
+    if (GetWindowsDirectoryW(win, MAX_PATH)) system_dirs.push_back(win);
+    for (const wchar_t* env :
+         {L"ProgramFiles", L"ProgramFiles(x86)", L"ProgramData"}) {
+      wchar_t buf[MAX_PATH] = {};
+      if (GetEnvironmentVariableW(env, buf, MAX_PATH)) {
+        system_dirs.push_back(buf);
+      }
     }
   }
+  const std::vector<std::wstring> protected_dirs = {NativeDataDir(),
+                                                    NativeExeDir()};
+
+  std::vector<std::wstring> paths;
+  std::vector<std::wstring> blocked;
+  bool any_folder = false;
+  for (const auto& p : raw_paths) {
+    if (p.empty()) continue;
+    const DWORD attr = GetFileAttributesW(p.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+      blocked.push_back(p);
+      continue;
+    }
+    std::wstring lower = p;
+    for (auto& c : lower) {
+      if (c == L'/') c = L'\\';
+      c = secguard::LowerAsciiW(c);
+    }
+    const bool in_recycle_bin =
+        lower.find(L"\\$recycle.bin\\") != std::wstring::npos ||
+        lower.find(L"\\recycler\\") != std::wstring::npos;
+    // Recycle Bin only exists on local fixed volumes.
+    wchar_t volume[MAX_PATH] = {};
+    const bool fixed_local =
+        GetVolumePathNameW(p.c_str(), volume, MAX_PATH) &&
+        GetDriveTypeW(volume) == DRIVE_FIXED;
+    if (in_recycle_bin || !fixed_local ||
+        secguard::IsProtectedTrashPath(p, system_dirs, protected_dirs)) {
+      blocked.push_back(p);
+      continue;
+    }
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) any_folder = true;
+    paths.push_back(p);
+  }
   if (paths.empty()) {
+    if (!blocked.empty()) {
+      MistAlert(owner, L"移到回收站",
+                L"所拖项目位于受保护位置，或不在本地固定磁盘上"
+                L"（网络/移动介质无法进回收站），已拒绝删除。",
+                MistMsgTone::Warn);
+    }
     return false;
+  }
+  if (paths.size() > 1 || any_folder || !blocked.empty()) {
+    std::wstring msg = L"确定把 " + std::to_wstring(paths.size()) +
+                       L" 项移到回收站吗？";
+    if (any_folder) msg += L"\n其中包含文件夹。";
+    if (!blocked.empty()) {
+      msg += L"\n另有 " + std::to_wstring(blocked.size()) +
+             L" 项位于受保护位置或非本地固定磁盘，将被跳过（不删除）。";
+    }
+    if (!MistConfirm(owner, L"移到回收站", msg.c_str(),
+                     MistMsgTone::Danger)) {
+      return false;
+    }
   }
   size_t chars = 1;
   for (const auto& p : paths) {
@@ -346,6 +415,11 @@ bool SendPathsToRecycleBin(const std::vector<std::wstring>& raw_paths,
   op.hwnd = owner;
   op.wFunc = FO_DELETE;
   op.pFrom = buf.data();
+  // ALLOWUNDO = Recycle Bin. Confirmation is ours above; SILENT keeps the
+  // shell from adding its own progress/confirm UI.
   op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
-  return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+  const bool ok = SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+  // Partial success (some blocked) reports false so the caller toasts it,
+  // while already-deleted paths are still cleaned up by existence checks.
+  return ok && blocked.empty();
 }

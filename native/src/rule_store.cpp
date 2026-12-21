@@ -3,6 +3,7 @@
 #include "log.h"
 #include "paths_util.h"
 #include "pin_store.h"
+#include "rule_match_guard.h"
 
 #include <Windows.h>
 #include <ShlObj.h>
@@ -134,88 +135,10 @@ bool ReadQuoted(const std::string& s, size_t* pos, std::string* out) {
   return true;
 }
 
-// ---------------------------------------------------------------------------
-// Case-sensitive fnmatch (Python fnmatch.fnmatchcase). Supports *, ? and [...]
-// classes incl. ranges (a-z) and negation ([!...]). Callers pre-fold both
-// strings so matching is case-insensitive without per-char locale surprises.
-// Iterative O(N*M) star-backtracking avoids exponential recursion on multi-'*'.
-// ---------------------------------------------------------------------------
-bool FnmatchImpl(const wchar_t* t, const wchar_t* p) {
-  const wchar_t* star_p = nullptr;
-  const wchar_t* star_t = nullptr;
-  while (*t) {
-    if (*p == L'*') {
-      while (*p == L'*') {
-        ++p;
-      }
-      if (!*p) {
-        return true;
-      }
-      star_p = p;
-      star_t = t;
-      continue;
-    }
-    if (*p == L'?') {
-      ++t;
-      ++p;
-      continue;
-    }
-    if (*p == L'[') {
-      const wchar_t* q = p + 1;
-      bool negate = false;
-      if (*q == L'!' || *q == L'^') {
-        negate = true;
-        ++q;
-      }
-      bool matched = false;
-      const wchar_t c = *t;
-      // A leading ']' is a literal.
-      if (*q == L']') {
-        if (c == L']') {
-          matched = true;
-        }
-        ++q;
-      }
-      while (*q && *q != L']') {
-        if (q[1] == L'-' && q[2] && q[2] != L']') {
-          const wchar_t lo = *q;
-          const wchar_t hi = q[2];
-          if (c >= lo && c <= hi) {
-            matched = true;
-          }
-          q += 3;
-        } else {
-          if (*q == c) {
-            matched = true;
-          }
-          ++q;
-        }
-      }
-      if (*q != L']') {
-        return false;  // unterminated class
-      }
-      if (matched != negate) {
-        p = q + 1;
-        ++t;
-        continue;
-      }
-    } else if (*p == *t) {
-      ++t;
-      ++p;
-      continue;
-    }
-    if (star_p) {
-      p = star_p;
-      t = ++star_t;
-      continue;
-    }
-    return false;
-  }
-  while (*p == L'*') {
-    ++p;
-  }
-  return *p == 0;
-}
+// Filename matching (fnmatch + plain-pattern token boundary) lives in
+// rule_match_guard.h: plain patterns no longer substring-match inside a
+// longer ASCII word, so a short rule like "a" cannot organize nearly every
+// file; explicit globs ("*a*") keep true substring behaviour.
 
 // Legacy kind: extension tables (Python PRESET_EXTENSION_GROUPS). Used only to
 // expand deprecated `kind:X` keys on load; matching never classifies by kind.
@@ -258,7 +181,7 @@ bool IsExtensionKey(const std::wstring& key) {
 
 // Map a single loaded key to one or more rule entries. Legacy first-class
 // syntax is translated to the current rule model (compat, no data loss):
-//   name:=X / name:X -> X (filename rule: fnmatch or substring)
+//   name:=X / name:X -> X (filename rule: glob, or plain token-boundary)
 //   kind:other        -> "*"
 //   kind:<k>          -> each extension in that kind's group
 void InsertNormalizedRule(RuleMap* rules, const std::wstring& key,
@@ -911,7 +834,8 @@ std::string ResolveFenceId(const std::wstring& path, bool is_link,
       ++idx;
     }
   }
-  // Pass 2: filename rules — fnmatch OR substring (Python match_filename).
+  // Pass 2: filename rules — glob, or plain pattern on a token boundary
+  // (rule_match_guard.h; was fnmatch OR raw substring).
   const std::wstring lower_name = FoldLower(name);
   size_t idx = 0;
   for (const auto& kv : rules) {
@@ -930,8 +854,7 @@ std::string ResolveFenceId(const std::wstring& path, bool is_link,
       ++idx;
       continue;
     }
-    if (FnmatchImpl(lower_name.c_str(), pat.c_str()) ||
-        lower_name.find(pat) != std::wstring::npos) {
+    if (rule_match::NameMatches(lower_name, pat)) {
       return kv.second;
     }
     ++idx;
@@ -1311,8 +1234,7 @@ std::string ResolveCategoryFenceId(const std::wstring& path,
       if (pat.empty()) {
         continue;
       }
-      if (FnmatchImpl(lower_name.c_str(), pat.c_str()) ||
-          lower_name.find(pat) != std::wstring::npos) {
+      if (rule_match::NameMatches(lower_name, pat)) {
         hit = true;
         break;
       }

@@ -16,6 +16,9 @@ class PinnedImage {
   void Destroy();
   void Show();
   HWND Hwnd() const { return hwnd_; }
+  // Theme linkage: repaint with the current six-theme palette (Paint reads
+  // theme_surface each time; an already-open pin needs the invalidate).
+  void RefreshTheme();
   const std::wstring& Path() const { return path_; }
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 
@@ -41,6 +44,7 @@ class PinnedImage {
   int orig_w_ = 0;
   int orig_h_ = 0;
   float zoom_ = 1.0f;
+  int wheel_alpha_rem_ = 0;  // sub-notch Ctrl+wheel remainder
   BYTE alpha_ = 255;
   std::wstring path_;
   bool dragging_ = false;
