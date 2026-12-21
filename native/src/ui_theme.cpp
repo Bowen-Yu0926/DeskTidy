@@ -163,16 +163,6 @@ std::string NormalizeUiTheme(const std::string& id) {
   return "obsidian";
 }
 
-const UiThemeOption* UiThemeById(const std::string& id) {
-  const std::string key = NormalizeUiTheme(id);
-  for (const auto& t : AllUiThemes()) {
-    if (key == t.id) {
-      return &t;
-    }
-  }
-  return &AllUiThemes().front();
-}
-
 std::unordered_map<std::string, std::string> UiThemeCssVars(const std::string& id) {
   const Palette& p = PaletteFor(NormalizeUiTheme(id));
   std::unordered_map<std::string, std::string> out;

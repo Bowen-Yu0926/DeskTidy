@@ -83,9 +83,6 @@ void BeginOleDragVisual(IDataObject* data,
                         const std::vector<std::wstring>& paths);
 void EndOleDragVisual();
 
-// PinDragOverDesktopUnpinZone is defined outside this anonymous namespace
-// (see below) so other TUs can link it.
-
 // The Recycle Bin desktop icon sits on the same DefView as the blank desktop,
 // but it is a legitimate CF_HDROP target (delete). Detect it so the release
 // over it is NOT cancelled as a "desktop unpin zone".
@@ -112,7 +109,7 @@ bool IsPointOverDesktopUnpinZone(POINT pt) {
     return false;
   }
   // 仅沿真实父子链（GA_PARENT）向上遍历，不沿 WS_POPUP 的 owner 链误命中 Progman/WorkerW
-  // （否则拖文件到便签/时钟/待办/验证器等覆盖层会被错误取消并 Unpin）。
+  // （否则拖文件到便签/验证器等覆盖层会被错误取消并 Unpin）。
   for (HWND cur = hwnd; cur; cur = GetAncestor(cur, GA_PARENT)) {
     wchar_t cls[256] = {};
     GetClassNameW(cur, cls, 256);
@@ -999,10 +996,6 @@ bool OleSetClipboardFilesImpl(const std::vector<std::wstring>& paths,
 bool ShellOleSetClipboardFiles(const std::vector<std::wstring>& paths,
                                bool cut) {
   return OleSetClipboardFilesImpl(paths, cut);
-}
-
-bool PinDragOverDesktopUnpinZone(POINT pt) {
-  return IsPointOverDesktopUnpinZone(pt);
 }
 
 bool ShellDoDragFiles(const std::vector<std::wstring>& paths,

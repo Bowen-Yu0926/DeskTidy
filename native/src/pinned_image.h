@@ -13,7 +13,6 @@ class PinnedImage {
   ~PinnedImage();
 
   bool Create(HINSTANCE instance, const std::wstring& path, HWND owner = nullptr);
-  bool CreateFromHBitmap(HINSTANCE instance, HBITMAP hbmp, const std::wstring& cache_path = L"", HWND owner = nullptr);
   void Destroy();
   void Show();
   HWND Hwnd() const { return hwnd_; }

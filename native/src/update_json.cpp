@@ -1,4 +1,5 @@
 #include "update_json.h"
+#include "paths_util.h"
 
 #include <Windows.h>
 
@@ -7,17 +8,7 @@
 
 namespace {
 
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) {
-    return {};
-  }
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(),
-                                    static_cast<int>(s.size()), nullptr, 0);
-  std::wstring out(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
-                      out.data(), n);
-  return out;
-}
+std::wstring Widen(const std::string& s) { return WidenUtf8(s); }
 
 size_t FindTopLevelKeyColon(const std::string& json, const char* key) {
   const size_t key_len = std::strlen(key);

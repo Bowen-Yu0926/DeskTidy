@@ -29,11 +29,6 @@ class DockWindow {
   bool HasItems() const { return !slots_.empty(); }
   void SetItems(std::vector<DesktopItem> items);
   bool FillMissingIcons();
-  // P1-10: read dock items from the settings UI field (comma-separated paths,
-  // "ext_dock_items") — validates existence, caps at 8, renders.
-  void SetItemsFromCsv(const std::wstring& csv);
-  // P1-10: read dock items straight from app_prefs (dock_items), cap 8, render.
-  void ReloadFromPrefs();
   // edge: "bottom" | "left" | "right"
   void SetEdge(const std::wstring& edge);
   void SetOpacity(float opacity);  // 0.4 – 1.0
@@ -87,7 +82,6 @@ class DockWindow {
   void BeginInlineRename(int index);
   void EnsureTooltip();
   void UpdateHoverTip(int index);
-  void ApplyPaths(const std::vector<std::wstring>& paths);
   // Reused ULW back-buffer — avoid CreateDIBSection churn each Present.
   void ReleaseLayerBuffer();
   bool EnsureLayerBuffer(int w, int h);

@@ -5,7 +5,7 @@
 // 联动盘点裁决）。
 //
 // 分区是主题本体；其余表面（灵动岛 / 宠物 Dock / 气泡 / 宠物菜单 /
-// page_bar / toast / 搜索 / TOTP / 时钟 / todo / 布局编辑器 / 截图浮条 /
+// page_bar / toast / 搜索 / TOTP / 布局编辑器 / 截图浮条 /
 // 快照 / 首运行 / 对话框·帮助·设置 accent）一律从当前 FenceStylePreset
 // 同源派生，不再各自维护配色。派生规则（DESIGN「岛派生 / 气泡·toast·
 // 菜单派生」口径，逐面 alpha 由预设字段给出）：
@@ -58,14 +58,6 @@ inline COLORREF Blend(COLORREF a, COLORREF b, float t) {
 inline COLORREF CompositeOver(COLORREF fg, int alpha, COLORREF bg) {
   alpha = (std::max)(0, (std::min)(255, alpha));
   return Blend(bg, fg, alpha / 255.f);
-}
-
-inline DWORD Argb(int alpha, COLORREF c) {
-  alpha = (std::max)(0, (std::min)(255, alpha));
-  return (static_cast<DWORD>(alpha) << 24) |
-         (static_cast<DWORD>(GetRValue(c)) << 16) |
-         (static_cast<DWORD>(GetGValue(c)) << 8) |
-         static_cast<DWORD>(GetBValue(c));
 }
 
 inline DWORD WithAlpha(DWORD argb, int alpha) {
@@ -294,42 +286,4 @@ inline bool CurrentPalette(Palette* out) {
   *out = Derive(*p);
   return true;
 }
-
-// 原生弹出菜单底色染色（shell_context_menu 等）：菜单文字/选中态/圆角
-// 由系统绘制（不联动清单），只能给菜单体一个安全底色——bg_mid 向系统
-// 菜单底 COLOR_MENU 混合到与系统菜单字 COLOR_MENUTEXT 对比度 ≥7 为止，
-// 保证任何系统明暗下都可读。返回的画刷须在 DestroyMenu 后由调用方
-// DeleteObject；槽为空或无需染色时返回 nullptr。
-inline HBRUSH ApplyMenuTint(HMENU menu) {
-  Palette pal;
-  if (!menu || !CurrentPalette(&pal)) {
-    return nullptr;
-  }
-  const COLORREF sys_bg = GetSysColor(COLOR_MENU);
-  const COLORREF sys_text = GetSysColor(COLOR_MENUTEXT);
-  COLORREF bg = pal.bg_mid;
-  for (int step = 0; step <= 100; step += 10) {
-    bg = Blend(pal.bg_mid, sys_bg, step / 100.f);
-    if (Contrast(bg, sys_text) >= 7.0) {
-      break;
-    }
-  }
-  if (bg == sys_bg) {
-    return nullptr;
-  }
-  HBRUSH brush = CreateSolidBrush(bg);
-  if (!brush) {
-    return nullptr;
-  }
-  MENUINFO mi{};
-  mi.cbSize = sizeof(mi);
-  mi.fMask = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS;
-  mi.hbrBack = brush;
-  if (!SetMenuInfo(menu, &mi)) {
-    DeleteObject(brush);
-    return nullptr;
-  }
-  return brush;
-}
-
 }  // namespace theme_surface

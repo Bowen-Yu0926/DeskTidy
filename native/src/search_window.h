@@ -40,8 +40,9 @@ class SearchWindow {
     bool desktop = true;
     bool documents = true;
     bool downloads = true;
-    // Settings flag only; disk chips stay empty until the user picks them.
-    // Empty chips → Desktop/Documents/Downloads (never auto-check C:).
+    // Scope when no disk chip is picked: true → all fixed drives,
+    // false → only the enabled Desktop/Documents/Downloads folders above.
+    // Picked chips always narrow the search to exactly those drives.
     bool all_drives = false;
     int max_results = 50;
     int max_depth = 12;
@@ -57,8 +58,33 @@ class SearchWindow {
     if (options_.threads > 64) {
       options_.threads = 64;
     }
-    // 未勾选磁盘时默认搜索全部固定磁盘，勾选则仅搜索指定磁盘；
-    // 不再因 options_.all_drives 而强行预勾选所有盘符芯片。
+    // 勾选磁盘芯片则仅搜索指定磁盘；未勾选时按设置范围（all_drives 开
+    // → 全部固定磁盘，关 → 启用的桌面/文档/下载目录），不预勾选芯片。
+    // 设置在外部被改动后，残留芯片不能把旧范围复活：关全部磁盘时清掉
+    // 「全选」残留，开全部磁盘时清掉「部分勾选」残留（否则下一次搜索的
+    // NotifyAllDrivesPref 会把设置又翻回去）。一致状态（全选+开、
+    // 部分+关）保留芯片。
+    if (!selected_drives_.empty()) {
+      const auto all = EnumFixedDriveLetters();
+      bool covers_all = !all.empty();
+      for (const auto& letter : all) {
+        bool found = false;
+        for (const auto& sel : selected_drives_) {
+          if (sel == letter) {
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          covers_all = false;
+          break;
+        }
+      }
+      if ((!options_.all_drives && covers_all) ||
+          (options_.all_drives && !covers_all)) {
+        selected_drives_.clear();
+      }
+    }
   }
   void SetOnPathReplaced(
       std::function<void(const std::wstring&, const std::wstring&)> fn) {
@@ -70,8 +96,6 @@ class SearchWindow {
   void SetOnAllDrivesChanged(std::function<void(bool)> fn) {
     on_all_drives_ = std::move(fn);
   }
-  bool AllDrives() const { return options_.all_drives; }
-
   static std::vector<std::wstring> EnumFixedDriveLetters();
 
  private:
@@ -92,9 +116,13 @@ class SearchWindow {
                     const std::vector<std::wstring>* live_items = nullptr);
   void OnWebMessage(const std::wstring& json);
   void RunSearch(const std::wstring& needle);
-  void OpenAt(int index);
-  void RevealAt(int index);
-  void ContextAt(int index, int screen_x, int screen_y);
+  // expected_path is the path the user actually clicked; index alone is
+  // not trusted because a results refresh can interleave with the click
+  // and shift indices onto a different file.
+  void OpenAt(int index, const std::wstring& expected_path);
+  void RevealAt(int index, const std::wstring& expected_path);
+  void ContextAt(int index, const std::wstring& expected_path, int screen_x,
+                 int screen_y);
   void ParseTypesFromJson(const std::wstring& json);
   std::vector<std::wstring> ResolvedExtensions() const;
   std::vector<std::wstring> BuildRoots() const;
@@ -112,6 +140,7 @@ class SearchWindow {
   uint32_t preset_fp_ = 0;  // theme_surface::Fingerprint guard
   bool preset_pushed_ = false;  // ExecuteScript landed while web-ready
   int pending_ctx_index_ = -1;
+  std::wstring pending_ctx_path_;
   POINT pending_ctx_pt_{};
   bool web_available_ = false;
   bool web_ready_ = false;
@@ -125,7 +154,8 @@ class SearchWindow {
   std::vector<std::wstring> results_;
   std::vector<ResultMeta> results_meta_;  // 与 results_ 等长同步
   std::vector<std::wstring> type_filters_;
-  // Drive letters without colon, e.g. L"C". Empty = user folders only.
+  // Drive letters without colon, e.g. L"C". Non-empty = only these
+  // drives; empty = settings scope (all_drives / user folders).
   std::vector<std::wstring> selected_drives_;
   Options options_;
   std::shared_ptr<SearchSharedState> shared_state_ =

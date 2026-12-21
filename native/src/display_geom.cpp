@@ -580,25 +580,6 @@ void ScaleRectForDpi(int* x, int* y, int* w, int* h, int old_dpi, int new_dpi) {
   }
 }
 
-void ScaleIconGridForDpi(IconGridMetrics* m, int old_dpi, int new_dpi) {
-  if (!m) {
-    return;
-  }
-  if (old_dpi <= 0) {
-    old_dpi = 96;
-  }
-  if (new_dpi <= 0) {
-    new_dpi = 96;
-  }
-  if (old_dpi == new_dpi) {
-    return;
-  }
-  const double k = static_cast<double>(new_dpi) / old_dpi;
-  m->cell_w = (std::max)(48, RoundScale(m->cell_w, k));
-  m->cell_h = (std::max)(48, RoundScale(m->cell_h, k));
-  m->icon_size = (std::max)(16, RoundScale(m->icon_size, k));
-}
-
 namespace {
 std::mutex g_grid_mu;
 IconGridMetrics g_grid_cache{};

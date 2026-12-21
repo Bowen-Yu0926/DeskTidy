@@ -47,6 +47,34 @@ RECT g_new_page_tab{};
 std::vector<RECT> g_page_tabs;
 std::vector<RECT> g_style_chips;
 
+// Hover target (chrome first, then canvas fence); index is tab/chip/
+// toggle/footer position, or the fence index for HoverFence.
+enum HoverKind {
+  HoverNone,
+  HoverPageTab,
+  HoverNewPage,
+  HoverToggle,
+  HoverChip,
+  HoverFooter,
+  HoverFence,
+};
+int g_hover_kind = HoverNone;
+int g_hover_idx = -1;
+bool g_tracking_leave = false;
+
+// Unified UI font (Microsoft YaHei UI, as the rest of the app), cached
+// per DPI and released on WM_DESTROY.
+HFONT g_font = nullptr;
+HFONT g_font_bold = nullptr;
+int g_font_dpi = 0;
+
+// Drop hover without repainting (callers invalidate anyway); used when
+// fence indices shift so a stale index cannot highlight the wrong fence.
+void ResetHover() {
+  g_hover_kind = HoverNone;
+  g_hover_idx = -1;
+}
+
 // ---------------------------------------------------------------------------
 // Page membership / geometry (G3 model from layout.h).
 // ---------------------------------------------------------------------------
@@ -110,6 +138,125 @@ int PrimarySelected() {
 }
 
 // ---------------------------------------------------------------------------
+// DPI / font / palette helpers. All chrome metrics below are 96-DPI design
+// px scaled through Sx(); hit rects are stored already scaled, so painting
+// and hit-testing share one geometry at any DPI.
+// ---------------------------------------------------------------------------
+int EditorDpi(HWND hwnd) {
+  const UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 0;
+  if (dpi > 0) {
+    return static_cast<int>(dpi);
+  }
+  const int sys = SystemDpi();
+  return sys > 0 ? sys : 96;
+}
+
+int Sx(HWND hwnd, int px96) {
+  return MulDiv(px96, EditorDpi(hwnd), 96);
+}
+
+void EnsureFonts(HWND hwnd) {
+  const int dpi = EditorDpi(hwnd);
+  if (g_font && g_font_bold && g_font_dpi == dpi) {
+    return;
+  }
+  if (g_font) {
+    DeleteObject(g_font);
+    g_font = nullptr;
+  }
+  if (g_font_bold) {
+    DeleteObject(g_font_bold);
+    g_font_bold = nullptr;
+  }
+  const int height = -MulDiv(13, dpi, 96);
+  g_font = CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                       DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+  g_font_bold = CreateFontW(height, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                            DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+  g_font_dpi = dpi;
+}
+
+void ReleaseFonts() {
+  if (g_font) {
+    DeleteObject(g_font);
+    g_font = nullptr;
+  }
+  if (g_font_bold) {
+    DeleteObject(g_font_bold);
+    g_font_bold = nullptr;
+  }
+  g_font_dpi = 0;
+}
+
+// Current six-theme derived palette; when the global slot is empty
+// (very early / foreign process) derive from the default preset instead
+// of hard-coding colours, so every surface stays theme-derived.
+theme_surface::Palette EditorPalette() {
+  theme_surface::Palette pal;
+  if (theme_surface::CurrentPalette(&pal)) {
+    return pal;
+  }
+  return theme_surface::Derive(DefaultFenceStyle());
+}
+
+// Real visibility state of the selection (the 显示/隐藏 switch must show
+// this, not whether something happens to be selected).
+enum VisState { VisNone, VisAllShown, VisAllHidden, VisMixed };
+
+VisState SelectionVisibility() {
+  if (!g_state) {
+    return VisNone;
+  }
+  bool any = false;
+  bool any_shown = false;
+  bool any_hidden = false;
+  for (int idx : g_sel) {
+    if (idx < 0 || idx >= static_cast<int>(g_state->fences.size())) {
+      continue;
+    }
+    any = true;
+    if (GeomOf(idx).visible) {
+      any_shown = true;
+    } else {
+      any_hidden = true;
+    }
+  }
+  if (!any) {
+    return VisNone;
+  }
+  if (any_shown && any_hidden) {
+    return VisMixed;
+  }
+  return any_shown ? VisAllShown : VisAllHidden;
+}
+
+// Style id shared by the whole selection, or "" when nothing is selected
+// or the selection mixes styles (then no chip may claim to be current).
+std::string UniformSelectedStyleId() {
+  if (!g_state) {
+    return std::string();
+  }
+  std::string id;
+  for (int idx : g_sel) {
+    if (idx < 0 || idx >= static_cast<int>(g_state->fences.size())) {
+      continue;
+    }
+    const std::string& cur =
+        g_state->fences[static_cast<size_t>(idx)].style_id;
+    if (id.empty()) {
+      id = cur;
+    } else if (id != cur) {
+      return std::string();
+    }
+  }
+  return id;
+}
+
+// ---------------------------------------------------------------------------
 // Chrome layout (tabs / chips / slider / toggles / footer).
 // ---------------------------------------------------------------------------
 int TextWidth(HDC hdc, const std::wstring& s) {
@@ -121,64 +268,87 @@ int TextWidth(HDC hdc, const std::wstring& s) {
 RECT CanvasRect(HWND hwnd) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
-  rc.left = 12;
-  rc.top = 58;
-  rc.right -= 12;
-  rc.bottom -= 112;
+  rc.left = Sx(hwnd, 12);
+  rc.top = Sx(hwnd, 58);
+  rc.right -= Sx(hwnd, 12);
+  rc.bottom -= Sx(hwnd, 112);
   return rc;
 }
 
 void LayoutChrome(HWND hwnd) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
+  EnsureFonts(hwnd);
   HDC hdc = GetDC(hwnd);
+  // Measure tabs with the semibold face: the current tab is drawn bold,
+  // so its rect must fit the widest rendering (paint/hit stay in sync).
+  HGDIOBJ old_font = g_font_bold ? SelectObject(hdc, g_font_bold) : nullptr;
 
-  // Page tabs.
+  // Page tabs. Current page is shown by the accent fill alone (no ●
+  // prefix), resting tabs stay plate — resting never looks selected.
   g_page_tabs.clear();
-  int tx = 12;
-  const int ty = 30;
-  const int th = 22;
+  int tx = Sx(hwnd, 12);
+  const int ty = Sx(hwnd, 30);
+  const int th = Sx(hwnd, 22);
   if (g_state) {
     for (size_t i = 0; i < g_state->page_names.size(); ++i) {
-      const std::wstring label =
-          (static_cast<int>(i) == g_edit_page ? L"● " : L"") +
-          g_state->page_names[i];
-      const int w = TextWidth(hdc, label) + 20;
+      const int w = TextWidth(hdc, g_state->page_names[i]) + Sx(hwnd, 24);
       g_page_tabs.push_back({tx, ty, tx + w, ty + th});
-      tx += w + 4;
+      tx += w + Sx(hwnd, 4);
     }
   }
-  g_new_page_tab = {tx, ty, tx + 24, ty + th};
+  g_new_page_tab = {tx, ty, tx + Sx(hwnd, 24), ty + th};
+  if (old_font) {
+    SelectObject(hdc, old_font);
+  }
   ReleaseDC(hwnd, hdc);
 
-  // Upper footer row: style chips + toggles.
+  // Upper footer row: style chips + toggles. Chip width fits the widest
+  // label with its current-style check (✓跟随壁纸); the visibility
+  // toggle fits its longest state label (部分隐藏).
   // (The per-fence opacity slider was retired: fence appearance is fully
   // preset-driven, so the editor no longer writes FenceLayout.opacity.)
-  const int cy = rc.bottom - 96;
-  const int chh = 26;
+  const int cy = rc.bottom - Sx(hwnd, 96);
+  const int chh = Sx(hwnd, 26);
   g_style_chips.clear();
-  int cx = 12;
+  int cx = Sx(hwnd, 12);
   const auto styles = AllFenceStyles();
   for (size_t i = 0; i < styles.size(); ++i) {
-    g_style_chips.push_back({cx, cy, cx + 46, cy + chh});
-    cx += 46 + 6;
+    g_style_chips.push_back({cx, cy, cx + Sx(hwnd, 72), cy + chh});
+    cx += Sx(hwnd, 72) + Sx(hwnd, 6);
   }
-  cx += 12;
-  g_toggle_btns[0] = {cx, cy, cx + 72, cy + chh};
-  cx += 72 + 6;
-  g_toggle_btns[1] = {cx, cy, cx + 48, cy + chh};
-  cx += 48 + 6;
-  g_toggle_btns[2] = {cx, cy, cx + 48, cy + chh};
-
   // Footer buttons (+ P1-4 整理规则).
-  const int by = rc.bottom - 56;
-  const int bh = 30;
-  int bx = 12;
+  const int by = rc.bottom - Sx(hwnd, 56);
+  const int bh = Sx(hwnd, 30);
+  int bx = Sx(hwnd, 12);
   const int bw[7] = {72, 64, 64, 64, 72, 72, 88};
   for (int i = 0; i < 7; ++i) {
-    g_footer_btns[i] = {bx, by, bx + bw[i], by + bh};
-    bx += bw[i] + 8;
+    g_footer_btns[i] = {bx, by, bx + Sx(hwnd, bw[i]), by + bh};
+    bx += Sx(hwnd, bw[i]) + Sx(hwnd, 8);
   }
+  const int footer_end = bx - Sx(hwnd, 8);
+
+  // Toggles normally sit right of the chips; when the window was
+  // clamped to a small work area at high DPI that row would overflow,
+  // so they drop to the footer's free right side instead. Either way
+  // the stored rects are what painting and hit-testing both use.
+  const int toggle_w = Sx(hwnd, 96) + Sx(hwnd, 6) + Sx(hwnd, 54) +
+                       Sx(hwnd, 6) + Sx(hwnd, 54);
+  int toggle_x = cx + Sx(hwnd, 12);
+  int toggle_y = cy;
+  if (toggle_x + toggle_w > rc.right - Sx(hwnd, 12)) {
+    toggle_x = (std::max)(footer_end + Sx(hwnd, 12),
+                          static_cast<int>(rc.right) - Sx(hwnd, 12) - toggle_w);
+    toggle_y = by + (bh - chh) / 2;
+  }
+  g_toggle_btns[0] = {toggle_x, toggle_y, toggle_x + Sx(hwnd, 96),
+                      toggle_y + chh};
+  toggle_x += Sx(hwnd, 96) + Sx(hwnd, 6);
+  g_toggle_btns[1] = {toggle_x, toggle_y, toggle_x + Sx(hwnd, 54),
+                      toggle_y + chh};
+  toggle_x += Sx(hwnd, 54) + Sx(hwnd, 6);
+  g_toggle_btns[2] = {toggle_x, toggle_y, toggle_x + Sx(hwnd, 54),
+                      toggle_y + chh};
 }
 
 int HitPageTab(POINT pt) {
@@ -236,9 +406,9 @@ void RectToCanvas(HWND hwnd, int x, int y, int w, int h, RECT* out) {
   out->bottom = canvas.top + (y + h - work.top) * ch / vh;
 }
 
-bool HitSEHandle(const RECT& r, int x, int y) {
-  return x >= r.right - kHandle && x <= r.right + 2 && y >= r.bottom - kHandle &&
-         y <= r.bottom + 2;
+bool HitSEHandle(const RECT& r, int x, int y, int handle_px) {
+  return x >= r.right - handle_px && x <= r.right + 2 &&
+         y >= r.bottom - handle_px && y <= r.bottom + 2;
 }
 
 int HitFence(HWND hwnd, int x, int y, bool* on_se) {
@@ -250,7 +420,7 @@ int HitFence(HWND hwnd, int x, int y, bool* on_se) {
     FencePageGeometry geo = GeomOf(*it);
     RECT r{};
     RectToCanvas(hwnd, geo.x, geo.y, geo.w, geo.h, &r);
-    if (HitSEHandle(r, x, y)) {
+    if (HitSEHandle(r, x, y, Sx(hwnd, kHandle))) {
       if (on_se) {
         *on_se = true;
       }
@@ -274,6 +444,7 @@ void SwitchPage(int page) {
     return;
   }
   g_edit_page = page;
+  ResetHover();
   g_sel.clear();
   g_drag = -1;
   g_resize = -1;
@@ -283,13 +454,6 @@ void SetFencePos(int idx, int x, int y) {
   FencePageGeometry geo = GeomOf(idx);
   geo.x = x;
   geo.y = y;
-  SetGeom(idx, geo);
-}
-
-void SetFenceSize(int idx, int w, int h) {
-  FencePageGeometry geo = GeomOf(idx);
-  geo.w = (std::max)(kMinW, w);
-  geo.h = (std::max)(kMinH, h);
   SetGeom(idx, geo);
 }
 
@@ -387,7 +551,10 @@ void AddFence() {
   fl.w = kFenceDefaultW;
   fl.h = (std::max)(kFenceDefaultH, MinFenceHeightForIconRows(2));
   fl.page = g_edit_page;
-  fl.style_id = "navy";
+  // New fences follow the current theme (default preset when the slot
+  // is empty) instead of a hard-coded style.
+  const FenceStylePreset* cur_preset = theme_surface::CurrentPreset();
+  fl.style_id = cur_preset ? cur_preset->id : DefaultFenceStyle().id;
   g_state->fences.push_back(fl);
   g_sel = {static_cast<int>(g_state->fences.size()) - 1};
 }
@@ -427,6 +594,7 @@ void DeleteSelected() {
     }
   }
   g_sel.clear();
+  ResetHover();
   g_drag = -1;
   g_resize = -1;
 }
@@ -744,140 +912,144 @@ void RenameFence(int idx) {
 // ---------------------------------------------------------------------------
 // Painting.
 // ---------------------------------------------------------------------------
-// 工具栏按钮：主按钮 accent 底 + on-accent 字，次按钮 plate 合成底
-// + title 字（成套主题派生；无预设槽时原 mist 蓝兜底）。
-void DrawMistBtn(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) {
-  theme_surface::Palette pal;
-  const bool themed = theme_surface::CurrentPalette(&pal);
-  const COLORREF fill =
-      primary ? (themed ? theme_surface::ButtonFill(pal.accent)
-                        : RGB(0x4F, 0x7E, 0xC4))
-              : (themed ? theme_surface::CompositeOver(
-                              theme_surface::RgbOf(pal.plate),
-                              (std::max)(theme_surface::AlphaOf(pal.plate),
-                                         70),
-                              pal.bg_mid)
-                        : RGB(0xFF, 0xFF, 0xFF));
-  const COLORREF border =
-      primary ? fill
-              : (themed ? theme_surface::CompositeOver(
-                              theme_surface::RgbOf(pal.plate_edge),
-                              theme_surface::AlphaOf(pal.plate_edge),
-                              pal.bg_mid)
-                        : RGB(0xDC, 0xE3, 0xE9));
-  const COLORREF fg =
-      primary ? (themed ? pal.on_accent : RGB(0xFF, 0xFF, 0xFF))
-              : (themed ? pal.ink : RGB(0x22, 0x30, 0x3E));
+// 按钮状态层级：Active（开关开 / 当前项）accent 实底 + on-accent 字；
+// Resting plate 合成底 + ink 字 + plate_edge 边，静止绝不冒充选中；
+// Mixed（部分隐藏）resting 底 + accent 边；Disabled plate 弱化 + muted
+// 字。hover 只抬升 resting/mixed 的 plate 与边、微调 active 底，
+// disabled 无 hover。全部颜色由六主题派生色板给出。
+enum BtnState { BtnResting, BtnActive, BtnMixed, BtnDisabled };
+
+void DrawMistBtn(HWND hwnd, HDC hdc, const RECT& rc, const wchar_t* text,
+                 BtnState state, bool hover,
+                 const theme_surface::Palette& pal, int radius96 = -1) {
+  const bool active = state == BtnActive;
+  const bool disabled = state == BtnDisabled;
+  COLORREF fill;
+  COLORREF border;
+  COLORREF fg;
+  if (active) {
+    fill = theme_surface::ButtonFill(pal.accent);
+    if (hover) {
+      // 向 ink 微调：浅主题压暗（白字更稳）、深主题提亮（深墨更稳）。
+      fill = theme_surface::Blend(fill, pal.ink, 0.14f);
+    }
+    border = fill;
+    fg = pal.on_accent;
+  } else {
+    const int plate_alpha =
+        disabled ? (std::max)(theme_surface::AlphaOf(pal.plate), 36)
+                 : (std::max)(theme_surface::AlphaOf(pal.plate), 70) +
+                       (hover ? 42 : 0);
+    fill = theme_surface::CompositeOver(theme_surface::RgbOf(pal.plate),
+                                        plate_alpha, pal.bg_mid);
+    border = theme_surface::CompositeOver(
+        theme_surface::RgbOf(pal.plate_edge),
+        theme_surface::AlphaOf(pal.plate_edge), pal.bg_mid);
+    if (state == BtnMixed) {
+      border = theme_surface::Blend(border, pal.accent, 0.75f);
+    } else if (hover && !disabled) {
+      border = theme_surface::Blend(border, pal.accent, 0.55f);
+    }
+    fg = disabled ? pal.muted : pal.ink;
+  }
+  const int radius = (std::min)(
+      Sx(hwnd, radius96 >= 0 ? radius96 : pal.plate_radius),
+      static_cast<int>(rc.bottom - rc.top) / 2);
   HBRUSH br = CreateSolidBrush(fill);
-  HPEN pen = CreatePen(PS_SOLID, 1, border);
+  HPEN pen = CreatePen(PS_SOLID, (std::max)(1, Sx(hwnd, 1)), border);
   HGDIOBJ oldb = SelectObject(hdc, br);
   HGDIOBJ oldp = SelectObject(hdc, pen);
-  RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 10, 10);
+  RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius * 2,
+            radius * 2);
   SelectObject(hdc, oldb);
   SelectObject(hdc, oldp);
   DeleteObject(br);
   DeleteObject(pen);
   SetBkMode(hdc, TRANSPARENT);
   SetTextColor(hdc, fg);
+  HGDIOBJ old_font = nullptr;
+  if (active && g_font_bold) {
+    old_font = SelectObject(hdc, g_font_bold);
+  }
   RECT tr = rc;
-  DrawTextW(hdc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  DrawTextW(hdc, text, -1, &tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  if (old_font) {
+    SelectObject(hdc, old_font);
+  }
+}
+
+bool IsHover(int kind, int idx) {
+  return g_hover_kind == kind && g_hover_idx == idx;
 }
 
 void PaintEditor(HWND hwnd, HDC hdc) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
-  // 工具栏底 = 当前预设 bg_mid、字 title（画布保持中性桌面色，
-  // 分区预览在其上按主题 alpha 合成，所见即所得）。
-  theme_surface::Palette pal;
-  const bool themed = theme_surface::CurrentPalette(&pal);
-  HBRUSH bg = CreateSolidBrush(themed ? pal.bg_mid : RGB(0xED, 0xF1, 0xF4));
+  // 工具栏底 = 当前预设 bg_mid、字 ink；画布底由 bg_mid→bg_bottom
+  // 派生，分区预览在其上按自身预设 alpha 合成，所见即所得。
+  const theme_surface::Palette pal = EditorPalette();
+  EnsureFonts(hwnd);
+  HGDIOBJ old_font = g_font ? SelectObject(hdc, g_font) : nullptr;
+  HBRUSH bg = CreateSolidBrush(pal.bg_mid);
   FillRect(hdc, &rc, bg);
   DeleteObject(bg);
   SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, themed ? pal.ink : RGB(0x22, 0x30, 0x3E));
-  RECT title{12, 6, rc.right - 12, 26};
+  SetTextColor(hdc, pal.muted);
+  RECT title{Sx(hwnd, 12), Sx(hwnd, 6), rc.right - Sx(hwnd, 12),
+             Sx(hwnd, 26)};
   DrawTextW(hdc, L"拖动移动 · 右下角缩放 · 双击改名 · Ctrl点选多选 · 页签右键分页管理",
             -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
   LayoutChrome(hwnd);
+  const bool has_sel = HasSelection();
 
-  // Page tabs.
+  // Page tabs: current = accent 实底，resting = plate，hover 抬升。
   for (size_t i = 0; i < g_page_tabs.size(); ++i) {
     const bool cur = static_cast<int>(i) == g_edit_page;
-    const RECT& r = g_page_tabs[i];
-    HBRUSH br = CreateSolidBrush(
-        cur ? (themed ? theme_surface::ButtonFill(pal.accent)
-                    : RGB(0x4F, 0x7E, 0xC4))
-            : (themed ? theme_surface::CompositeOver(
-                            theme_surface::RgbOf(pal.plate),
-                            (std::max)(theme_surface::AlphaOf(pal.plate), 70),
-                            pal.bg_mid)
-                      : RGB(0xFF, 0xFF, 0xFF)));
-    FillRect(hdc, &r, br);
-    DeleteObject(br);
-    HPEN pen = CreatePen(PS_SOLID, 1,
-                         themed ? theme_surface::CompositeOver(
-                                      theme_surface::RgbOf(pal.plate_edge),
-                                      theme_surface::AlphaOf(pal.plate_edge),
-                                      pal.bg_mid)
-                                : RGB(0xDC, 0xE3, 0xE9));
-    HGDIOBJ oldp = SelectObject(hdc, pen);
-    SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
-    SelectObject(hdc, oldp);
-    DeleteObject(pen);
-    SetTextColor(hdc, cur ? (themed ? pal.on_accent : RGB(0xFF, 0xFF, 0xFF))
-                          : (themed ? pal.ink : RGB(0x22, 0x30, 0x3E)));
-    const std::wstring label =
-        (cur ? L"● " : L"") + g_state->page_names[i];
-    RECT tr = r;
-    DrawTextW(hdc, label.c_str(), -1, &tr,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawMistBtn(hwnd, hdc, g_page_tabs[i], g_state->page_names[i].c_str(),
+                cur ? BtnActive : BtnResting,
+                IsHover(HoverPageTab, static_cast<int>(i)), pal,
+                pal.tab_radius);
   }
-  {
-    const RECT& r = g_new_page_tab;
-    HBRUSH br = CreateSolidBrush(
-        themed ? theme_surface::CompositeOver(
-                     theme_surface::RgbOf(pal.plate),
-                     (std::max)(theme_surface::AlphaOf(pal.plate), 70),
-                     pal.bg_mid)
-               : RGB(0xFF, 0xFF, 0xFF));
-    FillRect(hdc, &r, br);
-    DeleteObject(br);
-    HPEN pen = CreatePen(PS_SOLID, 1,
-                         themed ? theme_surface::CompositeOver(
-                                      theme_surface::RgbOf(pal.plate_edge),
-                                      theme_surface::AlphaOf(pal.plate_edge),
-                                      pal.bg_mid)
-                                : RGB(0xDC, 0xE3, 0xE9));
-    HGDIOBJ oldp = SelectObject(hdc, pen);
-    SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
-    SelectObject(hdc, oldp);
-    DeleteObject(pen);
-    SetTextColor(hdc, themed ? pal.ink : RGB(0x22, 0x30, 0x3E));
-    RECT tr = r;
-    DrawTextW(hdc, L"+", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-  }
+  DrawMistBtn(hwnd, hdc, g_new_page_tab, L"+", BtnResting,
+              g_hover_kind == HoverNewPage, pal, pal.tab_radius);
 
-  // Canvas background.
+  // Canvas background (rounded, theme-derived desk colour).
   const RECT canvas = CanvasRect(hwnd);
-  HBRUSH desk = CreateSolidBrush(RGB(0xF3, 0xF6, 0xF8));
-  FillRect(hdc, &canvas, desk);
-  DeleteObject(desk);
-  HPEN border = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
-  HGDIOBJ oldp = SelectObject(hdc, border);
-  SelectObject(hdc, GetStockObject(NULL_BRUSH));
-  Rectangle(hdc, canvas.left, canvas.top, canvas.right, canvas.bottom);
-  SelectObject(hdc, oldp);
-  DeleteObject(border);
+  const COLORREF desk_c =
+      theme_surface::Blend(pal.bg_mid, pal.bg_bottom, 0.55f);
+  const int canvas_radius = Sx(hwnd, 10);
+  {
+    HBRUSH desk = CreateSolidBrush(desk_c);
+    HPEN border = CreatePen(
+        PS_SOLID, (std::max)(1, Sx(hwnd, 1)),
+        theme_surface::CompositeOver(
+            theme_surface::RgbOf(pal.plate_edge),
+            (std::max)(theme_surface::AlphaOf(pal.plate_edge), 90), desk_c));
+    HGDIOBJ oldb = SelectObject(hdc, desk);
+    HGDIOBJ oldp = SelectObject(hdc, border);
+    RoundRect(hdc, canvas.left, canvas.top, canvas.right, canvas.bottom,
+              canvas_radius * 2, canvas_radius * 2);
+    SelectObject(hdc, oldb);
+    SelectObject(hdc, oldp);
+    DeleteObject(desk);
+    DeleteObject(border);
+  }
+  // Clip grid + fence previews to the rounded canvas so nothing leaks
+  // past the corners.
+  HRGN canvas_clip = CreateRoundRectRgn(
+      canvas.left, canvas.top, canvas.right + 1, canvas.bottom + 1,
+      canvas_radius * 2, canvas_radius * 2);
+  SelectClipRgn(hdc, canvas_clip);
 
   // Grid lines.
   if (g_grid_on && g_state) {
     const RECT work = VirtualScreenRect();
     const int vw = (std::max)(1, static_cast<int>(work.right - work.left));
     const int cw = (std::max)(1, static_cast<int>(canvas.right - canvas.left));
-    HPEN gp = CreatePen(PS_DOT, 1, RGB(0xD9, 0xE1, 0xE8));
+    HPEN gp = CreatePen(PS_DOT, 1,
+                        theme_surface::Blend(desk_c, pal.ink, 0.16f));
     HGDIOBJ oldg = SelectObject(hdc, gp);
     for (int vx = work.left; vx <= work.right; vx += kGridPx) {
       const int x = canvas.left + (vx - work.left) * cw / vw;
@@ -896,11 +1068,11 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   }
 
   // Fences on the current page: 预览即主题渲染——每分区按自身预设
-  // 三停靠渐变以面板 alpha 合成到中性桌面色上（琉璃极透、曜石近实
-  // 一眼可辨），圆角 radius、边 edge_color、标题 title 墨 + accent
-  // 徽记点。选中框/手柄用当前主题 accent。
+  // 三停靠渐变以面板 alpha 合成到画布底上（琉璃极透、曜石近实一眼
+  // 可辨），圆角 radius、边 edge_color、标题 title 墨 + accent 圆徽记。
+  // 渐变带先裁到分区圆角内，方角不再漏边；隐藏分区整体降 alpha
+  // 融入画布。选中框/手柄/hover 框用当前主题 accent。
   if (g_state) {
-    const COLORREF desk_c = RGB(0xF3, 0xF6, 0xF8);
     for (int idx : PageFenceIndices()) {
       const auto& f = g_state->fences[static_cast<size_t>(idx)];
       FencePageGeometry geo = GeomOf(idx);
@@ -909,8 +1081,20 @@ void PaintEditor(HWND hwnd, HDC hdc) {
       const FenceStylePreset* fp = FenceStyleById(f.style_id);
       const FenceStylePreset& fst = fp ? *fp : DefaultFenceStyle();
       const theme_surface::Palette fpal = theme_surface::Derive(fst);
+      const int fw_px = (std::max)(1, static_cast<int>(r.right - r.left));
       const int fh_px = (std::max)(1, static_cast<int>(r.bottom - r.top));
+      const int rr =
+          (std::min)(Sx(hwnd, fst.radius), (std::min)(fw_px, fh_px) / 2);
       const int mid_y = r.top + fh_px * fst.mid_pos / 100;
+      // Hidden fences fade toward the canvas (real state, not a label
+      // alone); shown fences keep full preset alpha.
+      const float alpha_scale = geo.visible ? 1.0f : 0.38f;
+      HRGN fence_clip = CreateRoundRectRgn(r.left, r.top, r.right + 1,
+                                           r.bottom + 1, rr * 2, rr * 2);
+      // Intersect with the canvas clip, restore it afterwards.
+      HRGN combined = CreateRectRgn(0, 0, 0, 0);
+      CombineRgn(combined, canvas_clip, fence_clip, RGN_AND);
+      SelectClipRgn(hdc, combined);
       auto band = [&](int y0, int y1, COLORREF c0, int a0, COLORREF c1,
                       int a1) {
         // 8 条横带近似渐变（GDI 无三停靠 alpha 渐变，预览足够）。
@@ -922,7 +1106,8 @@ void PaintEditor(HWND hwnd, HDC hdc) {
           const float t = (i + 0.5f) / steps;
           const COLORREF c = theme_surface::CompositeOver(
               theme_surface::Blend(c0, c1, t),
-              static_cast<int>(a0 + (a1 - a0) * t + 0.5f), desk_c);
+              static_cast<int>((a0 + (a1 - a0) * t) * alpha_scale + 0.5f),
+              desk_c);
           RECT br2{r.left, yy0, r.right, yy1};
           HBRUSH br = CreateSolidBrush(c);
           FillRect(hdc, &br2, br);
@@ -933,13 +1118,18 @@ void PaintEditor(HWND hwnd, HDC hdc) {
            fst.alpha_mid);
       band(mid_y, r.bottom, fst.bg_mid, fst.alpha_mid, fst.background,
            fst.alpha_bottom);
+      SelectClipRgn(hdc, canvas_clip);
+      DeleteObject(combined);
+      DeleteObject(fence_clip);
       {
-        const int rr = (std::min)(fst.radius, fh_px / 2);
         HPEN pen = CreatePen(
-            PS_SOLID, 1,
+            PS_SOLID, (std::max)(1, Sx(hwnd, 1)),
             theme_surface::CompositeOver(
                 theme_surface::RgbOf(fpal.edge),
-                (std::max)(theme_surface::AlphaOf(fpal.edge), 90), desk_c));
+                static_cast<int>(
+                    (std::max)(theme_surface::AlphaOf(fpal.edge), 90) *
+                    alpha_scale),
+                desk_c));
         HGDIOBJ old = SelectObject(hdc, pen);
         SelectObject(hdc, GetStockObject(NULL_BRUSH));
         RoundRect(hdc, r.left, r.top, r.right, r.bottom, rr * 2, rr * 2);
@@ -947,70 +1137,228 @@ void PaintEditor(HWND hwnd, HDC hdc) {
         DeleteObject(pen);
       }
       if (IsSelected(idx)) {
-        const COLORREF sel_c = themed ? pal.accent : RGB(0x4F, 0x7E, 0xC4);
-        HPEN pen = CreatePen(PS_SOLID, 2, sel_c);
+        HPEN pen = CreatePen(PS_SOLID, (std::max)(2, Sx(hwnd, 2)), pal.accent);
         HGDIOBJ old = SelectObject(hdc, pen);
         SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        Rectangle(hdc, r.left, r.top, r.right, r.bottom);
+        RoundRect(hdc, r.left, r.top, r.right, r.bottom, rr * 2, rr * 2);
         SelectObject(hdc, old);
         DeleteObject(pen);
-        RECT hnd{r.right - kHandle, r.bottom - kHandle, r.right, r.bottom};
-        HBRUSH hb = CreateSolidBrush(sel_c);
-        FillRect(hdc, &hnd, hb);
+        const int handle = Sx(hwnd, kHandle);
+        RECT hnd{r.right - handle, r.bottom - handle, r.right, r.bottom};
+        HBRUSH hb = CreateSolidBrush(pal.accent);
+        HPEN hp = CreatePen(PS_SOLID, 1, pal.accent);
+        HGDIOBJ oldb = SelectObject(hdc, hb);
+        HGDIOBJ oldp = SelectObject(hdc, hp);
+        Ellipse(hdc, hnd.left, hnd.top, hnd.right, hnd.bottom);
+        SelectObject(hdc, oldb);
+        SelectObject(hdc, oldp);
         DeleteObject(hb);
+        DeleteObject(hp);
+      } else if (IsHover(HoverFence, idx) && g_drag < 0 && g_resize < 0) {
+        HPEN pen = CreatePen(
+            PS_SOLID, (std::max)(1, Sx(hwnd, 1)),
+            theme_surface::Blend(desk_c, pal.accent, 0.65f));
+        HGDIOBJ old = SelectObject(hdc, pen);
+        SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RoundRect(hdc, r.left, r.top, r.right, r.bottom, rr * 2, rr * 2);
+        SelectObject(hdc, old);
+        DeleteObject(pen);
       }
       std::wstring label = f.title;
       if (!geo.visible) {
         label += L" (隐藏)";
       }
-      // 标题徽记点（accent）+ title 墨，与分区标题同语言。
+      // 标题圆徽记点（accent）+ title 墨，与分区标题同语言。
       {
-        HBRUSH dot = CreateSolidBrush(fst.accent);
-        RECT dr{r.left + 6, r.top + 6, r.left + 12, r.top + 12};
-        FillRect(hdc, &dr, dot);
-        DeleteObject(dot);
+        const int dot = Sx(hwnd, 6);
+        const int inset = Sx(hwnd, 6);
+        HBRUSH dot_br = CreateSolidBrush(
+            geo.visible ? fst.accent
+                        : theme_surface::Blend(fst.accent, desk_c, 0.55f));
+        HPEN dot_pen = CreatePen(PS_SOLID, 1,
+                                 geo.visible ? fst.accent
+                                             : theme_surface::Blend(
+                                                   fst.accent, desk_c, 0.55f));
+        HGDIOBJ oldb = SelectObject(hdc, dot_br);
+        HGDIOBJ oldp = SelectObject(hdc, dot_pen);
+        Ellipse(hdc, r.left + inset, r.top + inset, r.left + inset + dot,
+                r.top + inset + dot);
+        SelectObject(hdc, oldb);
+        SelectObject(hdc, oldp);
+        DeleteObject(dot_br);
+        DeleteObject(dot_pen);
       }
-      SetTextColor(hdc, fst.title);
+      SetTextColor(hdc, geo.visible
+                            ? fst.title
+                            : theme_surface::Blend(fst.title, desk_c, 0.4f));
       DrawTextW(hdc, label.c_str(), -1, &r,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
   }
+  SelectClipRgn(hdc, nullptr);
+  DeleteObject(canvas_clip);
 
-  // Style chips.
+  // Style chips: each chip is a swatch of its own preset. The style the
+  // whole selection currently uses is marked ✓ + accent 实底；resting
+  // chips keep their preset edge (never accent, so none looks current);
+  // with no selection chips are disabled-muted (clicking does nothing).
   const auto styles = AllFenceStyles();
+  const std::string current_style = UniformSelectedStyleId();
   for (size_t i = 0; i < g_style_chips.size() && i < styles.size(); ++i) {
     const RECT& r = g_style_chips[i];
     const auto* st = styles[i];
-    HBRUSH br = CreateSolidBrush(st->bg_mid);
-    FillRect(hdc, &r, br);
+    const theme_surface::Palette spal = theme_surface::Derive(*st);
+    const bool current = has_sel && !current_style.empty() &&
+                         current_style == st->id;
+    const bool hover = IsHover(HoverChip, static_cast<int>(i));
+    COLORREF fill;
+    COLORREF border;
+    COLORREF fg;
+    if (current) {
+      fill = theme_surface::ButtonFill(st->accent);
+      if (hover) {
+        fill = theme_surface::Blend(fill, spal.ink, 0.14f);
+      }
+      border = fill;
+      fg = spal.on_accent;
+    } else if (!has_sel) {
+      fill = theme_surface::Blend(st->bg_mid, pal.bg_mid, 0.45f);
+      border = theme_surface::CompositeOver(
+          theme_surface::RgbOf(spal.plate_edge),
+          theme_surface::AlphaOf(spal.plate_edge), pal.bg_mid);
+      fg = theme_surface::Blend(st->title, pal.bg_mid, 0.35f);
+    } else {
+      fill = hover ? theme_surface::Blend(st->bg_mid, st->accent, 0.16f)
+                   : st->bg_mid;
+      border = hover ? st->accent
+                     : theme_surface::CompositeOver(
+                           theme_surface::RgbOf(spal.plate_edge),
+                           (std::max)(theme_surface::AlphaOf(spal.plate_edge),
+                                      90),
+                           pal.bg_mid);
+      fg = st->title;
+    }
+    const int radius =
+        (std::min)(Sx(hwnd, pal.plate_radius),
+                   static_cast<int>(r.bottom - r.top) / 2);
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, (std::max)(1, Sx(hwnd, 1)), border);
+    HGDIOBJ oldb = SelectObject(hdc, br);
+    HGDIOBJ oldp = SelectObject(hdc, pen);
+    RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(hdc, oldb);
+    SelectObject(hdc, oldp);
     DeleteObject(br);
-    HPEN pen = CreatePen(PS_SOLID, 1, st->accent);
-    HGDIOBJ old = SelectObject(hdc, pen);
-    SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    RoundRect(hdc, r.left, r.top, r.right, r.bottom, 6, 6);
-    SelectObject(hdc, old);
     DeleteObject(pen);
-    SetTextColor(hdc, st->title);
+    SetTextColor(hdc, fg);
+    HGDIOBJ old_chip_font = nullptr;
+    if (current && g_font_bold) {
+      old_chip_font = SelectObject(hdc, g_font_bold);
+    }
+    const std::wstring label =
+        (current ? std::wstring(L"✓ ") : std::wstring()) + st->name;
     RECT tr = r;
-    DrawTextW(hdc, st->name, -1, &tr,
+    DrawTextW(hdc, label.c_str(), -1, &tr,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (old_chip_font) {
+      SelectObject(hdc, old_chip_font);
+    }
   }
 
-  // Toggle buttons.
-  const wchar_t* toggle_labels[3] = {L"显示/隐藏", L"网格", L"吸附"};
-  const bool toggle_on[3] = {HasSelection(), g_grid_on, g_snap_on};
-  for (int i = 0; i < 3; ++i) {
-    DrawMistBtn(hdc, g_toggle_btns[i], toggle_labels[i], toggle_on[i]);
-  }
+  // Toggle buttons. 显示/隐藏 is a true switch: it shows the selection's
+  // actual visibility （显示中 = on, 已隐藏 = off, 部分隐藏 = mixed,
+  // no selection = disabled), never merely "something is selected".
+  const VisState vis = SelectionVisibility();
+  const wchar_t* vis_label = vis == VisAllShown    ? L"显示中"
+                             : vis == VisAllHidden ? L"已隐藏"
+                             : vis == VisMixed     ? L"部分隐藏"
+                                                   : L"显示/隐藏";
+  const BtnState vis_state = vis == VisAllShown    ? BtnActive
+                             : vis == VisAllHidden ? BtnResting
+                             : vis == VisMixed     ? BtnMixed
+                                                   : BtnDisabled;
+  DrawMistBtn(hwnd, hdc, g_toggle_btns[0], vis_label, vis_state,
+              IsHover(HoverToggle, 0), pal);
+  DrawMistBtn(hwnd, hdc, g_toggle_btns[1], L"网格",
+              g_grid_on ? BtnActive : BtnResting, IsHover(HoverToggle, 1),
+              pal);
+  DrawMistBtn(hwnd, hdc, g_toggle_btns[2], L"吸附",
+              g_snap_on ? BtnActive : BtnResting, IsHover(HoverToggle, 2),
+              pal);
 
-  // Footer buttons.
-  DrawMistBtn(hdc, g_footer_btns[0], Tr("layout_apply").c_str(), true);
-  DrawMistBtn(hdc, g_footer_btns[1], Tr("cancel").c_str(), false);
-  DrawMistBtn(hdc, g_footer_btns[2], Tr("layout_add").c_str(), false);
-  DrawMistBtn(hdc, g_footer_btns[3], Tr("layout_delete").c_str(), false);
-  DrawMistBtn(hdc, g_footer_btns[4], L"门户…", false);
-  DrawMistBtn(hdc, g_footer_btns[5], L"移到页…", false);
-  DrawMistBtn(hdc, g_footer_btns[6], L"整理规则…", false);
+  // Footer buttons. Selection-scoped actions are disabled-muted with
+  // no selection instead of looking clickable and doing nothing.
+  const BtnState sel_state = has_sel ? BtnResting : BtnDisabled;
+  DrawMistBtn(hwnd, hdc, g_footer_btns[0], Tr("layout_apply").c_str(),
+              BtnActive, IsHover(HoverFooter, 0), pal);
+  DrawMistBtn(hwnd, hdc, g_footer_btns[1], Tr("cancel").c_str(), BtnResting,
+              IsHover(HoverFooter, 1), pal);
+  DrawMistBtn(hwnd, hdc, g_footer_btns[2], Tr("layout_add").c_str(),
+              BtnResting, IsHover(HoverFooter, 2), pal);
+  DrawMistBtn(hwnd, hdc, g_footer_btns[3], Tr("layout_delete").c_str(),
+              sel_state, IsHover(HoverFooter, 3), pal);
+  DrawMistBtn(hwnd, hdc, g_footer_btns[4], L"门户…", sel_state,
+              IsHover(HoverFooter, 4), pal);
+  DrawMistBtn(hwnd, hdc, g_footer_btns[5], L"移到页…", sel_state,
+              IsHover(HoverFooter, 5), pal);
+  DrawMistBtn(hwnd, hdc, g_footer_btns[6], L"整理规则…", sel_state,
+              IsHover(HoverFooter, 6), pal);
+
+  if (old_font) {
+    SelectObject(hdc, old_font);
+  }
+}
+
+// Hover tracking: same priority as click hit-testing (tabs > toggles >
+// chips > footer > canvas fence), repainting only when the target changes.
+void UpdateHover(HWND hwnd, POINT pt) {
+  int kind = HoverNone;
+  int idx = -1;
+  const int tab = HitPageTab(pt);
+  const int tg = HitToggle(pt);
+  const int chip = HitStyleChip(pt);
+  const int btn = HitFooter(pt);
+  if (tab == -2) {
+    kind = HoverNewPage;
+  } else if (tab >= 0) {
+    kind = HoverPageTab;
+    idx = tab;
+  } else if (tg >= 0) {
+    kind = HoverToggle;
+    idx = tg;
+  } else if (chip >= 0) {
+    kind = HoverChip;
+    idx = chip;
+  } else if (btn >= 1) {
+    kind = HoverFooter;
+    idx = btn - 1;
+  } else if (g_state) {
+    const int hit = HitFence(hwnd, pt.x, pt.y, nullptr);
+    if (hit >= 0) {
+      kind = HoverFence;
+      idx = hit;
+    }
+  }
+  if (kind != g_hover_kind || idx != g_hover_idx) {
+    g_hover_kind = kind;
+    g_hover_idx = idx;
+    InvalidateRect(hwnd, nullptr, FALSE);
+  }
+  if (!g_tracking_leave) {
+    TRACKMOUSEEVENT tme{};
+    tme.cbSize = sizeof(tme);
+    tme.dwFlags = TME_LEAVE;
+    tme.hwndTrack = hwnd;
+    g_tracking_leave = TrackMouseEvent(&tme) != FALSE;
+  }
+}
+
+void ClearHover(HWND hwnd) {
+  if (g_hover_kind != HoverNone) {
+    g_hover_kind = HoverNone;
+    g_hover_idx = -1;
+    InvalidateRect(hwnd, nullptr, FALSE);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,7 +1547,30 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
           }
           InvalidateRect(hwnd, nullptr, FALSE);
         }
+      } else {
+        UpdateHover(hwnd, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
       }
+      return 0;
+    }
+    case WM_MOUSELEAVE: {
+      g_tracking_leave = false;
+      ClearHover(hwnd);
+      return 0;
+    }
+    case WM_ERASEBKGND:
+      // PaintEditor fills the whole client with the derived bg_mid.
+      return TRUE;
+    case WM_DPICHANGED: {
+      // Adopt the suggested rect; chrome metrics/fonts re-derive from
+      // GetDpiForWindow on the next paint, hit rects with them.
+      const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
+      if (suggested) {
+        SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left,
+                     suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
     case WM_LBUTTONUP: {
@@ -1250,6 +1621,10 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     case WM_DESTROY:
       g_hwnd = nullptr;
+      g_hover_kind = HoverNone;
+      g_hover_idx = -1;
+      g_tracking_leave = false;
+      ReleaseFonts();
       return 0;
     default:
       break;
@@ -1270,6 +1645,9 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
   g_resize = -1;
   g_grid_on = false;
   g_snap_on = true;
+  g_hover_kind = HoverNone;
+  g_hover_idx = -1;
+  g_tracking_leave = false;
   g_sel.clear();
   g_edit_page = g_state ? g_state->current_page : 0;
   if (g_state && !g_state->page_names.empty()) {
@@ -1285,15 +1663,29 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
     wc.lpfnWndProc = EditorProc;
     wc.hInstance = hinst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
+    // No class brush: PaintEditor fills the client with the current
+    // theme's derived bg_mid (a fixed brush would flash the wrong
+    // colour under five of the six themes).
+    wc.hbrBackground = nullptr;
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
     s_registered = true;
   }
+  // Design size 920x620 at 96 DPI, scaled for the target monitor and
+  // clamped to its work area; chrome metrics scale with the same DPI.
+  int win_w = 920;
+  int win_h = 620;
+  POINT anchor{80, 80};
+  if (owner && IsWindow(owner)) {
+    RECT ow{};
+    GetWindowRect(owner, &ow);
+    anchor = {(ow.left + ow.right) / 2, (ow.top + ow.bottom) / 2};
+  }
+  ScaleDialogSizeForPoint(anchor, &win_w, &win_h);
   g_hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kClass,
                            Tr("layout_editor").c_str(),
-                           WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, 80, 80, 920,
-                           620, owner, nullptr, hinst, nullptr);
+                           WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, 80, 80,
+                           win_w, win_h, owner, nullptr, hinst, nullptr);
   if (!g_hwnd) {
     return false;
   }

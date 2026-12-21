@@ -104,12 +104,16 @@
     margin: 0 2px;
   }
   .nav svg { width: 18px; height: 18px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
-  .nav:hover { background: var(--sidebar-hover); color: var(--sidebar-text); }
+  /* 状态三档分明：hover 只给中性底，选中才上 accent 底 + 左侧
+     内嵌指示条 + 粗体——悬停项不能看起来像已选中（审计 #11）。 */
+  .nav:hover { background: var(--hover); color: var(--sidebar-text); }
   .nav.active {
     background: var(--sidebar-active);
+    box-shadow: inset 3px 0 0 var(--accent);
     color: var(--nav-active);
     font-weight: 700;
   }
+  .nav.active:hover { background: var(--sidebar-active); }
 
   /* ── 账号管理表格 ── */
   .admin-row {
@@ -269,10 +273,12 @@
     cursor: pointer; color: var(--muted); border-radius: 8px; margin: 1px 4px;
   }
   .item:last-child { border-bottom: 0; }
-  .item:hover { background: var(--accent-soft); color: var(--text); }
+  .item:hover { background: var(--hover); color: var(--text); }
   .item.sel {
     background: var(--accent-soft); color: var(--nav-active); font-weight: 700;
+    box-shadow: inset 3px 0 0 var(--accent);
   }
+  .item.sel:hover { background: var(--accent-soft); }
   label.field { display: flex; flex-direction: column; gap: 4px; color: var(--text); font-size: 13px; }
   input[type="text"], input[type="password"], select {
     min-width: 160px; height: 34px; padding: 0 10px;
@@ -330,7 +336,7 @@
   .toggle:hover { background: var(--card-sub); }
   .toggle input {
     appearance: none; width: 36px; height: 20px; flex-shrink: 0;
-    border-radius: 999px; background: #CBD5E1; border: 0; position: relative;
+    border-radius: 999px; background: var(--border-hover); border: 0; position: relative;
     cursor: pointer; transition: background 140ms;
   }
   .toggle input::after {
@@ -338,7 +344,7 @@
     width: 16px; height: 16px; border-radius: 50%; background: #fff;
     box-shadow: 0 1px 3px rgba(0,0,0,0.18); transition: transform 140ms;
   }
-  .toggle input:checked { background: var(--accent); box-shadow: 0 0 10px rgba(79, 126, 196, 0.45); }
+  .toggle input:checked { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   .toggle input:checked::after { transform: translateX(16px); }
   .preview {
     border: 1px solid var(--border); border-radius: 12px; min-height: 88px;
@@ -464,6 +470,7 @@
     border-color: var(--accent); background: var(--accent-soft);
   }
   .hk-row .hk-chord.listening { border-style: solid; color: var(--danger); }
+  .hk-row .hk-status { font-size: 12px; color: var(--danger); }
   .hk-row .btn { min-height: 28px; height: 28px; padding: 0 12px; }
   .subtabs {
     display: flex; gap: 4px; margin-bottom: 20px; flex-wrap: wrap;
@@ -477,11 +484,12 @@
     font-weight: 500; font-size: 13px; transition: background 140ms, color 140ms;
     white-space: nowrap;
   }
-  .subtabs button:hover { background: var(--accent-soft); color: var(--text); }
+  .subtabs button:hover { background: var(--hover); color: var(--text); }
   .subtabs button.on {
-    background: var(--card); color: var(--nav-active); font-weight: 600;
-    box-shadow: var(--shadow-sm);
+    background: var(--card); color: var(--nav-active); font-weight: 700;
+    box-shadow: var(--shadow-sm), inset 0 -2px 0 var(--accent);
   }
+  .subtabs button.on:hover { background: var(--card); }
   .subpanel { display: none; }
   .subpanel.on { display: block; }
   .ext-sub { display: none; }
@@ -495,10 +503,14 @@
     background: var(--card); cursor: pointer; text-align: center;
     transition: background 140ms, border-color 140ms;
   }
-  .pet-char-card:hover { background: var(--accent-soft); }
+  .pet-char-card:hover { background: var(--hover); border-color: var(--border-hover); }
   .pet-char-card.on {
-    border: 2px solid var(--accent); background: var(--accent-soft);
+    /* 选中框用 inset 阴影而非加粗边框：边框 1px→2px 会让卡内
+       内容抖 1px（审计 #11）。 */
+    border-color: var(--accent); background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
+  .pet-char-card.on:hover { background: var(--accent-soft); }
   .pet-char-card .pc-top {
     display: flex; gap: 10px; align-items: flex-start; text-align: left;
   }
@@ -615,10 +627,12 @@
   .page-row:hover { background: var(--card); border-color: var(--border); }
   .page-row.sel {
     background: var(--accent-soft); border-color: var(--accent);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
+  .page-row.sel:hover { background: var(--accent-soft); }
   .page-swatch {
     width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
-    background: linear-gradient(135deg, #A9C3E8, #4F7EC4);
+    background: linear-gradient(135deg, var(--accent), var(--primary-hover));
     color: #fff; font-size: 12px; font-weight: 700;
     display: flex; align-items: center; justify-content: center;
   }
@@ -636,7 +650,8 @@
   }
   .icon-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
     stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-  .icon-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  .icon-btn:hover { color: var(--text); border-color: var(--border-hover); background: var(--hover); }
+  .icon-btn.on:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
   .icon-btn.danger { color: var(--danger); }
   .icon-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: rgba(216, 57, 49, 0.07); }
   .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
@@ -737,7 +752,8 @@
   }
   .fence-tile .ft-toggle svg { width: 12px; height: 12px; stroke: currentColor; fill: none;
     stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-  .fence-tile .ft-toggle:hover { color: var(--accent); border-color: var(--accent); }
+  .fence-tile .ft-toggle:hover { color: var(--text); border-color: var(--border-hover); background: var(--hover); }
+  .fence-tile .ft-toggle.on:hover { color: var(--accent); background: var(--accent-soft); }
   .fence-tile .ft-toggle.on {
     color: var(--accent); border-color: var(--accent); background: var(--accent-soft);
     font-weight: 700;
@@ -1340,10 +1356,10 @@
         </div>
       </div>
 
-      <!-- 分页栏文件夹：原在「扩展功能」页，与分页同属一个概念，归并至此 -->
+      <!-- 快捷文件夹：原在「扩展功能」页，与分页同属一个概念，归并至此 -->
       <div class="card">
-        <h3>分页栏文件夹</h3>
-        <p class="hint">显示在右侧分页栏下方。双击打开文件夹；右键打开所在位置。</p>
+        <h3>快捷文件夹</h3>
+        <p class="hint">显示在右侧灵动岛下方（分页显示选「右侧灵动岛」时）。单击打开文件夹；右键可打开或在资源管理器中定位。</p>
         <div class="row" style="margin-top:0">
           <button class="btn primary" data-act="folders">添加文件夹</button>
         </div>
@@ -1418,7 +1434,7 @@
     <section class="panel" id="page-extensions">
       <div class="page-header">
         <h1 class="page-title" data-i18n="title_extensions">扩展功能</h1>
-        <p class="page-sub" data-i18n="sub_extensions">身份验证器、纪要与录屏</p>
+        <p class="page-sub" data-i18n="sub_extensions">身份验证器、笔记与录屏</p>
       </div>
       <div class="ext-grid">
       <div class="card ext-card">
@@ -1427,7 +1443,7 @@
           <h3>身份验证器（TOTP）</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在分页栏（宠物气泡 / 右侧灵动岛）里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 共享；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。</p>
+        <p class="hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 共享；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> 启用身份验证器</label>
         </div>
@@ -1441,22 +1457,18 @@
       </div>
       <div class="card ext-card">
         <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">纪</div>
-          <h3>会议纪要</h3>
+          <div class="ext-ic" aria-hidden="true">终</div>
+          <h3>SSH 终端</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">开启后，分页栏底部显示「纪要」；双击会在此文件夹生成文档（文件名如 20260803_001）。留空则使用安装目录下的「纪要」文件夹。关闭后分页栏不显示该按钮。</p>
+        <p class="hint">多页签 SSH 终端（独立进程 deskTerm.exe，未打开时不占内存）。启用后宠物气泡簇 / 右侧灵动岛出现「终端」入口。主机列表在本机加密保存，密码不保存——连接时在终端里输入，或使用密钥 / ssh-agent。需要系统 OpenSSH 客户端（Windows 可选功能）。</p>
         <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_minutes_enabled" /> 启用会议纪要</label>
+          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_ssh_terminal" /> 启用 SSH 终端</label>
         </div>
-        <div class="field-row">
-          <span class="label">保存文件夹</span>
-          <input type="text" id="ext_minutes_folder" placeholder="留空 = 安装目录\纪要" />
-          <button class="btn" data-act="minutes_browse">浏览…</button>
-          <button class="btn" data-act="minutes_reset">默认</button>
+        <div class="field-row" style="margin-top:10px;gap:8px">
+          <button class="btn primary" data-act="ssh_open">打开终端…</button>
         </div>
       </div>
-
       <div class="card ext-card">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true">记</div>
@@ -1503,10 +1515,10 @@
           <h3>桌面录屏</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">关闭「启用」后分页栏不显示「录屏」，快捷键也不响应。开启后宠物 Dock 直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在分页栏显示」才会出现按钮。安装版已内置 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
+        <p class="hint">关闭「启用」后气泡簇 / 灵动岛不显示「录屏」，快捷键也不响应。开启后宠物气泡簇直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在灵动岛显示」才会出现按钮。安装版已内置 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" /> 启用录屏功能</label>
-          <label class="toggle"><input type="checkbox" id="ext_record_bar" /> 在分页栏显示「录屏」</label>
+          <label class="toggle"><input type="checkbox" id="ext_record_bar" /> 在灵动岛显示「录屏」</label>
         </div>
         <div class="field-row">
           <span class="label">录屏快捷键</span>
@@ -1562,28 +1574,15 @@
           <h3>计算器</h3>
           <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
         </div>
-        <p class="hint">关闭「启用」后分页栏不显示「计算器」，快捷键也不响应。开启后宠物 Dock 直接显示「计算器」；右侧灵动岛需再勾选「在分页栏显示」（打开系统计算器；已在前台时再次操作会最小化）。</p>
+        <p class="hint">关闭「启用」后气泡簇 / 灵动岛不显示「计算器」，快捷键也不响应。开启后宠物气泡簇直接显示「计算器」；右侧灵动岛需再勾选「在灵动岛显示」。打开的是系统计算器；已打开时再次操作会把它恢复并置于前台。</p>
         <div class="toggles" style="margin-top:0">
           <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" /> 启用计算器</label>
-          <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> 在分页栏显示「计算器」</label>
+          <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> 在灵动岛显示「计算器」</label>
         </div>
         <div class="field-row">
           <span class="label">快捷键</span>
           <input type="text" class="hk-chord" id="ext_hk_calc" readonly data-hk="calculator" />
           <button class="btn" type="button" data-hk-edit="calculator">修改</button>
-        </div>
-      </div>
-
-      <div class="card ext-card">
-        <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">办</div>
-          <h3>桌面待办</h3>
-          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
-        </div>
-        <p class="hint">关闭「启用」后不显示桌面便签与分页栏「待办」。开启后可添加/删除/勾选，宠物 Dock 直接显示「待办」；拖动标题栏可移动；右侧灵动岛需勾选「在分页栏显示」后可用按钮置顶面板。</p>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_todos_enabled" /> 启用桌面待办</label>
-          <label class="toggle"><input type="checkbox" id="ext_todos_bar" /> 在分页栏显示「待办」</label>
         </div>
       </div>
 
@@ -1683,7 +1682,7 @@
       <div class="subpanel" id="sub-hotkey">
         <div class="card">
           <h3>全局快捷键</h3>
-          <p class="hint">点击输入框后按下组合键即可设置；Delete/Backspace 清空表示不绑定。</p>
+          <p class="hint">点击输入框后按下组合键即可设置；Delete/Backspace 清空表示不绑定。下方显示的是实际生效的组合，偏好组合被其他程序占用时会注明。</p>
           <div id="hotkey-list" class="hk-list"></div>
           <label class="row" style="margin-top:12px;gap:10px;align-items:center">
             <input type="checkbox" id="ext_elevate_hotkey" />
@@ -2163,11 +2162,9 @@
     dock: false, pet: true, autostart: true,
     org_startup: false, preview: [],
     org_pending: 0, org_organized: 0, org_total: 0, org_files: [],
-    minutes_on_bar: true, notepad_enabled: true, elevate_hotkey_helper: false, record_on_bar: false,
-    calculator_on_bar: false, todos_on_bar: false,
-    minutes_enabled: false, calculator_enabled: false, todos_enabled: false,
+    notepad_enabled: true, elevate_hotkey_helper: false, record_on_bar: false,
     record_enabled: false,
-    screenshot_max_pins: 3, minutes_folder: '', notepad_folder: '',
+    screenshot_max_pins: 3, notepad_folder: '',
     record_dir: '', record_mic: '', record_quality: 2,
     page_folders: [], whitelist: [], whitelist_selected: -1,
     search_desktop: true, search_documents: true, search_downloads: true,
@@ -2200,13 +2197,12 @@
       {id:'page_next', label:'下一页', chord:'Ctrl+Shift+Right'},
       {id:'page_prev', label:'上一页', chord:'Ctrl+Shift+Left'},
       {id:'screenshot', label:'区域截图', chord:'Ctrl+Alt+1'},
-      {id:'show_screenshot', label:'显示截图贴图', chord:'Ctrl+Alt+2'},
+      {id:'show_screenshot', label:'显示截图贴图', chord:'F2'},
       {id:'screen_record', label:'录屏（开始/结束）', chord:'Ctrl+Alt+3'},
       {id:'file_search', label:'文件搜索', chord:'Ctrl+Alt+4'},
       {id:'calculator', label:'计算器', chord:'Ctrl+Alt+C'},
       {id:'settings', label:'打开设置', chord:''},
-      {id:'notes', label:'打开便签', chord:''},
-      {id:'todos', label:'打开待办', chord:''},
+      {id:'notes', label:'打开便签', chord:'Ctrl+Shift+N'},
     ]
   };
   function post(obj) {
@@ -2226,7 +2222,7 @@
       title_fences: '桌面分区', sub_fences: '分页与分区外观',
       title_snapshot: '布局快照', sub_snapshot: '保存并复用布局',
       title_pet: '桌面宠物', sub_pet: '形象、互动与桌面显示',
-      title_extensions: '扩展功能', sub_extensions: '纪要、录屏与文件夹',
+      title_extensions: '扩展功能', sub_extensions: '验证器、录屏与文件夹',
       ext_badge_on: '已启用', ext_badge_off: '未启用',
       title_settings: '设置', sub_settings: '主题、快捷键与应用行为',
       rules_save: '保存整理规则',
@@ -3129,18 +3125,13 @@
     set('pet3', state.pet);
     set('autostart2', state.autostart);
     set('org_startup2', state.org_startup);
-    // Single switch: enable ≡ show on page bar.
-    set('ext_minutes_enabled', state.minutes_enabled || state.minutes_on_bar);
     set('ext_notepad', state.notepad_enabled);
     set('ext_elevate_hotkey', state.elevate_hotkey_helper);
     set('ext_record_bar', state.record_on_bar);
     set('ext_record_enabled', state.record_enabled);
     set('ext_calc_bar', state.calculator_on_bar);
     set('ext_calc_enabled', state.calculator_enabled);
-    set('ext_todos_bar', state.todos_on_bar);
-    set('ext_todos_enabled', state.todos_enabled);
     setVal('ext_shot_max', state.screenshot_max_pins);
-    setVal('ext_minutes_folder', state.minutes_folder);
     setVal('ext_notepad_folder', state.notepad_folder);
     setVal('ext_record_dir', state.record_dir);
     {
@@ -3181,7 +3172,6 @@
       const el = document.getElementById(id);
       if (el) el.placeholder = v || fallback || '';
     };
-    ph('ext_minutes_folder', state.minutes_folder_default, '留空 = 安装目录\\纪要');
     ph('ext_notepad_folder', state.notepad_folder_default, '留空 = 安装目录\\笔记');
     ph('ext_record_dir', state.record_dir_default, '留空 = 安装目录\\录屏');
     // Pet size: UI is percent 50–160; host stores float scale.
@@ -3199,6 +3189,7 @@
     set('ext_public_desktop', state.enable_public_desktop);
     set('ext_balanced_game_mode', state.balanced_game_mode !== false);
     set('ext_totp_widget_card', !!state.totp_widget_enabled);
+    set('ext_ssh_terminal', !!state.ssh_terminal_enabled);
     const totpStatus = document.getElementById('totp_account_status');
     const totpAcctBtn = document.getElementById('btn_totp_account');
     const totpLogoutBtn = document.getElementById('btn_totp_logout');
@@ -3251,16 +3242,38 @@
     }
   }
 
-  function hotkeyChord(id) {
+  function hotkeyRow(id) {
     const rows = Array.isArray(state.hotkeys) ? state.hotkeys : [];
-    const hit = rows.find((h) => h && h.id === id);
+    return rows.find((h) => h && h.id === id) || null;
+  }
+
+  // chord = actually in effect; preferred = saved chord. When they
+  // differ the preferred chord is occupied by another program.
+  function hotkeyChord(id) {
+    const hit = hotkeyRow(id);
     return hit ? (hit.chord || '') : '';
+  }
+
+  function hotkeyStatusText(hk) {
+    if (!hk || !hk.status) return '';
+    if (hk.status === 'conflict') {
+      return '偏好 ' + (hk.preferred || '') + ' 被占用，未生效';
+    }
+    if (hk.status === 'fallback') {
+      return '偏好 ' + (hk.preferred || '') + ' 被占用，本机暂用所示组合';
+    }
+    return '';
   }
 
   function renderExtHotkeys() {
     document.querySelectorAll('#page-extensions [data-hk]').forEach((el) => {
       if (el.classList.contains('listening')) return;
-      el.value = hotkeyChord(el.getAttribute('data-hk')) || '未设置';
+      const hk = hotkeyRow(el.getAttribute('data-hk'));
+      el.value = (hk && hk.chord) || '未设置';
+      const note = hotkeyStatusText(hk);
+      el.title = note
+        ? note + '；点击后按下组合键可改绑'
+        : '点击后按下组合键；Delete/Backspace 清空；Esc 取消';
     });
   }
 
@@ -3339,7 +3352,7 @@
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'pf-empty';
-      empty.textContent = '还没有快捷文件夹 — 添加后会出现在右侧分页栏';
+      empty.textContent = '还没有快捷文件夹 — 添加后会出现在右侧灵动岛下方';
       box.appendChild(empty);
       return;
     }
@@ -3352,6 +3365,8 @@
       row.querySelector('.pf-name').textContent = it.name || '文件夹';
       row.querySelector('.pf-path').textContent = it.path || '';
       row.querySelector('[data-pf-del]').addEventListener('click', () => {
+        if (!confirm('确定移除快捷文件夹「' + (it.name || '文件夹') +
+                     '」？只移除灵动岛里的快捷入口，不会删除文件夹本身。')) return;
         post({ type: 'action', id: 'folder_remove', index: i });
       });
       box.appendChild(row);
@@ -3542,6 +3557,13 @@
           chord.blur();
         });
         row.appendChild(lab);
+        const note = hotkeyStatusText(hk);
+        if (note) {
+          const st = document.createElement('div');
+          st.className = 'hk-status';
+          st.textContent = note;
+          row.appendChild(st);
+        }
         row.appendChild(chord);
         box.appendChild(row);
       });
@@ -3566,10 +3588,17 @@
     document.querySelectorAll('.panel[id^="page-"]').forEach((panel) => {
       const pageName = panel.id.replace('page-', '');
       const navBtn = document.querySelector('.nav[data-page="' + pageName + '"]');
+      // A hidden nav entry (e.g. 账号管理 for non-admins) means the page
+      // itself is not offered to this user — the TOC must not leak it
+      // (listing it here exposed the admin page and let anyone click in;
+      // the server 403 was the only backstop).
+      if (navBtn && navBtn.hidden) return;
       const navLabel = navBtn ? (navBtn.querySelector('span') || navBtn).textContent.trim()
                               : pageName;
 
-      const h3s = Array.from(panel.querySelectorAll('h3'));
+      // Likewise skip groups inside hidden containers (retired chrome).
+      const h3s = Array.from(panel.querySelectorAll('h3'))
+        .filter((h3) => !h3.closest('[hidden]'));
       if (!h3s.length) return;
 
       const section = document.createElement('div');
@@ -3615,6 +3644,7 @@
   const gotoSection = (pageName, h3) => {
     // 1) 切顶层页面（复用导航按钮的点击逻辑）
     const navBtn = document.querySelector('.nav[data-page="' + pageName + '"]');
+    if (navBtn && navBtn.hidden) return;  // hidden page: not offered
     if (navBtn) navBtn.click();
 
     // 2) 若该分组在某个 subpanel 内，先切到那个子面板
@@ -3959,16 +3989,16 @@
     const copyBool = (k) => { if (typeof msg[k] === 'boolean') state[k] = msg[k]; };
     const copyStr = (k) => { if (typeof msg[k] === 'string') state[k] = msg[k]; };
     const copyNum = (k) => { if (typeof msg[k] === 'number') state[k] = msg[k]; };
-    ['minutes_on_bar','notepad_enabled','elevate_hotkey_helper','record_on_bar','calculator_on_bar',
-     'todos_on_bar','search_desktop','search_documents',
+    ['notepad_enabled','elevate_hotkey_helper','record_on_bar','calculator_on_bar',
+     'search_desktop','search_documents',
      'search_downloads','search_all_drives',
      'desktop_right_click_menu','show_fences',
      'double_click_hide','enable_public_desktop','show_page_indicator',
-     'minutes_enabled','calculator_enabled','todos_enabled','record_enabled',
+     'calculator_enabled','record_enabled',
      'search_include_open_folders','search_include_hidden',
-     'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled'].forEach(copyBool);
-    ['minutes_folder','notepad_folder','record_dir','record_mic',
-     'minutes_folder_default','notepad_folder_default','record_dir_default',
+     'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled','ssh_terminal_enabled'].forEach(copyBool);
+    ['notepad_folder','record_dir','record_mic',
+     'notepad_folder_default','record_dir_default',
      'pet_character','theme_id','ui_theme','page_bar_style','page_display_mode','lang','app_version','totp_account_login'].forEach(copyStr);
     if (Array.isArray(msg.record_mics)) state.record_mics = msg.record_mics;
     if (Array.isArray(msg.page_folders)) state.page_folders = msg.page_folders;
@@ -4155,15 +4185,12 @@
     bindToggle(id, logical);
   });
   const extToggles = {
-    ext_minutes_enabled: 'minutes_enabled',
     ext_notepad: 'notepad_enabled',
     ext_elevate_hotkey: 'elevate_hotkey_helper',
     ext_record_bar: 'record_on_bar',
     ext_record_enabled: 'record_enabled',
     ext_calc_bar: 'calculator_on_bar',
     ext_calc_enabled: 'calculator_enabled',
-    ext_todos_bar: 'todos_on_bar',
-    ext_todos_enabled: 'todos_enabled',
     ext_search_open_folders: 'search_include_open_folders',
     ext_search_hidden: 'search_include_hidden',
     ext_desktop_menu: 'desktop_right_click_menu',
@@ -4172,6 +4199,7 @@
     ext_public_desktop: 'enable_public_desktop',
     ext_balanced_game_mode: 'balanced_game_mode',
     ext_totp_widget_card: 'totp_widget_enabled',
+    ext_ssh_terminal: 'ssh_terminal_enabled',
   };
   Object.keys(extToggles).forEach((elId) => {
     if (elId === 'ext_totp_widget_card') {
@@ -4271,7 +4299,6 @@
       rulesStatus(true);
     });
   }
-  bindField('ext_minutes_folder', 'minutes_folder');
   bindField('ext_notepad_folder', 'notepad_folder');
   bindField('ext_record_dir', 'record_dir');
   bindField('ext_record_mic', 'record_mic');
@@ -4336,6 +4363,10 @@
   if (wlDel) {
     wlDel.addEventListener('click', () => {
       if (state.whitelist_selected < 0) return;
+      const wlName = (Array.isArray(state.whitelist) &&
+                      state.whitelist[state.whitelist_selected]) || '';
+      if (!confirm('确定删除白名单项' + (wlName ? '「' + wlName + '」' : '') +
+                   '？删除后匹配的桌面项会重新参与一键整理。')) return;
       post({ type: 'action', id: 'whitelist_remove',
              index: state.whitelist_selected });
       rulesStatus(true);

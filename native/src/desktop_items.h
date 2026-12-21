@@ -52,7 +52,4 @@ void PreloadIconsNotifyApp(const std::vector<std::pair<std::wstring, int>>& jobs
 
 // Legacy name: enqueue on the STA worker (non-blocking). Prefer Async + notify.
 void PreloadIconsParallel(const std::vector<std::pair<std::wstring, int>>& jobs);
-
-// Join the icon worker and drop the process-wide master cache.
-void ClearItemIconCache();
 void ShutdownIconPreloadWorker();

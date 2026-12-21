@@ -43,38 +43,7 @@ bool ProcessIsElevated() {
   return ok && elev.TokenIsElevated != 0;
 }
 
-std::string JsonEscape(const std::string& s) {
-  std::string o;
-  o.reserve(s.size() + 8);
-  for (unsigned char c : s) {
-    switch (c) {
-      case '"':
-        o += "\\\"";
-        break;
-      case '\\':
-        o += "\\\\";
-        break;
-      case '\n':
-        o += "\\n";
-        break;
-      case '\r':
-        o += "\\r";
-        break;
-      case '\t':
-        o += "\\t";
-        break;
-      default:
-        if (c < 0x20) {
-          char buf[8];
-          sprintf_s(buf, "\\u%04x", c);
-          o += buf;
-        } else {
-          o.push_back(static_cast<char>(c));
-        }
-    }
-  }
-  return o;
-}
+std::string JsonEscape(const std::string& s) { return EscapeJsonUtf8(s); }
 
 std::string MappingJson(const std::vector<HotkeyDef>& keys) {
   std::string out = "{";
@@ -197,13 +166,26 @@ void HotkeyRelay::UpdateMapping(const std::vector<HotkeyDef>& keys) {
   // Do not retry runas here — that re-prompted UAC on every hotkey save.
 }
 
+void HotkeyRelay::ResetHelperLaunchLatch() {
+  if (!helper_launched_) {
+    helper_launch_attempted_ = false;
+  }
+}
+
 bool HotkeyRelay::EnsureElevatedHelper() {
   if (helper_launched_ || ProcessIsElevated()) {
     return true;
   }
+  if (helper_launch_attempted_) {
+    // UAC was already declined/failed this session — do not re-prompt
+    // on routine syncs. ResetHelperLaunchLatch (explicit toggle) or a
+    // Stop/Start cycle allows one new attempt.
+    return false;
+  }
   if (port_ == 0 || mapping_path_.empty()) {
     return false;
   }
+  helper_launch_attempted_ = true;
   helper_launched_ = LaunchHelper();
   if (!helper_launched_) {
     LogLineA("[hotkey_relay] elevated helper launch failed (UAC cancel?)");
@@ -236,6 +218,7 @@ void HotkeyRelay::Stop() {
   state_.reset();
   port_ = 0;
   helper_launched_ = false;
+  helper_launch_attempted_ = false;
 }
 
 bool HotkeyRelay::WriteMapping(const std::vector<HotkeyDef>& keys) {

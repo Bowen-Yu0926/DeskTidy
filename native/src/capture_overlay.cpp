@@ -1,4 +1,5 @@
 #include "capture_overlay.h"
+#include "gdiplus_encoder.h"
 
 #include "display_geom.h"
 #include "log.h"
@@ -164,28 +165,6 @@ LRESULT CALLBACK CaptureTipProc(HWND hwnd, UINT msg, WPARAM wparam,
       break;
   }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
-}
-
-int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
-  UINT num = 0, size = 0;
-  Gdiplus::GetImageEncodersSize(&num, &size);
-  if (!size) {
-    return -1;
-  }
-  auto* info = static_cast<Gdiplus::ImageCodecInfo*>(malloc(size));
-  if (!info) {
-    return -1;
-  }
-  Gdiplus::GetImageEncoders(num, size, info);
-  for (UINT i = 0; i < num; ++i) {
-    if (wcscmp(info[i].MimeType, format) == 0) {
-      *pClsid = info[i].Clsid;
-      free(info);
-      return static_cast<int>(i);
-    }
-  }
-  free(info);
-  return -1;
 }
 
 struct GdiOnce {
@@ -384,7 +363,7 @@ bool SaveBitmapToFile(HBITMAP bmp, const std::wstring& path) {
     mime = L"image/bmp";
   }
   CLSID clsid{};
-  if (GetEncoderClsid(mime, &clsid) < 0) {
+  if (GetGdiplusEncoderClsid(mime, &clsid) < 0) {
     return false;
   }
   Gdiplus::Bitmap bitmap(bmp, nullptr);

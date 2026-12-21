@@ -143,11 +143,6 @@ void InvalidateDefViewCache() {
   g_cache_tick = 0;
 }
 
-void ResetExplorerRebuildTracking() {
-  std::lock_guard<std::mutex> lk(g_cache_mutex);
-  g_tracked_defview = nullptr;
-}
-
 bool PollExplorerDesktopRebuildFor(HWND* tracked_defview) {
   if (!tracked_defview) {
     return false;
@@ -635,48 +630,6 @@ constexpr ULONGLONG kCoverCacheTtlMs = 1500;
 HWND g_cover_dismissing = nullptr;
 ULONGLONG g_cover_dismiss_tick = 0;
 constexpr ULONGLONG kCoverDismissGraceMs = 1500;
-
-HWND WindowAboveDefView(HWND defview, HWND host, HWND self) {
-  HWND anchor = host ? host : defview;
-  if (!anchor || !IsWindow(anchor)) {
-    return nullptr;
-  }
-  const ULONGLONG now = GetTickCount64();
-  if (g_above_host == anchor && now - g_above_tick < kAboveCacheTtlMs &&
-      (!g_above_cache || IsWindow(g_above_cache))) {
-    return (g_above_cache == self) ? nullptr : g_above_cache;
-  }
-  HWND cur = anchor;
-  HWND found = nullptr;
-  for (int i = 0; i < 128; ++i) {
-    HWND prev = GetWindow(cur, GW_HWNDPREV);
-    if (!prev || prev == cur) {
-      break;
-    }
-    cur = prev;
-    if (cur == self) {
-      continue;
-    }
-    if (IsWindowVisible(cur) && !IsIconic(cur)) {
-      DWORD pid = 0;
-      GetWindowThreadProcessId(cur, &pid);
-      if (pid != GetCurrentProcessId()) {
-        wchar_t cls[64] = {};
-        GetClassNameW(cur, cls, 64);
-        if (wcscmp(cls, L"WorkerW") != 0 && wcscmp(cls, L"Progman") != 0 &&
-            wcscmp(cls, L"Shell_TrayWnd") != 0 &&
-            wcscmp(cls, L"Shell_SecondaryTrayWnd") != 0) {
-          found = cur;
-          break;
-        }
-      }
-    }
-  }
-  g_above_host = anchor;
-  g_above_cache = found;
-  g_above_tick = now;
-  return found;
-}
 
 bool IsShellFullscreenClass(HWND hwnd);
 
@@ -1176,13 +1129,6 @@ void OverlayWindowBatch::Show(HWND hwnd) {
     return;
   }
   items_.push_back(Item{kShow, hwnd, 0, 0, 0, 0});
-}
-
-void OverlayWindowBatch::SetRect(HWND hwnd, int x, int y, int w, int h) {
-  if (!IsWindowAlive(hwnd) || w <= 0 || h <= 0) {
-    return;
-  }
-  items_.push_back(Item{kMove, hwnd, x, y, w, h});
 }
 
 void OverlayWindowBatch::Commit() {

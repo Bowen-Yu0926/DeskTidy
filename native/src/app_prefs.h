@@ -27,17 +27,14 @@ struct AppPrefs {
   // Settings UI theme (Python theme): mist / graphite / sky / mint / lavender / peach.
   std::string ui_theme = "mica";   // 界面主题：obsidian(深) / mica(浅)
   // Extensions page (Python float-bar / feature toggles).
-  bool minutes_on_bar = true;
-  // U1: real enable/disable of each tool (Python meeting_minutes.enabled /
-  // calculator.enabled / desktop_todos.enabled). Distinct from *_on_bar which
-  // only controls the page-bar visibility.
-  bool minutes_enabled = false;
+  // U1: real enable/disable of each tool (Python calculator.enabled /
+  // calculator.enabled). Distinct from *_on_bar which only controls
+  // the page-bar visibility. (Retired minutes_*/todos_* keys in old prefs files
+  // are simply not read any more — unknown fields are ignored on load.)
   bool calculator_enabled = false;
-  bool todos_enabled = false;
   bool notepad_enabled = true;
   bool record_on_bar = false;
   bool calculator_on_bar = false;
-  bool todos_on_bar = false;
   int screenshot_max_pins = 3;
   std::wstring notepad_folder;
   // One-shot migration marker: legacy DeskTidyNative\notes copied to the
@@ -129,6 +126,10 @@ struct AppPrefs {
   // 验证器悬浮卡片（默认隐藏，从托盘菜单打开）
   // 功能开关：决定分页器上是否出现「验证器」入口。
   bool totp_widget_enabled = false;
+  // SSH 终端（deskTerm.exe 独立进程）：功能开关，默认关。主程序只留
+  // 开关 + 气泡/灵动岛入口 + 拉起聚焦；终端未启动时零线程零 WebView
+  // 零轮询。主机列表归 deskTerm 进程存储，主程序不读。
+  bool ssh_terminal_enabled = false;
   // 面板是否处于打开状态。与上面分开存，是因为「启用功能」不等于
   // 「现在就把面板摊在桌面上」——启动时清掉不恢复（点入口才弹出），
   // 仅本次运行内 Win+D 切回整理视图时按这里恢复。
@@ -142,7 +143,13 @@ struct AppPrefs {
 };
 
 AppPrefs LoadAppPrefs();
-void SaveAppPrefs(const AppPrefs& prefs);
+// loaded_ok 守卫（审计 #2）：live prefs Load 降级（损坏/截断且 .bak
+// 救不回、回落默认值）时 SaveAppPrefs 拒绝全量覆盖并返回 false，
+// 开机/退出无条件保存不会把默认值覆盖用户配置。force 仅供导入
+// 配置等显式权威覆盖。非 live 路径（导出）不受守卫限制。
+bool SaveAppPrefs(const AppPrefs& prefs, bool force = false);
+bool AppPrefsLoadedOk();
 std::wstring NormalizeRecordMic(const std::wstring& mic);
 AppPrefs LoadAppPrefsFromPath(const std::wstring& path);
-void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path);
+bool SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path,
+                        bool force = false);

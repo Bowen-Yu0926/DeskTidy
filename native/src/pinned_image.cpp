@@ -1,4 +1,5 @@
 #include "pinned_image.h"
+#include "gdiplus_encoder.h"
 
 #include "i18n.h"
 #include "mist_msg.h"
@@ -26,28 +27,6 @@ void EnsureGdiplus() {
     Gdiplus::GdiplusStartupInput input;
     Gdiplus::GdiplusStartup(&token, &input, nullptr);
   }
-}
-
-int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
-  UINT num = 0, size = 0;
-  Gdiplus::GetImageEncodersSize(&num, &size);
-  if (!size) {
-    return -1;
-  }
-  auto* info = static_cast<Gdiplus::ImageCodecInfo*>(malloc(size));
-  if (!info) {
-    return -1;
-  }
-  Gdiplus::GetImageEncoders(num, size, info);
-  for (UINT i = 0; i < num; ++i) {
-    if (wcscmp(info[i].MimeType, format) == 0) {
-      *pClsid = info[i].Clsid;
-      free(info);
-      return static_cast<int>(i);
-    }
-  }
-  free(info);
-  return -1;
 }
 
 void RegisterPinClass(HINSTANCE instance) {
@@ -120,76 +99,6 @@ bool PinnedImage::Create(HINSTANCE instance, const std::wstring& path,
   int init_h = orig_h_;
 
   // 若图片大于工作区 80%，初次贴图适度等比缩放到 80% 以免遮挡全屏或任务栏
-  if (init_w > sw * 0.8f || init_h > sh * 0.8f) {
-    const float scale_w = (sw * 0.8f) / init_w;
-    const float scale_h = (sh * 0.8f) / init_h;
-    zoom_ = (std::min)(scale_w, scale_h);
-    init_w = (std::max)(64, static_cast<int>(orig_w_ * zoom_));
-    init_h = (std::max)(64, static_cast<int>(orig_h_ * zoom_));
-  }
-  const int ix = (std::max)(static_cast<int>(work.left),
-                            (std::min)(static_cast<int>(work.left) + (sw - init_w) / 2 + stagger,
-                                       static_cast<int>(work.right) - init_w));
-  const int iy = (std::max)(static_cast<int>(work.top),
-                            (std::min)(static_cast<int>(work.top) + (sh - init_h) / 3 + stagger,
-                                       static_cast<int>(work.bottom) - init_h));
-
-  hwnd_ = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST, kClass, L"贴图",
-      WS_POPUP, ix, iy,
-      init_w, init_h, nullptr, nullptr, instance, this);
-  if (!hwnd_) {
-    DeleteObject(bmp_);
-    bmp_ = nullptr;
-    return false;
-  }
-  ApplyAlpha();
-  SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-  return true;
-}
-
-bool PinnedImage::CreateFromHBitmap(HINSTANCE instance, HBITMAP hbmp,
-                                     const std::wstring& cache_path,
-                                     HWND owner) {
-  Destroy();
-  alive_ = std::make_shared<bool>(true);
-  RegisterPinClass(instance);
-  path_ = cache_path;
-  owner_ = owner;
-
-  if (!hbmp) return false;
-  BITMAP bm{};
-  if (!GetObjectW(hbmp, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0) {
-    return false;
-  }
-
-  orig_w_ = bm.bmWidth;
-  orig_h_ = bm.bmHeight;
-  bmp_ = static_cast<HBITMAP>(CopyImage(hbmp, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
-  if (!bmp_) return false;
-
-  zoom_ = 1.0f;
-  alpha_ = 255;
-
-  static int g_stack = 0;
-  const int stagger = (g_stack++ % 8) * 28;
-  RECT work{};
-  POINT cur{};
-  HMONITOR mon = GetCursorPos(&cur)
-                     ? MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST)
-                     : nullptr;
-  MONITORINFO mi{};
-  mi.cbSize = sizeof(mi);
-  if (mon && GetMonitorInfoW(mon, &mi)) {
-    work = mi.rcWork;
-  } else {
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-  }
-  const int sw = (std::max)(320, static_cast<int>(work.right - work.left));
-  const int sh = (std::max)(240, static_cast<int>(work.bottom - work.top));
-  int init_w = orig_w_;
-  int init_h = orig_h_;
-
   if (init_w > sw * 0.8f || init_h > sh * 0.8f) {
     const float scale_w = (sw * 0.8f) / init_w;
     const float scale_h = (sh * 0.8f) / init_h;
@@ -359,7 +268,7 @@ void PinnedImage::SaveAs() {
 
   EnsureGdiplus();
   CLSID clsid{};
-  if (GetEncoderClsid(mime, &clsid) >= 0 && bmp_) {
+  if (GetGdiplusEncoderClsid(mime, &clsid) >= 0 && bmp_) {
     Gdiplus::Bitmap gbmp(bmp_, nullptr);
     gbmp.Save(dest.c_str(), &clsid, nullptr);
   }

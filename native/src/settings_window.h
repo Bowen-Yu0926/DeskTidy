@@ -24,7 +24,6 @@ class SettingsWindow {
   void Hide();
   ~SettingsWindow() { Destroy(); }
   // Prefetch WebView2 so the first tray open is not a cold start.
-  void WarmWebView();
   HWND Hwnd() const { return hwnd_; }
   bool IsOpen() const;
   // True once the settings WebView has loaded and can receive state pushes.
@@ -51,12 +50,9 @@ class SettingsWindow {
                           const std::vector<OrgFileRow>& files = {});
   // Extensions page fields (Python ExtensionsWidget parity).
   struct ExtState {
-    bool minutes_on_bar = true;
-    // U1: real tool enable/disable (Python meeting_minutes/calculator/desktop_todos
+    // U1: real tool enable/disable (Python calculator/calculator
     // .enabled). *_on_bar only controls page-bar visibility.
-    bool minutes_enabled = false;
     bool calculator_enabled = false;
-    bool todos_enabled = false;
     bool notepad_enabled = true;
     // Opt-in UAC hotkey helper for elevated/fullscreen FG (default off).
     bool elevate_hotkey_helper = false;
@@ -64,16 +60,13 @@ class SettingsWindow {
     // U1 screen_record.enabled (tray T1 gating).
     bool record_enabled = false;
     bool calculator_on_bar = false;
-    bool todos_on_bar = false;
     int screenshot_max_pins = 3;
     int record_quality = 2;
-    std::wstring minutes_folder;
     std::wstring notepad_folder;
     std::wstring record_dir;
     std::wstring record_mic;
     std::vector<std::wstring> record_mics;
     // Resolved defaults for empty-path placeholders (Python resolve_*).
-    std::wstring minutes_folder_default;
     std::wstring notepad_folder_default;
     std::wstring record_dir_default;
     struct PageFolder {
@@ -117,6 +110,7 @@ class SettingsWindow {
     int glass_specular_pct = 100;
     bool clock_widget_enabled = false;
     bool totp_widget_enabled = false;
+    bool ssh_terminal_enabled = false;
     bool totp_account_unlocked = false;
     std::wstring totp_account_login;
     bool is_admin = false;   // 仅用于显示「账号管理」入口
@@ -291,7 +285,12 @@ class SettingsWindow {
   struct HotkeyRow {
     std::wstring id;
     std::wstring label;
+    // Chord actually in effect at runtime (may be empty on conflict or
+    // a fallback chord); preferred is the saved user chord. status is
+    // "" (in effect as preferred), "fallback", or "conflict".
     std::wstring chord;
+    std::wstring preferred;
+    std::wstring status;
   };
   void SetHotkeyRows(const std::vector<HotkeyRow>& rows);
   // Switch 设置 page subtab: general / hotkey / rules / backup.
@@ -319,10 +318,9 @@ class SettingsWindow {
   // Optional: recompute pins for every desktop item ("重新整理").
   void SetOnOrganizeReassign(VoidFn fn) { on_org_reassign_ = std::move(fn); }
   void SetExtraHandlers(VoidFn on_snap_save, VoidFn on_snap_manage,
-                        VoidFn on_minutes,
                         VoidFn on_layout, VoidFn on_notes, VoidFn on_theme,
                         VoidFn on_hotkeys, VoidFn on_hotkey_help);
-  // Any action id not handled above (todos, search, shot, …).
+  // Any action id not handled above (search, shot, …).
   void SetCommandHandler(std::function<void(const std::wstring&)> on_command);
   // Show update-check/download progress beside the 检查更新 button (no
   // desktop toast / popup over the fences).
@@ -379,7 +377,6 @@ class SettingsWindow {
   VoidFn on_org_preview_;
   VoidFn on_snap_save_;
   VoidFn on_snap_manage_;
-  VoidFn on_minutes_;
   VoidFn on_layout_;
   VoidFn on_notes_;
   VoidFn on_theme_;

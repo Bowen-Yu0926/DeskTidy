@@ -45,7 +45,7 @@ int ResolveToastDpi(HWND anchor) {
       DpiAtPoint({(work.left + work.right) / 2, (work.top + work.bottom) / 2}));
 }
 
-int MeasureToastWidth(HDC hdc, const std::wstring& text) {
+int MeasureToastWidth(HDC hdc, const std::wstring& text, bool clickable) {
   RECT m{0, 0, 0, 0};
   HFONT font = CreateFontW(-ToastScale(13), 0, 0, 0, FW_MEDIUM, FALSE, FALSE,
                            FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -55,8 +55,12 @@ int MeasureToastWidth(HDC hdc, const std::wstring& text) {
   DrawTextW(hdc, text.c_str(), -1, &m, DT_CALCRECT | DT_SINGLELINE);
   SelectObject(hdc, old_f);
   DeleteObject(font);
-  const int need = (m.right - m.left) + ToastScale(36);
-  return (std::max)(ToastScale(280), (std::min)(need, ToastScale(540)));
+  // 可点击时右侧预留「›」行动暗示的位置，文字不与箭头挤在一起。
+  const int need =
+      (m.right - m.left) + ToastScale(clickable ? 52 : 36);
+  // 上限放宽到 620：长路径靠 DT_PATH_ELLIPSIS 中间省略保住文件名，
+  // 宽度太窄时省略点会吃掉过多目录层级、看不出保存位置。
+  return (std::max)(ToastScale(280), (std::min)(need, ToastScale(620)));
 }
 
 void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
@@ -159,9 +163,12 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       GetClientRect(hwnd, &rc);
 
       // 成套主题派生：底 = bg_mid（GDI 面取中点色，整窗 alpha =
-      // bubble_alpha 见 ShowToastImpl），字 = title，可点击强调 =
-      // accent，边 = edge 色合成到中点底。槽为空（deskNote）保持
-      // 原深色兜底。语义图标 toast 本无，不染。
+      // bubble_alpha 见 ShowToastImpl），字 = title，边 = edge 色
+      // 合成到中点底。槽为空（deskNote）保持原深色兜底。
+      // 可点击态：正文仍用 ink（accent 作文字压 bg_mid 云白仅
+      // 3.97:1，低于 4.5），强调只落在边框与右侧「›」上，且经
+      // AccentForBase 调整到对底 ≥4.5——行动暗示靠箭头 + 手型
+      // 光标，不靠把整行字染成低对比的 accent。
       theme_surface::Palette pal;
       const bool themed = theme_surface::CurrentPalette(&pal);
       const COLORREF bg_c = themed ? pal.bg_mid : RGB(17, 20, 25);
@@ -170,10 +177,11 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                        theme_surface::RgbOf(pal.edge),
                        theme_surface::AlphaOf(pal.edge), bg_c)
                  : RGB(52, 63, 79);
+      const COLORREF action_c =
+          themed ? theme_surface::AccentForBase(pal.accent, bg_c)
+                 : RGB(147, 180, 249);
       HBRUSH br = CreateSolidBrush(bg_c);
-      HPEN pen = CreatePen(
-          PS_SOLID, 1,
-          g_clickable ? (themed ? pal.accent : RGB(122, 162, 247)) : edge_c);
+      HPEN pen = CreatePen(PS_SOLID, 1, g_clickable ? action_c : edge_c);
       HGDIOBJ old_br = SelectObject(hdc, br);
       HGDIOBJ old_pen = SelectObject(hdc, pen);
       const int rad = ToastScale(28);  // 圆角 14
@@ -203,13 +211,24 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                                L"Microsoft YaHei UI");
       HGDIOBJ old_f = SelectObject(hdc, font);
       SetBkMode(hdc, TRANSPARENT);
-      SetTextColor(hdc, g_clickable
-                            ? (themed ? pal.accent : RGB(147, 180, 249))
-                            : (themed ? pal.ink : RGB(238, 242, 247)));
+      SetTextColor(hdc, themed ? pal.ink : RGB(238, 242, 247));
       RECT text = rc;
       InflateRect(&text, -ToastScale(12), -ToastScale(4));
+      if (g_clickable) {
+        text.right -= ToastScale(16);  // 「›」预留位（见测宽）
+      }
+      // DT_PATH_ELLIPSIS 中间省略：长路径保住末尾文件名，长文案
+      // 保住结尾的行动词（如「— 点击更新」），不像尾省略那样
+      // 把最关键的信息切掉。
       DrawTextW(hdc, g_text.c_str(), -1, &text,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+      if (g_clickable) {
+        SetTextColor(hdc, action_c);
+        RECT chev{rc.right - ToastScale(24), rc.top, rc.right - ToastScale(8),
+                  rc.bottom};
+        DrawTextW(hdc, L"›", -1, &chev,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      }
       SelectObject(hdc, old_f);
       DeleteObject(font);
       EndPaint(hwnd, &ps);
@@ -297,7 +316,7 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     g_dpi = ResolveToastDpi(g_follow);
     g_hh = ToastScale(38);
     HDC screen = GetDC(nullptr);
-    g_ww = MeasureToastWidth(screen, g_text);
+    g_ww = MeasureToastWidth(screen, g_text, g_clickable);
     ReleaseDC(nullptr, screen);
   }
   // Anchored toasts must SoftSeat to Progman/WorkerW (same as the pet).
@@ -338,29 +357,6 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   }
 }
 
-void UpdateToastTextImpl(const std::wstring& text, UINT duration_ms) {
-  if (text.empty()) {
-    return;
-  }
-  if (!g_hwnd || !IsWindow(g_hwnd)) {
-    ShowToastImpl(nullptr, nullptr, text, duration_ms ? duration_ms : 4000,
-                  nullptr);
-    return;
-  }
-  g_text = text;
-  g_on_click = nullptr;
-  g_clickable = false;
-  HDC screen = GetDC(nullptr);
-  const int nw = MeasureToastWidth(screen, g_text);
-  ReleaseDC(nullptr, screen);
-  if (nw != g_ww) {
-    g_ww = nw;
-    PlaceToastWindow(g_hwnd, g_follow, g_clear_above);
-  }
-  InvalidateRect(g_hwnd, nullptr, TRUE);
-  ArmDismissTimer(g_hwnd, duration_ms ? duration_ms : 4000);
-}
-
 }  // namespace
 
 void ShowToast(const std::wstring& text) {
@@ -373,10 +369,6 @@ void ShowToastTimed(const std::wstring& text, UINT duration_ms) {
 
 void ShowActionToast(const std::wstring& text, std::function<void()> on_click) {
   ShowToastImpl(nullptr, nullptr, text, kActionMs, std::move(on_click));
-}
-
-void UpdateToastText(const std::wstring& text, UINT duration_ms) {
-  UpdateToastTextImpl(text, duration_ms);
 }
 
 void RefreshToastTheme() {

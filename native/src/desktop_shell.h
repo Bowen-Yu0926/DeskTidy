@@ -83,7 +83,6 @@ class OverlayWindowBatch {
  public:
   void Hide(HWND hwnd);
   void Show(HWND hwnd);
-  void SetRect(HWND hwnd, int x, int y, int w, int h);
   void Commit();
 
  private:
@@ -98,4 +97,3 @@ class OverlayWindowBatch {
 
 bool PollExplorerDesktopRebuild();
 bool PollExplorerDesktopRebuildFor(HWND* tracked_defview);
-void ResetExplorerRebuildTracking();

@@ -16,6 +16,10 @@ struct MistWebDialog {
   void* webview = nullptr;     // ICoreWebView2*
   bool done = false;
   bool web_ready = false;
+  // True after a hide-driven TrySuspend (see MistSetWebVisible in the
+  // .cpp); cleared on show/resume. Mist dialogs are modal and normally
+  // never hidden while alive — this covers programmatic hides only.
+  bool web_suspended = false;
   bool web_available = false;
   // When false, owner stays enabled so the user can edit while the dialog is
   // open (DeskNote find/replace — Python setModal(False)).

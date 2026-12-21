@@ -595,9 +595,10 @@ IconFsResult RecycleShellPaths(HWND owner,
   }
   const std::wstring prompt =
       permanent
-          ? (L"永久删除选中的 " + std::to_wstring(paths.size()) +
-             L" 项？此操作无法撤销。")
-          : (L"将选中的 " + std::to_wstring(paths.size()) + L" 项移到回收站？");
+          ? (L"永久删除选中的 " + std::to_wstring(paths.size()) + L" 项（「" +
+             FileNameOf(paths[0]) + L"」等）？此操作无法撤销，不进回收站。")
+          : (L"将选中的 " + std::to_wstring(paths.size()) + L" 项（「" +
+             FileNameOf(paths[0]) + L"」等）移到回收站？");
   if (!MistConfirm(owner, permanent ? L"永久删除" : L"删除", prompt.c_str(),
                    MistMsgTone::Warn)) {
     return IconFsResult::Cancelled;
@@ -640,9 +641,11 @@ IconFsResult RecycleShellPaths(HWND owner,
 
 IconFsResult RecycleShellPath(HWND owner, const std::wstring& path,
                               bool permanent) {
-  if (!MistConfirm(owner, permanent ? L"永久删除" : L"删除",
-                   permanent ? L"永久删除此项？此操作无法撤销。"
-                             : L"将此项移到回收站？",
+  const std::wstring prompt =
+      permanent ? (L"永久删除「" + FileNameOf(path) +
+                   L"」？此操作无法撤销，不进回收站。")
+                : (L"将「" + FileNameOf(path) + L"」移到回收站？");
+  if (!MistConfirm(owner, permanent ? L"永久删除" : L"删除", prompt.c_str(),
                    MistMsgTone::Warn)) {
     return IconFsResult::Cancelled;
   }
@@ -667,18 +670,18 @@ IconFsResult RecycleShellPath(HWND owner, const std::wstring& path,
 
 int TrackIconShellMenu(HWND owner, POINT screen, bool include_unpin) {
   HMENU menu = CreatePopupMenu();
-  AppendMenuW(menu, MF_STRING, 1, L"打开");
-  AppendMenuW(menu, MF_STRING, 2, L"在资源管理器中显示");
+  AppendMenuW(menu, MF_STRING, 1, Tr("menu_open").c_str());
+  AppendMenuW(menu, MF_STRING, 2, Tr("menu_show_in_explorer").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, 4, L"复制");
-  AppendMenuW(menu, MF_STRING, 5, L"剪切");
-  AppendMenuW(menu, MF_STRING, 6, L"复制路径");
-  AppendMenuW(menu, MF_STRING, 7, L"重命名");
-  AppendMenuW(menu, MF_STRING, 8, L"属性");
+  AppendMenuW(menu, MF_STRING, 4, Tr("menu_copy").c_str());
+  AppendMenuW(menu, MF_STRING, 5, Tr("menu_cut").c_str());
+  AppendMenuW(menu, MF_STRING, 6, Tr("menu_copy_path").c_str());
+  AppendMenuW(menu, MF_STRING, 7, Tr("rename_item").c_str());
+  AppendMenuW(menu, MF_STRING, 8, Tr("menu_properties").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, 9, L"删除");
+  AppendMenuW(menu, MF_STRING, 9, Tr("delete").c_str());
   if (include_unpin) {
-    AppendMenuW(menu, MF_STRING, 3, L"取消钉选");
+    AppendMenuW(menu, MF_STRING, 3, Tr("menu_unpin_icon").c_str());
   }
   // Avoid SetForegroundWindow(owner): desktop-band overlays (fence/dock) would
   // rise over APPWINDOWs. TrackPopupMenu still needs a message hwnd.

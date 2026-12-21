@@ -1,6 +1,7 @@
 #include "shell_context_menu.h"
 #include "desktop_dblclick.h"
 
+#include "i18n.h"
 #include "log.h"
 #include "theme_surface.h"
 
@@ -354,29 +355,6 @@ void PrependShellExtras(HMENU menu, const std::vector<ShellMenuExtra>& extras) {
   }
 }
 
-HMENU FindDeskTidySubmenu(HMENU menu) {
-  const int count = GetMenuItemCount(menu);
-  for (int i = 0; i < count; ++i) {
-    HMENU sub = GetSubMenu(menu, i);
-    if (!sub) {
-      continue;
-    }
-    wchar_t buf[256] = {};
-    if (GetMenuStringW(menu, static_cast<UINT>(i), buf, 255, MF_BYPOSITION) > 0) {
-      std::wstring clean;
-      for (wchar_t c : std::wstring(buf)) {
-        if (c != L'&') {
-          clean.push_back(c);
-        }
-      }
-      if (_wcsicmp(clean.c_str(), L"DeskTidy") == 0) {
-        return sub;
-      }
-    }
-  }
-  return nullptr;
-}
-
 int TrackCommon(HWND owner, POINT screen, IContextMenu* pcm, UINT cmf_flags,
                 bool can_rename, const std::vector<ShellMenuExtra>& extras,
                 const ShellVerbFn& on_verb,
@@ -579,16 +557,17 @@ int TrackFallbackDesktopMenu(HWND owner, POINT screen,
   const bool can_paste = IsClipboardFormatAvailable(CF_HDROP) != FALSE ||
                          IsClipboardFormatAvailable(CF_DIB) != FALSE;
   AppendMenuW(menu, MF_STRING | (can_paste ? 0 : MF_GRAYED), kPaste,
-              L"粘贴");
+              Tr("menu_paste").c_str());
   AppendMenuW(menu, MF_STRING | (can_paste ? 0 : MF_GRAYED), kPasteLink,
-              L"粘贴快捷方式");
+              Tr("menu_paste_shortcut").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kNewFolder, L"新建文件夹");
+  AppendMenuW(menu, MF_STRING, kNewFolder, Tr("menu_new_folder").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kRefresh, L"刷新");
-  AppendMenuW(menu, MF_STRING, kOpenExplorer, L"在资源管理器中打开桌面");
+  AppendMenuW(menu, MF_STRING, kRefresh, Tr("menu_refresh").c_str());
+  AppendMenuW(menu, MF_STRING, kOpenExplorer,
+              Tr("menu_open_desktop_explorer").c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kPersonalize, L"个性化");
+  AppendMenuW(menu, MF_STRING, kPersonalize, Tr("menu_personalize").c_str());
 
   HWND track = EnsureMenuHost(GetModuleHandleW(nullptr));
   if (!track) {
@@ -791,7 +770,7 @@ std::string TrackMoveToPageThenFenceMenu(
     const std::string& exclude_fence_id) {
   std::vector<std::wstring> names = page_names;
   if (names.empty()) {
-    names = {L"工作", L"文档"};
+    names = {Tr("page1"), Tr("page2")};
   }
   if (names.size() > 12) {
     names.resize(12);
@@ -838,12 +817,13 @@ std::string TrackMoveToPageThenFenceMenu(
       }
       cmd_ids.push_back(f.id);
       const std::wstring label = EscapeMenuLabel(
-          f.title.empty() ? std::wstring(L"(未命名)") : f.title);
+          f.title.empty() ? Tr("menu_unnamed") : f.title);
       AppendMenuW(sub, MF_STRING, id, label.c_str());
       ++added;
     }
     if (added == 0) {
-      AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, L"该页无分区");
+      AppendMenuW(sub, MF_STRING | MF_GRAYED, 0,
+                  Tr("menu_no_fence_on_page").c_str());
     }
     const std::wstring page_label = EscapeMenuLabel(names[pi]);
     if (!AppendMenuW(root, MF_POPUP, reinterpret_cast<UINT_PTR>(sub),

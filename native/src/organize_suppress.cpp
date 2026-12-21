@@ -61,18 +61,6 @@ void SuppressOrganizePath(const std::wstring& path, double seconds) {
   g_until[key] = until;
 }
 
-void ClearOrganizeSuppress(const std::wstring& path) {
-  std::lock_guard<std::mutex> lock(g_mu);
-  if (path.empty()) {
-    g_until.clear();
-    return;
-  }
-  const std::string key = NormKey(path);
-  if (!key.empty()) {
-    g_until.erase(key);
-  }
-}
-
 bool IsOrganizeSuppressed(const std::wstring& path) {
   const std::string key = NormKey(path);
   if (key.empty()) {

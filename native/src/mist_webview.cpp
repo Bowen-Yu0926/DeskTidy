@@ -89,6 +89,53 @@ void MistFocusDialog(MistWebDialog* dlg) {
   }
 }
 
+// Hide/show suspension (audit #33). Mist dialogs are modal: created,
+// shown, destroyed — no caller hides one mid-life today, so this is
+// purely defensive for programmatic hides (and documents the pattern
+// for the persistent hosts). Rules that keep it safe:
+//  - Only suspend a ready page: suspending mid-navigation can stall
+//    the init watchdog into closing a dialog that was merely hidden
+//    during startup.
+//  - TrySuspend requires the controller to be invisible first; the
+//    completion handler is fire-and-forget (a failed suspend just
+//    leaves the page running hidden, as before this change).
+//  - Show resumes before making visible, re-applies bounds (the
+//    window may have been resized while hidden) and restores focus
+//    through the same MistFocusDialog path as first show, so JS
+//    state, scroll and input focus survive the round trip.
+void MistSetWebVisible(MistWebDialog* dlg, bool visible) {
+  if (!dlg || !dlg->controller) {
+    return;
+  }
+  auto* controller = static_cast<ICoreWebView2Controller*>(dlg->controller);
+  if (!visible) {
+    controller->put_IsVisible(FALSE);
+    if (dlg->web_ready && dlg->webview && !dlg->web_suspended) {
+      ComPtr<ICoreWebView2_3> web3;
+      if (SUCCEEDED(static_cast<ICoreWebView2*>(dlg->webview)
+                        ->QueryInterface(IID_PPV_ARGS(&web3))) &&
+          web3) {
+        dlg->web_suspended = true;
+        web3->TrySuspend(
+            Callback<ICoreWebView2TrySuspendCompletedHandler>(
+                [](HRESULT, BOOL) -> HRESULT { return S_OK; })
+                .Get());
+      }
+    }
+    return;
+  }
+  if (dlg->web_suspended && dlg->webview) {
+    ComPtr<ICoreWebView2_3> web3;
+    if (SUCCEEDED(static_cast<ICoreWebView2*>(dlg->webview)
+                      ->QueryInterface(IID_PPV_ARGS(&web3))) &&
+        web3) {
+      web3->Resume();
+    }
+    dlg->web_suspended = false;
+  }
+  controller->put_IsVisible(TRUE);
+}
+
 void ResizeWeb(MistWebDialog* dlg) {
   if (!dlg || !dlg->hwnd || !dlg->host) {
     return;
@@ -236,7 +283,10 @@ void CreateWeb(MistWebDialog* dlg) {
                               })
                               .Get());
                       ResizeWeb(dlg);
-                      controller->put_IsVisible(TRUE);
+                      // Hidden before the controller existed: stay
+                      // invisible (the show path resumes/restores).
+                      controller->put_IsVisible(
+                          IsWindowVisible(dlg->hwnd) ? TRUE : FALSE);
                       MistFocusDialog(dlg);
                       web->add_WebMessageReceived(
                           Callback<ICoreWebView2WebMessageReceivedEventHandler>(
@@ -337,6 +387,7 @@ void DestroyWeb(MistWebDialog* dlg) {
   }
   dlg->web_available = false;
   dlg->web_ready = false;
+  dlg->web_suspended = false;
 }
 
 LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -397,6 +448,20 @@ LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
       DeleteObject(brush);
       return 1;
     }
+    case WM_SHOWWINDOW:
+      // wparam TRUE = shown. The initial ShowWindow in MistWebDialogRun
+      // fires before the controller exists (no-op); a later hide/show
+      // pair suspends/resumes the page (MistSetWebVisible).
+      if (dlg) {
+        const bool shown = wparam != FALSE;
+        const bool was_suspended = dlg->web_suspended;
+        MistSetWebVisible(dlg, shown);
+        if (shown && was_suspended) {
+          ResizeWeb(dlg);
+          MistFocusDialog(dlg);
+        }
+      }
+      return 0;
     case WM_SIZE:
       ResizeWeb(dlg);
       return 0;
@@ -423,45 +488,7 @@ LRESULT CALLBACK MistWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
 
 }  // namespace
 
-std::wstring MistJsonEscape(const std::wstring& s) {
-  std::wstring o;
-  o.reserve(s.size() + 8);
-  for (wchar_t c : s) {
-    switch (c) {
-      case L'\\':
-        o += L"\\\\";
-        break;
-      case L'"':
-        o += L"\\\"";
-        break;
-      case L'\b':
-        o += L"\\b";
-        break;
-      case L'\f':
-        o += L"\\f";
-        break;
-      case L'\n':
-        o += L"\\n";
-        break;
-      case L'\r':
-        o += L"\\r";
-        break;
-      case L'\t':
-        o += L"\\t";
-        break;
-      default:
-        if (c < 0x20 || c == 0x2028 || c == 0x2029) {
-          wchar_t buf[8];
-          swprintf_s(buf, L"\\u%04x", static_cast<unsigned>(c));
-          o += buf;
-        } else {
-          o.push_back(c);
-        }
-        break;
-    }
-  }
-  return o;
-}
+std::wstring MistJsonEscape(const std::wstring& s) { return EscapeJsonWide(s); }
 
 std::wstring MistJsonStringField(const std::wstring& json, const wchar_t* key) {
   const size_t key_len = wcslen(key);

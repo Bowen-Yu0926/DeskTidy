@@ -70,24 +70,6 @@ bool StateFileExists() {
   return GetFileAttributesW(StateFilePath().c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
-void WriteIconValue(const wchar_t* clsid, const DWORD* value) {
-  // value == nullptr → delete the value (restore "no value" original state).
-  for (const wchar_t* sub : kHideRoots) {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, sub, 0, KEY_SET_VALUE, &key) !=
-        ERROR_SUCCESS) {
-      continue;  // key absent: a delete is already satisfied; a write needs create
-    }
-    if (value) {
-      RegSetValueExW(key, clsid, 0, REG_DWORD,
-                     reinterpret_cast<const BYTE*>(value), sizeof(*value));
-    } else {
-      RegDeleteValueW(key, clsid);
-    }
-    RegCloseKey(key);
-  }
-}
-
 void SetDesktopNamespaceIconVisible(const wchar_t* clsid, bool visible) {
   const DWORD value = visible ? 0 : 1;
   for (const wchar_t* sub : kHideRoots) {

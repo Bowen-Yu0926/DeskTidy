@@ -3,6 +3,7 @@
 #include "brand_mark.h"
 #include "paths_util.h"
 #include "rule_store.h"
+#include "ui_theme.h"
 
 #include <objbase.h>
 #ifndef interface
@@ -21,39 +22,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"DeskTidyNativeSettings";
 constexpr wchar_t kHostClass[] = L"DeskTidyNativeSettingsWeb";
 
-std::wstring JsonEscape(const std::wstring& s) {
-  std::wstring o;
-  o.reserve(s.size() + 8);
-  for (wchar_t c : s) {
-    switch (c) {
-      case L'\\':
-        o += L"\\\\";
-        break;
-      case L'"':
-        o += L"\\\"";
-        break;
-      case L'\n':
-        o += L"\\n";
-        break;
-      case L'\r':
-        o += L"\\r";
-        break;
-      case L'\t':
-        o += L"\\t";
-        break;
-      default:
-        if (c < 0x20) {
-          wchar_t buf[8];
-          swprintf_s(buf, L"\\u%04x", static_cast<unsigned>(c));
-          o += buf;
-        } else {
-          o.push_back(c);
-        }
-        break;
-    }
-  }
-  return o;
-}
+std::wstring JsonEscape(const std::wstring& s) { return EscapeJsonWide(s); }
 
 // Escape a full JSON document so it can be embedded inside a JS "..." literal
 // and recovered with JSON.parse — avoids ExecuteScript choking on raw Unicode
@@ -325,6 +294,51 @@ std::wstring FileUrlFromPath(const std::wstring& path) {
   return L"file:///" + abs;
 }
 
+// 宿主底色随界面主题（深色不再白闪）：窗口/宿主类画刷不写死浅色，
+// WM_ERASEBKGND 按当前主题 window/content 色调现画（与 mist 对话框
+// 同口径）；WebView2 另设 DefaultBackgroundColor + document-created
+// 预注入，页面首帧即主题色。
+COLORREF ThemeWindowColor() {
+  const UiThemeRgb rgb = CurrentUiThemeWindowRgb();
+  return RGB(rgb.r, rgb.g, rgb.b);
+}
+
+COLORREF ThemeContentColor() {
+  const UiThemeRgb rgb = CurrentUiThemeContentRgb();
+  return RGB(rgb.r, rgb.g, rgb.b);
+}
+
+void PaintThemeBackground(HWND hwnd, HDC hdc, COLORREF color) {
+  RECT rc{};
+  GetClientRect(hwnd, &rc);
+  HBRUSH brush = CreateSolidBrush(color);
+  FillRect(hdc, &rc, brush);
+  DeleteObject(brush);
+}
+
+// "#RRGGBB"（UiThemeCssVars 的 window/content 值）→ COLORREF；解析
+// 失败返回 CLR_INVALID，调用方保持现底色不动。
+COLORREF ParseHexColor(const std::string& hex) {
+  if (hex.size() != 7 || hex[0] != '#') {
+    return CLR_INVALID;
+  }
+  unsigned v = 0;
+  for (size_t i = 1; i < hex.size(); ++i) {
+    const char c = hex[i];
+    v <<= 4;
+    if (c >= '0' && c <= '9') {
+      v |= static_cast<unsigned>(c - '0');
+    } else if (c >= 'a' && c <= 'f') {
+      v |= static_cast<unsigned>(c - 'a' + 10);
+    } else if (c >= 'A' && c <= 'F') {
+      v |= static_cast<unsigned>(c - 'A' + 10);
+    } else {
+      return CLR_INVALID;
+    }
+  }
+  return RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+}
+
 }  // namespace
 
 bool SettingsWindow::Create(HINSTANCE instance) {
@@ -335,7 +349,9 @@ bool SettingsWindow::Create(HINSTANCE instance) {
     wc.lpfnWndProc = SettingsWindow::WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xED, 0xF1, 0xF4));
+    // No class brush: WM_ERASEBKGND paints the current theme tone
+    // (a baked light brush flashed white in dark theme).
+    wc.hbrBackground = nullptr;
     wc.lpszClassName = kClassName;
     // Brand icons on the class so the taskbar never falls back to a live preview.
     wc.hIcon = CreateBrandMarkIcon(32);
@@ -385,7 +401,7 @@ bool SettingsWindow::CreateWebView() {
     wc.lpfnWndProc = SettingsWindow::HostProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0xF3, 0xF6, 0xF8));
+    wc.hbrBackground = nullptr;  // theme tone via WM_ERASEBKGND
     wc.lpszClassName = kHostClass;
     RegisterClassExW(&wc);
     registered = true;
@@ -462,6 +478,31 @@ bool SettingsWindow::CreateWebView() {
                       }
                       webview_ = web;
                       web_available_ = true;
+                      // 首帧底色 = 主题 content 色调 + 预注入主题
+                      // vars：深色下 WebView2 默认白底与页面浅色
+                      // :root 都不会先闪一帧（mist 对话框同做法）。
+                      {
+                        ComPtr<ICoreWebView2Controller2> c2;
+                        if (SUCCEEDED(controller->QueryInterface(
+                                IID_PPV_ARGS(&c2))) &&
+                            c2) {
+                          const UiThemeRgb rgb =
+                              CurrentUiThemeContentRgb();
+                          COREWEBVIEW2_COLOR bg{};
+                          bg.A = 255;
+                          bg.R = rgb.r;
+                          bg.G = rgb.g;
+                          bg.B = rgb.b;
+                          c2->put_DefaultBackgroundColor(bg);
+                        }
+                      }
+                      web->AddScriptToExecuteOnDocumentCreated(
+                          UiThemeDocumentCreatedScript().c_str(),
+                          Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                              [](HRESULT, LPCWSTR) -> HRESULT {
+                                return S_OK;
+                              })
+                              .Get());
                       controller->put_IsVisible(TRUE);
                       ResizeWebView();
                       EventRegistrationToken token{};
@@ -531,13 +572,21 @@ void SettingsWindow::NavigateFallback() {
   if (!web) {
     return;
   }
-  web->NavigateToString(
-      L"<!DOCTYPE html><html><body style='font-family:Microsoft YaHei UI;"
-      L"padding:24px;background:#F4F6F9;color:#1A2332'>"
+  const UiThemeRgb rgb = CurrentUiThemeContentRgb();
+  wchar_t style[128];
+  swprintf_s(style,
+             L"font-family:Microsoft YaHei UI;padding:24px;"
+             L"background:#%02X%02X%02X;color:%s",
+             rgb.r, rgb.g, rgb.b,
+             CurrentUiThemeIsDark() ? L"#EEF2F7" : L"#1A2332");
+  const std::wstring html =
+      L"<!DOCTYPE html><html><body style='" + std::wstring(style) +
+      L"'>"
       L"<h2>DeskTidy \u8bbe\u7f6e</h2>"
       L"<p>\u8bbe\u7f6e\u9875\u52a0\u8f7d\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5 "
       L"assets/settings/settings.html \u662f\u5426\u5b58\u5728\u3002</p>"
-      L"</body></html>");
+      L"</body></html>";
+  web->NavigateToString(html.c_str());
 }
 
 void SettingsWindow::NavigateHome() {
@@ -683,9 +732,7 @@ std::wstring SettingsWindow::BuildStateJson() const {
     json += L"\"}";
   }
   auto flag = [](bool v) { return v ? L"true" : L"false"; };
-  json += L"],\"minutes_on_bar\":";
-  json += flag(ext_.minutes_on_bar);
-  json += L",\"notepad_enabled\":";
+  json += L"],\"notepad_enabled\":";
   json += flag(ext_.notepad_enabled);
   json += L",\"elevate_hotkey_helper\":";
   json += flag(ext_.elevate_hotkey_helper);
@@ -693,23 +740,15 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += flag(ext_.record_on_bar);
   json += L",\"calculator_on_bar\":";
   json += flag(ext_.calculator_on_bar);
-  json += L",\"todos_on_bar\":";
-  json += flag(ext_.todos_on_bar);
-  json += L",\"minutes_enabled\":";
-  json += flag(ext_.minutes_enabled);
   json += L",\"calculator_enabled\":";
   json += flag(ext_.calculator_enabled);
-  json += L",\"todos_enabled\":";
-  json += flag(ext_.todos_enabled);
   json += L",\"record_enabled\":";
   json += flag(ext_.record_enabled);
   json += L",\"screenshot_max_pins\":";
   json += std::to_wstring(ext_.screenshot_max_pins);
   json += L",\"record_quality\":";
   json += std::to_wstring(ext_.record_quality);
-  json += L",\"minutes_folder\":\"";
-  json += JsonEscape(ext_.minutes_folder);
-  json += L"\",\"notepad_folder\":\"";
+  json += L",\"notepad_folder\":\"";
   json += JsonEscape(ext_.notepad_folder);
   json += L"\",\"record_dir\":\"";
   json += JsonEscape(ext_.record_dir);
@@ -723,9 +762,7 @@ std::wstring SettingsWindow::BuildStateJson() const {
     json += L"\"" + JsonEscape(ext_.record_mics[i]) + L"\"";
   }
   json += L"]";
-  json += L",\"minutes_folder_default\":\"";
-  json += JsonEscape(ext_.minutes_folder_default);
-  json += L"\",\"notepad_folder_default\":\"";
+  json += L",\"notepad_folder_default\":\"";
   json += JsonEscape(ext_.notepad_folder_default);
   json += L"\",\"record_dir_default\":\"";
   json += JsonEscape(ext_.record_dir_default);
@@ -852,6 +889,8 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += flag(ext_.clock_widget_enabled);
   json += L",\"totp_widget_enabled\":";
   json += flag(ext_.totp_widget_enabled);
+  json += L",\"ssh_terminal_enabled\":";
+  json += flag(ext_.ssh_terminal_enabled);
   json += L",\"totp_account_unlocked\":";
   json += flag(ext_.totp_account_unlocked);
   json += L",\"totp_account_login\":\"";
@@ -1089,6 +1128,10 @@ std::wstring SettingsWindow::BuildStateJson() const {
     json += JsonEscape(hotkey_rows_[i].label);
     json += L"\",\"chord\":\"";
     json += JsonEscape(hotkey_rows_[i].chord);
+    json += L"\",\"preferred\":\"";
+    json += JsonEscape(hotkey_rows_[i].preferred);
+    json += L"\",\"status\":\"";
+    json += JsonEscape(hotkey_rows_[i].status);
     json += L"\"}";
   }
   json += L"],\"focus_sub\":\"";
@@ -1178,6 +1221,43 @@ void SettingsWindow::SetExtensionState(const ExtState& ext) {
 
 void SettingsWindow::ApplyUiThemeVars(
     const std::unordered_map<std::string, std::string>& vars) {
+  // 宿主底色先行同步（页面未 ready 也不能丢：下一次打开/导航的
+  // 首帧就靠它）；vars 里的 window/content 即新主题色调。
+  {
+    const auto wit = vars.find("window");
+    const auto cit = vars.find("content");
+    const COLORREF win =
+        wit != vars.end() ? ParseHexColor(wit->second) : CLR_INVALID;
+    const COLORREF content =
+        cit != vars.end() ? ParseHexColor(cit->second) : CLR_INVALID;
+    if (hwnd_ && IsWindow(hwnd_) && win != CLR_INVALID) {
+      HDC hdc = GetDC(hwnd_);
+      if (hdc) {
+        PaintThemeBackground(hwnd_, hdc, win);
+        ReleaseDC(hwnd_, hdc);
+      }
+    }
+    if (host_ && IsWindow(host_) && content != CLR_INVALID) {
+      HDC hdc = GetDC(host_);
+      if (hdc) {
+        PaintThemeBackground(host_, hdc, content);
+        ReleaseDC(host_, hdc);
+      }
+    }
+    if (controller_ && content != CLR_INVALID) {
+      ComPtr<ICoreWebView2Controller2> c2;
+      if (SUCCEEDED(static_cast<ICoreWebView2Controller*>(controller_)
+                        ->QueryInterface(IID_PPV_ARGS(&c2))) &&
+          c2) {
+        COREWEBVIEW2_COLOR bg{};
+        bg.A = 255;
+        bg.R = GetRValue(content);
+        bg.G = GetGValue(content);
+        bg.B = GetBValue(content);
+        c2->put_DefaultBackgroundColor(bg);
+      }
+    }
+  }
   if (!webview_ || !web_ready_) {
     return;
   }
@@ -1406,8 +1486,6 @@ void SettingsWindow::DispatchAction(const std::wstring& json) {
   } else if (id == L"snap_delete" && on_command_) {
     on_command_(L"snap_delete:" +
                 std::to_wstring(JsonIntField(json, L"index", 0)));
-  } else if (id == L"minutes" && on_minutes_) {
-    on_minutes_();
   } else if (id == L"layout" && on_layout_) {
     on_layout_();
   } else if (id == L"notes" && on_notes_) {
@@ -1517,18 +1595,17 @@ void SettingsWindow::Destroy() {
   }
 }
 
-void SettingsWindow::WarmWebView() {
-  if (!hwnd_ || web_available_) {
-    return;
-  }
-  CreateWebView();
-}
-
 void SettingsWindow::Show() {
   if (!hwnd_) {
     return;
   }
   ApplyBrandWindowIcons(hwnd_);
+  // Theme may have changed while hidden: repaint host tones on show
+  // instead of revealing the previous theme's background.
+  InvalidateRect(hwnd_, nullptr, TRUE);
+  if (host_) {
+    InvalidateRect(host_, nullptr, TRUE);
+  }
   // Tray re-open: restore if minimized; SW_SHOW alone leaves iconic windows
   // stuck and looks like "no reaction".
   if (IsIconic(hwnd_)) {
@@ -1608,14 +1685,8 @@ void SettingsWindow::SetCurrentPage(int page, bool push) {
 }
 
 bool SettingsWindow::ApplyExtToggleLocal(const std::wstring& id, bool value) {
-  if (id == L"minutes_on_bar" || id == L"minutes_enabled") {
-    // Single UI switch drives both prefs (enable ≡ show on page bar).
-    ext_.minutes_enabled = value;
-    ext_.minutes_on_bar = value;
-  } else if (id == L"calculator_enabled") {
+  if (id == L"calculator_enabled") {
     ext_.calculator_enabled = value;
-  } else if (id == L"todos_enabled") {
-    ext_.todos_enabled = value;
   } else if (id == L"record_enabled") {
     ext_.record_enabled = value;
   } else if (id == L"notepad_enabled") {
@@ -1626,8 +1697,6 @@ bool SettingsWindow::ApplyExtToggleLocal(const std::wstring& id, bool value) {
     ext_.record_on_bar = value;
   } else if (id == L"calculator_on_bar") {
     ext_.calculator_on_bar = value;
-  } else if (id == L"todos_on_bar") {
-    ext_.todos_on_bar = value;
   } else if (id == L"search_desktop") {
     ext_.search_desktop = value;
   } else if (id == L"search_documents") {
@@ -1658,6 +1727,8 @@ bool SettingsWindow::ApplyExtToggleLocal(const std::wstring& id, bool value) {
     ext_.clock_widget_enabled = value;
   } else if (id == L"totp_widget_enabled") {
     ext_.totp_widget_enabled = value;
+  } else if (id == L"ssh_terminal_enabled") {
+    ext_.ssh_terminal_enabled = value;
   } else if (id == L"dynamic_island_enabled") {
     ext_.dynamic_island_enabled = value;
   } else {
@@ -1745,12 +1816,11 @@ void SettingsWindow::SetHandlers(VoidFn on_add, IndexFn on_remove, VoidFn on_sea
 }
 
 void SettingsWindow::SetExtraHandlers(
-    VoidFn on_snap_save, VoidFn on_snap_manage,
-    VoidFn on_minutes, VoidFn on_layout, VoidFn on_notes,
-    VoidFn on_theme, VoidFn on_hotkeys, VoidFn on_hotkey_help) {
+    VoidFn on_snap_save, VoidFn on_snap_manage, VoidFn on_layout,
+    VoidFn on_notes, VoidFn on_theme, VoidFn on_hotkeys,
+    VoidFn on_hotkey_help) {
   on_snap_save_ = std::move(on_snap_save);
   on_snap_manage_ = std::move(on_snap_manage);
-  on_minutes_ = std::move(on_minutes);
   on_layout_ = std::move(on_layout);
   on_notes_ = std::move(on_notes);
   on_theme_ = std::move(on_theme);
@@ -1772,6 +1842,11 @@ LRESULT CALLBACK SettingsWindow::HostProc(HWND hwnd, UINT msg, WPARAM wparam,
     SetWindowLongPtrW(hwnd, GWLP_USERDATA,
                       reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
     return TRUE;
+  }
+  if (msg == WM_ERASEBKGND) {
+    PaintThemeBackground(hwnd, reinterpret_cast<HDC>(wparam),
+                         ThemeContentColor());
+    return 1;
   }
   if (self && msg == WM_SIZE) {
     self->ResizeWebView();
@@ -1854,6 +1929,10 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       mmi->ptMinTrackSize.y = min_h;
       return 0;
     }
+    case WM_ERASEBKGND:
+      PaintThemeBackground(hwnd_, reinterpret_cast<HDC>(wparam),
+                           ThemeWindowColor());
+      return 1;
     case WM_SIZE:
       ResizeWebView();
       return 0;

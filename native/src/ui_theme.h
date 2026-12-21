@@ -12,7 +12,6 @@ struct UiThemeOption {
 // Python THEME_OPTIONS / get_theme_palette (with dark sidebar ink).
 const std::vector<UiThemeOption>& AllUiThemes();
 std::string NormalizeUiTheme(const std::string& id);
-const UiThemeOption* UiThemeById(const std::string& id);
 // CSS custom properties for settings.html :root (keys without leading --).
 // Includes alias keys (bg/row/shadow/...) so dialog/search/online-notes pages
 // whose :root uses those names can consume the same map unchanged.

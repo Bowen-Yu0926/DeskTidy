@@ -106,17 +106,7 @@ bool IsNewer(const std::wstring& latest, const std::wstring& current) {
   return false;
 }
 
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) {
-    return {};
-  }
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(),
-                                    static_cast<int>(s.size()), nullptr, 0);
-  std::wstring out(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
-                      out.data(), n);
-  return out;
-}
+std::wstring Widen(const std::string& s) { return WidenUtf8(s); }
 
 std::wstring ToLowerW(const std::wstring& s) {
   std::wstring o = s;

@@ -255,29 +255,6 @@ bool PoseNeedsLivePaint(const std::wstring& character,
          pose == L"pet" || pose == L"wait";
 }
 
-void PaintSparkles(Gdiplus::Graphics& g, int cw, int ch, float time_s) {
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  const float ox[] = {-0.28f, 0.30f, 0.08f};
-  const float oy[] = {0.18f, 0.12f, 0.06f};
-  for (int i = 0; i < 3; ++i) {
-    const float phase = time_s * 30.f * 0.18f + i * 1.7f;
-    const int alpha =
-        static_cast<int>(90 + 110 * (0.5f + 0.5f * std::sin(phase)));
-    const int size =
-        3 + static_cast<int>(2 * (0.5f + 0.5f * std::sin(phase * 1.4f)));
-    const int x = cw / 2 + static_cast<int>(cw * ox[i]);
-    const int y = static_cast<int>(ch * oy[i]) +
-                  static_cast<int>(2 * std::sin(phase));
-    Gdiplus::SolidBrush br(
-        Gdiplus::Color(static_cast<BYTE>(alpha), 255, 214, 80));
-    g.FillEllipse(&br, x - size / 2, y - size / 2, size, size);
-    Gdiplus::Pen pen(Gdiplus::Color(static_cast<BYTE>(alpha), 255, 255, 230),
-                     1.f);
-    g.DrawLine(&pen, x - size - 1, y, x + size + 1, y);
-    g.DrawLine(&pen, x, y - size - 1, x, y + size + 1);
-  }
-}
-
 void PaintZzz(Gdiplus::Graphics& g, int cw, int ch, float time_s,
               const std::wstring& character) {
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -333,20 +310,6 @@ void PaintZzz(Gdiplus::Graphics& g, int cw, int ch, float time_s,
   }
 }
 
-void PaintPetFx(Gdiplus::Graphics& g, int cw, int ch, float time_s) {
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  for (int i = 0; i < 3; ++i) {
-    const float phase = time_s * 30.f * 0.25f + i * 2.1f;
-    const int alpha =
-        static_cast<int>(60 + 100 * (0.5f + 0.5f * std::sin(phase)));
-    const int x = cw / 2 + static_cast<int>(std::cos(phase) * cw * 0.28f);
-    const int y = ch / 2 + static_cast<int>(std::sin(phase * 1.3f) * ch * 0.18f);
-    Gdiplus::SolidBrush br(
-        Gdiplus::Color(static_cast<BYTE>(alpha), 120, 200, 120));
-    g.FillEllipse(&br, x - 3, y - 3, 6, 6);
-  }
-}
-
 void EnsureGdiplus() {
   static ULONG_PTR token = 0;
   if (!token) {
@@ -361,9 +324,19 @@ void EnsureGdiplus() {
 // intermediate frame (old pixels at the new rect / size). Only valid for
 // non-child windows — UpdateOverlayLayered drops the origin for WS_CHILD
 // (desktop_shell.cpp), so callers must assert that first.
+//
+// `cache` is the caller's per-window DIB (bubble cluster / panel): the
+// mem DC + DIB section are created once and reused across animation
+// frames, rebuilt only when the window size changes (audit #33 — this
+// used to CreateDIBSection + CreateCompatibleDC + DeleteObject on
+// every 33ms dock frame). The surface is still cleared and repainted
+// in full each call, so reuse cannot leak stale pixels; the DIB stays
+// selected into the mem DC between frames, exactly like the pet's own
+// present buffer.
 bool PresentTransparent(HWND hwnd, const RECT* target_rect,
+                        PetWindow::PresentDibCache* cache,
                         std::function<void(Gdiplus::Graphics&, int, int)> paint) {
-  if (!hwnd) {
+  if (!hwnd || !cache) {
     return false;
   }
   RECT wr{};
@@ -375,36 +348,46 @@ bool PresentTransparent(HWND hwnd, const RECT* target_rect,
   const int w = (std::max)(1, static_cast<int>(wr.right - wr.left));
   const int h = (std::max)(1, static_cast<int>(wr.bottom - wr.top));
   EnsureGdiplus();
-  BITMAPINFO bmi{};
-  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bmi.bmiHeader.biWidth = w;
-  bmi.bmiHeader.biHeight = -h;
-  bmi.bmiHeader.biPlanes = 1;
-  bmi.bmiHeader.biBitCount = 32;
-  bmi.bmiHeader.biCompression = BI_RGB;
-  void* bits = nullptr;
   HDC screen = GetDC(nullptr);
   if (!screen) {
     return false;
   }
-  HDC mem = CreateCompatibleDC(screen);
-  if (!mem) {
-    ReleaseDC(nullptr, screen);
-    return false;
-  }
-  HBITMAP dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-  if (!dib || !bits) {
-    if (dib) {
-      DeleteObject(dib);
+  if (!cache->dib || !cache->mem_dc || !cache->bits || cache->w != w ||
+      cache->h != h) {
+    cache->Release();
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib =
+        mem ? CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+            : nullptr;
+    if (!mem || !dib || !bits) {
+      if (dib) {
+        DeleteObject(dib);
+      }
+      if (mem) {
+        DeleteDC(mem);
+      }
+      ReleaseDC(nullptr, screen);
+      return false;
     }
-    DeleteDC(mem);
-    ReleaseDC(nullptr, screen);
-    return false;
+    cache->mem_dc = mem;
+    cache->dib = dib;
+    cache->bits = bits;
+    cache->w = w;
+    cache->h = h;
+    cache->old = SelectObject(mem, dib);
   }
-  HGDIOBJ old = SelectObject(mem, dib);
-  std::memset(bits, 0, static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+  std::memset(cache->bits, 0,
+              static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
   {
-    Gdiplus::Graphics g(mem);
+    Gdiplus::Graphics g(cache->mem_dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeNone);
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
@@ -418,18 +401,15 @@ bool PresentTransparent(HWND hwnd, const RECT* target_rect,
   blend.BlendOp = AC_SRC_OVER;
   blend.SourceConstantAlpha = 255;
   blend.AlphaFormat = AC_SRC_ALPHA;
-  UpdateOverlayLayered(hwnd, screen, &origin, &size, mem, &src, 0, &blend,
-                      ULW_ALPHA);
-  SelectObject(mem, old);
-  DeleteObject(dib);
-  DeleteDC(mem);
+  UpdateOverlayLayered(hwnd, screen, &origin, &size, cache->mem_dc, &src, 0,
+                      &blend, ULW_ALPHA);
   ReleaseDC(nullptr, screen);
   return true;
 }
 
-bool PresentTransparent(HWND hwnd,
+bool PresentTransparent(HWND hwnd, PetWindow::PresentDibCache* cache,
                         std::function<void(Gdiplus::Graphics&, int, int)> paint) {
-  return PresentTransparent(hwnd, nullptr, std::move(paint));
+  return PresentTransparent(hwnd, nullptr, cache, std::move(paint));
 }
 
 void AddRoundRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r,
@@ -535,13 +515,6 @@ void DrawDockToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id,
   } else if (tool_id == L"record") {  // ring + record dot
     g.DrawEllipse(&pen, x + 1.f, y + 1.f, 10.f, 10.f);
     g.FillEllipse(&fill, x + 4.f, y + 4.f, 4.f, 4.f);
-  } else if (tool_id == L"minutes") {  // speech bubble + line
-    round_rect(0.5f, 1.f, 11.f, 8.f, 2.5f);
-    const Gdiplus::PointF tail[3] = {{x + 3.5f, y + 9.f},
-                                     {x + 3.5f, y + 11.5f},
-                                     {x + 6.5f, y + 9.f}};
-    g.DrawLines(&pen, tail, 3);
-    g.DrawLine(&pen, x + 3.f, y + 5.f, x + 9.f, y + 5.f);
   } else if (tool_id == L"calculator") {  // body, display, key dots
     round_rect(2.f, 0.5f, 8.f, 11.f, 1.5f);
     g.DrawLine(&pen, x + 4.f, y + 3.5f, x + 8.f, y + 3.5f);
@@ -551,12 +524,13 @@ void DrawDockToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id,
                       1.6f);
       }
     }
-  } else if (tool_id == L"todo") {  // checkbox + tick
-    round_rect(1.f, 1.f, 10.f, 10.f, 2.5f);
-    const Gdiplus::PointF tick[3] = {{x + 3.5f, y + 6.2f},
-                                     {x + 5.5f, y + 8.2f},
-                                     {x + 8.8f, y + 3.8f}};
-    g.DrawLines(&pen, tick, 3);
+  } else if (tool_id == L"ssh") {  // terminal window + prompt
+    round_rect(0.5f, 1.f, 11.f, 10.f, 1.8f);
+    const Gdiplus::PointF prompt[3] = {{x + 3.f, y + 4.2f},
+                                       {x + 5.6f, y + 6.2f},
+                                       {x + 3.f, y + 8.2f}};
+    g.DrawLines(&pen, prompt, 3);
+    g.DrawLine(&pen, x + 6.8f, y + 8.6f, x + 9.4f, y + 8.6f);
   } else if (tool_id == L"totp") {  // key: bow + stem + teeth
     g.DrawEllipse(&pen, x + 0.5f, y + 3.5f, 5.5f, 5.5f);
     g.DrawLine(&pen, x + 5.5f, y + 5.f, x + 11.f, y + 1.5f);
@@ -702,7 +676,11 @@ TrashPropSpec TrashPropSpecFor(const std::wstring& character, bool dense) {
     return {2.04f, 0.74f, 0.58f, 0.36f, 0.28f, 0.11f, 1.4f};
   }
   if (character == L"philosopher") {
-    return {2.34f, 0.84f, 0.60f, 0.30f, 0.30f, 0.11f, 1.4f};
+    // start (0.84,0.60) -> (0.95,0.45): the old point sat on his hip;
+    // at the cel39 release the throwing hand is extended to the canvas
+    // right edge (alpha bbox right 242/255 = 0.95) at chest height
+    // (2026-12-21 pets audit), so the ball spawned at his waist.
+    return {2.34f, 0.95f, 0.45f, 0.30f, 0.30f, 0.11f, 1.4f};
   }
   if (character == L"mech") {
     return {1.92f, 0.86f, 0.52f, 0.38f, 0.22f, 0.11f, 1.1f};
@@ -711,6 +689,24 @@ TrashPropSpec TrashPropSpecFor(const std::wstring& character, bool dense) {
 }
 
 }  // namespace
+
+void PetWindow::PresentDibCache::Release() {
+  if (mem_dc) {
+    if (old) {
+      SelectObject(mem_dc, old);
+    }
+    DeleteDC(mem_dc);
+    mem_dc = nullptr;
+  }
+  if (dib) {
+    DeleteObject(dib);
+    dib = nullptr;
+  }
+  old = nullptr;
+  bits = nullptr;
+  w = 0;
+  h = 0;
+}
 
 namespace {
 // Lock PARGB BGRA rows out of a GDI+ bitmap. HBITMAP round-trips flatten
@@ -777,12 +773,6 @@ bool ExtractPargb(Gdiplus::Bitmap& bmp, int w, int h, std::vector<BYTE>* pargb,
   return nonzero > 0;
 }
 
-std::vector<BYTE> ExtractAlphaMap(Gdiplus::Bitmap& bmp, int w, int h) {
-  std::vector<BYTE> pargb;
-  std::vector<BYTE> alpha;
-  ExtractPargb(bmp, w, h, &pargb, &alpha);
-  return alpha;
-}
 }  // namespace
 
 std::vector<std::wstring> PetWindow::PetAssetRoots() {
@@ -842,7 +832,6 @@ void PetWindow::TryLoadSprite() {
 }
 
 void PetWindow::ClearFrames() {
-  ReleaseFlipBuffer();
   ReleaseScaledCels();
   for (auto* hb : frames_) {
     if (hb) {
@@ -884,15 +873,26 @@ void PetWindow::StorePoseCache() {
   if (frames_pargb_.empty() || pose_.empty()) {
     return;
   }
-  // Only cache completely decoded pose packs so RestorePoseCache always yields
-  // a ready-to-render pack without dangling file paths.
-  if (decoded_cel_count_ < frames_pargb_.size()) {
+  // Partially decoded packs are cached too (audit #22): first play is
+  // often interrupted by a pose switch (click→pet, grab→hold), and
+  // discarding the decoded prefix meant the next entry re-decoded
+  // from cel 0 on the UI thread. The entry carries the source paths
+  // for the undecoded tail; RestorePoseCache hands them back and lazy
+  // decode resumes. Only a pack with nothing decoded (or no canvas
+  // frozen yet) is not worth caching.
+  if (decoded_cel_count_ == 0 || sprite_w_ <= 0 || sprite_h_ <= 0) {
     return;
+  }
+  if (decoded_cel_count_ < frames_pargb_.size() &&
+      active_pose_files_.size() != frames_pargb_.size()) {
+    return;  // partial pack without a path table could never finish
   }
   PoseCelCacheEntry entry;
   entry.pargb = std::move(frames_pargb_);
   entry.flip = std::move(frames_pargb_flip_);
   entry.scaled = std::move(scaled_cels_);
+  entry.scaled_alias = std::move(scaled_alias_);
+  entry.files = std::move(active_pose_files_);
   entry.sprite_w = sprite_w_;
   entry.sprite_h = sprite_h_;
   entry.scaled_w = scaled_buf_w_;
@@ -902,6 +902,8 @@ void PetWindow::StorePoseCache() {
   scaled_buf_h_ = 0;
   scaled_facing_ = 0;
   scaled_gen_ = -1;
+  // Aliased scaled slots are empty vectors, so this sum is the actual
+  // occupancy — the shared pargb/flip buffer is counted exactly once.
   entry.bytes = PosePackBytes(entry.pargb) + PosePackBytes(entry.flip) +
                 PosePackBytes(entry.scaled);
   const std::wstring key = PoseCacheKey(character_, pose_);
@@ -930,14 +932,30 @@ bool PetWindow::RestorePoseCache(const std::wstring& pose) {
   frames_pargb_ = std::move(entry.pargb);
   frames_pargb_flip_ = std::move(entry.flip);
   scaled_cels_ = std::move(entry.scaled);
+  scaled_alias_ = std::move(entry.scaled_alias);
+  if (scaled_alias_.size() != scaled_cels_.size()) {
+    // Flags must stay parallel to the slots; a mismatch would make
+    // aliased (empty) slots look unbuilt, so drop the flags and let
+    // GetScaledCelPtr rebuild (re-alias) them on demand.
+    scaled_alias_.assign(scaled_cels_.size(), 0);
+  }
   scaled_buf_w_ = entry.scaled_w;
   scaled_buf_h_ = entry.scaled_h;
   scaled_facing_ = entry.scaled_facing;
   scaled_gen_ = scaled_cels_.empty() ? -1 : mask_gen_counter_;
   frames_.assign(frames_pargb_.size(), nullptr);
-  active_pose_files_.clear();
-  decoded_cel_count_ = frames_pargb_.size();
-  predecode_cursor_ = frames_pargb_.size();
+  // Partial pack: keep the source paths so the undecoded tail can
+  // still lazy-decode (EnsureDecodedCel / PredecodeNextCels). The
+  // decoded count is recomputed from the slots, never trusted from
+  // the entry, so it cannot drift from reality.
+  active_pose_files_ = std::move(entry.files);
+  decoded_cel_count_ = 0;
+  for (const auto& cel : frames_pargb_) {
+    if (!cel.empty()) {
+      ++decoded_cel_count_;
+    }
+  }
+  predecode_cursor_ = 0;
   sprite_w_ = entry.sprite_w;
   sprite_h_ = entry.sprite_h;
   if (pose == L"idle") {
@@ -1349,14 +1367,25 @@ void PetWindow::SetPose(const std::wstring& pose) {
     auto calm = [](const std::wstring& p) {
       return p == L"idle" || p == L"wait" || p == L"pet";
     };
-    const bool has_cur_scaled =
-        frame_i_ >= 0 &&
-        static_cast<size_t>(frame_i_) < scaled_cels_.size() &&
-        !scaled_cels_[static_cast<size_t>(frame_i_)].empty();
+    // The outgoing display cel: its scaled slot, or — when that slot
+    // aliases the pargb/flip cel (display size == canvas) — the source
+    // cel itself. Either way it is copied below, so the dissolve keeps
+    // its own snapshot while the pose cache moves/clears underneath.
+    const std::vector<BYTE>* cur_scaled = nullptr;
+    if (frame_i_ >= 0 &&
+        static_cast<size_t>(frame_i_) < scaled_cels_.size()) {
+      if (!scaled_cels_[static_cast<size_t>(frame_i_)].empty()) {
+        cur_scaled = &scaled_cels_[static_cast<size_t>(frame_i_)];
+      } else if (static_cast<size_t>(frame_i_) < scaled_alias_.size() &&
+                 scaled_alias_[static_cast<size_t>(frame_i_)]) {
+        cur_scaled = ScaledAliasSource(frame_i_, scaled_facing_);
+      }
+    }
+    const bool has_cur_scaled = cur_scaled && !cur_scaled->empty();
     if (hwnd_ && present_content_valid_ && !dragging_ && !falling_ &&
         !IsPixelArtCharacter(character_) && calm(pose_) &&
         calm(pose) && has_cur_scaled) {
-      trans_src_pargb_ = scaled_cels_[static_cast<size_t>(frame_i_)];
+      trans_src_pargb_ = *cur_scaled;
       trans_src_w_ = scaled_buf_w_;
       trans_src_h_ = scaled_buf_h_;
       trans_scaled_.clear();
@@ -1739,19 +1768,6 @@ int PetWindow::GroundMarginPx() const {
   const int lo = ScalePxForDpi(24, dpi);
   const int hi = ScalePxForDpi(72, dpi);
   return (std::max)(lo, (std::min)(hi, (std::max)(design, from_sprite)));
-}
-
-int PetWindow::PageHeadClearancePx(int pet_h) const {
-  // Gap from bubble pointer tip to sprite crown. Was 22%/36–80 — left a tall
-  // empty band above 剑仙/soft pets (user: 空白太多). Keep a small floor so the
-  // tip never sits on hair (display-adaptivity), but stay tight like market
-  // desktop-pet chrome.
-  const int dpi = current_dpi_ > 0 ? current_dpi_ : SystemDpi();
-  int clear = pet_h * 10 / 100;
-  const int lo = ScalePxForDpi(12, dpi);
-  const int hi = ScalePxForDpi(36, dpi);
-  clear = (std::max)(lo, (std::min)(hi, clear));
-  return clear;
 }
 
 void PetWindow::ApplyScaledWindowSize() {
@@ -2324,7 +2340,13 @@ float PetWindow::CrossfadeFrac() const {
 }
 
 void PetWindow::StepPhysics(DWORD elapsed_ms) {
-  const float dt = (std::max)(0.001f, elapsed_ms / 1000.0f);
+  // Clamp the physics step to 50ms: after a modal menu / system sleep the
+  // first Tick can see seconds of elapsed time, and integrating gravity
+  // over that gap would explode vel_y_/pos_ in one step. Normal ticks are
+  // 16ms (falling) / 33ms, so regular animation is unaffected; only the
+  // physics integration is clamped, frame advance keeps real elapsed.
+  const float dt =
+      (std::min)(0.05f, (std::max)(0.001f, elapsed_ms / 1000.0f));
   POINT mid{static_cast<LONG>(pos_x_ + ScaledW() / 2),
             static_cast<LONG>(pos_y_ + ScaledH() / 2)};
   const RECT work = WorkAreaAtPoint(mid);
@@ -2720,14 +2742,13 @@ void PetWindow::CreateBuoy(HINSTANCE instance) {
   SetWindowLongPtrW(buoy_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 }
 
-void PetWindow::SetToolFlags(bool record, bool minutes, bool calculator,
-                             bool todo, bool totp, bool note) {
+void PetWindow::SetToolFlags(bool record, bool calculator,
+                             bool totp, bool note, bool ssh) {
   tool_record_ = record;
-  tool_minutes_ = minutes;
   tool_calculator_ = calculator;
-  tool_todo_ = todo;
   tool_totp_ = totp;
   tool_note_ = note;
+  tool_ssh_ = ssh;
   RebuildChromeItems();
   if (pages_) {
     PlacePages();
@@ -2895,11 +2916,10 @@ void PetWindow::RebuildChromeItems() {
   // 工具位短标签走 i18n（此前写死中文，英文 locale 下 Dock 仍是中文）。
   add_tool(tool_note_, L"note", Tr("pet_dock_note"));
   add_tool(tool_record_, L"record", Tr("pet_dock_record"));
-  add_tool(tool_minutes_, L"minutes", Tr("pet_dock_minutes"));
   add_tool(tool_calculator_, L"calculator", Tr("pet_dock_calculator"));
-  add_tool(tool_todo_, L"todo", Tr("pet_dock_todo"));
   // 验证器入口。Dock 支持它之后，宠物模式不必再靠右侧栏承载。
   add_tool(tool_totp_, L"totp", Tr("pet_dock_totp"));
+  add_tool(tool_ssh_, L"ssh", Tr("pet_dock_ssh"));
 }
 
 void PetWindow::CreatePages(HINSTANCE instance) {
@@ -3248,8 +3268,14 @@ void PetWindow::ActivateChrome(int index) {
 }
 
 void PetWindow::StartDockAnimTimer() {
-  if (pages_) {
-    SetTimer(pages_, kDockAnimTimerId, 33, nullptr);
+  // Already armed: SetTimer would reset the 33ms period, and callers
+  // (PlacePages on every chrome change, Tick while an animation runs)
+  // can arrive faster than the period — the timer would starve and
+  // the cluster would freeze mid-animation.
+  if (pages_ && !dock_timer_running_) {
+    if (SetTimer(pages_, kDockAnimTimerId, 33, nullptr)) {
+      dock_timer_running_ = true;
+    }
   }
 }
 
@@ -3257,6 +3283,7 @@ void PetWindow::StopDockAnimTimer() {
   if (pages_) {
     KillTimer(pages_, kDockAnimTimerId);
   }
+  dock_timer_running_ = false;
   // Next start must not inherit a stale tick: a minutes-old dt would
   // snap dock_fade_ straight to its target instead of fading.
   dock_fade_tick_ = 0;
@@ -3594,7 +3621,7 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
   if (alpha_s <= 0.01f) {
     // Fully avoided: paint an empty surface (window stays seated so
     // the fade back in is one atomic present, no reveal frame).
-    PresentTransparent(pages_, target_rect,
+    PresentTransparent(pages_, target_rect, &pages_dib_,
                        [](Gdiplus::Graphics&, int, int) {});
     return;
   }
@@ -3624,7 +3651,7 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
   const Gdiplus::StringFormat& fmt_left = *page_fmt_left_;
   const Gdiplus::StringFormat& fmt_left_clip = *page_fmt_left_clip_;
 
-  PresentTransparent(pages_, target_rect,
+  PresentTransparent(pages_, target_rect, &pages_dib_,
                      [&](Gdiplus::Graphics& g, int, int) {
     auto left_fmt_for = [&](const std::wstring& label,
                             const Gdiplus::Font* f, float avail_w) {
@@ -3982,6 +4009,7 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
   }
   if (msg == WM_DESTROY) {
     self->pages_ = nullptr;
+    self->dock_timer_running_ = false;  // timer dies with the window
     return 0;
   }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -4312,7 +4340,7 @@ void PetWindow::PaintMenu(HDC) {
       char_name = Tr(key);
     }
   }
-  PresentTransparent(menu_, [&](Gdiplus::Graphics& g, int, int) {
+  PresentTransparent(menu_, &menu_dib_, [&](Gdiplus::Graphics& g, int, int) {
     // Glass panel in the bubble-cluster language: preset gradient at
     // bubble_alpha, edge hairline, top specular sheen, radius 16.
     {
@@ -4663,102 +4691,6 @@ void PetWindow::ReleasePresentBuffer() {
   present_anim_time_s_ = -1.f;
 }
 
-void PetWindow::ReleaseFlipBuffer() {
-  if (flip_dc_ && flip_old_) {
-    SelectObject(flip_dc_, flip_old_);
-    flip_old_ = nullptr;
-  }
-  if (flip_dc_) {
-    DeleteDC(flip_dc_);
-    flip_dc_ = nullptr;
-  }
-  if (flip_dib_) {
-    DeleteObject(flip_dib_);
-    flip_dib_ = nullptr;
-  }
-  flip_bits_ = nullptr;
-  flip_src_ = nullptr;
-  flip_w_ = 0;
-  flip_h_ = 0;
-}
-
-HDC PetWindow::EnsureFlipBuffer(HDC hdc, HBITMAP bmp, int bw, int bh) {
-  if (flip_dc_ && flip_dib_ && flip_bits_ && flip_src_ == bmp &&
-      flip_w_ == bw && flip_h_ == bh) {
-    return flip_dc_;
-  }
-  ReleaseFlipBuffer();
-  if (!bmp || bw <= 0 || bh <= 0) {
-    return nullptr;
-  }
-  HDC dc = CreateCompatibleDC(hdc);
-  BITMAPINFO bi{};
-  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bi.bmiHeader.biWidth = bw;
-  bi.bmiHeader.biHeight = -bh;
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-  void* dst_bits = nullptr;
-  HBITMAP dst_dib =
-      CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &dst_bits, nullptr, 0);
-  if (!dc || !dst_dib || !dst_bits) {
-    if (dst_dib) {
-      DeleteObject(dst_dib);
-    }
-    if (dc) {
-      DeleteDC(dc);
-    }
-    return nullptr;
-  }
-  // Rebuild only (frame/facing/dim changed): copy the source frame into a
-  // top-down 32bpp DIB, mirror each row, keep the result selected in `dc`.
-  void* src_bits = nullptr;
-  HBITMAP src_dib =
-      CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &src_bits, nullptr, 0);
-  HDC src_frame = CreateCompatibleDC(hdc);
-  HDC src_dc = CreateCompatibleDC(hdc);
-  if (!src_dib || !src_bits || !src_frame || !src_dc) {
-    if (src_dib) {
-      DeleteObject(src_dib);
-    }
-    if (src_frame) {
-      DeleteDC(src_frame);
-    }
-    if (src_dc) {
-      DeleteDC(src_dc);
-    }
-    DeleteObject(dst_dib);
-    DeleteDC(dc);
-    return nullptr;
-  }
-  HGDIOBJ old_f = SelectObject(src_frame, bmp);
-  HGDIOBJ old_s = SelectObject(src_dc, src_dib);
-  BitBlt(src_dc, 0, 0, bw, bh, src_frame, 0, 0, SRCCOPY);
-  SelectObject(src_frame, old_f);
-  SelectObject(src_dc, old_s);
-  auto* s = static_cast<DWORD*>(src_bits);
-  auto* d = static_cast<DWORD*>(dst_bits);
-  for (int y = 0; y < bh; ++y) {
-    const DWORD* row = s + static_cast<size_t>(y) * bw;
-    DWORD* out = d + static_cast<size_t>(y) * bw;
-    for (int x = 0; x < bw; ++x) {
-      out[x] = row[bw - 1 - x];
-    }
-  }
-  DeleteObject(src_dib);
-  DeleteDC(src_frame);
-  DeleteDC(src_dc);
-  flip_old_ = SelectObject(dc, dst_dib);
-  flip_dc_ = dc;
-  flip_dib_ = dst_dib;
-  flip_bits_ = dst_bits;
-  flip_src_ = bmp;
-  flip_w_ = bw;
-  flip_h_ = bh;
-  return dc;
-}
-
 bool PetWindow::EnsureDecodedCel(size_t idx) {
   if (idx >= frames_pargb_.size()) {
     return false;
@@ -4846,19 +4778,59 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
   return true;
 }
 
-void PetWindow::PredecodeNextCels(int budget) {
-  if (budget <= 0 || decoded_cel_count_ >= frames_pargb_.size() ||
+void PetWindow::PredecodeNextCels(int budget_ms) {
+  if (budget_ms <= 0 || decoded_cel_count_ >= frames_pargb_.size() ||
       active_pose_files_.empty()) {
     return;
   }
   const size_t n = frames_pargb_.size();
-  int done = 0;
-  for (size_t step = 0; step < n && done < budget; ++step) {
-    const size_t idx = (predecode_cursor_ + step) % n;
-    if (frames_pargb_[idx].empty()) {
-      EnsureDecodedCel(idx);
-      ++done;
+  // Time budget (audit #22): decode upcoming cels until ~budget_ms of
+  // UI-thread time is spent, measured with QPC between cels. A single
+  // cel decode+scale is indivisible (2-8ms), so the first cel always
+  // runs and can overshoot — the budget caps the *additional* cels a
+  // tick stacks on top, and cheap cels now warm several-per-tick
+  // instead of one, so the pack gets ahead of playback sooner.
+  // Order: imminent cels first (frame_i_+1 forward, wrapping) — the
+  // crossfade partner and the next displayed cel are what Present
+  // would otherwise decode synchronously. Scanning past already-warm
+  // slots is a pointer check per cel (n <= ~96), so no cursor hint.
+  static const LONGLONG qpf = [] {
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart;
+  }();
+  LARGE_INTEGER start{};
+  QueryPerformanceCounter(&start);
+  const size_t first =
+      n == 0 ? 0
+             : (static_cast<size_t>((std::max)(0, frame_i_)) + 1) % n;
+  const size_t scan_from = first;
+  for (size_t step = 0; step < n; ++step) {
+    const size_t idx = (scan_from + step) % n;
+    if (!frames_pargb_[idx].empty()) {
+      continue;
+    }
+    if (step > 0 && qpf > 0) {
+      LARGE_INTEGER now_qpc{};
+      QueryPerformanceCounter(&now_qpc);
+      const double spent_ms =
+          static_cast<double>(now_qpc.QuadPart - start.QuadPart) * 1000.0 /
+          static_cast<double>(qpf);
+      if (spent_ms >= budget_ms) {
+        break;
+      }
+    }
+    if (!EnsureDecodedCel(idx)) {
+      // Undecodable cel (missing/corrupt file): leave the slot empty
+      // (Present's fallback stays identical) and advance the cursor
+      // past it so one bad file cannot eat every tick's budget
+      // retrying; it is retried when the scan wraps back to it.
       predecode_cursor_ = (idx + 1) % n;
+      continue;
+    }
+    predecode_cursor_ = (idx + 1) % n;
+    if (decoded_cel_count_ >= n) {
+      break;
     }
   }
 }
@@ -4901,18 +4873,39 @@ void PetWindow::EnsureFlippedPargbCel(size_t idx) {
 
 void PetWindow::ReleaseScaledCels() {
   scaled_cels_.clear();
+  scaled_alias_.clear();
   scaled_buf_w_ = 0;
   scaled_buf_h_ = 0;
   scaled_facing_ = 0;
   scaled_gen_ = -1;
 }
 
+const std::vector<BYTE>* PetWindow::ScaledAliasSource(
+    int idx, int scaled_facing) const {
+  if (idx < 0) {
+    return nullptr;
+  }
+  const size_t i = static_cast<size_t>(idx);
+  // Same source selection EnsureScaledCel copies from: the flip cel
+  // when built facing left (it is built before the alias is set), the
+  // pargb cel otherwise.
+  if (scaled_facing < 0 && i < frames_pargb_flip_.size() &&
+      !frames_pargb_flip_[i].empty()) {
+    return &frames_pargb_flip_[i];
+  }
+  if (i < frames_pargb_.size() && !frames_pargb_[i].empty()) {
+    return &frames_pargb_[i];
+  }
+  return nullptr;
+}
+
 bool PetWindow::EnsureScaledCel(int idx, int w, int h,
-                                 std::vector<BYTE>* out) {
-  if (!out || idx < 0 ||
+                                 std::vector<BYTE>* out, bool* out_alias) {
+  if (!out || !out_alias || idx < 0 ||
       idx >= static_cast<int>(frames_pargb_.size())) {
     return false;
   }
+  *out_alias = false;
   if (!EnsureDecodedCel(static_cast<size_t>(idx))) {
     return false;
   }
@@ -4932,7 +4925,16 @@ bool PetWindow::EnsureScaledCel(int idx, int w, int h,
     return false;
   }
   if (bw == w && bh == h) {
-    out->assign(pargb, pargb + static_cast<size_t>(w) * h * 4);
+    // Display size == sprite canvas (100% DPI, size_scale 1): the
+    // scaled cel would be a byte-identical full-frame copy of the
+    // pargb/flip cel. Alias it instead — leave the slot empty and let
+    // GetScaledCelPtr hand out the source cel. Nothing is owned by
+    // the alias, so releasing/evicting the scaled cache cannot
+    // double-free, and pose-cache byte accounting (which sums slot
+    // sizes) counts the shared buffer once.
+    out->clear();
+    out->shrink_to_fit();
+    *out_alias = true;
     return true;
   }
   // One GDI+ bicubic scale per (cel, display size) — cached per cel index so
@@ -4973,17 +4975,32 @@ const std::vector<BYTE>* PetWindow::GetScaledCelPtr(int idx, int w, int h) {
   }
   if (scaled_gen_ != mask_gen_counter_ || scaled_buf_w_ != w ||
       scaled_buf_h_ != h || scaled_facing_ != facing_ ||
-      scaled_cels_.size() != frames_pargb_.size()) {
+      scaled_cels_.size() != frames_pargb_.size() ||
+      scaled_alias_.size() != scaled_cels_.size()) {
     scaled_cels_.assign(frames_pargb_.size(), {});
+    scaled_alias_.assign(frames_pargb_.size(), 0);
     scaled_buf_w_ = w;
     scaled_buf_h_ = h;
     scaled_facing_ = facing_;
     scaled_gen_ = mask_gen_counter_;
   }
-  auto& slot = scaled_cels_[static_cast<size_t>(idx)];
+  const size_t i = static_cast<size_t>(idx);
+  if (scaled_alias_[i]) {
+    // Aliased slot: hand out the shared pargb/flip cel. Its lifetime
+    // matches the old scaled slot's — both are dropped together on
+    // pose/size/facing change, and callers use the pointer within
+    // the current Present.
+    return ScaledAliasSource(idx, scaled_facing_);
+  }
+  auto& slot = scaled_cels_[i];
   if (slot.empty()) {
-    if (!EnsureScaledCel(idx, w, h, &slot)) {
+    bool alias = false;
+    if (!EnsureScaledCel(idx, w, h, &slot, &alias)) {
       return nullptr;
+    }
+    if (alias) {
+      scaled_alias_[i] = 1;
+      return ScaledAliasSource(idx, scaled_facing_);
     }
   }
   return &slot;
@@ -5139,7 +5156,8 @@ void PetWindow::Destroy() {
   InvalidatePoseCache();
   ClearFrames();
   ReleasePresentBuffer();
-  ReleaseFlipBuffer();
+  pages_dib_.Release();
+  menu_dib_.Release();
   ReleasePageResources();
 }
 
@@ -5270,6 +5288,86 @@ void PetWindow::EndDragFloat() {
   }
   Present();
   present_dirty_ = true;
+}
+
+void PetWindow::SampleCelJitter(bool frame_changed) {
+  // Instrumentation only (audit #23): how long did the outgoing cel
+  // actually stay on screen vs its nominal interval? The pet tick is
+  // a plain WM_TIMER (no timeBeginPeriod), so a 66ms cel can display
+  // for ~94ms when the timer quantum slips; this measures that on
+  // real machines before anyone changes scheduling. QPC, not
+  // GetTickCount — the latter's ~15.6ms granularity would quantize
+  // the very jitter being measured.
+  if (!frame_changed) {
+    return;
+  }
+  static const LONGLONG qpf = [] {
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart;
+  }();
+  if (qpf <= 0) {
+    return;
+  }
+  LARGE_INTEGER qpc{};
+  QueryPerformanceCounter(&qpc);
+  const DWORD now_ms = GetTickCount();
+  if (jitter_window_start_ms_ == 0) {
+    jitter_window_start_ms_ = now_ms;
+  }
+  if (jitter_last_cel_qpc_ > 0 && jitter_pose_ == pose_) {
+    const double shown_ms =
+        static_cast<double>(qpc.QuadPart - jitter_last_cel_qpc_) * 1000.0 /
+        static_cast<double>(qpf);
+    // fall advances at a hard-coded 52ms/cel in AdvanceFrames;
+    // FrameIntervalMs returns -1 for it.
+    const int nominal = pose_ == L"fall" ? 52 : FrameIntervalMs(pose_);
+    // Exclude hidden/game-suspended gaps and one-shot holds: a cel
+    // shown >1s was not timer jitter, it was not being ticked.
+    if (nominal > 0 && shown_ms > 0.0 && shown_ms < 1000.0) {
+      const double dev = shown_ms - nominal;
+      ++jitter_n_;
+      jitter_nominal_ms_ = nominal;
+      jitter_sum_ms_ += shown_ms;
+      jitter_sum_abs_dev_ms_ += dev < 0.0 ? -dev : dev;
+      const double abs_dev = dev < 0.0 ? -dev : dev;
+      if (abs_dev > jitter_max_abs_dev_ms_) {
+        jitter_max_abs_dev_ms_ = abs_dev;
+      }
+      if (shown_ms > nominal * 1.5) {
+        ++jitter_late_;
+      }
+    }
+  }
+  jitter_last_cel_qpc_ = qpc.QuadPart;
+  jitter_pose_ = pose_;
+  // Throttled summary: at most one line per 30s, and only with a
+  // meaningful sample count; a sparse window is dropped silently
+  // after 60s so stale samples never mix into a later summary.
+  const DWORD window_ms = now_ms - jitter_window_start_ms_;
+  if (window_ms >= 30000 && jitter_n_ >= 30) {
+    LogLineA("[pet] cel jitter n=%d nominal=%dms mean=%.1fms "
+             "mean_abs_dev=%.1fms max_abs_dev=%.1fms late_gt_1.5x=%d "
+             "(window %lus, pose at flush=%s)",
+             jitter_n_, jitter_nominal_ms_,
+             jitter_sum_ms_ / jitter_n_,
+             jitter_sum_abs_dev_ms_ / jitter_n_, jitter_max_abs_dev_ms_,
+             jitter_late_, static_cast<unsigned long>(window_ms / 1000),
+             NarrowUtf8(pose_).c_str());
+    jitter_n_ = 0;
+    jitter_late_ = 0;
+    jitter_sum_ms_ = 0.0;
+    jitter_sum_abs_dev_ms_ = 0.0;
+    jitter_max_abs_dev_ms_ = 0.0;
+    jitter_window_start_ms_ = now_ms;
+  } else if (window_ms >= 60000) {
+    jitter_n_ = 0;
+    jitter_late_ = 0;
+    jitter_sum_ms_ = 0.0;
+    jitter_sum_abs_dev_ms_ = 0.0;
+    jitter_max_abs_dev_ms_ = 0.0;
+    jitter_window_start_ms_ = now_ms;
+  }
 }
 
 int PetWindow::WantedTickMs() const {
@@ -5429,6 +5527,7 @@ void PetWindow::Tick() {
       pose_switched = true;
     }
     AdvanceFrames(elapsed, now, &frame_changed);
+    SampleCelJitter(frame_changed);
     if (chrome_dirty_) {
       PlacePages();
       PlaceMenu();
@@ -5444,11 +5543,13 @@ void PetWindow::Tick() {
   }
 
   AdvanceFrames(elapsed, now, &frame_changed);
+  SampleCelJitter(frame_changed);
   FinishEnterSeq(now);
   StepPhysics(elapsed);
-  // Progressively pre-decode 1 upcoming cel per tick so the pack warms up
-  // smoothly in the background without ever hitching the UI thread.
-  PredecodeNextCels(1);
+  // Progressively pre-decode upcoming cels within a 4ms/tick budget so
+  // the pack warms up ahead of playback without stacking decode+scale
+  // work onto the UI thread (audit #22).
+  PredecodeNextCels(4);
 
   if (chrome_dirty_) {
     PlacePages();
@@ -5456,12 +5557,15 @@ void PetWindow::Tick() {
     chrome_dirty_ = false;
   }
 
-  // The dock's appear fade/rise and capsule slide are one-shot:
-  // repaint the pages window while they run (same drive pattern as
-  // the bubble's 200ms present window), then it goes back to
-  // event-only painting.
+  // The dock's appear fade/rise, capsule slide and avoidance fade are
+  // painted by the pages_ dock timer alone (33ms, armed by PlacePages
+  // / SetPages). Tick used to repaint the cluster here as well — two
+  // 33ms drivers painting the same animation (audit #33). Tick now
+  // only makes sure the timer is armed: an avoidance fade can become
+  // due without a PlacePages call (fall/hold starts), and the fade
+  // itself only advances inside the timer handler.
   if (pages_ && DockAnimInProgress() && IsWindowVisible(pages_)) {
-    PaintPages(nullptr);
+    StartDockAnimTimer();
   } else if (pages_show_tick_ != 0 || dock_slide_tick_ != 0) {
     // Animation window (180+40ms) expired between ticks — with a
     // static pose the tick cadence is 250ms, so the settled frame may
@@ -5887,79 +5991,6 @@ void PetWindow::Paint(HDC hdc) {
 
   // Pet-reaction particles are no longer drawn here: Present() stamps
   // them as premultiplied sprites (StampHearts) over either render path.
-}
-
-void PetWindow::ApplyHitRegion(const std::vector<BYTE>& alpha, int bw, int bh,
-                              int cw, int ch) {
-  if (!hwnd_ || alpha.empty() || bw <= 0 || bh <= 0 || cw <= 0 || ch <= 0) {
-    return;
-  }
-  // 拖拽中保持全窗口可拖（hit-region 已在 BeginDragFloat 清空）。此时若
-  // SetWindowRgn，会紧跟 UpdateLayeredWindow 之后，在 Win11 上使分层位图空白
-  // （拖拽中宠物消失的根源）。
-  if (dragging_) {
-    return;
-  }
-  if (alpha.size() < static_cast<size_t>(bw) * static_cast<size_t>(bh)) {
-    return;
-  }
-  // Cache hit: region already installed — do NOT re-SetWindowRgn. Re-applying
-  // after UpdateLayeredWindow blanks the layered bitmap on Win11 (pet vanishes
-  // right after drag drop / SoftSeat).
-  if (mask_rgn_ && mask_w_ == cw && mask_h_ == ch && mask_facing_ == facing_ &&
-      mask_index_ == frame_i_ && mask_gen_ == mask_gen_counter_) {
-    return;
-  }
-
-  constexpr BYTE kHitAlpha = 16;
-  HRGN rgn = CreateRectRgn(0, 0, 0, 0);
-  for (int y = 0; y < ch; ++y) {
-    const int sy = (std::min)(bh - 1, y * bh / ch);
-    const BYTE* row = alpha.data() + static_cast<size_t>(sy) * bw;
-    auto alpha_at = [&](int px) -> BYTE {
-      int sx = (std::min)(bw - 1, px * bw / cw);
-      if (facing_ < 0) {
-        sx = bw - 1 - sx;
-      }
-      return row[sx];
-    };
-    int x = 0;
-    while (x < cw) {
-      while (x < cw && alpha_at(x) < kHitAlpha) {
-        ++x;
-      }
-      if (x >= cw) {
-        break;
-      }
-      const int x0 = x;
-      while (x < cw && alpha_at(x) >= kHitAlpha) {
-        ++x;
-      }
-      HRGN line = CreateRectRgn(x0, y, x, y + 1);
-      CombineRgn(rgn, rgn, line, RGN_OR);
-      DeleteObject(line);
-    }
-  }
-
-  RECT box{};
-  if (GetRgnBox(rgn, &box) == NULLREGION || (box.right - box.left) < 2 ||
-      (box.bottom - box.top) < 2) {
-    DeleteObject(rgn);
-    rgn = CreateRectRgn(0, 0, 1, 1);
-  }
-  if (mask_rgn_) {
-    DeleteObject(mask_rgn_);
-  }
-  mask_rgn_ = rgn;
-  mask_w_ = cw;
-  mask_h_ = ch;
-  mask_facing_ = facing_;
-  mask_index_ = frame_i_;
-  mask_gen_ = mask_gen_counter_;
-
-  HRGN copy = CreateRectRgn(0, 0, 0, 0);
-  CombineRgn(copy, mask_rgn_, mask_rgn_, RGN_COPY);
-  SetWindowRgn(hwnd_, copy, FALSE);
 }
 
 bool PetWindow::LoadPropPargb(const wchar_t* name, std::vector<BYTE>* out,

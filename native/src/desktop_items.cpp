@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <list>
 #include <mutex>
 #include <objbase.h>
 #include <string>
@@ -284,20 +285,60 @@ int IconSizeBucket(int size_px) {
 }
 
 // Process-wide master icon cache: maps "lowerpath@bucket" -> already-trimmed
-// master HICON. Values live for the process lifetime; callers only ever receive
-// a CopyIcon() clone and keep DestroyIcon() ownership semantics unchanged.
-// Mutex-guarded so PreloadIconsParallel can fill it from worker threads.
-std::unordered_map<std::wstring, HICON> g_master_icon_cache;
+// master HICON. Callers only ever receive a CopyIcon() clone and keep
+// DestroyIcon() ownership semantics unchanged. Mutex-guarded so
+// PreloadIconsParallel can fill it from worker threads.
+//
+// Bounded LRU (audit #17): at most kMaxMasterIconCacheEntries masters; the
+// list holds keys most-recently-used first, and inserting past the cap evicts
+// from the least-recently-used tail (DestroyIcon). Previously the cap evicted
+// an arbitrary quarter of the hash map, which could drop icons that were on
+// screen and keep long-dead ones — the next refresh then re-extracted the
+// visible set through the shell.
+constexpr size_t kMaxMasterIconCacheEntries = 1024;
+struct MasterIconEntry {
+  HICON icon = nullptr;
+  std::list<std::wstring>::iterator lru_it;
+};
+std::unordered_map<std::wstring, MasterIconEntry> g_master_icon_cache;
+std::list<std::wstring> g_master_icon_lru;  // front = MRU, back = LRU
 std::mutex g_master_icon_cache_mutex;
+
+// Caller must hold g_master_icon_cache_mutex.
+void TouchMasterIconLocked(
+    std::unordered_map<std::wstring, MasterIconEntry>::iterator it) {
+  if (it->second.lru_it != g_master_icon_lru.begin()) {
+    g_master_icon_lru.splice(g_master_icon_lru.begin(), g_master_icon_lru,
+                             it->second.lru_it);
+  }
+}
+
+// Caller must hold g_master_icon_cache_mutex. Evict LRU entries until the
+// cache is within its cap.
+void TrimMasterIconCacheLocked() {
+  while (g_master_icon_cache.size() > kMaxMasterIconCacheEntries &&
+         !g_master_icon_lru.empty()) {
+    const std::wstring victim = g_master_icon_lru.back();
+    g_master_icon_lru.pop_back();
+    const auto it = g_master_icon_cache.find(victim);
+    if (it != g_master_icon_cache.end()) {
+      if (it->second.icon) {
+        DestroyIcon(it->second.icon);
+      }
+      g_master_icon_cache.erase(it);
+    }
+  }
+}
 
 void DestroyMasterIconCache() {
   std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
   for (auto& kv : g_master_icon_cache) {
-    if (kv.second) {
-      DestroyIcon(kv.second);
+    if (kv.second.icon) {
+      DestroyIcon(kv.second.icon);
     }
   }
   g_master_icon_cache.clear();
+  g_master_icon_lru.clear();
 }
 
 }  // namespace
@@ -389,11 +430,6 @@ void InvalidateDesktopScanCache() {
   // Do NOT clear g_master_icon_cache here — icons are keyed by path@bucket and
   // stay valid when the file list changes (copy/paste/delete). Clearing it made
   // every refresh reload all icons (hundreds of ms of ShellItemImageFactory).
-}
-
-void ClearItemIconCache() {
-  ShutdownIconPreloadWorker();
-  DestroyMasterIconCache();
 }
 
 // P2-18: crop sparse shell jumbo padding (Python _trim_icon_padding).
@@ -569,7 +605,8 @@ HICON LoadItemIcon(const std::wstring& path, int size_px) {
     std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
     const auto hit = g_master_icon_cache.find(key);
     if (hit != g_master_icon_cache.end()) {
-      return CopyIcon(hit->second);
+      TouchMasterIconLocked(hit);
+      return CopyIcon(hit->second.icon);
     }
   }
 
@@ -636,28 +673,23 @@ HICON LoadItemIcon(const std::wstring& path, int size_px) {
   }
   {
     std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
-    constexpr size_t kMaxMasterIconCacheEntries = 1024;
-    if (g_master_icon_cache.size() >= kMaxMasterIconCacheEntries &&
-        g_master_icon_cache.find(key) == g_master_icon_cache.end()) {
-      // Evict a slice, not the whole map: clearing everything made the next
-      // refresh re-extract every icon through the shell (the 1024-entry cap is
-      // reached routinely on a large desktop), which is the churn the cache
-      // exists to prevent.
-      const size_t to_drop = kMaxMasterIconCacheEntries / 4;
-      auto it = g_master_icon_cache.begin();
-      for (size_t i = 0; i < to_drop && it != g_master_icon_cache.end(); ++i) {
-        if (it->second) {
-          DestroyIcon(it->second);
-        }
-        it = g_master_icon_cache.erase(it);
-      }
-    }
-    auto result = g_master_icon_cache.emplace(key, master);
-    if (!result.second) {
+    const auto existing = g_master_icon_cache.find(key);
+    if (existing != g_master_icon_cache.end()) {
       // Another worker already cached this icon — drop our duplicate.
       DestroyIcon(master);
-      return CopyIcon(result.first->second);
+      TouchMasterIconLocked(existing);
+      return CopyIcon(existing->second.icon);
     }
+    g_master_icon_lru.push_front(key);
+    MasterIconEntry entry;
+    entry.icon = master;
+    entry.lru_it = g_master_icon_lru.begin();
+    g_master_icon_cache.emplace(key, entry);
+    // LRU cap: evict least-recently-used masters (never the just-inserted
+    // MRU head unless the cap were 0). Clearing the whole map instead made
+    // the next refresh re-extract every icon through the shell, which is
+    // the churn the cache exists to prevent.
+    TrimMasterIconCacheLocked();
     return CopyIcon(master);
   }
 }
@@ -751,7 +783,11 @@ void PreloadIconsAsync(const std::vector<std::pair<std::wstring, int>>& jobs,
     seen.reserve(jobs.size() * 2);
     for (const auto& job : jobs) {
       const std::wstring key = IconCacheKey(job.first, job.second);
-      if (g_master_icon_cache.find(key) != g_master_icon_cache.end()) {
+      const auto hit = g_master_icon_cache.find(key);
+      if (hit != g_master_icon_cache.end()) {
+        // About to be displayed — count as use so this batch's cold inserts
+        // cannot LRU-evict the visible set before the next paint.
+        TouchMasterIconLocked(hit);
         continue;
       }
       if (!seen.insert(key).second) {
@@ -800,19 +836,30 @@ void PreloadIconsParallel(const std::vector<std::pair<std::wstring, int>>& jobs)
 }
 
 void ShutdownIconPreloadWorker() {
+  bool was_started = false;
   {
     std::lock_guard<std::mutex> lk(g_icon_worker_mu);
-    if (!g_icon_worker_started) {
-      return;
+    was_started = g_icon_worker_started;
+    if (was_started) {
+      g_icon_worker_stop = true;
+      g_icon_worker_q.clear();
     }
-    g_icon_worker_stop = true;
-    g_icon_worker_q.clear();
   }
-  g_icon_worker_cv.notify_all();
-  if (g_icon_worker.joinable()) {
-    g_icon_worker.join();
+  if (was_started) {
+    g_icon_worker_cv.notify_all();
+    if (g_icon_worker.joinable()) {
+      g_icon_worker.join();
+    }
+    std::lock_guard<std::mutex> lk(g_icon_worker_mu);
+    g_icon_worker_started = false;
+    g_icon_worker_stop = false;
   }
-  std::lock_guard<std::mutex> lk(g_icon_worker_mu);
-  g_icon_worker_started = false;
-  g_icon_worker_stop = false;
+  // Audit #17: wire the master-cache cleanup into the exit path that already
+  // calls this (App shutdown). The master-cache cleanup had zero callers,
+  // so up to 1024 master HICONs were only reclaimed by process teardown. The worker
+  // is joined above, so no thread can be filling the cache while it is
+  // destroyed. Safe to call when the worker never started (direct
+  // LoadItemIcon fills) and safe to restart the worker afterwards — the
+  // cache simply refills cold.
+  DestroyMasterIconCache();
 }

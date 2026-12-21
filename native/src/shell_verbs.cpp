@@ -21,7 +21,7 @@ struct ChildVerb {
 
 // Match Python cascade: one submenu, nested shell\\* children.
 // Python parity verbs: new-fence / refresh-fences / show-window. The extra
-// C++ verbs below (organize/notes/search/shot/todos/peek) are native-only.
+// C++ verbs below (organize/notes/search/shot/peek) are native-only.
 constexpr ChildVerb kChildren[] = {
     {L"settings", L"选项 (设置)", L"--settings"},
     {L"new_fence", L"新建分区", L"--new-fence"},
@@ -31,7 +31,6 @@ constexpr ChildVerb kChildren[] = {
     {L"notes", L"用记事本打开", L"--notes"},
     {L"search", L"文件搜索", L"--search"},
     {L"shot", L"区域截图", L"--shot"},
-    {L"todos", L"打开待办", L"--todos"},
     {L"peek", L"Peek 分区", L"--peek"},
 };
 

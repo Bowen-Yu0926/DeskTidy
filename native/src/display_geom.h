@@ -63,7 +63,6 @@ struct IconGridMetrics {
 IconGridMetrics QueryIconGridMetrics();
 void InvalidateIconGridMetricsCache();
 // Scale metrics from one DPI to another (ratio round). No-op when equal.
-void ScaleIconGridForDpi(IconGridMetrics* m, int old_dpi, int new_dpi);
 // Minimum fence frame height for `rows` icon rows + header/pad chrome
 // (display-adaptivity: max(ratio, content_min)). Uses Explorer grid metrics.
 int MinFenceHeightForIconRows(int rows, const IconGridMetrics* metrics = nullptr);

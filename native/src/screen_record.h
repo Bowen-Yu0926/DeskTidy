@@ -16,14 +16,23 @@ bool ScreenRecordSessionLive();
 bool IsScreenRecordPaused();
 void PauseScreenRecord(bool pause);
 void StopScreenRecord();
-std::wstring ScreenRecordOutputPath();
-// P1-25: after a crash, adopt an orphan ffmpeg from screen_record_state.json.
-// Returns true when a live recording was reclaimed (badge shown).
+// P1-25 + audit #16: after a crash, recover an orphan recording from
+// screen_record_state.json (terminate a still-live orphan ffmpeg, then
+// remux/merge its segments). ASYNC: the ffmpeg waits run on a background
+// thread, so startup / the record hotkey never block on them. Completion is
+// reported by toast ("已恢复上次录制：…" / "上次录制恢复失败，分段已保留：…").
+// Returns false in all cases — false means "not recovered (yet)"; callers
+// must not claim the file is saved based on this return value. Duplicate
+// calls while a recovery is running are no-ops, and starting a new
+// recording is refused (with a toast) until recovery finishes.
 bool AdoptOrphanScreenRecord();
-// P1-25: startup recovery — adopt a live orphan ffmpeg, or merge the leftover
-// segments of a dead one (toasts "已恢复上次录制" / failure path keeps segments).
-// Wired from App::Init (development A's file) — not called from app.cpp here.
+// P1-25 + audit #16: startup recovery — same async contract as
+// AdoptOrphanScreenRecord. Wired from App::Init.
 bool RecoverInterruptedRecording();
+// True while a background crash-recovery is running.
 // Reap any in-flight ffmpeg at process exit: finalize + merge (keep files),
-// clear state. Never silently delete recoverable segments (P1-25).
+// clear state. Never silently delete recoverable segments (P1-25). If a
+// background recovery is still running, it is abandoned without joining
+// (shutdown must not wait on ffmpeg): the state file and segments are kept
+// and the next launch retries the recovery.
 void ReapScreenRecordOnExit();

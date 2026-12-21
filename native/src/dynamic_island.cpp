@@ -214,8 +214,8 @@ void DrawFolderIcon(Gdiplus::Graphics& g, float x, float y, float isz,
 }
 
 // 工具线框图标，12px 设计盒左上角 (x,y)，k = 盒缩放（DPI）。
-// 形态按 A 效果图：笔记装订线 / 录屏环+红点+外弧 / 待办勾选框 /
-// 验证器盾+钥匙孔；搜索/纪要/计算沿气泡簇同族线形。
+// 形态按 A 效果图：笔记装订线 / 录屏环+红点+外弧 /
+// 验证器盾+钥匙孔；搜索/计算沿气泡簇同族线形。
 void DrawToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id, float x,
                   float y, float k, Gdiplus::Color color) {
   Gdiplus::Pen pen(color, 1.35f * k);
@@ -246,12 +246,13 @@ void DrawToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id, float x,
     arc.SetEndCap(Gdiplus::LineCapRound);
     g.DrawArc(&arc, x - 0.6f * k, y - 0.6f * k, 13.2f * k, 13.2f * k, -55.f,
               90.f);
-  } else if (tool_id == L"todo") {
-    rr(1.f, 1.f, 10.f, 10.f, 2.5f);
-    const Gdiplus::PointF tick[3] = {{x + 3.5f * k, y + 6.2f * k},
-                                     {x + 5.5f * k, y + 8.2f * k},
-                                     {x + 8.8f * k, y + 3.8f * k}};
-    g.DrawLines(&pen, tick, 3);
+  } else if (tool_id == L"ssh") {
+    rr(0.5f, 1.f, 11.f, 10.f, 1.8f);
+    const Gdiplus::PointF prompt[3] = {{x + 3.f * k, y + 4.2f * k},
+                                       {x + 5.6f * k, y + 6.2f * k},
+                                       {x + 3.f * k, y + 8.2f * k}};
+    g.DrawLines(&pen, prompt, 3);
+    line(6.8f, 8.6f, 9.4f, 8.6f);
   } else if (tool_id == L"totp") {
     const Gdiplus::PointF shield[6] = {
         {x + 6.f * k, y + 0.5f * k},  {x + 10.5f * k, y + 2.2f * k},
@@ -263,13 +264,6 @@ void DrawToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id, float x,
   } else if (tool_id == L"search") {
     g.DrawEllipse(&pen, x + 1.f * k, y + 1.f * k, 8.f * k, 8.f * k);
     line(8.f, 8.f, 11.f, 11.f);
-  } else if (tool_id == L"minutes") {
-    rr(0.5f, 1.f, 11.f, 8.f, 2.5f);
-    const Gdiplus::PointF tail[3] = {{x + 3.5f * k, y + 9.f * k},
-                                     {x + 3.5f * k, y + 11.5f * k},
-                                     {x + 6.5f * k, y + 9.f * k}};
-    g.DrawLines(&pen, tail, 3);
-    line(3.f, 5.f, 9.f, 5.f);
   } else if (tool_id == L"calculator") {
     rr(2.f, 0.5f, 8.f, 11.f, 1.5f);
     line(4.f, 3.5f, 8.f, 3.5f);

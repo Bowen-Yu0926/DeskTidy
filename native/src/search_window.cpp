@@ -72,6 +72,32 @@ SearchWindow::ResultMeta StatResultMeta(const std::wstring& path) {
   return m;
 }
 
+// Resolve a clicked result to a path in the CURRENT results list.
+// The click carries both index and the path shown at click time; a
+// refresh interleaving with the click can shift indices, so index alone
+// could open a different file. Accept only if the clicked path is still
+// in the current results (at the clicked index or, after a reorder, at
+// its new index — open by path); otherwise reject instead of guessing.
+// An empty expected path (stale page that only sends index) is rejected.
+std::wstring ResolveClickedResult(const std::vector<std::wstring>& results,
+                                  int index,
+                                  const std::wstring& expected_path) {
+  if (expected_path.empty()) {
+    return {};
+  }
+  if (index >= 0 && index < static_cast<int>(results.size()) &&
+      _wcsicmp(results[static_cast<size_t>(index)].c_str(),
+               expected_path.c_str()) == 0) {
+    return results[static_cast<size_t>(index)];
+  }
+  for (const auto& path : results) {
+    if (_wcsicmp(path.c_str(), expected_path.c_str()) == 0) {
+      return path;
+    }
+  }
+  return {};
+}
+
 // items JSON：[{p,s,m,d}]，meta 缺失时 s=-1/m=0/d=false。
 std::wstring ItemsJson(const std::vector<std::wstring>& items,
                        const std::vector<SearchWindow::ResultMeta>& meta);
@@ -689,7 +715,7 @@ bool SearchWindow::Create(HINSTANCE instance) {
     return false;
   }
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-  // WebView2 created lazily on first Show() — see TodoWindow (boot latency).
+  // WebView2 created lazily on first Show() (boot latency).
   return true;
 }
 
@@ -926,23 +952,25 @@ std::vector<std::wstring> SearchWindow::ResolvedExtensions() const {
 }
 
 void SearchWindow::NotifyAllDrivesPref() {
+  // No chip picked = settings scope; it must not flip the persisted
+  // all-drives preference on (that made turning 「全部磁盘」 off in
+  // settings ineffective — the next search silently re-enabled it).
+  if (selected_drives_.empty()) {
+    return;
+  }
   const auto all = EnumFixedDriveLetters();
-  // 未勾选任何磁盘等同于默认搜索全部磁盘。
-  bool every = selected_drives_.empty() ||
-               (!all.empty() && selected_drives_.size() == all.size());
-  if (every && !selected_drives_.empty()) {
-    for (const auto& a : all) {
-      bool found = false;
-      for (const auto& s : selected_drives_) {
-        if (_wcsicmp(a.c_str(), s.c_str()) == 0) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        every = false;
+  bool every = !all.empty();
+  for (const auto& a : all) {
+    bool found = false;
+    for (const auto& s : selected_drives_) {
+      if (_wcsicmp(a.c_str(), s.c_str()) == 0) {
+        found = true;
         break;
       }
+    }
+    if (!found) {
+      every = false;
+      break;
     }
   }
   options_.all_drives = every;
@@ -1200,11 +1228,14 @@ void SearchWindow::OnWebMessage(const std::wstring& json) {
   } else if (id == L"types") {
     ParseTypesFromJson(json);
   } else if (id == L"open") {
-    OpenAt(MistJsonIntField(json, L"index", -1));
+    OpenAt(MistJsonIntField(json, L"index", -1),
+           MistJsonStringField(json, L"path"));
   } else if (id == L"reveal") {
-    RevealAt(MistJsonIntField(json, L"index", -1));
+    RevealAt(MistJsonIntField(json, L"index", -1),
+             MistJsonStringField(json, L"path"));
   } else if (id == L"context") {
     pending_ctx_index_ = MistJsonIntField(json, L"index", -1);
+    pending_ctx_path_ = MistJsonStringField(json, L"path");
     // 使用物理屏幕坐标，避免 WebView2 CSS 逻辑坐标在高 DPI 下导致菜单偏移。
     GetCursorPos(&pending_ctx_pt_);
     if (hwnd_) {
@@ -1228,29 +1259,34 @@ void SearchWindow::OnWebMessage(const std::wstring& json) {
   }
 }
 
-void SearchWindow::OpenAt(int index) {
-  if (index < 0 || index >= static_cast<int>(results_.size())) {
+void SearchWindow::OpenAt(int index, const std::wstring& expected_path) {
+  const std::wstring path =
+      ResolveClickedResult(results_, index, expected_path);
+  if (path.empty()) {
     return;
   }
-  ShellExecuteW(nullptr, L"open", results_[static_cast<size_t>(index)].c_str(),
-                nullptr, nullptr, SW_SHOWNORMAL);
+  ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr,
+                SW_SHOWNORMAL);
 }
 
-void SearchWindow::RevealAt(int index) {
-  if (index < 0 || index >= static_cast<int>(results_.size())) {
+void SearchWindow::RevealAt(int index, const std::wstring& expected_path) {
+  const std::wstring path =
+      ResolveClickedResult(results_, index, expected_path);
+  if (path.empty()) {
     return;
   }
-  const std::wstring arg =
-      L"/select,\"" + results_[static_cast<size_t>(index)] + L"\"";
+  const std::wstring arg = L"/select,\"" + path + L"\"";
   ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr,
                 SW_SHOWNORMAL);
 }
 
-void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
-  if (index < 0 || index >= static_cast<int>(results_.size())) {
+void SearchWindow::ContextAt(int index, const std::wstring& expected_path,
+                             int screen_x, int screen_y) {
+  const std::wstring path =
+      ResolveClickedResult(results_, index, expected_path);
+  if (path.empty()) {
     return;
   }
-  const std::wstring path = results_[static_cast<size_t>(index)];
   POINT pt{screen_x, screen_y};
   // Explorer/Fences: full IContextMenu. Search is APPWINDOW (not desktop band)
   // so rename can use the shell dialog.
@@ -1314,9 +1350,9 @@ void SearchWindow::ContextAt(int index, int screen_x, int screen_y) {
     const int cmd = TrackIconShellMenu(hwnd_, pt, false);
     const int cur = find_path_idx();
     if (cmd == 1) {
-      if (cur >= 0) OpenAt(cur);
+      if (cur >= 0) OpenAt(cur, path);
     } else if (cmd == 2) {
-      if (cur >= 0) RevealAt(cur);
+      if (cur >= 0) RevealAt(cur, path);
     } else if (cmd == 4 || cmd == 5) {
       CopyOrCutShellPath(hwnd_, path, cmd == 5);
     } else if (cmd == 6) {
@@ -1376,9 +1412,9 @@ void SearchWindow::Show() {
     CreateWebView();
   }
   ApplyHostTheme();
-  // Permission to scan all drives comes from Options/all_drives (SetOptions).
-  // Do not clear a preselected drive set here — doing so silently downgraded
-  // the persistent "search all drives" setting to user-folder-only scanning.
+  // Scope comes from Options (SetOptions, called by App::OpenSearch):
+  // picked chips, else all_drives, else the enabled user folders.
+  // Do not clear a preselected drive set here.
   ShowWindow(hwnd_, SW_SHOW);
   SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -1401,25 +1437,54 @@ void SearchWindow::Hide() {
 
 std::vector<std::wstring> SearchWindow::BuildRoots() const {
   std::vector<std::wstring> roots;
-  // 语义与「文件类型」保持一致：未勾选任何磁盘时默认搜索全部磁盘，勾选则仅搜索指定磁盘。
-  const std::vector<std::wstring> target_drives =
-      selected_drives_.empty() ? EnumFixedDriveLetters() : selected_drives_;
-  for (const auto& letter : target_drives) {
-    if (letter.empty()) {
-      continue;
+  auto add_root = [&roots](const std::wstring& root) {
+    if (root.empty()) {
+      return;
     }
-    const std::wstring root = std::wstring(1, letter[0]) + L":\\";
-    const UINT type = GetDriveTypeW(root.c_str());
-    if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE ||
-        type == DRIVE_REMOTE) {
-      roots.push_back(root);
+    for (const auto& existing : roots) {
+      if (_wcsicmp(existing.c_str(), root.c_str()) == 0) {
+        return;
+      }
     }
+    roots.push_back(root);
+  };
+  // 搜索范围只认选定项，不做兜底扩围：
+  // 1) 勾选了磁盘芯片 → 仅这些磁盘；
+  // 2) 未勾选且设置「全部磁盘」开 → 全部固定磁盘；
+  // 3) 未勾选且「全部磁盘」关 → 仅设置里启用的桌面/文档/下载目录。
+  // 选定范围为空（目录全关、所选磁盘不可用）就返回空，RunSearch 提示，
+  // 绝不回退到搜全部或默认桌面。
+  if (!selected_drives_.empty() || options_.all_drives) {
+    const std::vector<std::wstring> target_drives =
+        selected_drives_.empty() ? EnumFixedDriveLetters() : selected_drives_;
+    for (const auto& letter : target_drives) {
+      if (letter.empty()) {
+        continue;
+      }
+      wchar_t drive = letter[0];
+      if (drive >= L'a' && drive <= L'z') {
+        drive = static_cast<wchar_t>(drive - L'a' + L'A');
+      }
+      if (drive < L'A' || drive > L'Z') {
+        continue;
+      }
+      const std::wstring root = std::wstring(1, drive) + L":\\";
+      const UINT type = GetDriveTypeW(root.c_str());
+      if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE ||
+          type == DRIVE_REMOTE) {
+        add_root(root);
+      }
+    }
+    return roots;
   }
-  if (roots.empty()) {
-    const std::wstring p = KnownFolder(FOLDERID_Desktop);
-    if (!p.empty()) {
-      roots.push_back(p);
-    }
+  if (options_.desktop) {
+    add_root(KnownFolder(FOLDERID_Desktop));
+  }
+  if (options_.documents) {
+    add_root(KnownFolder(FOLDERID_Documents));
+  }
+  if (options_.downloads) {
+    add_root(KnownFolder(FOLDERID_Downloads));
   }
   return roots;
 }
@@ -1437,12 +1502,18 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
   }
   const size_t last = raw_needle.find_last_not_of(L" \t\r\n");
   const std::wstring needle = raw_needle.substr(first, last - first + 1);
+  const auto roots = BuildRoots();
+  if (roots.empty()) {
+    searching_ = false;
+    progress_pct_ = 0;
+    PushState(L"未选择搜索范围，请勾选磁盘或在设置中开启搜索目录");
+    return;
+  }
   searching_ = true;
   progress_pct_ = 0;
   PushState(L"搜索中…");
   PushProgress(0, L"准备搜索…");
 
-  const auto roots = BuildRoots();
   const int max_results =
       options_.max_results > 0 ? options_.max_results : 50;
   const int max_depth = options_.max_depth > 0 ? options_.max_depth : 12;
@@ -1592,9 +1663,11 @@ LRESULT SearchWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam,
     case WM_APP + 82:
       if (pending_ctx_index_ >= 0) {
         const int idx = pending_ctx_index_;
+        const std::wstring path = pending_ctx_path_;
         const POINT pt = pending_ctx_pt_;
         pending_ctx_index_ = -1;
-        ContextAt(idx, pt.x, pt.y);
+        pending_ctx_path_.clear();
+        ContextAt(idx, path, pt.x, pt.y);
       }
       return 0;
     case kMsgSearchUi: {

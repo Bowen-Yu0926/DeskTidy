@@ -36,7 +36,11 @@ class HotkeyRelay {
   // Rewrite mapping JSON; helper reloads on mtime change when already running.
   void UpdateMapping(const std::vector<HotkeyDef>& keys);
   // Explicit UAC launch (settings / user request). False if cancelled.
+  // Latched: at most one prompt per Start() session, so a cancelled UAC
+  // is not re-prompted by routine syncs (e.g. every hotkey save).
   bool EnsureElevatedHelper();
+  // Clear the cancel latch for an explicit user re-enable.
+  void ResetHelperLaunchLatch();
   void Stop();
   bool Running() const;
   bool HelperLaunched() const { return helper_launched_; }
@@ -59,6 +63,7 @@ class HotkeyRelay {
   int port_ = 0;
   std::wstring mapping_path_;
   bool helper_launched_ = false;
+  bool helper_launch_attempted_ = false;
   HANDLE helper_process_ = nullptr;
 };
 

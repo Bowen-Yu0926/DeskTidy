@@ -263,7 +263,7 @@
         <button type="button" class="chip ghost" id="drives-all">全选磁盘</button>
         <button type="button" class="chip ghost" id="drives-none">清空磁盘</button>
       </span>
-      <div class="filter-note">未选磁盘时默认搜索全部磁盘；勾选则仅搜索指定磁盘。多个关键词用空格分隔（同时命中，顺序不限）。</div>
+      <div class="filter-note">勾选磁盘则仅搜索指定磁盘；未勾选时按设置范围搜索（桌面 / 文档 / 下载，或设置中开启的全部磁盘）。多个关键词用空格分隔（同时命中，顺序不限）。</div>
     </div>
     <div class="progress-wrap" id="progress">
       <div class="progress-meta">
@@ -293,6 +293,14 @@
 
   function post(msg) {
     try { chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) {}
+  }
+  // Result actions carry the clicked path alongside the index: a results
+  // refresh interleaving with the click can shift indices, and the host
+  // must open the file the user saw, not whatever lands on that index.
+  function postResult(id, extra) {
+    if (sel < 0 || sel >= items.length) return;
+    post(Object.assign(
+      { type: 'action', id: id, index: sel, path: items[sel].p }, extra || {}));
   }
   function esc(s) {
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -502,8 +510,8 @@
     }
     if (!hasSearched) {
       return `<div id="empty"><div class="ring">${mag}</div>
-        <div class="h">搜索全部磁盘的文件</div>
-        <div class="s">输入文件名关键词，空格分隔多个词（同时命中）。<br/>可用上方 chips 限定磁盘与文件类型。</div></div>`;
+        <div class="h">搜索文件</div>
+        <div class="s">输入文件名关键词，空格分隔多个词（同时命中）。<br/>未勾选磁盘时按设置范围搜索，可用上方 chips 限定磁盘与文件类型。</div></div>`;
     }
     return `<div id="empty"><div class="ring">${mag}</div>
       <div class="h">没找到「${esc(lastQuery)}」</div>
@@ -517,10 +525,11 @@
       list.innerHTML = emptyHtml();
       const w = document.getElementById('widen');
       if (w) w.onclick = () => {
-        selectedDrives = [];
+        // 放宽 = 显式全选磁盘（空选是设置范围，不再等于全部磁盘）。
+        selectedDrives = drives.slice();
         setTypes([]);
         renderDrives();
-        post({ type: 'action', id: 'drives', drives: [] });
+        post({ type: 'action', id: 'drives', drives: selectedDrives.slice() });
         post({ type: 'action', id: 'types', types: [] });
         doSearch();
       };
@@ -550,12 +559,12 @@
       el.addEventListener('dblclick', e => {
         e.preventDefault();
         select(+el.dataset.i, false);
-        post({ type: 'action', id: 'open', index: sel });
+        postResult('open');
       });
       el.oncontextmenu = e => {
         e.preventDefault();
         select(+el.dataset.i, false);
-        post({ type: 'action', id: 'context', index: sel, x: e.screenX, y: e.screenY });
+        postResult('context', { x: e.screenX, y: e.screenY });
       };
     });
     updateButtons();
@@ -621,7 +630,9 @@
     selectedDrives = [];
     searchedQuery = null;
     renderDrives();
-    post({ type: 'action', id: 'drives', drives: [] });
+    // 清空同时关掉「全部磁盘」，回到设置目录范围；只发空 drives 会保留
+    // 全部磁盘设置，清空后仍搜全盘。
+    post({ type: 'action', id: 'all_drives', value: false });
   };
   document.querySelectorAll('#types input[data-type]').forEach(el => {
     el.onchange = () => {
@@ -630,8 +641,8 @@
       post({ type: 'action', id: 'types', types: selectedTypes() });
     };
   });
-  document.getElementById('open').onclick = () => { if (sel >= 0) post({ type: 'action', id: 'open', index: sel }); };
-  document.getElementById('reveal').onclick = () => { if (sel >= 0) post({ type: 'action', id: 'reveal', index: sel }); };
+  document.getElementById('open').onclick = () => postResult('open');
+  document.getElementById('reveal').onclick = () => postResult('reveal');
   document.getElementById('hide').onclick = () => post({ type: 'action', id: 'hide' });
   // 键盘流：↑↓ 选择（输入框内也生效），Enter 打开/搜索，
   // Ctrl+Enter 所在位置，Esc 关闭。IME 组合中不拦截。
@@ -643,7 +654,7 @@
       e.preventDefault();
       select(sel + (e.key === 'ArrowDown' ? 1 : -1), true);
     } else if (e.key === 'Enter' && e.ctrlKey) {
-      if (sel >= 0) { e.preventDefault(); post({ type: 'action', id: 'reveal', index: sel }); }
+      if (sel >= 0) { e.preventDefault(); postResult('reveal'); }
     } else if (e.key === 'Enter' && e.target && e.target.tagName === 'BUTTON') {
       return;  // 按钮聚焦时走原生激活，避免与下面打开逻辑双触发
     } else if (e.key === 'Enter' && e.target && e.target.type === 'checkbox') {
@@ -654,7 +665,7 @@
         doSearch();
       } else if (sel >= 0 && sel < items.length) {
         e.preventDefault();
-        post({ type: 'action', id: 'open', index: sel });
+        postResult('open');
       } else if (document.activeElement === q) {
         doSearch();
       }

@@ -55,8 +55,8 @@ class PetWindow {
   // Dock tool entries. App passes feature-enabled state; the pet Dock is
   // the pagination chrome in pet mode, so enabled tools must not be lost
   // merely because the right-side island is hidden.
-  void SetToolFlags(bool record, bool minutes, bool calculator, bool todo,
-                    bool totp = false, bool note = false);
+  void SetToolFlags(bool record, bool calculator,
+                    bool totp = false, bool note = false, bool ssh = false);
   void SetPages(const std::vector<std::wstring>& names, int current);
   struct FolderChip {
     std::wstring name;
@@ -82,13 +82,26 @@ class PetWindow {
   const std::wstring& Character() const { return character_; }
   const std::vector<std::wstring>& Characters() const { return character_ids_; }
   void ApplyCharacter(const std::wstring& id) { SetCharacter(id); }
+  // Reused ULW DIB for a layered chrome window (bubble cluster /
+  // panel), rebuilt only on size change. Public so the file-local
+  // PresentTransparent helper can name the type; the instances stay
+  // private members below.
+  struct PresentDibCache {
+    HDC mem_dc = nullptr;
+    HBITMAP dib = nullptr;
+    HGDIOBJ old = nullptr;
+    void* bits = nullptr;
+    int w = 0;
+    int h = 0;
+    void Release();
+  };
  private:
   struct ChromeItem {
     enum class Kind { Page, Folder, Tool };
     Kind kind = Kind::Page;
     int page_index = 0;
     std::wstring label;
-    std::wstring tool_id;  // note / record / minutes / calculator / todo / totp
+    std::wstring tool_id;  // note / record / calculator / totp / ssh
     std::wstring folder_path;
   };
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -99,18 +112,29 @@ class PetWindow {
   void PresentMoveOnly();
   void ReleasePresentBuffer();
   bool EnsurePresentBuffer(int w, int h);
-  // Cached left-facing flip of the current sprite frame (avoid
-  // CreateDIBSection×2 + per-pixel flip every Paint when facing left).
-  HDC EnsureFlipBuffer(HDC hdc, HBITMAP bmp, int bw, int bh);
-  void ReleaseFlipBuffer();
   // Mirror frames_pargb_[idx] into frames_pargb_flip_ (lazy, once per cel).
   void EnsureFlippedPargbCel(size_t idx);
   // Display-size PARGB cels, scaled (GDI+ bicubic) + premultiplied + mirrored
   // once per (cel, size, facing, pose gen) and cached; Present only blends.
   bool EnsureDecodedCel(size_t idx);
-  void PredecodeNextCels(int budget);
-  bool EnsureScaledCel(int idx, int w, int h, std::vector<BYTE>* out);
+  // Warm upcoming cels within a per-tick time budget (ms, QPC-measured
+  // between cels; one cel is indivisible, so a single slow decode can
+  // overshoot). Imminent cels (frame_i_+1 forward, wrapping) go first.
+  void PredecodeNextCels(int budget_ms);
+  // Cel display-duration jitter instrumentation (audit #23): records how
+  // long each cel actually stayed up vs its nominal interval and logs a
+  // throttled summary. Measurement only — no scheduling change.
+  void SampleCelJitter(bool frame_changed);
+  // Builds the display-size cel into *out, or — when the display size
+  // equals the sprite canvas (100% DPI, size_scale 1) — sets *out_alias
+  // and leaves *out empty: the scaled cel is then the pargb/flip cel
+  // itself, shared instead of copied (see scaled_alias_ below).
+  bool EnsureScaledCel(int idx, int w, int h, std::vector<BYTE>* out,
+                       bool* out_alias);
   const std::vector<BYTE>* GetScaledCelPtr(int idx, int w, int h);
+  // Source cel an aliased scaled slot points at (flip when the scaled
+  // cache was built facing left, pargb otherwise); nullptr if missing.
+  const std::vector<BYTE>* ScaledAliasSource(int idx, int scaled_facing) const;
   bool EnsureScaledCels(int w, int h);
   bool EnsureTransCel(int w, int h);
   float PoseTransFrac() const;
@@ -119,8 +143,6 @@ class PetWindow {
   float CrossfadeFrac() const;
   bool CrossfadeActive() const;
   // Rebuild + apply the sprite-shaped hit region (cached per frame).
-  void ApplyHitRegion(const std::vector<BYTE>& alpha, int bw, int bh, int cw,
-                      int ch);
   void EnsureDropTarget();
   void TryLoadSprite();
   void LoadFramePack();
@@ -144,7 +166,6 @@ class PetWindow {
   // Ground clearance: DPI-scaled floor + sprite fraction (display-adaptivity).
   int GroundMarginPx() const;
   // Bubble-to-head gap so the pointer tip never sits on hair.
-  int PageHeadClearancePx(int pet_h) const;
   void ApplyScaledWindowSize();
   void EnterPet(DWORD now);
   void EnterSleep(DWORD now);
@@ -309,13 +330,13 @@ class PetWindow {
   int chrome_hover_ = -1;
   int current_page_ = 0;
   bool tool_record_ = false;
-  bool tool_minutes_ = false;
   bool tool_calculator_ = false;
-  bool tool_todo_ = false;
   // 验证器入口：Dock 条支持它之后，宠物模式不再需要强制显示右侧栏。
   bool tool_totp_ = false;
   // DeskNote 入口：灵动岛有「笔记」，宠物 Dock 接管分页时也要有。
   bool tool_note_ = false;
+  // SSH 终端入口（deskTerm 独立进程）：启用后气泡簇出现「终端」。
+  bool tool_ssh_ = false;
   bool show_page_bubbles_ = true;
   float size_scale_ = 1.f;
   HBITMAP sprite_ = nullptr;
@@ -378,6 +399,17 @@ class PetWindow {
     std::vector<std::vector<BYTE>> pargb;
     std::vector<std::vector<BYTE>> flip;
     std::vector<std::vector<BYTE>> scaled;
+    // Per-cel alias flags parallel to scaled: an aliased slot is empty
+    // and shares the pargb/flip cel, so it owns no buffer and adds
+    // nothing to bytes (accounting stays actual occupancy).
+    std::vector<char> scaled_alias;
+    // Source paths for cels not decoded yet: a partially decoded pack
+    // is cached too (first play interrupted by a pose switch no longer
+    // throws the decoded prefix away); RestorePoseCache hands the
+    // paths back so lazy decode resumes where it stopped. A fully
+    // decoded pack carries its paths too; they are simply never
+    // consulted again (every cel slot is non-empty).
+    std::vector<std::wstring> files;
     int sprite_w = 0;
     int sprite_h = 0;
     int scaled_w = 0;
@@ -453,6 +485,31 @@ class PetWindow {
   mutable bool dock_cache_valid_ = false;
   float dock_fade_ = 1.f;
   DWORD dock_fade_tick_ = 0;
+  // True while the pages_ dock-anim timer is armed. The timer is the
+  // single painter for dock animation frames (Tick no longer repaints
+  // the cluster too); StartDockAnimTimer is a no-op while armed so
+  // repeated PlacePages calls cannot keep resetting its 33ms period.
+  bool dock_timer_running_ = false;
+  // Reused ULW DIBs for the bubble cluster (pages_) and the right-click
+  // panel (menu_): PresentTransparent used to CreateDIBSection +
+  // CreateCompatibleDC + DeleteObject on every animation frame. The
+  // buffer is rebuilt only when the window size changes; contents are
+  // still cleared and repainted in full every frame.
+  PresentDibCache pages_dib_;
+  PresentDibCache menu_dib_;
+  // Cel jitter stats window (SampleCelJitter): QPC stamp of the last
+  // cel change + running aggregates, flushed to the log at most every
+  // 30s. jitter_pose_ is the pose the last cel belonged to (a pose
+  // switch must not count the outgoing cel's hold time).
+  int64_t jitter_last_cel_qpc_ = 0;
+  std::wstring jitter_pose_;
+  int jitter_n_ = 0;
+  int jitter_late_ = 0;
+  int jitter_nominal_ms_ = 0;
+  double jitter_sum_ms_ = 0.0;
+  double jitter_sum_abs_dev_ms_ = 0.0;
+  double jitter_max_abs_dev_ms_ = 0.0;
+  DWORD jitter_window_start_ms_ = 0;
 
   DWORD dock_slide_tick_ = 0;
   float dock_slide_from_x_ = 0.f;
@@ -478,7 +535,17 @@ class PetWindow {
   int present_facing_ = 0;
   float present_anim_time_s_ = -1.f;
   // Scaled-cel cache per cel index for current (size, facing, pose gen).
+  // At display size == sprite canvas (100% DPI, size_scale 1) a slot
+  // aliases its pargb/flip cel instead of holding a full-frame copy:
+  // the slot stays empty, scaled_alias_[i] is set, and GetScaledCelPtr
+  // returns the source cel. The flag owns nothing, so clear/evict/store
+  // can never double-free; the source cel lives and dies with
+  // frames_pargb_/frames_pargb_flip_, which move with the scaled cache
+  // through Store/RestorePoseCache. This halves the per-character cel
+  // footprint (66-100MiB -> 33-50MiB) and keeps every character's
+  // cached packs inside the 96MiB pose-cache budget.
   std::vector<std::vector<BYTE>> scaled_cels_;
+  std::vector<char> scaled_alias_;
   int scaled_buf_w_ = 0;
   int scaled_buf_h_ = 0;
   int scaled_facing_ = 0;
@@ -499,14 +566,6 @@ class PetWindow {
   // Present; Tick/MoveOnly compare against it to skip redundant uploads.
   int present_breath_q_ = 1000;
   HCURSOR drag_size_cursor_ = nullptr;
-  // Left-facing flip cache (dst DIB held selected in flip_dc_).
-  HDC flip_dc_ = nullptr;
-  HBITMAP flip_dib_ = nullptr;
-  HGDIOBJ flip_old_ = nullptr;
-  void* flip_bits_ = nullptr;
-  HBITMAP flip_src_ = nullptr;  // source frame the cache was built from
-  int flip_w_ = 0;
-  int flip_h_ = 0;
   // Click vs drag (P3/P5)
   bool press_captured_ = false;
   POINT press_origin_{};

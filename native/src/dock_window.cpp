@@ -1,6 +1,5 @@
 #include "dock_window.h"
 
-#include "app_prefs.h"
 #include "desktop_shell.h"
 #include "display_geom.h"
 #include "icon_actions.h"
@@ -81,74 +80,6 @@ std::vector<std::wstring> SplitDockCsv(const std::wstring& csv) {
     start = comma + 1;
   }
   return out;
-}
-
-void DockWindow::ApplyPaths(const std::vector<std::wstring>& paths) {
-  if (rename_edit_) {
-    FinishInlineRename(false);
-  }
-  press_index_ = -1;
-  hover_index_ = -1;
-  for (auto& s : slots_) {
-    if (s.icon) {
-      DestroyIcon(s.icon);
-    }
-  }
-  slots_.clear();
-  std::vector<std::pair<std::wstring, int>> cold;
-  const int icon_sz = HostMetrics().icon;
-  for (const auto& path : paths) {
-    if (slots_.size() >= 8) {
-      break;
-    }
-    if (path.empty() ||
-        GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-      continue;
-    }
-    Slot s;
-    s.item.path = path;
-    s.item.name = path;
-    const size_t slash = path.find_last_of(L"\\/");
-    if (slash != std::wstring::npos && slash + 1 < path.size()) {
-      s.item.name = path.substr(slash + 1);
-    }
-    const size_t dot = s.item.name.rfind(L'.');
-    if (dot != std::wstring::npos && dot > 0) {
-      const std::wstring ext = s.item.name.substr(dot);
-      if (_wcsicmp(ext.c_str(), L".lnk") == 0 ||
-          _wcsicmp(ext.c_str(), L".url") == 0) {
-        s.item.is_link = true;
-        s.item.name.resize(dot);
-      }
-    }
-    if (s.item.is_link) {
-      SHFILEINFOW sfi{};
-      if (SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi),
-                         SHGFI_DISPLAYNAME) &&
-          sfi.szDisplayName[0]) {
-        s.item.name = sfi.szDisplayName;
-      }
-    }
-    if (ItemIconCached(path, icon_sz)) {
-      s.icon = LoadItemIcon(path, icon_sz);
-    } else {
-      cold.emplace_back(path, icon_sz);
-    }
-    slots_.push_back(std::move(s));
-  }
-  if (!cold.empty()) {
-    PreloadIconsNotifyApp(cold);
-  }
-  LayoutSlots();
-  ApplyVisibility();
-}
-
-void DockWindow::SetItemsFromCsv(const std::wstring& csv) {
-  ApplyPaths(SplitDockCsv(csv));
-}
-
-void DockWindow::ReloadFromPrefs() {
-  ApplyPaths(LoadAppPrefs().dock_items);
 }
 
 bool DockWindow::Create(HINSTANCE instance) {

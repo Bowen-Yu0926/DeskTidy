@@ -1,6 +1,7 @@
 #include "app_prefs.h"
 
 #include "fence_style.h"
+#include "log.h"
 #include "paths_util.h"
 
 #include <Windows.h>
@@ -10,6 +11,8 @@
 #include <string>
 
 namespace {
+
+StoreLoadedGuard g_prefs_guard;
 
 std::wstring PrefsPath() { return JoinPath(NativeDataDir(), L"app_prefs.json"); }
 
@@ -221,14 +224,12 @@ std::vector<std::wstring> ParseStringArrayField(const std::string& json,
   return out;
 }
 
-bool ReadTextFile(const std::wstring& path, std::string* out) {
-  return ReadUtf8FileWithBak(path, out);
-}
-
-// A prefs file is usable if it is non-empty and has a brace pair (not a
-// truncated / corrupted write). The per-field parser is otherwise lenient.
+// A prefs file is usable only if structurally complete (not a truncated /
+// corrupted write). The per-field parser is otherwise lenient: missing
+// fields fall back to defaults (old-file compatibility), but a torn file
+// must not degrade to defaults and then be saved over the original.
 bool LooksLikePrefsJson(const std::string& s) {
-  return s.find('{') != std::string::npos && s.find('}') != std::string::npos;
+  return JsonTextLooksComplete(s);
 }
 
 }  // namespace
@@ -255,14 +256,44 @@ std::wstring NormalizeRecordMic(const std::wstring& mic) {
 }
 
 AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
+  const bool is_live = _wcsicmp(path.c_str(), PrefsPath().c_str()) == 0;
   std::string json;
-  if (!ReadTextFile(path, &json) || !LooksLikePrefsJson(json)) {
-    // Main file missing / empty / truncated — fall back to the .bak copy.
-    // Do not overwrite the main file here; the next normal save will.
-    const std::wstring bak = path + L".bak";
-    if (!ReadTextFile(bak, &json) || !LooksLikePrefsJson(json)) {
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    // 主文件不存在：.bak 完整则恢复，否则合法默认（首次运行）。
+    std::string bak;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && LooksLikePrefsJson(bak)) {
+      json = std::move(bak);
+      if (is_live) {
+        g_prefs_guard.MarkLoaded(true);
+        LogLine(L"[prefs] main missing, restored from .bak");
+      }
+    } else {
+      if (is_live) {
+        g_prefs_guard.MarkLoaded(true);
+      }
       return AppPrefs{};
     }
+  } else if (!read || !LooksLikePrefsJson(json)) {
+    // 主文件损坏/截断/读不出/为空：完整 .bak 恢复，救不回则降级默认
+    // 且守卫拒绝后续全量保存（开机无条件 SaveAppPrefs 不再覆盖原文）。
+    std::string bak;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && LooksLikePrefsJson(bak)) {
+      json = std::move(bak);
+      if (is_live) {
+        g_prefs_guard.MarkLoaded(true);
+        LogLine(L"[prefs] main corrupt, restored from .bak");
+      }
+    } else {
+      if (is_live) {
+        g_prefs_guard.MarkLoaded(false);
+        LogLine(L"[prefs] app_prefs.json incomplete, refusing overwrite");
+      }
+      return AppPrefs{};
+    }
+  } else if (is_live) {
+    g_prefs_guard.MarkLoaded(true);
   }
   AppPrefs prefs;
   prefs.auto_organize_on_startup =
@@ -320,16 +351,12 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
       prefs.ui_theme = py_theme;
     }
   }
-  prefs.minutes_on_bar = ParseBoolField(json, "minutes_on_bar", true);
-  prefs.minutes_enabled = ParseBoolField(json, "minutes_enabled", false);
   prefs.calculator_enabled = ParseBoolField(json, "calculator_enabled", false);
-  prefs.todos_enabled = ParseBoolField(json, "todos_enabled", false);
   prefs.notepad_enabled = ParseBoolField(json, "notepad_enabled", true);
   prefs.elevate_hotkey_helper =
       ParseBoolField(json, "elevate_hotkey_helper", false);
   prefs.record_on_bar = ParseBoolField(json, "record_on_bar", false);
   prefs.calculator_on_bar = ParseBoolField(json, "calculator_on_bar", false);
-  prefs.todos_on_bar = ParseBoolField(json, "todos_on_bar", false);
   prefs.screenshot_max_pins = ParseIntField(json, "screenshot_max_pins", 3);
   if (prefs.screenshot_max_pins < 1) {
     prefs.screenshot_max_pins = 1;
@@ -465,6 +492,8 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   prefs.clock_widget_y = ParseIntField(json, "clock_widget_y", -1);
   prefs.totp_widget_enabled =
       ParseBoolField(json, "totp_widget_enabled", false);
+  prefs.ssh_terminal_enabled =
+      ParseBoolField(json, "ssh_terminal_enabled", false);
   prefs.totp_panel_open = ParseBoolField(json, "totp_panel_open", false);
   prefs.totp_widget_x = ParseIntField(json, "totp_widget_x", -1);
   prefs.totp_widget_y = ParseIntField(json, "totp_widget_y", -1);
@@ -482,7 +511,21 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
 
 AppPrefs LoadAppPrefs() { return LoadAppPrefsFromPath(PrefsPath()); }
 
-void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
+bool AppPrefsLoadedOk() { return g_prefs_guard.loaded_ok(); }
+
+bool SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path,
+                        bool force) {
+  const bool is_live = _wcsicmp(path.c_str(), PrefsPath().c_str()) == 0;
+  if (is_live && !g_prefs_guard.CanSave(force)) {
+    LogLine(L"[prefs] skip SaveAppPrefs: load was degraded");
+    return false;
+  }
+  if (is_live && !force &&
+      g_prefs_guard.state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(path)) {
+    LogLine(L"[prefs] skip SaveAppPrefs: disk corrupt, never loaded");
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"auto_organize_on_startup\": "
       << (prefs.auto_organize_on_startup ? "true" : "false")
@@ -500,14 +543,8 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << "\",\n  \"fence_style_preset\": \"" << EscapeJson(prefs.theme_id)
       << "\",\n  \"ui_theme\": \"" << EscapeJson(prefs.ui_theme)
       << "\",\n  \"theme\": \"" << EscapeJson(prefs.ui_theme)
-      << "\",\n  \"minutes_on_bar\": "
-      << (prefs.minutes_on_bar ? "true" : "false")
-      << ",\n  \"minutes_enabled\": "
-      << (prefs.minutes_enabled ? "true" : "false")
       << ",\n  \"calculator_enabled\": "
       << (prefs.calculator_enabled ? "true" : "false")
-      << ",\n  \"todos_enabled\": "
-      << (prefs.todos_enabled ? "true" : "false")
       << ",\n  \"notepad_enabled\": "
       << (prefs.notepad_enabled ? "true" : "false")
       << ",\n  \"elevate_hotkey_helper\": "
@@ -516,8 +553,6 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << (prefs.record_on_bar ? "true" : "false")
       << ",\n  \"calculator_on_bar\": "
       << (prefs.calculator_on_bar ? "true" : "false")
-      << ",\n  \"todos_on_bar\": "
-      << (prefs.todos_on_bar ? "true" : "false")
       << ",\n  \"screenshot_max_pins\": " << prefs.screenshot_max_pins
       << ",\n  \"notepad_folder\": \""
       << EscapeJson(NarrowUtf8(prefs.notepad_folder))
@@ -598,6 +633,8 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
       << ",\n  \"clock_widget_y\": " << prefs.clock_widget_y
       << ",\n  \"totp_widget_enabled\": "
       << (prefs.totp_widget_enabled ? "true" : "false")
+      << ",\n  \"ssh_terminal_enabled\": "
+      << (prefs.ssh_terminal_enabled ? "true" : "false")
       << ",\n  \"totp_panel_open\": "
       << (prefs.totp_panel_open ? "true" : "false")
       << ",\n  \"totp_widget_x\": " << prefs.totp_widget_x
@@ -612,11 +649,16 @@ void SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path) {
   const std::string json = out.str();
 
   // Atomic write: unique temp + write-through flush, then atomic replace with
-  // a .bak of the previous good file. Shared helper so this and the layout /
-  // rules / todos stores cannot drift apart.
-  AtomicWriteUtf8File(path, json);
+  // a .bak of the previous good file (.bak 提升前校验主文件完整，损坏主
+  // 文件不污染 .bak). Shared helper so this and the layout / rules /
+  // stores cannot drift apart.
+  const bool ok = AtomicWriteUtf8File(path, json, true, false, true);
+  if (ok && is_live) {
+    g_prefs_guard.MarkSaved();
+  }
+  return ok;
 }
 
-void SaveAppPrefs(const AppPrefs& prefs) {
-  SaveAppPrefsToPath(prefs, PrefsPath());
+bool SaveAppPrefs(const AppPrefs& prefs, bool force) {
+  return SaveAppPrefsToPath(prefs, PrefsPath(), force);
 }

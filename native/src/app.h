@@ -3,7 +3,6 @@
 #include "app_prefs.h"
 #include "capture_overlay.h"
 #include "fence_region_overlay.h"
-#include "clock_widget.h"
 #include "desktop_watch.h"
 #include "dock_window.h"
 #include "dynamic_island.h"
@@ -18,7 +17,6 @@
 #include "rule_store.h"
 #include "search_window.h"
 #include "settings_window.h"
-#include "todo_window.h"
 #include "totp_widget.h"
 #include "update_check.h"
 
@@ -45,8 +43,7 @@ class App {
   void OpenNotes();
   void OpenPathsInNotes(const std::vector<std::wstring>& paths);
   void RequestQuit();
-  void OpenTodos();
-  // 入口锚点（宠物+气泡簇 / 灵动岛 / 光标），验证器与待办共用口径。
+  // 入口锚点（宠物+气泡簇 / 灵动岛 / 光标），验证器共用口径。
   bool EntryAnchorRect(RECT* anchor);
   void OpenSearch();
   // After 账号浮窗 hides: cancel band-settle Raise and sink fences under apps.
@@ -59,11 +56,9 @@ class App {
   void PersistLayouts();
   void SchedulePersistLayouts();
   // Idle off-screen Present for soft-parked dirty fences (snappy page switch).
-  void ScheduleWarmFenceLayers();
   // Update public-float blocked rects + layout without rescanning the desktop.
   void ReflowPublicFloats();
   void RefreshSettingsList();
-  void RefreshOrganizeSettingsPage();
   void RefreshDesktopIcons();
   // Python fence_rules.prune_missing_virtual_items: drop pins whose path has
   // been missing past the sticky grace (45s) so save-then-rewrite keeps them.
@@ -121,10 +116,8 @@ class App {
   void SetDockVisible(bool on);
   void SetPublicVisible(bool on);
   void SetPetVisible(bool on);
-  void ToggleDock();
   void TogglePet();
   void SetAutostart(bool on);
-  void ToggleAutostart();
   void RestoreDesktopChrome();
   void EditRules();
   // `drop` unused for seating — floats auto-pack into free desktop grid seats
@@ -145,6 +138,8 @@ class App {
   void TogglePeek();
   // 验证器面板：切换显示 / 打开添加对话框。
   void ToggleTotpWidget();
+  // SSH 终端：拉起/聚焦独立进程 deskTerm.exe（主程序零终端开销）。
+  void OpenSshTerminal();
   bool TotpPanelVisible() const { return totp_widget_.IsVisible(); }
   void OpenTotpAddDialog();
   // 导出全部验证器为二维码图片（每次实时拉取，含后续新增账号）。
@@ -158,7 +153,6 @@ class App {
   void ToggleAllFencesCollapsed();
   void SaveLayoutSnapshot();
   void RestoreLayoutSnapshot();
-  void OpenMinutes();
   // Optional pre_scanned avoids a second ScanDesktopItems (+ vector copy) when
   // the caller already holds a fresh desktop list (RefreshDesktopIcons).
   void RebuildPublicItems(
@@ -180,9 +174,14 @@ class App {
   // Drop pins whose window has closed (their objects stay in pins_img_).
   void PruneClosedPins();
   void RememberPinClipboardSeq();
-  void ReregisterHotkeys();
-  // P1-28: start/update elevated hotkey helper relay.
-  void SyncHotkeyRelay();
+  // Re-registers all chords; returns human-readable conflict lines (also
+  // toasted here). Callers must not show a success toast afterwards when
+  // the list is non-empty — it would overwrite the conflict notice.
+  std::vector<std::wstring> ReregisterHotkeys();
+  // P1-28: elevated hotkey helper relay. Runs only while the elevate pref
+  // is on; user_requested=true (settings toggle) may retry a UAC prompt
+  // the user previously cancelled, routine syncs must not re-prompt.
+  void SyncHotkeyRelay(bool user_requested = false);
   void OnRelayHotkeyAction(const std::string& action);
   void PushExtensionSettings();
   void PushHotkeyState();
@@ -238,6 +237,8 @@ class App {
   void AdminDeleteUser(const std::wstring& payload);
   void ExportPrefs();
   void ImportPrefs();
+  // 保存 prefs 并如实报错：失败记日志 + 节流 toast，绝不报成功。
+  bool SavePrefsChecked();
   void ApplyLoadedGeneralPrefs();
   void OnDesktopBlankDoubleClick();
   // Explorer / Fences: left-click blank desktop clears fence icon selection.
@@ -248,14 +249,11 @@ class App {
   // as_link: Explorer 「粘贴快捷方式」→ land .lnk (source untouched).
   void OnDesktopPaste(bool as_link = false);
   // Fence/public Ctrl+Z or blank Undo: shell undo then re-pin remembered paths.
-  void TryShellUndoAndRepin();
   void RememberPinUndo(const std::wstring& path, const std::string& fence_id);
   void RepinFromUndoStack();
   // Explorer drop onto public float chrome → Desktop folder. Returns OLE effect.
   DWORD OnDesktopDropPaths(const std::vector<std::wstring>& paths);
   // P1-6: double-click toggles stock Explorer desktop ↔ organized DeskTidy view.
-  void ShowStockDesktopView();
-  void ShowOrganizedDesktopView();
   // Single source of truth for Explorer icon visibility: Shell applies the
   // toggle asynchronously, so loose floats must follow our intent, not the
   // (lagging) live window state.
@@ -320,18 +318,17 @@ class App {
   void TogglePageLock(int page);
   // User-toggled page lock: block fence create / dissolve / move-onto.
   // Pages 0/1 stay create-friendly; page delete is gated
-  // separately via IsPageLocked / hard-coded system pages.
+  // separately via hard-coded system pages.
   bool PageLockedForFences(int page) const;
   // U4: single converge action for WM_DISPLAYCHANGE (scale + reload).
   void ConvergeDisplayChange();
   void OnDisplayChangeTimerFired();
-  bool IsSessionLocked() const { return session_locked_; }
   void DispatchHotkey(const std::string& id);
   void ScheduleDesktopBandRestore();
   // Keep the settle timer alive while the Win+D transition is still flipping
   // the band state, so the fixed 3-tick budget cannot be spent mid-animation.
   void ExtendBandSettleIfTransitioning();
-  // False while settings/todos (owned modals) should keep desktop chrome still.
+  // False while settings (owned modal) should keep desktop chrome still.
   bool DesktopChromeMayRestack() const;
   // True when current-page overlays are already attached + mapped (settle no-op).
   bool DesktopChromeHealthy() const;
@@ -386,10 +383,8 @@ class App {
   ULONGLONG suppress_band_restore_until_ = 0;
   std::vector<std::unique_ptr<FenceWindow>> fences_;
   SettingsWindow settings_;
-  TodoWindow todos_;
   SearchWindow search_;
   DockWindow dock_;
-  ClockWidget clock_widget_;
   DynamicIsland dynamic_island_;
   TotpWidget totp_widget_;
   bool totp_export_in_progress_ = false;  // 导出全流程防重入

@@ -39,9 +39,6 @@ struct PinDragHint {
   bool over_target = false;   // cursor over a pin-capable fence
   bool invalid = false;       // over a target that rejected the transfer
   bool over_desktop = false;  // real desktop / public float → unpin on release
-};
-// True when cursor is over Progman/WorkerW/public float (pin drag unpin zone).
-bool PinDragOverDesktopUnpinZone(POINT pt);
 using PinDragMoveFn = std::function<void(POINT cursor, const PinDragHint&)>;
 // Install a per-move callback invoked from IDropSource::QueryContinueDrag.
 void SetPinDragMoveFn(PinDragMoveFn fn);
@@ -75,7 +72,6 @@ class PathDropTarget : public IDropTarget {
   explicit PathDropTarget(DropFn on_drop, PinDropFn on_pin_drop = {});
   void SetWindow(HWND hwnd) { hwnd_ = hwnd; }
   void SetFileDropSemantics(FileDropSemantics s) { semantics_ = s; }
-  void SetDestDir(std::wstring dir) { dest_dir_ = std::move(dir); }
   // Live providers (fence portal can change after RegisterDragDrop).
   void SetFileDropSemanticsProvider(
       std::function<FileDropSemantics()> fn) {

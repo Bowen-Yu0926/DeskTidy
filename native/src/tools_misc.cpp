@@ -1,4 +1,5 @@
 #include "tools_misc.h"
+#include "gdiplus_encoder.h"
 
 #include "app_prefs.h"
 #include "display_geom.h"
@@ -27,29 +28,6 @@
 #pragma comment(lib, "gdiplus.lib")
 
 namespace {
-
-int GetEncoderClsid(const WCHAR* format, CLSID* pClsid) {
-  UINT num = 0;
-  UINT size = 0;
-  Gdiplus::GetImageEncodersSize(&num, &size);
-  if (size == 0) {
-    return -1;
-  }
-  auto* info = static_cast<Gdiplus::ImageCodecInfo*>(malloc(size));
-  if (!info) {
-    return -1;
-  }
-  Gdiplus::GetImageEncoders(num, size, info);
-  for (UINT i = 0; i < num; ++i) {
-    if (wcscmp(info[i].MimeType, format) == 0) {
-      *pClsid = info[i].Clsid;
-      free(info);
-      return static_cast<int>(i);
-    }
-  }
-  free(info);
-  return -1;
-}
 
 struct GdiplusOnce {
   ULONG_PTR token = 0;
@@ -167,7 +145,7 @@ bool CaptureRegionToPng(HWND owner) {
   {
     Gdiplus::Bitmap bitmap(bmp, nullptr);
     CLSID clsid{};
-    if (GetEncoderClsid(L"image/png", &clsid) >= 0) {
+    if (GetGdiplusEncoderClsid(L"image/png", &clsid) >= 0) {
       ok = bitmap.Save(path.c_str(), &clsid, nullptr) == Gdiplus::Ok;
     }
   }
@@ -298,6 +276,9 @@ void ConfigureScreenRecord(HWND owner) {
 }
 
 void OpenCalculator() {
+  // 真实行为：已有计算器窗口则恢复并置前，没有则启动系统计算器。
+  // 不做「再次操作最小化」的切换——设置页文案按此口径写，
+  // 不要再承诺最小化（审计 #10）。
   HWND found = nullptr;
   EnumWindows(
       [](HWND hwnd, LPARAM lp) -> BOOL {

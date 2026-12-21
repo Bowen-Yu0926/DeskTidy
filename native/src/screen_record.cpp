@@ -9,6 +9,7 @@
 #include "mist_webview.h"
 #include "paths_util.h"
 #include "prompt_text.h"
+#include "screen_record_name.h"
 #include "toast.h"
 #include "theme_surface.h"
 #include "tool_paths.h"
@@ -55,6 +56,16 @@ void ExcludeOverlayFromCapture(HWND hwnd) {
 }
 
 HANDLE g_proc = nullptr;
+// Job Object isolating the live recording ffmpeg (AUDIT2 P0-1): with
+// KILL_ON_JOB_CLOSE the kernel terminates ffmpeg when this process dies
+// for any reason (crash / taskkill /F), so screen+mic never keep
+// recording as an orphan until the next launch's recovery. Owned
+// alongside g_proc: transferred to the merge thread by
+// FinalizeAndMergeAsync, closed only after the process handle is closed
+// (closing it earlier would kill a still-finalizing ffmpeg). nullptr =
+// degraded (job create/assign failed, logged) — recording still runs and
+// the state-file orphan recovery remains the fallback.
+HANDLE g_job = nullptr;
 DWORD g_proc_pid = 0;
 ULONGLONG g_proc_create_ms = 0;
 HANDLE g_stdin_wr = nullptr;
@@ -68,6 +79,21 @@ bool g_border_class_reg = false;
 bool g_paused = false;
 std::atomic<bool> g_merging{false};
 std::thread g_merge_thread;
+// Audit #16: crash recovery (orphan kill + ffmpeg remux/concat, up to 120s
+// per segment) runs on g_recovery_thread, never synchronously on the startup
+// / hotkey UI thread. g_recovering is the duplicate-start guard and blocks
+// StartRecording while a recovery owns screen_record_state.json + segments.
+// g_recovery_abandoned is set by ReapScreenRecordOnExit when the process
+// quits mid-recovery: the worker is detached, the state file is left in
+// place, and the next launch retries (segments are only deleted after a
+// successful merge, so nothing recoverable is lost).
+std::atomic<bool> g_recovering{false};
+std::atomic<bool> g_recovery_abandoned{false};
+std::thread g_recovery_thread;
+// Post a toast from any thread: marshals to the UI thread via the RecDone
+// message window (ShowToast creates its window on the calling thread and is
+// not thread-safe). Defined below, after EnsureRecDoneHwnd.
+void PostRecordToast(const std::wstring& text);
 DWORD g_rec_start_tick = 0;
 DWORD g_paused_accum_ms = 0;
 DWORD g_pause_tick = 0;
@@ -106,12 +132,82 @@ struct RecCmd {
   bool with_audio = false;
   std::wstring audio_in;  // -f dshow -i audio="..."
   std::wstring out_dir;
-  std::wstring stem;  // DeskTidy_YYYYMMDD_HHMMSS
+  std::wstring stem;  // DeskTidy_YYYYMMDD_HHMMSS_mmm (unique in out_dir)
   int seconds = 0;    // >0 = -t auto-stop on the FIRST segment
   int max_mb = 0;     // P2-38: soft size cap (0 = off)
 };
 RecCmd g_cmd;
 std::vector<std::wstring> g_segments;
+
+// --- ffmpeg Job Object isolation (AUDIT2 P0-1) ---
+// Same pattern as the SSH terminal's job (ssh_terminal_window.cpp):
+// create the job up front, spawn the child CREATE_SUSPENDED, assign it
+// to the job, then resume — so there is no window where ffmpeg runs
+// outside the job. Unlike the SSH side, failures here degrade loudly
+// instead of silently: a recording that cannot be isolated still runs
+// (the state-file orphan recovery on next launch is the fallback), but
+// the log says so.
+HANDLE CreateRecordJob(const char* what) {
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (!job) {
+    LogLineA("[record] %s: CreateJobObject failed err=%lu — ffmpeg runs "
+             "without job isolation (orphan recovery still applies)",
+             what, static_cast<unsigned long>(GetLastError()));
+    return nullptr;
+  }
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags =
+      JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                               &limits, sizeof(limits))) {
+    LogLineA("[record] %s: SetInformationJobObject(KILL_ON_JOB_CLOSE) "
+             "failed err=%lu — ffmpeg runs without job isolation",
+             what, static_cast<unsigned long>(GetLastError()));
+    CloseHandle(job);
+    return nullptr;
+  }
+  return job;
+}
+
+// Assign a just-spawned (still suspended) ffmpeg to its job. On failure
+// the job is closed and nullptr returned: the caller resumes the child
+// unisolated rather than failing the recording/merge outright.
+HANDLE AssignRecordJob(HANDLE job, HANDLE proc, const char* what) {
+  if (!job) {
+    return nullptr;
+  }
+  if (!AssignProcessToJobObject(job, proc)) {
+    LogLineA("[record] %s: AssignProcessToJobObject failed err=%lu — "
+             "ffmpeg runs without job isolation",
+             what, static_cast<unsigned long>(GetLastError()));
+    CloseHandle(job);
+    return nullptr;
+  }
+  return job;
+}
+
+// Resume a suspended ffmpeg child. Returns false only if ResumeThread
+// itself failed, leaving the child frozen forever — the caller must
+// then terminate it and fail the spawn instead of recording nothing.
+bool ResumeRecordChild(HANDLE thread, const char* what) {
+  if (ResumeThread(thread) != static_cast<DWORD>(-1)) {
+    return true;
+  }
+  LogLineA("[record] %s: ResumeThread failed err=%lu", what,
+           static_cast<unsigned long>(GetLastError()));
+  return false;
+}
+
+// Close a job handle and null the slot. KILL_ON_JOB_CLOSE means this
+// terminates any child still in the job, so callers close the job only
+// after the child has exited (or after terminate+wait, where the job
+// close is the final guarantee that no ffmpeg outlives us).
+void CloseRecordJob(HANDLE* job) {
+  if (job && *job) {
+    CloseHandle(*job);
+    *job = nullptr;
+  }
+}
 
 std::wstring RecordStatePath() {
   return JoinPath(NativeDataDir(), L"screen_record_state.json");
@@ -174,40 +270,7 @@ void ClearRecordState() {
 // Escape a UTF-8 string for embedding inside a JSON string literal. Windows
 // paths contain backslashes that must be written as \\ for a correct round-trip
 // (the reader unescapes them).
-std::string JsonEscapeUtf8(const std::string& s) {
-  std::string out;
-  out.reserve(s.size() + 16);
-  for (char c : s) {
-    switch (c) {
-      case '\\':
-        out += "\\\\";
-        break;
-      case '"':
-        out += "\\\"";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (static_cast<unsigned char>(c) < 0x20) {
-          char buf[8];
-          snprintf(buf, sizeof(buf), "\\u%04x",
-                   static_cast<unsigned int>(static_cast<unsigned char>(c)));
-          out += buf;
-        } else {
-          out += c;
-        }
-        break;
-    }
-  }
-  return out;
-}
+std::string JsonEscapeUtf8(const std::string& s) { return EscapeJsonUtf8(s); }
 
 void WriteRecordState() {
   if ((g_proc_pid == 0 || g_out_path.empty()) && g_segments.empty()) {
@@ -360,10 +423,6 @@ std::wstring SegmentPath(int index) {
   return JoinPath(g_cmd.out_dir, g_cmd.stem + n);
 }
 
-std::wstring FinalOutputPath() {
-  return JoinPath(g_cmd.out_dir, g_cmd.stem + L".mp4");
-}
-
 std::wstring BuildCmd(const std::wstring& out_path, bool timed) {
   std::wstring cmd = L"\"" + g_cmd.ff + L"\" -y -f gdigrab -framerate " +
                      std::to_wstring(g_cmd.fps) + g_cmd.region + L" -i desktop" +
@@ -436,7 +495,11 @@ LRESULT CALLBACK BorderProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       HDC hdc = BeginPaint(hwnd, &ps);
       RECT rc{};
       GetClientRect(hwnd, &rc);
-      HBRUSH br = CreateSolidBrush(RGB(220, 38, 38));
+      // Capture frame follows the six-theme accent (audit #38); the
+      // layered alpha (220, set at creation) keeps it a frame, not a wall.
+      theme_surface::Palette pal;
+      theme_surface::CurrentPalette(&pal);
+      HBRUSH br = CreateSolidBrush(pal.accent);
       FillRect(hdc, &rc, br);
       DeleteObject(br);
       EndPaint(hwnd, &ps);
@@ -506,50 +569,165 @@ DWORD ElapsedRecMs() {
   return total > paused ? total - paused : 0;
 }
 
+// Floating-bar geometry, one source for paint + hit-test (audit #38):
+// [drag clock | pause/resume | stop]. Segment boundaries are the hit
+// boundaries; the painted chips are inset inside them, so what looks
+// clickable is exactly what is clickable at any DPI. The bar itself is
+// one rounded pill (window region in ShowBadges), not three square
+// segments butted together with unpainted seams.
+struct BadgeGeom {
+  int dpi = 96;
+  int time_w = 0;  // drag strip / clock
+  int mid = 0;     // pause | stop boundary
+};
+BadgeGeom BadgeGeometry(HWND hwnd, const RECT& rc) {
+  RECT wr{};
+  GetWindowRect(hwnd, &wr);
+  BadgeGeom geo;
+  geo.dpi = static_cast<int>(
+      DpiAtPoint({(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2}));
+  if (geo.dpi <= 0) {
+    geo.dpi = 96;
+  }
+  geo.time_w = MulDiv(76, geo.dpi, 96);
+  geo.mid = geo.time_w + (rc.right - geo.time_w) / 2;
+  return geo;
+}
+
 void PaintBadge(HWND hwnd, HDC hdc) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
-  RECT wr{};
-  GetWindowRect(hwnd, &wr);
-  const int dpi = static_cast<int>(
-      DpiAtPoint({(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2}));
-  const int time_w = MulDiv(76, dpi, 96);
-  const int btn_w = (rc.right - time_w) / 2;
-  RECT time_rc{0, 0, time_w, rc.bottom};
-  RECT left{time_w, 0, time_w + btn_w - 1, rc.bottom};
-  RECT right{time_w + btn_w + 1, 0, rc.right, rc.bottom};
-  // 时间段底 = 预设 bg_mid、字 title；暂停/停止/录制边框语义色保留。
+  const BadgeGeom geo = BadgeGeometry(hwnd, rc);
+  const int dpi = geo.dpi;
+  auto sx = [dpi](int px96) { return MulDiv(px96, dpi, 96); };
+  // All colours derive from the current six-theme palette via
+  // theme_surface (audit #38). No light/dark preset fallback branches:
+  // when the slot is empty (very early / non-linked process) the
+  // theme_surface default palette stands, same derivation path.
   theme_surface::Palette pal;
-  const bool themed = theme_surface::CurrentPalette(&pal);
-  HBRUSH time_br = CreateSolidBrush(themed ? pal.bg_mid : RGB(28, 28, 32));
-  HBRUSH pause_br =
-      CreateSolidBrush(g_paused ? RGB(180, 140, 40) : RGB(40, 120, 80));
-  HBRUSH stop_br = CreateSolidBrush(RGB(180, 32, 32));
-  FillRect(hdc, &time_rc, time_br);
-  FillRect(hdc, &left, pause_br);
-  FillRect(hdc, &right, stop_br);
-  DeleteObject(time_br);
-  DeleteObject(pause_br);
-  DeleteObject(stop_br);
-  HFONT font = CreateFontW(-MulDiv(12, dpi, 96), 0, 0, 0, FW_SEMIBOLD, FALSE,
-                           FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+  theme_surface::CurrentPalette(&pal);
+  // One pill surface: preset gradient top -> bottom.
+  {
+    TRIVERTEX verts[2] = {
+        {rc.left, rc.top,
+         static_cast<COLOR16>(GetRValue(pal.bg_top) << 8),
+         static_cast<COLOR16>(GetGValue(pal.bg_top) << 8),
+         static_cast<COLOR16>(GetBValue(pal.bg_top) << 8), 0},
+        {rc.right, rc.bottom,
+         static_cast<COLOR16>(GetRValue(pal.bg_bottom) << 8),
+         static_cast<COLOR16>(GetGValue(pal.bg_bottom) << 8),
+         static_cast<COLOR16>(GetBValue(pal.bg_bottom) << 8), 0}};
+    GRADIENT_RECT grad{0, 1};
+    GradientFill(hdc, verts, 2, &grad, 1, GRADIENT_FILL_RECT_V);
+  }
+  const int chip_pad = sx(3);
+  const int chip_rad = (std::max)(sx(6), (rc.bottom - chip_pad * 2) / 2);
+  auto fill_chip = [&](const RECT& seg, COLORREF fill, COLORREF edge) {
+    RECT chip{seg.left + chip_pad, seg.top + chip_pad,
+              seg.right - chip_pad, seg.bottom - chip_pad};
+    if (chip.right <= chip.left || chip.bottom <= chip.top) {
+      return chip;
+    }
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ old_br = SelectObject(hdc, br);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    RoundRect(hdc, chip.left, chip.top, chip.right, chip.bottom,
+              chip_rad * 2, chip_rad * 2);
+    SelectObject(hdc, old_br);
+    SelectObject(hdc, old_pen);
+    DeleteObject(br);
+    DeleteObject(pen);
+    return chip;
+  };
+  const COLORREF plate_fill = theme_surface::CompositeOver(
+      theme_surface::RgbOf(pal.plate),
+      (std::max)(theme_surface::AlphaOf(pal.plate), 70), pal.bg_mid);
+  const COLORREF plate_edge = theme_surface::CompositeOver(
+      theme_surface::RgbOf(pal.plate_edge),
+      (std::max)(theme_surface::AlphaOf(pal.plate_edge), 90), pal.bg_mid);
+  // Pause/resume semantics, one rule (audit #38: was green "pause" while
+  // recording vs amber "resume" while paused — action colour and state
+  // colour fighting). The accent fill marks the primary next action:
+  // while paused, resume is accent-filled; while recording, pause is a
+  // quiet plate chip and the accent lives on the REC dot instead.
+  const COLORREF resume_fill = theme_surface::ButtonFill(pal.accent);
+  const COLORREF pause_fill = g_paused ? resume_fill : plate_fill;
+  const COLORREF pause_edge = g_paused ? resume_fill : plate_edge;
+  const COLORREF pause_ink =
+      g_paused ? theme_surface::OnAccentInk(resume_fill) : pal.ink;
+  // Stop stays a neutral chip one step stronger than plate (ink blended
+  // into the surface) — distinct from pause, never competing with the
+  // accent resume action, and still palette-derived.
+  const COLORREF stop_fill = theme_surface::Blend(pal.bg_mid, pal.ink, 0.18f);
+  const RECT pause_seg{geo.time_w, 0, geo.mid, rc.bottom};
+  const RECT stop_seg{geo.mid, 0, rc.right, rc.bottom};
+  const RECT pause_chip = fill_chip(pause_seg, pause_fill, pause_edge);
+  const RECT stop_chip = fill_chip(stop_seg, stop_fill, plate_edge);
+  // Pill rim: preset edge composited over the surface mid tone.
+  {
+    const COLORREF rim = theme_surface::CompositeOver(
+        theme_surface::RgbOf(pal.edge), theme_surface::AlphaOf(pal.edge),
+        pal.bg_mid);
+    HPEN pen = CreatePen(PS_SOLID, 1, rim);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    HGDIOBJ old_br = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, rc.bottom,
+              rc.bottom);
+    SelectObject(hdc, old_br);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
+  }
+  HFONT font = CreateFontW(-sx(12), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
+                           FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+                           DEFAULT_PITCH | FF_DONTCARE,
+                           L"Microsoft YaHei UI");
   HGDIOBJ old_font = SelectObject(hdc, font);
   SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, themed ? pal.ink : RGB(255, 255, 255));
+  // REC dot: accent-filled while recording, hollow muted ring while
+  // paused — state reads from the dot, action from the chip.
+  {
+    const int dot_d = sx(8);
+    const int dot_x = sx(10);
+    const int dot_y = (rc.bottom - dot_d) / 2;
+    if (g_paused) {
+      HPEN pen = CreatePen(PS_SOLID, (std::max)(1, sx(1)), pal.muted);
+      HGDIOBJ old_pen = SelectObject(hdc, pen);
+      HGDIOBJ old_br = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+      Ellipse(hdc, dot_x, dot_y, dot_x + dot_d, dot_y + dot_d);
+      SelectObject(hdc, old_br);
+      SelectObject(hdc, old_pen);
+      DeleteObject(pen);
+    } else {
+      HBRUSH br = CreateSolidBrush(pal.accent);
+      HPEN pen = CreatePen(PS_SOLID, 1, pal.accent);
+      HGDIOBJ old_br = SelectObject(hdc, br);
+      HGDIOBJ old_pen = SelectObject(hdc, pen);
+      Ellipse(hdc, dot_x, dot_y, dot_x + dot_d, dot_y + dot_d);
+      SelectObject(hdc, old_br);
+      SelectObject(hdc, old_pen);
+      DeleteObject(br);
+      DeleteObject(pen);
+    }
+  }
   const DWORD ms = ElapsedRecMs();
   const int sec = static_cast<int>(ms / 1000);
   wchar_t clock[32];
-  swprintf_s(clock, L"REC %02d:%02d", sec / 60, sec % 60);
-  DrawTextW(hdc, clock, -1, &time_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-  SetTextColor(hdc, RGB(255, 255, 255));  // 语义色段白字
+  swprintf_s(clock, L"%02d:%02d", sec / 60, sec % 60);
+  RECT time_rc{sx(22), 0, geo.time_w, rc.bottom};
+  SetTextColor(hdc, g_paused ? pal.muted : pal.ink);
+  DrawTextW(hdc, clock, -1, &time_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  SetTextColor(hdc, pause_ink);
   const std::wstring pause =
       g_paused ? Tr("record_resume") : Tr("record_pause");
-  const std::wstring stop = Tr("record_stop");
-  DrawTextW(hdc, pause.c_str(), -1, &left,
+  DrawTextW(hdc, pause.c_str(), -1, const_cast<RECT*>(&pause_chip),
             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-  DrawTextW(hdc, stop.c_str(), -1, &right, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  SetTextColor(hdc, pal.ink);
+  const std::wstring stop = Tr("record_stop");
+  DrawTextW(hdc, stop.c_str(), -1, const_cast<RECT*>(&stop_chip),
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   SelectObject(hdc, old_font);
   DeleteObject(font);
 }
@@ -598,14 +776,9 @@ LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       RECT rc{};
       GetClientRect(hwnd, &rc);
-      RECT wr_hit{};
-      GetWindowRect(hwnd, &wr_hit);
-      const int dpi_hit = static_cast<int>(
-          DpiAtPoint({(wr_hit.left + wr_hit.right) / 2,
-                      (wr_hit.top + wr_hit.bottom) / 2}));
-      const int time_w = MulDiv(76, dpi_hit, 96);
       // Drag from the REC clock strip; buttons keep click semantics.
-      if (pt.x < time_w) {
+      // Same BadgeGeometry as paint — chip insets do not shrink hits.
+      if (pt.x < BadgeGeometry(hwnd, rc).time_w) {
         SetCapture(hwnd);
         g_badge_dragging = true;
         GetCursorPos(&g_badge_drag_origin);
@@ -639,23 +812,19 @@ LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       RECT rc{};
       GetClientRect(hwnd, &rc);
-      RECT wr_up{};
-      GetWindowRect(hwnd, &wr_up);
-      const int dpi_up = static_cast<int>(
-          DpiAtPoint({(wr_up.left + wr_up.right) / 2,
-                      (wr_up.top + wr_up.bottom) / 2}));
-      const int time_w = MulDiv(76, dpi_up, 96);
-      if (pt.x < time_w) {
+      const BadgeGeom geo = BadgeGeometry(hwnd, rc);
+      if (pt.x < geo.time_w) {
         return 0;
       }
-      const int mid = time_w + (rc.right - time_w) / 2;
-      if (pt.x < mid) {
+      if (pt.x < geo.mid) {
         PauseScreenRecord(!g_paused);
       } else {
         StopScreenRecord();
       }
       return 0;
     }
+    case WM_ERASEBKGND:
+      return 1;  // PaintBadge fills the whole pill; no square erase flash
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
@@ -710,6 +879,13 @@ void ShowBadges(HINSTANCE instance) {
       WS_POPUP, badge_work.right - ww - margin_x, badge_work.top + margin_y, ww,
       hh, nullptr, nullptr, instance, nullptr);
   if (b) {
+    // One rounded pill: the region clips paint and hit-testing together,
+    // so the square corners neither show nor swallow clicks (audit #38).
+    if (HRGN rgn = CreateRoundRectRgn(0, 0, ww + 1, hh + 1, hh, hh)) {
+      if (!SetWindowRgn(b, rgn, FALSE)) {
+        DeleteObject(rgn);
+      }  // else the system owns rgn
+    }
     ExcludeOverlayFromCapture(b);
     SetTimer(b, kBadgeTimer, 500, nullptr);
     ShowWindow(b, SW_SHOWNOACTIVATE);
@@ -827,11 +1003,34 @@ bool SpawnSegment(int index, bool timed) {
   si.hStdInput = rd;
   si.hStdOutput = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_OUTPUT_HANDLE);
   si.hStdError = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_ERROR_HANDLE);
+  // AUDIT2 P0-1: isolate ffmpeg in a KILL_ON_JOB_CLOSE job so a crash /
+  // force-kill of DeskTidy cannot leave it recording screen+mic as an
+  // orphan. Suspended spawn → assign → resume leaves no unisolated
+  // window; job failures degrade to unisolated (logged in the helpers).
+  HANDLE job = CreateRecordJob("segment");
   PROCESS_INFORMATION pi{};
   std::vector<wchar_t> buf(cmd.begin(), cmd.end());
   buf.push_back(L'\0');
   if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE,
-                      CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                      CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr,
+                      &si, &pi)) {
+    LogLineA("[record] segment: CreateProcess failed err=%lu",
+             static_cast<unsigned long>(GetLastError()));
+    CloseRecordJob(&job);
+    if (nul != INVALID_HANDLE_VALUE) {
+      CloseHandle(nul);
+    }
+    CloseHandle(rd);
+    CloseHandle(wr);
+    return false;
+  }
+  job = AssignRecordJob(job, pi.hProcess, "segment");
+  if (!ResumeRecordChild(pi.hThread, "segment")) {
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 2000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseRecordJob(&job);
     if (nul != INVALID_HANDLE_VALUE) {
       CloseHandle(nul);
     }
@@ -847,6 +1046,13 @@ bool SpawnSegment(int index, bool timed) {
   g_out_path = seg_path;
   g_stdin_wr = wr;
   g_proc = pi.hProcess;
+  if (g_job) {
+    // Invariant: the previous segment's job is closed by pause/stop
+    // before a new segment spawns. Never leak the handle if that breaks.
+    LogLineA("[record] segment: previous job handle still open, closing");
+    CloseRecordJob(&g_job);
+  }
+  g_job = job;
   g_proc_pid = pi.dwProcessId;
   g_proc_create_ms = ProcessCreateTimeMs(g_proc);
   g_adopted = false;
@@ -886,6 +1092,11 @@ void FinalizeCurrentSegment() {
     g_proc_create_ms = 0;
     g_adopted = false;
   }
+  // After the process handle: the segment ffmpeg has exited (or was
+  // terminated above), so KILL_ON_JOB_CLOSE has nothing live to kill —
+  // and if it somehow survived terminate+wait, closing the job is the
+  // guarantee it does not keep recording past a pause/stop.
+  CloseRecordJob(&g_job);
   if (g_stdin_wr) {
     CloseHandle(g_stdin_wr);
     g_stdin_wr = nullptr;
@@ -901,8 +1112,11 @@ bool RunConcatForCmd(const RecCmd& cmd_cfg, const std::wstring& list_path,
                      const std::wstring& out_path) {
   // No audio → -c copy. With audio, remux desyncs on pause/resume — re-encode
   // like Python build_concat_command (P0-7).
+  // -n, never -y: out_path is a freshly uniquified final name (see
+  // UniqueFinalPath), so an existing file there means a race — fail and
+  // keep the segments instead of overwriting someone else's recording.
   std::wstring cmd = L"\"" + cmd_cfg.ff +
-                     L"\" -y -loglevel error -f concat -safe 0 -i \"" +
+                     L"\" -n -loglevel error -f concat -safe 0 -i \"" +
                      list_path + L"\"";
   if (!cmd_cfg.with_audio) {
     cmd += L" -c copy";
@@ -914,12 +1128,27 @@ bool RunConcatForCmd(const RecCmd& cmd_cfg, const std::wstring& list_path,
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
+  // Job isolation as for the recording segment: a force-kill mid-merge
+  // must not leave a concat ffmpeg writing the final file unsupervised.
+  HANDLE job = CreateRecordJob("concat");
   PROCESS_INFORMATION pi{};
   std::vector<wchar_t> buf(cmd.begin(), cmd.end());
   buf.push_back(L'\0');
   if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE,
-                      CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-    LogLineA("[record] concat: CreateProcess failed");
+                      CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr,
+                      &si, &pi)) {
+    LogLineA("[record] concat: CreateProcess failed err=%lu",
+             static_cast<unsigned long>(GetLastError()));
+    CloseRecordJob(&job);
+    return false;
+  }
+  job = AssignRecordJob(job, pi.hProcess, "concat");
+  if (!ResumeRecordChild(pi.hThread, "concat")) {
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 2000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseRecordJob(&job);
     return false;
   }
   const DWORD wr = WaitForSingleObject(pi.hProcess, 120000);
@@ -932,12 +1161,42 @@ bool RunConcatForCmd(const RecCmd& cmd_cfg, const std::wstring& list_path,
   }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
+  CloseRecordJob(&job);
   if (code != 0) {
     LogLineA("[record] concat: ffmpeg exit %lu",
              static_cast<unsigned long>(code));
     return false;
   }
   return true;
+}
+
+// Pick a final .mp4 path that does not exist yet: stem.mp4, else
+// stem_2.mp4, stem_3.mp4… (AUDIT2 同秒覆盖). Merges used to
+// DeleteFile(final) before writing, which destroyed the previous
+// recording whenever a stem collided; now an existing final is simply
+// stepped around, and the ffmpeg writers use -n so even a race cannot
+// overwrite it. Returns empty when out_dir/stem is empty or every
+// candidate is taken — callers then keep the segments untouched.
+std::wstring UniqueFinalPath(const std::wstring& out_dir,
+                             const std::wstring& stem) {
+  if (out_dir.empty() || stem.empty()) {
+    return {};
+  }
+  const std::wstring unique = UniqueRecordStem(
+      stem, [&out_dir](const std::wstring& candidate) {
+        return GetFileAttributesW(
+                   JoinPath(out_dir, candidate + L".mp4").c_str()) !=
+               INVALID_FILE_ATTRIBUTES;
+      });
+  if (unique.empty()) {
+    LogLineA("[record] no free final name for stem — keeping segments");
+    return {};
+  }
+  if (unique != stem) {
+    LogLine(L"[record] final name %s.mp4 taken, using %s.mp4",
+            stem.c_str(), unique.c_str());
+  }
+  return JoinPath(out_dir, unique + L".mp4");
 }
 
 std::wstring MergeSegmentsForCmd(const RecCmd& cmd_cfg,
@@ -957,19 +1216,24 @@ std::wstring MergeSegmentsForCmd(const RecCmd& cmd_cfg,
     return {};
   }
   const std::wstring final_path =
-      (cmd_cfg.out_dir.empty() || cmd_cfg.stem.empty())
-          ? std::wstring{}
-          : JoinPath(cmd_cfg.out_dir, cmd_cfg.stem + L".mp4");
+      UniqueFinalPath(cmd_cfg.out_dir, cmd_cfg.stem);
   if (segments.size() == 1) {
     const std::wstring seg = segments[0];
     if (!final_path.empty() && _wcsicmp(seg.c_str(), final_path.c_str()) != 0) {
-      DeleteFileW(final_path.c_str());
+      // final_path was just proven not to exist; MoveFileW (no replace
+      // flag) still refuses if a same-named file raced in — the segment
+      // is kept rather than clobbering it.
       if (!MoveFileW(seg.c_str(), final_path.c_str())) {
         LogLineA("[record] rename to final failed, keep segment path");
         return seg;
       }
     }
     return final_path.empty() ? seg : final_path;
+  }
+  if (final_path.empty()) {
+    // No free final name (or no stem): keep every segment for manual
+    // recovery instead of deleting/overwriting an existing recording.
+    return segments.front();
   }
   // Concat demuxer playlist (forward slashes for safe parsing).
   std::string playlist;
@@ -999,7 +1263,9 @@ std::wstring MergeSegmentsForCmd(const RecCmd& cmd_cfg,
   fwrite(playlist.data(), 1, playlist.size(), f);
   fclose(f);
 
-  DeleteFileW(final_path.c_str());
+  // No DeleteFile(final) here anymore: final_path is uniquified and the
+  // concat runs with -n, so an existing recording is never removed or
+  // overwritten to make room for this merge.
   if (!RunConcatForCmd(cmd_cfg, list_path, final_path)) {
     // Failure: keep segments + playlist so the user can recover (P0-7).
     LogLineA("[record] concat failed, keeping segments");
@@ -1108,18 +1374,33 @@ bool RunFfmpegCaptureStderr(const std::wstring& cmd, DWORD timeout_ms,
   si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
   si.hStdOutput = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_OUTPUT_HANDLE);
   si.hStdError = err_file;
+  // Job isolation (AUDIT2 P0-1): recovery remux/concat ffmpeg must die
+  // with DeskTidy too, not keep writing after a force-kill mid-recovery.
+  HANDLE job = CreateRecordJob("ffmpeg");
   PROCESS_INFORMATION pi{};
   std::vector<wchar_t> buf(cmd.begin(), cmd.end());
   buf.push_back(L'\0');
   bool spawned = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE,
-                                CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi) !=
-                 0;
+                                CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+                                nullptr, &si, &pi) != 0;
+  const DWORD spawn_err = spawned ? 0 : GetLastError();
   if (nul != INVALID_HANDLE_VALUE) {
     CloseHandle(nul);
   }
   if (!spawned) {
     LogLineA("[record] ffmpeg spawn failed (err=%lu)",
-             static_cast<unsigned long>(GetLastError()));
+             static_cast<unsigned long>(spawn_err));
+    CloseRecordJob(&job);
+  } else {
+    job = AssignRecordJob(job, pi.hProcess, "ffmpeg");
+    if (!ResumeRecordChild(pi.hThread, "ffmpeg")) {
+      TerminateProcess(pi.hProcess, 1);
+      WaitForSingleObject(pi.hProcess, 2000);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      CloseRecordJob(&job);
+      spawned = false;
+    }
   }
   if (spawned) {
     const DWORD wr = WaitForSingleObject(pi.hProcess, timeout_ms);
@@ -1135,6 +1416,7 @@ bool RunFfmpegCaptureStderr(const std::wstring& cmd, DWORD timeout_ms,
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    CloseRecordJob(&job);
   }
   if (stderr_out) {
     SetFilePointer(err_file, 0, nullptr, FILE_BEGIN);
@@ -1155,17 +1437,27 @@ bool RunFfmpegCaptureStderr(const std::wstring& cmd, DWORD timeout_ms,
 // Remux a crashed segment with `-c copy` to rebuild the moov. On success
 // dur_ms receives the parsed input duration; on failure err_tail gets the last
 // 200 chars of ffmpeg stderr (or a spawn error).
+// no_overwrite=true is for writing straight to a uniquified final path:
+// skip the pre-delete and run ffmpeg -n, so an existing recording at
+// out_path (race) fails the remux instead of being destroyed. The
+// default keeps delete + -y for our own %TEMP% scratch segments, where
+// a stale file must not masquerade as a successful remux.
 bool RemuxSegment(const std::wstring& ff, const std::wstring& in_path,
                   const std::wstring& out_path, ULONGLONG* dur_ms,
-                  std::string* err_tail, double cut_seconds = 0) {
+                  std::string* err_tail, double cut_seconds = 0,
+                  bool no_overwrite = false) {
   if (dur_ms) {
     *dur_ms = 0;
   }
   if (err_tail) {
     err_tail->clear();
   }
-  DeleteFileW(out_path.c_str());
-  std::wstring cmd = L"\"" + ff + L"\" -y -i \"" + in_path + L"\"";
+  if (!no_overwrite) {
+    DeleteFileW(out_path.c_str());
+  }
+  std::wstring cmd =
+      L"\"" + ff + (no_overwrite ? L"\" -n -i \"" : L"\" -y -i \"") +
+      in_path + L"\"";
   if (cut_seconds > 0) {
     wchar_t buf[64];
     swprintf_s(buf, L" -t %.3f", cut_seconds);
@@ -1218,7 +1510,13 @@ std::wstring MergeInterruptedRecording(const std::wstring& exe,
   if (segs.empty() || out_dir.empty() || stem.empty() || exe.empty()) {
     return {};
   }
-  const std::wstring final_path = JoinPath(out_dir, stem + L".mp4");
+  // Uniquified final (stem_2.mp4… when stem.mp4 already exists): recovery
+  // must never delete/overwrite a finished recording that happens to
+  // share the crashed session's stem.
+  const std::wstring final_path = UniqueFinalPath(out_dir, stem);
+  if (final_path.empty()) {
+    return {};
+  }
 
   // B2: with a heartbeat, bound the orphan ffmpeg's overrun. cut = last known
   // parent beat minus start plus a 3s buffer; remux `-t cut` caps the output at
@@ -1234,7 +1532,8 @@ std::wstring MergeInterruptedRecording(const std::wstring& exe,
   if (segs.size() == 1) {
     ULONGLONG dur = 0;
     std::string err;
-    if (RemuxSegment(exe, segs[0], final_path, &dur, &err, cut)) {
+    if (RemuxSegment(exe, segs[0], final_path, &dur, &err, cut,
+                     /*no_overwrite=*/true)) {
       LogLine(L"[record] remux ok seg1 dur=%.2fs", dur / 1000.0);
       DeleteFileW(segs[0].c_str());
       return final_path;
@@ -1270,10 +1569,12 @@ std::wstring MergeInterruptedRecording(const std::wstring& exe,
   }
 
   if (good.size() == 1) {
-    // Only one segment survived — promote it straight to the final path.
-    DeleteFileW(final_path.c_str());
+    // Only one segment survived — promote it straight to the (uniquified,
+    // not-yet-existing) final path. No pre-delete, and the copy fallback
+    // fails if a same-named file raced in, keeping the segments instead
+    // of overwriting it.
     if (!MoveFileW(good[0].c_str(), final_path.c_str())) {
-      if (!CopyFileW(good[0].c_str(), final_path.c_str(), FALSE)) {
+      if (!CopyFileW(good[0].c_str(), final_path.c_str(), TRUE)) {
         LogLineA("[record] promote single remuxed segment failed");
         return {};
       }
@@ -1316,8 +1617,9 @@ std::wstring MergeInterruptedRecording(const std::wstring& exe,
   fwrite(playlist.data(), 1, playlist.size(), f);
   fclose(f);
 
-  DeleteFileW(final_path.c_str());
-  const std::wstring cmd = L"\"" + exe + L"\" -y -f concat -safe 0 -i \"" +
+  // -n against the uniquified final: never delete/overwrite an existing
+  // recording to make room for the recovered one.
+  const std::wstring cmd = L"\"" + exe + L"\" -n -f concat -safe 0 -i \"" +
                            list_path + L"\" -c copy \"" + final_path + L"\"";
   int code = -1;
   std::string stderr_text;
@@ -1344,6 +1646,8 @@ std::wstring MergeInterruptedRecording(const std::wstring& exe,
 }
 
 // P1-25: dead-ffmpeg recovery — merge leftover segments, keep them on failure.
+// Runs on the recovery worker thread (audit #16): ffmpeg waits happen here,
+// completion is reported with a toast marshalled to the UI thread.
 bool RecoverDeadRecord(const std::wstring& exe, const std::wstring& out_dir,
                        const std::wstring& stem,
                        const std::vector<std::wstring>& segs,
@@ -1353,15 +1657,20 @@ bool RecoverDeadRecord(const std::wstring& exe, const std::wstring& out_dir,
                                 last_beat);
   if (final.empty()) {
     LogLineA("[record] interrupted merge failed — keeping segments");
-    ClearRecordState();
-    ShowToast(L"上次录制恢复失败，分段已保留：" + JoinPath(out_dir, stem));
+    if (!g_recovery_abandoned.load()) {
+      ClearRecordState();
+    }
+    // If the process is exiting mid-recovery, keep the state file so the
+    // next launch retries instead of orphaning the segments silently.
+    PostRecordToast(L"上次录制恢复失败，分段已保留：" +
+                    JoinPath(out_dir, stem));
     return false;
   }
   ClearRecordState();
   LogLine(L"[record] recovered interrupted recording → %s", final.c_str());
   // Startup / crash recovery: toast only — never the keep/discard dialog
   // (that dialog is only for an intentional stop in this session).
-  ShowToast(L"已恢复上次录制：" + final);
+  PostRecordToast(L"已恢复上次录制：" + final);
   return true;
 }
 
@@ -1428,6 +1737,7 @@ void RevealRecordFile(const std::wstring& path) {
 
 constexpr wchar_t kRecDoneClass[] = L"DeskTidyNativeRecDone";
 constexpr UINT kMsgRecDonePrompt = WM_APP + 1;
+constexpr UINT kMsgRecToast = WM_APP + 2;
 std::wstring g_pending_done_path;
 HWND g_done_hwnd = nullptr;
 bool g_done_class_reg = false;
@@ -1540,6 +1850,14 @@ static std::deque<std::wstring> g_done_prompt_queue;
 
 LRESULT CALLBACK RecDoneWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                                 LPARAM lparam) {
+  if (msg == kMsgRecToast) {
+    std::unique_ptr<std::wstring> text(
+        reinterpret_cast<std::wstring*>(lparam));
+    if (text && !text->empty()) {
+      ShowToast(*text);
+    }
+    return 0;
+  }
   if (msg == kMsgRecDonePrompt) {
     std::unique_ptr<std::wstring> param_path(
         reinterpret_cast<std::wstring*>(lparam));
@@ -1584,25 +1902,29 @@ void EnsureRecDoneHwnd() {
                                 HWND_MESSAGE, nullptr, inst, nullptr);
 }
 
-// Defer off hotkey / pet-timer stacks so WebView2 mist dialog can create cleanly
-// (nested pumps from IsScreenRecording / ToggleScreenRecord used to strand the
-// old Yes/No/Cancel MessageBox on the UI thread).
-void PromptKeepDiscardRename(const std::wstring& saved_in) {
-  if (saved_in.empty()) {
+// Marshal a toast to the UI thread (the RecDone message window lives there).
+// Safe from the recovery worker; a no-op once exit has abandoned recovery,
+// and log-only if the message window could not be created — ShowToast itself
+// must never run on a worker thread (it creates its window on the caller).
+void PostRecordToast(const std::wstring& text) {
+  if (text.empty() || g_recovery_abandoned.load()) {
     return;
   }
-  EnsureRecDoneHwnd();
   if (!g_done_hwnd) {
-    RunKeepDiscardRenameDialog(saved_in);
+    LogLine(L"[record] toast dropped (no message window): %s", text.c_str());
     return;
   }
-  g_pending_done_path = saved_in;
-  PostMessageW(g_done_hwnd, kMsgRecDonePrompt, 0, 0);
+  auto* heap_text = new std::wstring(text);
+  if (!PostMessageW(g_done_hwnd, kMsgRecToast, 0,
+                    reinterpret_cast<LPARAM>(heap_text))) {
+    delete heap_text;
+    LogLine(L"[record] toast post failed: %s", text.c_str());
+  }
 }
-
 void FinalizeAndMergeAsync() {
   EnsureRecDoneHwnd();
   HANDLE proc = g_proc;
+  HANDLE job = g_job;
   HANDLE stdin_wr = g_stdin_wr;
   bool adopted = g_adopted;
   std::wstring out_path = std::move(g_out_path);
@@ -1610,6 +1932,7 @@ void FinalizeAndMergeAsync() {
   RecCmd cmd = g_cmd;
 
   g_proc = nullptr;
+  g_job = nullptr;
   g_proc_pid = 0;
   g_proc_create_ms = 0;
   g_stdin_wr = nullptr;
@@ -1629,7 +1952,7 @@ void FinalizeAndMergeAsync() {
     g_merge_thread.join();
   }
   g_merging.store(true);
-  g_merge_thread = std::thread([proc, stdin_wr, adopted,
+  g_merge_thread = std::thread([proc, job, stdin_wr, adopted,
                                      out_path = std::move(out_path),
                                      segments = std::move(segments),
                                      cmd = std::move(cmd)]() mutable {
@@ -1650,6 +1973,11 @@ void FinalizeAndMergeAsync() {
       }
       CloseHandle(proc);
     }
+    // Job closes only now that ffmpeg has exited (or been terminated):
+    // closing it earlier would KILL_ON_JOB_CLOSE a segment that is
+    // still finalizing after 'q'. The merge's own concat ffmpeg gets
+    // its own job in RunConcatForCmd.
+    CloseRecordJob(&job);
     if (stdin_wr) {
       CloseHandle(stdin_wr);
     }
@@ -1670,6 +1998,13 @@ void FinalizeAndMergeAsync() {
 }
 
 bool StartRecording(HWND owner) {
+  if (g_recovering.load()) {
+    // Recovery owns screen_record_state.json + the leftover segments; a new
+    // recording would overwrite the state file and the worker's
+    // ClearRecordState would then delete the new session's crash record.
+    ShowToast(L"正在恢复上次录制，恢复完成后再开始录屏");
+    return false;
+  }
   if (g_proc || g_paused || g_merging.load()) {
     return false;
   }
@@ -1703,10 +2038,37 @@ bool StartRecording(HWND owner) {
 
   SYSTEMTIME st{};
   GetLocalTime(&st);
-  wchar_t stem[64];
-  swprintf_s(stem, L"DeskTidy_%04d%02d%02d_%02d%02d%02d", st.wYear, st.wMonth,
-             st.wDay, st.wHour, st.wMinute, st.wSecond);
-  g_cmd.stem = stem;
+  // AUDIT2 同秒覆盖: millisecond stem, then uniquify against anything a
+  // previous same-stem session left behind (final / first segment /
+  // concat playlist). Reusing a taken stem would let ffmpeg -y clobber
+  // the old segment and the merge step around/delete the old final.
+  const std::wstring base_stem = RecordStemFromParts(
+      st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+      st.wMilliseconds);
+  g_cmd.stem = UniqueRecordStem(
+      base_stem, [&out_dir = g_cmd.out_dir](const std::wstring& candidate) {
+        const wchar_t* suffixes[] = {L".mp4", L".part001.mp4",
+                                     L".concat.txt"};
+        for (const wchar_t* suffix : suffixes) {
+          if (GetFileAttributesW(
+                  JoinPath(out_dir, candidate + suffix).c_str()) !=
+              INVALID_FILE_ATTRIBUTES) {
+            return true;
+          }
+        }
+        return false;
+      });
+  if (g_cmd.stem.empty()) {
+    LogLineA("[record] no free recording name in output dir — not starting");
+    MistAlert(owner, L"录屏", L"无法创建不重名的录屏文件，已取消录制。",
+              MistMsgTone::Warn);
+    g_cmd = RecCmd{};
+    return false;
+  }
+  if (g_cmd.stem != base_stem) {
+    LogLine(L"[record] stem %s taken, recording as %s", base_stem.c_str(),
+            g_cmd.stem.c_str());
+  }
 
   g_capture_rc_set = false;
   if (mon_index >= 0 && mon_index < static_cast<int>(mons.size())) {
@@ -1893,12 +2255,8 @@ void StopScreenRecord() {
   FinalizeAndMergeAsync();
 }
 
-std::wstring ScreenRecordOutputPath() {
-  return g_out_path.empty() ? FinalOutputPath() : g_out_path;
-}
-
 bool AdoptOrphanScreenRecord() {
-  if (g_proc || g_paused || g_merging.load()) {
+  if (g_proc || g_paused || g_merging.load() || g_recovering.load()) {
     return false;
   }
   DWORD pid = 0;
@@ -1937,44 +2295,108 @@ bool AdoptOrphanScreenRecord() {
     all_segs.push_back(output);
   }
 
-  // If the orphan ffmpeg is somehow still alive, terminate it and wait so the
-  // merge never reads a file that is still being written (moov never finalizes
-  // on a hard kill — the remux path rebuilds it).
-  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE |
-                                SYNCHRONIZE | PROCESS_VM_READ,
-                            FALSE, pid);
-  if (proc) {
-    if (WaitForSingleObject(proc, 0) == WAIT_TIMEOUT) {
-      const ULONGLONG live_ms = ProcessCreateTimeMs(proc);
-      bool same = create_ms == 0 || live_ms == 0;
-      if (!same) {
-        const ULONGLONG diff =
-            live_ms > create_ms ? live_ms - create_ms : create_ms - live_ms;
-        same = diff <= 2000;
-      }
-      if (same && IsFfmpegImage(pid, exe)) {
-        TerminateProcess(proc, 0);
-        WaitForSingleObject(proc, 2000);
-        LogLine(L"[record] orphan pid=%lu alive — terminated, waiting 2s", pid);
-      } else {
-        LogLine(L"[record] orphan pid=%lu alive but not our ffmpeg — not terminating",
-                pid);
-      }
-    }
-    CloseHandle(proc);
+  // Audit #16: everything past this point can wait on ffmpeg (orphan kill
+  // wait + remux/concat at 120s per segment). It used to run synchronously
+  // here, freezing startup (App::Init) and the record hotkey for minutes.
+  // Now: snapshot the state above (cheap file read, done synchronously so a
+  // no-orphan Toggle does not spuriously report "recovering"), claim the
+  // recovery slot, and hand the snapshot to a worker thread. Completion is
+  // reported by toast from RecoverDeadRecord via PostRecordToast.
+  bool expected = false;
+  if (!g_recovering.compare_exchange_strong(expected, true)) {
+    return false;  // duplicate start: a recovery is already running
   }
-  LogLine(L"[record] orphan pid=%lu dead — recovering segments", pid);
-  return RecoverDeadRecord(exe, out_dir, stem, all_segs, started_at,
-                           last_beat);
+  g_recovery_abandoned.store(false);
+  // Toast marshalling target must exist before the worker can finish.
+  EnsureRecDoneHwnd();
+  if (g_recovery_thread.joinable()) {
+    g_recovery_thread.join();  // previous recovery already finished
+  }
+  LogLine(L"[record] orphan pid=%lu — recovering segments in background",
+          pid);
+  try {
+    g_recovery_thread = std::thread([pid, exe, out_dir, stem, all_segs,
+                                     create_ms, started_at, last_beat]() {
+      struct RecoveringGuard {
+        ~RecoveringGuard() { g_recovering.store(false); }
+      } guard;
+      try {
+        // If the orphan ffmpeg is somehow still alive, terminate it and
+        // wait so the merge never reads a file that is still being written
+        // (moov never finalizes on a hard kill — the remux path rebuilds
+        // it). PID-reuse guard: create-time + image name must match.
+        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION |
+                                      PROCESS_TERMINATE | SYNCHRONIZE |
+                                      PROCESS_VM_READ,
+                                  FALSE, pid);
+        if (proc) {
+          if (WaitForSingleObject(proc, 0) == WAIT_TIMEOUT) {
+            const ULONGLONG live_ms = ProcessCreateTimeMs(proc);
+            bool same = create_ms == 0 || live_ms == 0;
+            if (!same) {
+              const ULONGLONG diff = live_ms > create_ms
+                                         ? live_ms - create_ms
+                                         : create_ms - live_ms;
+              same = diff <= 2000;
+            }
+            if (same && IsFfmpegImage(pid, exe)) {
+              TerminateProcess(proc, 0);
+              WaitForSingleObject(proc, 2000);
+              LogLine(L"[record] orphan pid=%lu alive — terminated", pid);
+            } else {
+              LogLine(
+                  L"[record] orphan pid=%lu alive but not our ffmpeg — not "
+                  L"terminating",
+                  pid);
+            }
+          }
+          CloseHandle(proc);
+        }
+        RecoverDeadRecord(exe, out_dir, stem, all_segs, started_at,
+                          last_beat);
+      } catch (...) {
+        // Never let an exception escape the worker (std::terminate) or leave
+        // g_recovering stuck: the state file is untouched on this path, so
+        // the next launch / Toggle retries the recovery.
+        LogLineA("[record] recovery worker exception — state kept for retry");
+      }
+    });
+  } catch (...) {
+    g_recovering.store(false);
+    LogLineA("[record] recovery thread spawn failed — state kept for retry");
+    return false;
+  }
+  // Async contract: false means "not recovered (yet)". The historical
+  // synchronous true drove App::Init's "已恢复…文件已保存" tray balloon;
+  // claiming success before the merge finishes would be wrong, so the
+  // completion toast is now the only success signal.
+  return false;
 }
 
-// P1-25: startup recovery — adopt a live orphan ffmpeg or merge the segments of
-// a dead one. Wired from App::Init by development A (do not edit app.cpp here).
+// P1-25 + audit #16: startup recovery — kick off background recovery of a
+// recording interrupted by a crash. Returns immediately; see
+// AdoptOrphanScreenRecord for the async return contract.
 bool RecoverInterruptedRecording() {
   return AdoptOrphanScreenRecord();
 }
 
 void ReapScreenRecordOnExit() {
+  if (g_recovery_thread.joinable()) {
+    if (g_recovering.load()) {
+      // Exit during recovery (audit #16): do NOT join — that would freeze
+      // shutdown for the remaining ffmpeg waits (up to 120s/segment).
+      // Detach and abandon: the state file stays, segments stay (they are
+      // only deleted after a successful merge), and the next launch
+      // retries. The worker suppresses its toast once abandoned; if it
+      // still finishes during teardown it clears state normally, and if
+      // the process dies first it is equivalent to the original crash.
+      g_recovery_abandoned.store(true);
+      g_recovery_thread.detach();
+      LogLineA("[record] exit during recovery — state kept, retry next launch");
+    } else {
+      g_recovery_thread.join();
+    }
+  }
   if (g_merge_thread.joinable()) {
     g_merge_thread.join();
   }

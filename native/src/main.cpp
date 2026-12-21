@@ -98,7 +98,7 @@ std::wstring FindCliActionFromArgs(const std::vector<std::wstring>& args,
       L"--settings",        L"--options",        L"--refresh-fences", L"--refresh",
       L"--organize",        L"--notes",          L"--notepad",
       L"--desknote",        L"--desk-note",      L"--search",
-      L"--shot",            L"--todos",          L"--peek",
+      L"--shot",            L"--peek",
       L"--new-fence",       L"--show-window",
       L"--quit-silent",     L"--quit",           L"--status"};
   for (size_t i = 0; i < args.size(); ++i) {
@@ -377,6 +377,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
     LogShutdown();
     return 0;
   }
+
+  // Retired todos/minutes data cleanup (idempotent, log-only).
+  CleanRetiredFeatureData();
 
   const HRESULT hr = OleInitialize(nullptr);
   if (FAILED(hr) && hr != S_FALSE && hr != OLE_E_WRONGCOMPOBJ) {

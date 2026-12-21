@@ -1347,15 +1347,15 @@ void PublicHost::ShowBackgroundMenu(POINT screen) {
     return;
   }
   const std::vector<ShellMenuExtra> extras{
-      {L"选项 (设置)", kExtPublicSettings},
-      {L"新建分区", kExtPublicNewFence},
-      {L"一键整理", kExtPublicOrganize},
-      {L"刷新", kExtPublicRefresh},
-      {L"对齐图标到网格", kExtPublicAlignGrid},
-      {L"放大图标", kExtPublicZoomIn},
-      {L"缩小图标", kExtPublicZoomOut},
-      {L"图标恢复默认大小", kExtPublicZoomReset},
-      {L"用便签记事打开", kExtPublicDeskNote},
+      {Tr("fence_options"), kExtPublicSettings},
+      {Tr("menu_new_fence"), kExtPublicNewFence},
+      {Tr("hk_organize"), kExtPublicOrganize},
+      {Tr("menu_refresh"), kExtPublicRefresh},
+      {Tr("menu_align_grid"), kExtPublicAlignGrid},
+      {Tr("menu_zoom_in"), kExtPublicZoomIn},
+      {Tr("menu_zoom_out"), kExtPublicZoomOut},
+      {Tr("menu_zoom_reset"), kExtPublicZoomReset},
+      {Tr("menu_open_desknote"), kExtPublicDeskNote},
   };
   // Snapshot Desktop membership so New can SuppressOrganize (Fences: new
   // loose icons stay as floats; watch must not vacuum them into a fence).
@@ -1486,7 +1486,7 @@ void PublicHost::ShowSlotMenu(int index, POINT screen) {
   // Operate on the whole selection (Fences / Explorer multi-select).
   const std::vector<ShellMenuExtra> extras{
       {Tr("menu_move_page"), kExtPublicMovePage},
-      {L"刷新", kExtPublicRefresh},
+      {Tr("menu_refresh"), kExtPublicRefresh},
   };
   // Fences: IContextMenu + quiet cancel; rescan only for mutating verbs.
   bool rename_picked = false;
@@ -2918,10 +2918,6 @@ void PublicHost::DeleteSelection(bool permanent) {
       }
     }
   }
-}
-
-void PublicHost::RenameSelection() {
-  BeginInlineRename();
 }
 
 void PublicHost::EnsureTooltip() {

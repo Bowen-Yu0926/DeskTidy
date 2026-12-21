@@ -1,5 +1,6 @@
 #include "mist_msg.h"
 
+#include "i18n.h"
 #include "mist_webview.h"
 #include "paths_util.h"
 #include "prompt_text.h"
@@ -138,21 +139,21 @@ MistMsgResult MistMessage(HWND owner, const wchar_t* title,
     json += L"\",\"tone\":\"";
     json += ToneClass(tone);
     json += L"\",\"title\":\"";
-    json += MistJsonEscape(title ? title : L"提示");
+    json += MistJsonEscape(title ? title : Tr("msg_default_title"));
     json += L"\",\"message\":\"";
     json += MistJsonEscape(message ? message : L"");
     json += L"\",\"danger\":";
     json += danger ? L"true" : L"false";
     json += L",\"yes_label\":\"";
-    if (kind == MistMsgKind::Alert) {
-      json += MistJsonEscape(L"确定");
-    } else if (danger) {
-      json += MistJsonEscape(L"删除");
-    } else {
-      json += MistJsonEscape(L"确定");
-    }
+    // Alert/Confirm primary stays 确定/OK (danger: 删除/Delete) — wording
+    // unchanged, only localized (audit #24 batch 1).
+    json += MistJsonEscape(Tr(kind != MistMsgKind::Alert && danger
+                                  ? "delete"
+                                  : "ok"));
+    json += L"\",\"no_label\":\"";
+    json += MistJsonEscape(Tr("no"));
     json += L"\",\"cancel_label\":\"";
-    json += MistJsonEscape(L"取消");
+    json += MistJsonEscape(Tr("cancel"));
     json += L"\"}";
     return json;
   };
@@ -181,7 +182,8 @@ MistMsgResult MistMessage(HWND owner, const wchar_t* title,
     return true;
   };
 
-  MistWebDialogRun(&dlg, title ? title : L"提示", 480, 280);
+  const std::wstring default_title = Tr("msg_default_title");
+  MistWebDialogRun(&dlg, title ? title : default_title.c_str(), 480, 280);
   // DestroyWeb clears web_available — do NOT re-check it after Run returns,
   // or every successful Mist click would also open the Win32 MessageBox.
   if (answered) {
@@ -214,11 +216,15 @@ std::wstring MistPromptText(HWND owner, const wchar_t* title,
   dlg.html_path = html;
   dlg.build_state = [&]() {
     std::wstring json = L"{\"type\":\"state\",\"title\":\"";
-    json += MistJsonEscape(title ? title : L"输入");
+    json += MistJsonEscape(title ? title : Tr("prompt_default_title"));
     json += L"\",\"label\":\"";
     json += MistJsonEscape(label ? label : L"");
     json += L"\",\"value\":\"";
     json += MistJsonEscape(initial);
+    json += L"\",\"ok_label\":\"";
+    json += MistJsonEscape(Tr("ok"));
+    json += L"\",\"cancel_label\":\"";
+    json += MistJsonEscape(Tr("cancel"));
     json += L"\"}";
     return json;
   };
@@ -265,7 +271,8 @@ std::wstring MistPromptText(HWND owner, const wchar_t* title,
     return true;
   };
 
-  MistWebDialogRun(&dlg, title ? title : L"输入", 480, 260);
+  const std::wstring default_title = Tr("prompt_default_title");
+  MistWebDialogRun(&dlg, title ? title : default_title.c_str(), 480, 260);
   if (answered) {
     return accepted ? result : std::wstring{};
   }

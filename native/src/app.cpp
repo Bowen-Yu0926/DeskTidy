@@ -1,9 +1,11 @@
 #include "app.h"
+#include "gdiplus_encoder.h"
 
 #include "autostart.h"
 #include "desktop_dblclick.h"
 #include "desktop_items.h"
 #include "desktop_shell.h"
+#include "deskterm_launch.h"
 #include "display_geom.h"
 #include "first_run.h"
 #include "hotkey_help.h"
@@ -18,7 +20,6 @@
 #include "totp_add_dialog.h"
 #include "totp_qr_export.h"
 #include "vault_http.h"
-#include "minutes.h"
 #include "native_cleanup.h"
 #include "page_folders.h"
 #include "snapshot_ui.h"
@@ -59,8 +60,10 @@
 #include <gdiplus.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <map>
 #include <functional>
 #include <memory>
 #include <sstream>
@@ -154,6 +157,9 @@ constexpr UINT kMsgAdminDone = WM_APP + 163;
 constexpr UINT kMsgVaultSessionCleared = WM_APP + 165;
 // 启用身份验证器开关的异步登录/解锁流程（脱离 WebView2 WebMessageReceived 重入上下文）
 constexpr UINT kMsgTotpEnableFlow = WM_APP + 166;
+// 关闭 SSH 终端开关的异步确认（有活跃会话时先确认断开；脱离
+// WebView2 WebMessageReceived 重入上下文弹 Mist 确认框）。
+constexpr UINT kMsgSshDisableFlow = WM_APP + 167;
 constexpr WPARAM kAdminKindList = 1;
 constexpr WPARAM kAdminKindCreate = 2;
 constexpr WPARAM kAdminKindReset = 3;
@@ -462,6 +468,43 @@ void HidePinHintWindow() {
   }
 }
 
+// 配置文件损坏降级（loaded_ok 守卫拦截保存）时的一次性提示：开机
+// 保存与退出保存都会走到这里，进程内只提示一次，不刷屏。只查开机
+// 必已 Load 的 store（未 Load 的 guard 为 Unknown，LoadedOk 同为
+// false，查了会误报）；白名单/分页文件夹/类别在首次使用时才 Load，
+// 其降级由各自保存路径的日志兜底。退出时 toast 可能来不及绘制，
+// 开机提示是主信号，退出调用只补日志与迟发现的降级。
+void NotifyDegradedStoresOnce() {
+  static bool notified = false;
+  if (notified) {
+    return;
+  }
+  std::wstring names;
+  auto add = [&names](bool ok, const wchar_t* label) {
+    if (ok) {
+      return;
+    }
+    if (!names.empty()) {
+      names += L"、";
+    }
+    names += label;
+  };
+  add(AppPrefsLoadedOk(), L"设置");
+  add(LayoutLoadedOk(), L"布局");
+  add(PinsLoadedOk(), L"图标钉选");
+  add(FloatPlacementsLoadedOk(), L"浮动图标位置");
+  add(HotkeysLoadedOk(), L"快捷键");
+  add(RulesLoadedOk(), L"整理规则");
+  if (names.empty()) {
+    return;
+  }
+  notified = true;
+  LogLine(L"[store] degraded config(s) not saved over: %s", names.c_str());
+  ShowToastTimed(L"部分配置文件损坏（" + names +
+                     L"），为免覆盖原文件，相关修改暂不保存；"
+                     L"请检查数据目录中的 .bak 备份",
+                 8000);
+}
 }  // namespace
 
 struct OrganizeJobResult {
@@ -556,13 +599,6 @@ std::unordered_map<std::string, std::wstring> FenceTitlesOf(
     }
   }
   return titles;
-}
-
-std::vector<std::wstring> PreviewVirtualOrganize(
-    const PinMap& pins, const RuleMap& rules,
-    const std::vector<std::unique_ptr<FenceWindow>>& fences) {
-  return OrganizePreviewVirtualPins(pins, ScanDesktopItems(), rules,
-                                    FenceTitlesOf(fences));
 }
 
 void FillOrgFileTypeAndSize(const DesktopItem& it, std::wstring* out_type,
@@ -1079,7 +1115,7 @@ void App::WireFence(FenceWindow* fence) {
   fence->SetOnLeaveTabGroup(
       [this](FenceWindow* f) { LeaveFenceTabGroup(f); });
   fence->SetPageLockedQuery([this](int page) -> bool {
-    // Same invariant as layout.cpp IsPageLocked: system pages 0/1 are locked.
+    // System pages 0/1 are always locked.
     if (page == 0 || page == 1) {
       return true;
     }
@@ -1185,8 +1221,8 @@ bool App::Init(HINSTANCE instance) {
   if (!settings_.Create(instance)) {
     return false;
   }
-  // Do NOT WarmWebView here — layout/page_names_/fences_ are still empty, and
-  // SetOnReady is not wired yet. Prefetch after LoadAppState + SetOnReady.
+  // Do NOT pre-warm the settings WebView here — layout/page_names_/fences_
+  // are still empty, and SetOnReady is not wired yet.
   settings_.SetHandlers(
       [this]() { AddFence(); },
       [this](int index) { RemoveFenceAt(index); },
@@ -1215,7 +1251,6 @@ bool App::Init(HINSTANCE instance) {
   settings_.SetExtraHandlers(
       [this]() { SaveLayoutSnapshot(); },
       [this]() { RestoreLayoutSnapshot(); },
-      [this]() { OpenMinutes(); },
       [this]() { OpenLayoutEditor(); }, [this]() { OpenNotes(); },
       [this]() { CycleTheme(); }, [this]() { EditHotkeys(); },
       [this]() { ShowHotkeys(); });
@@ -1301,16 +1336,14 @@ bool App::Init(HINSTANCE instance) {
     PushExtensionSettings();
   });
   settings_.SetOnExtToggle([this](const std::wstring& id, bool value) {
-    if (id == L"minutes_enabled" || id == L"minutes_on_bar") {
-      // One switch: enable feature ≡ show「纪要」on the page bar.
-      prefs_.minutes_enabled = value;
-      prefs_.minutes_on_bar = value;
-    } else if (id == L"notepad_enabled") {
+    if (id == L"notepad_enabled") {
       prefs_.notepad_enabled = value;
       SyncDeskNoteShortcuts(value);
     } else if (id == L"elevate_hotkey_helper") {
       prefs_.elevate_hotkey_helper = value;
-      SyncHotkeyRelay();
+      // Explicit user toggle: on = start relay (+UAC, retrying a prior
+      // cancel), off = stop relay and helper immediately.
+      SyncHotkeyRelay(value);
     } else if (id == L"record_enabled") {
       prefs_.record_enabled = value;
       // Feature off ⇒ never keep a page-bar chip (stale on_bar was the bug).
@@ -1332,17 +1365,6 @@ bool App::Init(HINSTANCE instance) {
       prefs_.calculator_on_bar = value;
       if (value) {
         prefs_.calculator_enabled = true;
-      }
-    } else if (id == L"todos_enabled") {
-      prefs_.todos_enabled = value;
-      if (!value) {
-        prefs_.todos_on_bar = false;
-        todos_.Hide();
-      }
-    } else if (id == L"todos_on_bar") {
-      prefs_.todos_on_bar = value;
-      if (value) {
-        prefs_.todos_enabled = true;
       }
     } else if (id == L"search_desktop") {
       prefs_.search_desktop = value;
@@ -1381,9 +1403,8 @@ bool App::Init(HINSTANCE instance) {
       prefs_.balanced_game_mode = value;
       SetBalancedGameModeEnabled(value);
     } else if (id == L"clock_widget_enabled") {
-      // 时钟挂件功能已移除，忽略任何开启请求。
+      // 时钟挂件功能已移除，忽略任何开启请求（prefs 字段仅存量兼容）。
       prefs_.clock_widget_enabled = false;
-      clock_widget_.SetVisible(false);
     } else if (id == L"totp_widget_enabled") {
       // 功能开关与「是否已输入密码解锁」解耦：
       //   - 已登录（含重启后尚未解锁态）直接允许启用，点验证器入口时再按需解锁；
@@ -1408,11 +1429,31 @@ bool App::Init(HINSTANCE instance) {
       } else if (totp_export_in_progress_) {
         ShowToast(L"正在导出验证器，完成后可关闭");
         PushExtensionSettings();
+      } else if (totp_widget_.Importing()) {
+        ShowToast(L"正在导入验证器，完成后可关闭");
+        PushExtensionSettings();
       } else {
         prefs_.totp_widget_enabled = false;
         LogLineA("[totp] enabled=0 reason=settings_toggle");
         totp_widget_.Hide();
         prefs_.totp_panel_open = false;
+      }
+    } else if (id == L"ssh_terminal_enabled") {
+      if (value) {
+        prefs_.ssh_terminal_enabled = true;
+        LogLineA("[ssh] enabled=1 reason=settings_toggle");
+      } else if (IsDeskTermRunning()) {
+        // 有终端进程在跑：先异步确认（活跃会话断开提示），确认前
+        // 开关保持开启；取消则什么都不变。确认框不能在
+        // WebMessageReceived 回调里直接弹，走 PostMessage。
+        if (message_hwnd_) {
+          PostMessageW(message_hwnd_, kMsgSshDisableFlow, 0, 0);
+        }
+        PushExtensionSettings();  // 把开关推回开启态等确认结果
+        return;
+      } else {
+        prefs_.ssh_terminal_enabled = false;
+        LogLineA("[ssh] enabled=0 reason=settings_toggle");
       }
     } else if (id == L"dynamic_island_enabled") {
       // 灵动岛与宠物气泡二选一互斥，由 page_display_mode 统一决定显隐。
@@ -1421,24 +1462,22 @@ bool App::Init(HINSTANCE instance) {
     } else {
       return;
     }
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     // Push prefs into settings ext_ first, then refresh the edge bar.
     // (Old order pushed stale ext_ via SetPageNames and could re-check toggles.)
     PushExtensionSettings();
     SyncPageChrome();
   });
   settings_.SetOnExtField([this](const std::wstring& id, const std::wstring& value) {
-    if (id == L"minutes_folder") {
-      SetMinutesFolder(value);
-    } else if (id == L"notepad_folder") {
+    if (id == L"notepad_folder") {
       prefs_.notepad_folder = value;
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"record_dir") {
       prefs_.record_output_dir = value;
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"record_mic") {
       prefs_.record_mic = value;
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"screenshot_max_pins") {
       prefs_.screenshot_max_pins = _wtoi(value.c_str());
       if (prefs_.screenshot_max_pins < 1) {
@@ -1447,13 +1486,13 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.screenshot_max_pins > 5) {
         prefs_.screenshot_max_pins = 5;
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"record_quality") {
       prefs_.record_quality = _wtoi(value.c_str());
       if (prefs_.record_quality < 0 || prefs_.record_quality > 2) {
         prefs_.record_quality = 1;
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"search_max_results") {
       prefs_.search_max_results = _wtoi(value.c_str());
       if (prefs_.search_max_results < 10) {
@@ -1462,7 +1501,7 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.search_max_results > 500) {
         prefs_.search_max_results = 500;
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"search_max_depth") {
       prefs_.search_max_depth = _wtoi(value.c_str());
       if (prefs_.search_max_depth < 1) {
@@ -1471,7 +1510,7 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.search_max_depth > 32) {
         prefs_.search_max_depth = 32;
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"search_threads") {
       prefs_.search_threads = _wtoi(value.c_str());
       if (prefs_.search_threads < 1) {
@@ -1480,7 +1519,7 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.search_threads > 64) {
         prefs_.search_threads = 64;
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
     } else if (id == L"pet_size_scale") {
       pet_.SetSizeScale(static_cast<float>(_wtof(value.c_str())));
     } else if (id == L"pet_character") {
@@ -1490,7 +1529,7 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.dock_edge < 0 || prefs_.dock_edge > 2) {
         prefs_.dock_edge = 0;
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
       ApplyDockPrefs();
     } else if (id == L"dock_opacity") {
       prefs_.dock_opacity = _wtoi(value.c_str());
@@ -1500,7 +1539,7 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.dock_opacity > 100) {
         prefs_.dock_opacity = 100;
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
       ApplyDockPrefs();
     } else if (id == L"theme_id") {
       // 分区样式只影响分区/页签/Dock/灵动岛，绝不能写 ui_theme——
@@ -1525,7 +1564,7 @@ bool App::Init(HINSTANCE instance) {
       // 分页切换器由谁显示：pet=宠物气泡，edge=右侧页签栏。
       const std::string mode = NarrowUtf8(value);
       prefs_.page_display_mode = (mode == "edge") ? "edge" : "pet";
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
       ApplyPageDisplayMode();
     } else if (id == L"page_bar_style") {
       SetPageBarStyle(value);
@@ -1535,7 +1574,7 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.exclude_patterns.empty()) {
         prefs_.exclude_patterns = {L"desktop.ini", L"DeskTidy"};
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
       InvalidateDesktopScanCache();
       RefreshDesktopIcons();
     } else if (id == L"dock_items") {
@@ -1543,7 +1582,7 @@ bool App::Init(HINSTANCE instance) {
       if (prefs_.dock_items.size() > 8) {
         prefs_.dock_items.resize(8);
       }
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
       RebuildDockItems();
     } else if (id == L"glass_radius_override" ||
                id == L"glass_opacity_pct" ||
@@ -1558,7 +1597,7 @@ bool App::Init(HINSTANCE instance) {
       }
       // 玻璃微调已整合进预设：字段仅为存量兼容而解析保存，不再应用到分区
       // （设置页的三个滑杆已下线，正常不会再收到这三个字段）。
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
       return;
     } else {
       return;
@@ -1567,21 +1606,13 @@ bool App::Init(HINSTANCE instance) {
   });
 
   boot_lap("before sub windows");
-  todos_.Create(instance);
   search_.Create(instance);
   dock_.Create(instance);
-  clock_widget_.Create(instance);
-  clock_widget_.SetOnMoved([this](int x, int y) {
-    prefs_.clock_widget_x = x;
-    prefs_.clock_widget_y = y;
-    SaveAppPrefs(prefs_);
-  });
-
   totp_widget_.Create(instance);
   totp_widget_.SetOnMoved([this](int x, int y) {
     prefs_.totp_widget_x = x;
     prefs_.totp_widget_y = y;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
   });
   // 刻意不注册 SetOnHideRequested：面板自己已隐藏，无需额外处理。
   // 早期这里会把 prefs_.totp_widget_enabled 置 false，结果右键「隐藏」
@@ -1595,18 +1626,6 @@ bool App::Init(HINSTANCE instance) {
   totp_widget_.SetOnAddRequested([this]() { OpenTotpAddDialog(); });
   totp_widget_.SetOnExportRequested(
       [this]() { ExportTotpQr(totp_widget_.Hwnd()); });
-  clock_widget_.SetOnCountdownChanged(
-      [this](const std::wstring& title, const std::wstring& date) {
-        prefs_.countdown_title = title;
-        prefs_.countdown_date = date;
-        SaveAppPrefs(prefs_);
-      });
-  clock_widget_.SetOnHideRequested([this]() {
-    prefs_.clock_widget_enabled = false;
-    SaveAppPrefs(prefs_);
-    PushExtensionSettings();
-  });
-
   dynamic_island_.Create(instance);
   dynamic_island_.SetOnSelectPage([this](int page) { SetPage(page); });
   dynamic_island_.SetOnTool([this](const std::wstring& tool_id) {
@@ -1616,10 +1635,6 @@ bool App::Init(HINSTANCE instance) {
       OrganizeVirtual(false, false);
     } else if (tool_id == L"note") {
       OpenNotes();
-    } else if (tool_id == L"todo") {
-      OpenTodos();
-    } else if (tool_id == L"minutes") {
-      OpenMinutes();
     } else if (tool_id == L"calculator") {
       OpenCalculator();
     } else if (tool_id == L"record") {
@@ -1630,15 +1645,17 @@ bool App::Init(HINSTANCE instance) {
       }
     } else if (tool_id == L"totp") {
       ToggleTotpWidget();
+    } else if (tool_id == L"ssh") {
+      OpenSshTerminal();
     }
   });
   dynamic_island_.SetOnAnchorChanged([this](int y) {
     prefs_.page_bar_anchor_y = y;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
   });
   dynamic_island_.SetOnHideRequested([this]() {
     prefs_.dynamic_island_enabled = false;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     SyncPageChrome();
     PushExtensionSettings();
   });
@@ -1708,24 +1725,12 @@ bool App::Init(HINSTANCE instance) {
         return;
       }
       StartScreenRecord(settings_.Hwnd());
-    } else if (id == L"minutes") {
-      if (!prefs_.minutes_enabled) {
-        ShowToast(L"会议纪要未启用 — 请在设置 → 扩展功能中打开");
-        return;
-      }
-      OpenMinutes();
     } else if (id == L"calculator") {
       if (!prefs_.calculator_enabled) {
         ShowToast(L"计算器未启用 — 请在设置 → 扩展功能中打开");
         return;
       }
       OpenCalculator();
-    } else if (id == L"todo") {
-      if (!prefs_.todos_enabled) {
-        ShowToast(L"桌面待办未启用 — 请在设置 → 扩展功能中打开");
-        return;
-      }
-      OpenTodos();
     } else if (id == L"note") {
       if (!prefs_.notepad_enabled) {
         ShowToast(L"DeskNote 未启用 — 请在设置 → 扩展功能中打开");
@@ -1735,6 +1740,8 @@ bool App::Init(HINSTANCE instance) {
     } else if (id == L"totp") {
       // 左侧标签点一下 → 打开（或收起）验证器浮窗
       ToggleTotpWidget();
+    } else if (id == L"ssh") {
+      OpenSshTerminal();
     }
   };
   pet_.SetOnTool(activate_float_tool);
@@ -1839,7 +1846,7 @@ bool App::Init(HINSTANCE instance) {
   });
   public_host_.SetOnIconZoomChanged([this](int zoom) {
     prefs_.public_icon_zoom = zoom;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
   });
   public_host_.SetOnMoveToFence(
       [this](const std::vector<std::wstring>& paths, const std::string& fence_id) {
@@ -1868,15 +1875,11 @@ bool App::Init(HINSTANCE instance) {
   });
   search_.SetOnAllDrivesChanged([this](bool on) {
     prefs_.search_all_drives = on;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     PushExtensionSettings();
   });
 
   prefs_ = LoadAppPrefs();
-  // Former dual toggles → one: enable ≡ show「纪要」on the page bar.
-  if (prefs_.minutes_on_bar != prefs_.minutes_enabled) {
-    prefs_.minutes_on_bar = prefs_.minutes_enabled;
-  }
   // Heal stale pairs: chip without enable (e.g. record_on_bar=true while
   // record_enabled=false) left ghost buttons on the page bar.
   if (!prefs_.record_enabled) {
@@ -1885,24 +1888,17 @@ bool App::Init(HINSTANCE instance) {
   if (!prefs_.calculator_enabled) {
     prefs_.calculator_on_bar = false;
   }
-  if (!prefs_.todos_enabled) {
-    prefs_.todos_on_bar = false;
-  }
   prefs_.ui_theme = NormalizeUiTheme(prefs_.ui_theme);
   prefs_.session_active = true;
   // Product: fences always on; desktop dbl-click hide removed.
   prefs_.show_fences = true;
   prefs_.double_click_hide = false;
   fences_hidden_ = false;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
   // 玻璃微调三字段（glass_*）已整合进预设：prefs 照常解析，加载后忽略。
   SetCurrentUiTheme(prefs_.ui_theme);
-  todos_.ApplyUiTheme(prefs_.ui_theme);
   const bool light_ui = (prefs_.ui_theme == "mica");
-  clock_widget_.SetLightTheme(light_ui);
-  clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
-  clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   totp_widget_.SetLightTheme(light_ui);
   totp_widget_.SetPosition(prefs_.totp_widget_x, prefs_.totp_widget_y);
   dynamic_island_.SetFenceStyle(FenceStyleById(prefs_.theme_id));
@@ -2053,13 +2049,12 @@ bool App::Init(HINSTANCE instance) {
   ApplyPageVisibility();
   InstallFenceKeyHook();
   dock_.SetVisible(dock_visible_);
-  clock_widget_.SetVisible(false);   // 时钟挂件已移除
   // 验证器卡片启动时不自动弹出：上次退出时开着也不恢复，
   // 用户点入口（气泡簇/灵动岛/托盘）时才弹出显示验证码。
   // 功能开关 totp_widget_enabled 不受影响，存量已开启的保持开启。
   if (prefs_.totp_panel_open) {
     prefs_.totp_panel_open = false;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
   }
   // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
   dynamic_island_.SetVisible(IslandShouldShow());
@@ -2096,7 +2091,7 @@ bool App::Init(HINSTANCE instance) {
   // P2-1: low-frequency background trim (Python ~60s while tray/background).
   SetTimer(message_hwnd_, kTimerMemTrim, 60000, nullptr);
   // Defer WebView2 warm so boot paints fences before browser processes spin up
-  // (todo/search stay lazy; settings warms a few seconds later).
+  // (search stays lazy; settings warms a few seconds later).
   SetTimer(message_hwnd_, kTimerWebViewWarm, 3000, nullptr);
   // Hybrid-GPU (Optimus / AMD switchable) recovery: re-upload visible overlays
   // a few times after boot to cover slow DWM composition across common machines.
@@ -2115,10 +2110,10 @@ bool App::Init(HINSTANCE instance) {
     SetTimer(message_hwnd_, kTimerIconsRefresh, 600, nullptr);
   }
   StartNamespaceIconRebuildGuard();
-  // Recover a recording interrupted by a crash: merge leftover segments.
-  if (RecoverInterruptedRecording()) {
-    ShowTrayBalloon(L"录屏", L"已恢复上次中断的录制，文件已保存到录屏目录。");
-  }
+  // Recover a recording interrupted by a crash: merge leftover segments
+  // in the background; completion is reported by toast from the worker
+  // (AdoptOrphanScreenRecord always returns false — async contract).
+  RecoverInterruptedRecording();
   StartForegroundHook();
   // One-binary Win10/Win11 profile (Fences-class runtime branch, not split builds).
   LogDesktopShellCompatProfile();
@@ -2157,15 +2152,34 @@ bool App::Init(HINSTANCE instance) {
   PushHotkeyState();
   ScheduleDesktopBandRestore();
   MigratePythonAutostartOnce();
-  // Product default: start with Windows (Fences-class / installer task checked).
-  // One-shot so existing profiles pick up the new default without re-forcing
-  // after the user later turns it off.
+  // Product default: start with Windows. One-shot (marker) so the default
+  // is applied at most once and never re-forced after the user turns it
+  // off in settings. But a fresh installed profile already carries the
+  // installer's explicit choice: the Inno "startup" task is checked by
+  // default and creates the Startup shortcut (migrated to a logon task
+  // above); if the user unchecked it there is deliberately no autostart
+  // entry, and force-enabling here would silently override that choice
+  // on first launch. So only apply the default when no installer choice
+  // exists: an existing profile predating this default (one-shot
+  // migration), or a portable first run. Dev builds never touch it.
   {
     const std::wstring marker =
         JoinPath(NativeDataDir(), L"autostart_default_on.done");
     if (FileMissingOrTiny(marker, 1)) {
-      if (!IsNativeAutostartEnabled()) {
+      const bool existing_profile =
+          prefs_.first_run_guide_done || prefs_.first_run_organize_done ||
+          !prefs_.last_seen_version.empty() ||
+          GetFileAttributesW(
+              JoinPath(NativeDataDir(), L"firstrun.done").c_str()) !=
+              INVALID_FILE_ATTRIBUTES;
+      const bool apply_default =
+          !IsDevRuntime() && (existing_profile || IsPortableMode());
+      if (apply_default && !IsNativeAutostartEnabled()) {
         SetNativeAutostart(true);
+      } else if (!apply_default) {
+        LogLine(L"[autostart] first launch: keeping installer-set state "
+                L"(enabled=%d)",
+                IsNativeAutostartEnabled() ? 1 : 0);
       }
       HANDLE h = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr,
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -2209,7 +2223,7 @@ bool App::Init(HINSTANCE instance) {
   if (first_organize) {
     OrganizeVirtual(true);
     prefs_.first_run_organize_done = true;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     boot_lap("first_organize done");
   } else if (prefs_.auto_organize_on_startup) {
     OrganizeVirtual(true);
@@ -2220,13 +2234,15 @@ bool App::Init(HINSTANCE instance) {
   if (message_hwnd_) {
     update_timer_ = SetTimer(message_hwnd_, kTimerUpdate, 4000, nullptr);
   }
+  // 开机保存若被降级守卫拦截，一次性提示用户（不刷屏）。
+  NotifyDegradedStoresOnce();
   boot_lap("Init done");
   return true;
 }
 
-void App::ReregisterHotkeys() {
+std::vector<std::wstring> App::ReregisterHotkeys() {
   if (!message_hwnd_) {
-    return;
+    return {};
   }
   // 注销范围必须覆盖「已注册过的全部 id」，否则重新注册时旧钩子残留 →
   // 同一 chord 触发两次。hotkeys_ 可能超过 32（配置里多条/后续扩展），
@@ -2300,29 +2316,45 @@ void App::ReregisterHotkeys() {
   PushHotkeyState();
   SyncHotkeyRelay();
   if (!conflicts.empty()) {
-    std::wstring msg = L"以下快捷键注册失败（可能被其他程序占用）：\n";
+    std::wstring msg = L"以下快捷键未按偏好生效（可能被其他程序占用）：\n";
     for (const auto& c : conflicts) {
       msg += L"• " + c + L"\n";
     }
     ShowToast(msg);
   }
+  return conflicts;
 }
 
-void App::SyncHotkeyRelay() {
+void App::SyncHotkeyRelay(bool user_requested) {
   if (!message_hwnd_) {
     return;
   }
+  // The relay exists only to receive chords from the elevated helper.
+  // With the elevate pref off (the default) there is no sender, so do
+  // not run the listener at all — its 200 ms select loop was ~79% of
+  // idle wakeups. Turning the pref off also stops a running helper.
+  if (!prefs_.elevate_hotkey_helper) {
+    if (hotkey_relay_.Running()) {
+      hotkey_relay_.Stop();
+      LogLineA("[hotkey_relay] stopped (elevate pref off)");
+    }
+    return;
+  }
   const auto& active_keys = live_hotkeys_.empty() ? hotkeys_ : live_hotkeys_;
-  const bool elevate = prefs_.elevate_hotkey_helper;
   if (hotkey_relay_.Running()) {
     hotkey_relay_.UpdateMapping(active_keys);
-    if (elevate && !hotkey_relay_.HelperLaunched()) {
+    if (user_requested) {
+      // Explicit toggle-on may retry a cancelled UAC prompt; routine
+      // syncs (every hotkey save) must not re-prompt.
+      hotkey_relay_.ResetHelperLaunchLatch();
+    }
+    if (!hotkey_relay_.HelperLaunched()) {
       hotkey_relay_.EnsureElevatedHelper();
     }
     return;
   }
-  // Default: no UAC. Pref elevate_hotkey_helper opts into runas helper (P1-28).
-  if (!hotkey_relay_.Start(message_hwnd_, kMsgRelayHotkey, active_keys, elevate)) {
+  if (!hotkey_relay_.Start(message_hwnd_, kMsgRelayHotkey, active_keys,
+                           /*launch_elevated=*/true)) {
     LogLineA("[hotkey_relay] Start failed");
   }
 }
@@ -2419,7 +2451,6 @@ void App::SetIconsVisible(bool visible, bool toast) {
       }
     }
     public_host_.Hide();
-    clock_widget_.SetVisible(false);
     dynamic_island_.SetVisible(false);
   } else if (!fences_hidden_ && !peek_active_) {
     ApplyPageVisibility();
@@ -2536,12 +2567,6 @@ void App::DispatchHotkey(const std::string& id) {
     OpenSettings();
   } else if (id == "notes") {
     OpenNotes();
-  } else if (id == "todos") {
-    if (!prefs_.todos_enabled) {
-      ShowToast(L"桌面待办未启用 — 请在设置 → 扩展功能中打开");
-      return;
-    }
-    OpenTodos();
   } else if (id == "page1") {
     SetPage(0);
   } else if (id == "page2") {
@@ -2583,11 +2608,15 @@ void App::CaptureHotkey(const std::wstring& key_id) {
   target->modifiers = mods;
   target->vk = vk;
   SaveHotkeys(hotkeys_);
-  ReregisterHotkeys();
+  const auto conflicts = ReregisterHotkeys();
   PushHotkeyState();
   // Suppress the just-bound chord briefly (Python _arm_after_register).
   hotkey_suppress_until_[id] = GetTickCount64() + 550;
-  ShowToast(target->label + L" → " + FormatHotkey(mods, vk));
+  // A conflict toast from ReregisterHotkeys must stay visible; a success
+  // toast here would overwrite it and claim the chord took effect.
+  if (conflicts.empty()) {
+    ShowToast(target->label + L" → " + FormatHotkey(mods, vk));
+  }
 }
 
 void App::ApplyHotkeyChord(const std::wstring& key_id,
@@ -2609,9 +2638,11 @@ void App::ApplyHotkeyChord(const std::wstring& key_id,
     target->modifiers = 0;
     target->vk = 0;
     SaveHotkeys(hotkeys_);
-    ReregisterHotkeys();
+    const auto conflicts = ReregisterHotkeys();
     PushHotkeyState();
-    ShowToast(target->label + L" → （未绑定）");
+    if (conflicts.empty()) {
+      ShowToast(target->label + L" → （未绑定）");
+    }
     return;
   }
   if (!ParseHotkey(chord, &mods, &vk) || vk == 0) {
@@ -2621,10 +2652,13 @@ void App::ApplyHotkeyChord(const std::wstring& key_id,
   target->modifiers = mods;
   target->vk = vk;
   SaveHotkeys(hotkeys_);
-  ReregisterHotkeys();
+  const auto conflicts = ReregisterHotkeys();
   PushHotkeyState();
   hotkey_suppress_until_[id] = GetTickCount64() + 550;
-  ShowToast(target->label + L" → " + FormatHotkey(mods, vk));
+  // See CaptureHotkey: never overwrite the conflict toast with success.
+  if (conflicts.empty()) {
+    ShowToast(target->label + L" → " + FormatHotkey(mods, vk));
+  }
 }
 
 int App::Run() {
@@ -2744,10 +2778,11 @@ void App::Shutdown() {
 
   // 6) save state.
   RunShutdownStep("step 6 persist", [this]() {
+    NotifyDegradedStoresOnce();
     PersistLayouts();
     SavePins(pins_);
     SaveRules(rules_);
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
   });
 
   // 7) restore desktop icons.
@@ -2767,10 +2802,9 @@ void App::Shutdown() {
   // 8) reap in-flight recording.
   RunShutdownStep("step 8 record reap", [this]() { ReapScreenRecordOnExit(); });
 
-  // 9) destroy WebView2 windows (settings/todo/search).
+  // 9) destroy WebView2 windows (settings/search).
   RunShutdownStep("step 9 webview", [this]() {
     settings_.Destroy();
-    todos_.Destroy();
     search_.Destroy();
   });
 
@@ -2788,7 +2822,6 @@ void App::Shutdown() {
   RunShutdownStep("step 11 panels", [this]() {
     public_host_.Destroy();
     dock_.Destroy();
-    clock_widget_.Destroy();
     totp_widget_.Destroy();
     dynamic_island_.Destroy();
     pet_.Destroy();
@@ -2876,24 +2909,6 @@ void App::PruneClosedPins() {
                        return !p || !p->Hwnd();
                      }),
       pins_img_.end());
-}
-
-static int GetPngEncoderClsid(CLSID* pClsid) {
-  UINT num = 0, size = 0;
-  Gdiplus::GetImageEncodersSize(&num, &size);
-  if (!size) return -1;
-  auto* info = static_cast<Gdiplus::ImageCodecInfo*>(malloc(size));
-  if (!info) return -1;
-  Gdiplus::GetImageEncoders(num, size, info);
-  for (UINT i = 0; i < num; ++i) {
-    if (wcscmp(info[i].MimeType, L"image/png") == 0) {
-      *pClsid = info[i].Clsid;
-      free(info);
-      return static_cast<int>(i);
-    }
-  }
-  free(info);
-  return -1;
 }
 
 bool App::PinImage(const std::wstring& path) {
@@ -3180,7 +3195,8 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     auto names = LoadWhitelist();
     if (index >= 0 && index < static_cast<int>(names.size())) {
       names.erase(names.begin() + index);
-      SaveWhitelist(names);
+      // 用户显式删除：删到最后一条也允许落盘空表。
+      SaveWhitelist(names, /*allow_empty=*/true);
       PushExtensionSettings();
     }
     return;
@@ -3217,17 +3233,24 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     if (index >= 0 && index < static_cast<int>(list.size())) {
       const auto& item = list[static_cast<size_t>(index)];
       const std::wstring ask =
-          std::wstring(L"确定恢复快照「") + item.name + L"」？";
+          std::wstring(L"确定恢复快照「") + item.name +
+          L"」？\n恢复将覆盖当前布局；覆盖前会自动把当前布局备份为"
+          L"「恢复前」快照，可再恢复回来。";
       if (MistConfirm(owner, L"恢复快照", ask.c_str(), MistMsgTone::Warn)) {
+        PersistLayouts();  // 让「恢复前」备份包含最新内存布局
         AppState state;
-        if (LoadSnapshotWithIcons(item.path, &state)) {
+        std::wstring restore_error;
+        if (LoadSnapshotWithIcons(item.path, &state, &restore_error)) {
           ReloadFencesFromState(state, /*heal_geometry=*/false,
                                 /*apply_dock_visibility=*/true);
           RestoreSnapshotShellIcons(item.path);
           ShowToast(L"已恢复所选快照");
           PushExtensionSettings();
         } else {
-          MistAlert(owner, L"布局快照", L"无法读取该快照。", MistMsgTone::Warn);
+          MistAlert(owner, L"布局快照",
+                    restore_error.empty() ? L"无法读取该快照。"
+                                          : restore_error.c_str(),
+                    MistMsgTone::Warn);
         }
       }
     }
@@ -3402,22 +3425,12 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
   }
   if (id == L"pet_show") {
     SetPetVisible(true);
-  } else if (id == L"todos") {
-    OpenTodos();
   } else if (id == L"search") {
     OpenSearch();
   } else if (id == L"shot") {
     StartRegionCapture();
   } else if (id == L"shot_full") {
     CaptureRegionToPng(owner);
-  } else if (id == L"minutes_browse") {
-    ConfigureMinutesFolder(owner);
-    PushExtensionSettings();
-  } else if (id == L"minutes_reset") {
-    ResetMinutesFolder();
-    PushExtensionSettings();
-  } else if (id == L"minutes_open") {
-    OpenMinutesFolder(owner);
   } else if (id == L"totp_add") {
     OpenTotpAddDialog();
   } else if (id == L"totp_export_qr") {
@@ -3425,6 +3438,11 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
   } else if (id == L"totp_account") {
     OpenTotpAccountDialog(VaultHttpLoggedIn() && !VaultHttpHasMasterKey());
   } else if (id == L"totp_enable_flow") {
+    if (totp_widget_.Importing()) {
+      ShowToast(L"正在导入验证器，完成后可切换账号");
+      PushExtensionSettings();
+      return;
+    }
     const bool unlock_mode = VaultHttpLoggedIn();
     bool local_only = false;
     const bool ok = TotpAddDialog::ShowAccountDialog(
@@ -3440,9 +3458,11 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
       totp_widget_.Reload(key);
       if (!key.empty()) SecureZeroMemory(key.data(), key.size());
     }
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     PushExtensionSettings();
     SyncPageChrome();
+  } else if (id == L"ssh_open") {
+    OpenSshTerminal();
   } else if (id == L"totp_logout") {
     LogoutTotpAccount();
   } else if (id == L"notepad_browse") {
@@ -3450,7 +3470,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
         BrowseFolderDialog(owner, L"选择 DeskNote 默认文件夹");
     if (!path.empty()) {
       prefs_.notepad_folder = path;
-      SaveAppPrefs(prefs_);
+      SavePrefsChecked();
       PushExtensionSettings();
     }
   // Retired bridge ids (wallpaper feature removed 2026-12-10): wallpaper,
@@ -3483,7 +3503,7 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
     prefs_.glass_opacity_pct = 0;
     prefs_.glass_specular_pct = 100;
     // 玻璃微调已下线：仅清存量字段，无覆盖需要再下发到分区。
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     for (auto& f : fences_) {
       if (f && f->Hwnd() && IsWindowVisible(f->Hwnd())) {
         f->RefreshLayer();
@@ -3537,7 +3557,6 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
   } else if (id == L"import_prefs") {
     ImportPrefs();
 
-
   }
 }
 
@@ -3569,8 +3588,6 @@ void App::HandleCliAction(const std::wstring& action) {
     OpenSearch();
   } else if (action == L"--shot") {
     StartRegionCapture();
-  } else if (action == L"--todos") {
-    OpenTodos();
   } else if (action == L"--peek") {
     TogglePeek();
   } else if (action == L"--new-fence" ||
@@ -3631,31 +3648,6 @@ bool App::EntryAnchorRect(RECT* anchor) {
   return false;
 }
 
-void App::OpenTodos() {
-  // 未钉住时避开当前页可见分区选位（贴近入口）；钉住时 TodoWindow
-  // 内部保持固定位置。分区移动/缩放后下次打开按新矩形重新避让。
-  std::vector<RECT> obstacles;
-  if (!fences_hidden_ && !icons_visible_intent_) {
-    for (auto& fence : fences_) {
-      if (!fence || !fence->Hwnd() ||
-          !fence->VisibleOnPage(current_page_) ||
-          !IsWindowVisible(fence->Hwnd())) {
-        continue;
-      }
-      // Tabbed fences: only the active member occupies the group's seat.
-      if (!fence->TabGroup().empty() && !fence->TabActive()) {
-        continue;
-      }
-      RECT rc{};
-      if (GetWindowRect(fence->Hwnd(), &rc)) {
-        obstacles.push_back(rc);
-      }
-    }
-  }
-  RECT anchor{};
-  const bool have_anchor = EntryAnchorRect(&anchor);
-  todos_.ShowPlaced(have_anchor ? &anchor : nullptr, obstacles);
-}
 void App::OpenSearch() {
   SearchWindow::Options opt;
   opt.desktop = prefs_.search_desktop;
@@ -3735,7 +3727,7 @@ void App::EnsureFencesVisible() {
   const bool was_hidden = fences_hidden_;
   fences_hidden_ = false;
   if (was_hidden) {
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     RefreshDesktopIcons();
     ApplyPageVisibility();
     PushExtensionSettings();
@@ -3791,13 +3783,28 @@ void App::SaveLayoutSnapshot() {
   wchar_t name[64];
   swprintf_s(name, L"snap_%04d%02d%02d_%02d%02d%02d", st.wYear, st.wMonth,
              st.wDay, st.wHour, st.wMinute, st.wSecond);
-  if (SaveSnapshotWithIcons(state, name)) {
+  bool overwrite = false;
+  if (SnapshotNameExists(name)) {
+    const std::wstring ask =
+        std::wstring(L"已存在同名快照「") + name +
+        L"」，确定覆盖它吗？\n取消则不保存本次快照。";
+    if (!MistConfirm(settings_.Hwnd(), L"保存快照", ask.c_str(),
+                     MistMsgTone::Warn)) {
+      ShowToast(L"已取消保存快照");
+      return;
+    }
+    overwrite = true;
+  }
+  if (SaveSnapshotWithIcons(state, name, overwrite)) {
     ShowToast(std::wstring(L"已保存快照：") + name);
     PushExtensionSettings();
+  } else {
+    ShowToast(L"快照保存失败，请检查磁盘空间后重试");
   }
 }
 
 void App::RestoreLayoutSnapshot() {
+  PersistLayouts();  // 让恢复时的「恢复前」备份包含最新内存布局
   AppState state;
   std::wstring applied_path;
   if (!ManageSnapshotsDialog(settings_.Hwnd(), &state, &applied_path)) {
@@ -3852,7 +3859,6 @@ void App::ReloadFencesFromState(const AppState& state, bool heal_geometry,
   SyncFenceTabGroups();
   ApplyPageVisibility();
   dock_.SetVisible(!icons_visible_intent_ && dock_visible_);
-  clock_widget_.SetVisible(false);   // 时钟挂件已移除
   dynamic_island_.SetVisible(IslandShouldShow());
   pet_.SetVisible(!icons_visible_intent_ && pet_visible_);
   NudgePetClearOfFences(pet_, fences_, current_page_);
@@ -3967,7 +3973,7 @@ void App::OnDisplayChangeTimerFired() {
 }
 
 bool App::PageLockedForFences(int page) const {
-  // User-toggled lock only. Pages 0/1 are locked for PAGE delete (IsPageLocked)
+  // User-toggled lock only. Pages 0/1 are locked for PAGE delete
   // but still allow fence create (page_bar / Python P0-11).
   if (page < 2 || page >= static_cast<int>(page_locked_.size())) {
     return false;
@@ -3988,35 +3994,6 @@ void App::TogglePageLock(int page) {
   SyncPageChrome();
   ShowToast(page_locked_[static_cast<size_t>(page)] ? L"已锁定页面"
                                                     : L"已解锁页面");
-}
-
-void App::OpenMinutes() {
-  const MistMsgResult choice = MistMessage(
-      settings_.Hwnd(), L"会议纪要",
-      L"会议纪要：\n\n"
-      L"是 = 新建 Markdown\n"
-      L"否 = 新建 Word (.docx)\n"
-      L"取消 = 更多…",
-      MistMsgKind::YesNoCancel, MistMsgTone::Info);
-  if (choice == MistMsgResult::Yes) {
-    CreateAndOpenMinutes(settings_.Hwnd());
-    return;
-  }
-  if (choice == MistMsgResult::No) {
-    CreateAndOpenMinutesDocx(settings_.Hwnd());
-    return;
-  }
-  const MistMsgResult more = MistMessage(
-      settings_.Hwnd(), L"会议纪要",
-      L"更多：\n\n是 = 打开最近纪要\n否 = 打开文件夹\n取消 = 设置文件夹",
-      MistMsgKind::YesNoCancel, MistMsgTone::Info);
-  if (more == MistMsgResult::Yes) {
-    OpenRecentMinutes(settings_.Hwnd());
-  } else if (more == MistMsgResult::No) {
-    OpenMinutesFolder(settings_.Hwnd());
-  } else if (more == MistMsgResult::Cancel) {
-    ConfigureMinutesFolder(settings_.Hwnd());
-  }
 }
 
 void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
@@ -4158,9 +4135,6 @@ void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
   if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
     push_hwnd_block(dynamic_island_.Hwnd(), 4);
   }
-  if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
-    push_hwnd_block(clock_widget_.Hwnd(), 4);
-  }
   if (pet_visible_ && pet_.Hwnd()) {
     push_hwnd_block(pet_.Hwnd(), 4);
     if (pet_.PagesHwnd()) {
@@ -4194,13 +4168,30 @@ void App::PushHotkeyState() {
   settings_hotkey_dirty_ = false;
   std::vector<SettingsWindow::HotkeyRow> rows;
   rows.reserve(hotkeys_.size());
-  for (const auto& k : hotkeys_) {
+  // Settings must show what is actually in effect (live_hotkeys_), not
+  // just the saved preference: a preferred chord occupied by another
+  // program either falls back to a runtime chord or does not fire at
+  // all, and showing the preference claimed otherwise. Before the first
+  // registration live_hotkeys_ is empty — fall back to the preference.
+  const bool have_live = live_hotkeys_.size() == hotkeys_.size();
+  for (size_t i = 0; i < hotkeys_.size(); ++i) {
+    const HotkeyDef& k = hotkeys_[i];
     SettingsWindow::HotkeyRow row;
     row.id = WidenUtf8(k.id);
     const std::string tr_key = std::string("hk_") + k.id;
     const std::wstring tr = Tr(tr_key.c_str());
     row.label = (!tr.empty() && tr != WidenUtf8(tr_key)) ? tr : k.label;
-    row.chord = FormatHotkey(k.modifiers, k.vk);
+    row.preferred = FormatHotkey(k.modifiers, k.vk);
+    row.chord = row.preferred;
+    if (have_live && k.vk != 0) {
+      const HotkeyDef& live = live_hotkeys_[i];
+      row.chord = FormatHotkey(live.modifiers, live.vk);
+      if (live.vk == 0) {
+        row.status = L"conflict";  // preferred occupied, nothing fires
+      } else if (live.modifiers != k.modifiers || live.vk != k.vk) {
+        row.status = L"fallback";  // runtime chord differs from pref
+      }
+    }
     rows.push_back(std::move(row));
   }
   settings_.SetHotkeyRows(rows);
@@ -4228,9 +4219,6 @@ void App::PushExtensionSettings() {
   }
   settings_ext_dirty_ = false;
   SettingsWindow::ExtState ext;
-  // Keep the pair aligned — settings UI exposes a single「启用会议纪要」toggle.
-  ext.minutes_enabled = prefs_.minutes_enabled;
-  ext.minutes_on_bar = prefs_.minutes_enabled;
   ext.notepad_enabled = prefs_.notepad_enabled;
   ext.elevate_hotkey_helper = prefs_.elevate_hotkey_helper;
   ext.record_enabled = prefs_.record_enabled;
@@ -4238,11 +4226,8 @@ void App::PushExtensionSettings() {
   ext.calculator_enabled = prefs_.calculator_enabled;
   ext.calculator_on_bar =
       prefs_.calculator_enabled && prefs_.calculator_on_bar;
-  ext.todos_enabled = prefs_.todos_enabled;
-  ext.todos_on_bar = prefs_.todos_enabled && prefs_.todos_on_bar;
   ext.screenshot_max_pins = prefs_.screenshot_max_pins;
   ext.record_quality = prefs_.record_quality;
-  ext.minutes_folder = MinutesFolderOverride();
   ext.notepad_folder = prefs_.notepad_folder;
   ext.record_dir = prefs_.record_output_dir;
   const auto audio_mics = ListAudioCaptureDevices();
@@ -4250,12 +4235,11 @@ void App::PushExtensionSettings() {
   if (norm_mic.empty() && !audio_mics.empty()) {
     norm_mic = audio_mics.front();
     prefs_.record_mic = norm_mic;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
   }
   ext.record_mic = norm_mic;
   ext.record_mics = audio_mics;
   // Always show install-dir defaults in placeholders (not a corrupt override).
-  ext.minutes_folder_default = JoinPath(ExeDir(), L"纪要");
   ext.notepad_folder_default = JoinPath(ExeDir(), L"笔记");
   ext.record_dir_default = JoinPath(ExeDir(), L"录屏");
   ext.page_folders.clear();
@@ -4295,8 +4279,9 @@ void App::PushExtensionSettings() {
   ext.glass_radius_override = prefs_.glass_radius_override;
   ext.glass_opacity_pct = prefs_.glass_opacity_pct;
   ext.glass_specular_pct = prefs_.glass_specular_pct;
-  ext.clock_widget_enabled = prefs_.clock_widget_enabled;
+  ext.clock_widget_enabled = false;  // 时钟挂件已移除，恒关
   ext.totp_widget_enabled = prefs_.totp_widget_enabled;
+  ext.ssh_terminal_enabled = prefs_.ssh_terminal_enabled;
   ext.totp_account_login =
       VaultHttpLoggedIn() ? VaultHttpSessionLogin() : L"";
   ext.is_admin = VaultHttpLoggedIn() && VaultHttpSessionIsAdmin();
@@ -4529,7 +4514,7 @@ void App::SetAllFenceStyle(const std::wstring& style_id) {
   prefs_.theme_id = id;
   // 分页栏样式跟随分区样式主题：切换全局分区样式时一并更新，不再单独配置。
   prefs_.page_bar_style = id;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   for (auto& fence : fences_) {
     if (fence) {
       fence->SetStyleId(id);
@@ -4550,7 +4535,7 @@ void App::SetAllFenceStyle(const std::wstring& style_id) {
 void App::SetPageBarStyle(const std::wstring& style_id) {
   const std::string id = NormalizeFenceStyleId(NarrowUtf8(style_id));
   prefs_.page_bar_style = id;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   const auto* opt = FenceStyleById(id);
   if (opt) {
     ShowToast(std::wstring(L"已更新页签颜色：") + opt->name);
@@ -4674,7 +4659,7 @@ void App::OnDesktopBlankLeftDown(LPARAM screen_pt) {
     // 点击桌面空白只收起面板，关闭功能要走设置页开关。
     totp_widget_.Hide();
     prefs_.totp_panel_open = false;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
   }
 
   // Clicking desktop blank must end any inline rename (commit, Explorer
@@ -4895,23 +4880,6 @@ void App::RepinFromUndoStack() {
   }
   InvalidateDesktopScanCache();
   RefreshDesktopIcons();
-}
-
-void App::TryShellUndoAndRepin() {
-  if (icons_visible_intent_) {
-    return;
-  }
-  PWSTR desk_raw = nullptr;
-  std::wstring desk;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk_raw)) &&
-      desk_raw) {
-    desk = desk_raw;
-    CoTaskMemFree(desk_raw);
-  }
-  if (!desk.empty()) {
-    InvokeShellFolderVerb(message_hwnd_, desk, L"undo");
-  }
-  RepinFromUndoStack();
 }
 
 void App::OnDesktopPaste(bool as_link) {
@@ -5146,60 +5114,13 @@ DWORD App::OnDesktopDropPaths(const std::vector<std::wstring>& paths) {
   return DROPEFFECT_COPY;
 }
 
-void App::ShowStockDesktopView() {
-  // Hide DeskTidy chrome without permanently clearing prefs (Python stock view).
-  for (auto& f : fences_) {
-    if (f) {
-      f->HideTransient();
-    }
-  }
-  dock_.SetVisible(false);
-  clock_widget_.SetVisible(false);
-  dynamic_island_.SetVisible(false);
-  pet_.SetVisible(false);
-  public_host_.SetItems({});
-  public_host_.Hide();
-  RestoreDesktopIconsIfHidden();
-  SetIconsVisible(true, true);
-  LogLineA("[desktop_view] stock");
-}
-
-void App::ShowOrganizedDesktopView() {
-  SetIconsVisible(false, true);
-  ReapplyNamespaceIconHiddenState();
-  EnsureHostedSystemNamespaceIcons(&pins_);
-  SavePins(pins_);
-  if (!fences_hidden_) {
-    ApplyPageVisibility();
-  }
-  dock_.SetVisible(dock_visible_);
-  clock_widget_.SetVisible(false);   // 时钟挂件已移除
-  // 本次运行内用户打开着的面板，切回整理视图时恢复。
-  // 启动时 Init 已清掉 totp_panel_open，不会开机自动弹出。
-  if (prefs_.totp_widget_enabled && prefs_.totp_panel_open) {
-    std::vector<BYTE> key = VaultHttpGetMasterKey();
-    totp_widget_.Show();
-    totp_widget_.Reload(key);
-    if (!key.empty()) SecureZeroMemory(key.data(), key.size());
-  }
-  // 灵动岛为系统默认组件：始终显示，仅当宠物挂件接管分页时让位。
-  dynamic_island_.SetVisible(IslandShouldShow());
-  pet_.SetVisible(pet_visible_);
-  SyncPageChrome();
-  RefreshDesktopIcons();
-  LogLineA("[desktop_view] organized");
-}
-
 void App::ApplyLoadedGeneralPrefs() {
   prefs_.show_fences = true;
   prefs_.double_click_hide = false;
   fences_hidden_ = false;
   SetBalancedGameModeEnabled(prefs_.balanced_game_mode);
   // 玻璃微调三字段（glass_*）已整合进预设：prefs 照常解析，加载后忽略。
-  clock_widget_.SetPosition(prefs_.clock_widget_x, prefs_.clock_widget_y);
-  clock_widget_.SetCountdown(prefs_.countdown_title, prefs_.countdown_date);
   dynamic_island_.SetAnchorY(prefs_.page_bar_anchor_y);
-  clock_widget_.SetVisible(false);   // 时钟挂件已移除
   dynamic_island_.SetVisible(IslandShouldShow());
   SyncNativeShellVerbs(prefs_.desktop_right_click_menu);
   // Public/loose visibility is derived in RefreshDesktopIcons (pin-only + floats).
@@ -5216,6 +5137,331 @@ void App::ApplyLoadedGeneralPrefs() {
   PushExtensionSettings();
 }
 
+bool App::SavePrefsChecked() {
+  if (SaveAppPrefs(prefs_)) {
+    return true;
+  }
+  // 保存失败如实报错（配置文件损坏守卫拒绝覆盖 / 磁盘不可写等）：
+  // 每次都记日志，toast 节流到至多一分钟一次，避免拖动类高频保存刷屏。
+  LogLineA("[prefs] SaveAppPrefs failed; change may not survive restart");
+  static ULONGLONG last_toast_tick = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (now - last_toast_tick >= 60000) {
+    last_toast_tick = now;
+    ShowToast(L"设置未能保存（配置文件异常或磁盘不可写），"
+              L"本次修改重启后可能丢失");
+  }
+  return false;
+}
+
+namespace {
+
+// ---- 导入配置校验 -------------------------------------------------------
+// LoadAppPrefsFromPath 是宽容解析（缺字段回落默认、类型不对也回落），
+// 直接拿它导入任意 JSON 会把当前设置冲成默认值还报成功。导入前先做
+// 结构校验：合法 JSON、顶层对象、已知字段类型正确、版本不超前、
+// 至少包含若干已知 prefs 字段（防把 layout.json 等别的文件导进来）。
+// 未知字段忽略（向前兼容）；校验不过一律拒绝且不触碰当前设置。
+enum class PrefsJsonType { Null, Bool, Number, String, Array, Object };
+
+struct PrefsJsonField {
+  PrefsJsonType type = PrefsJsonType::Null;
+  std::string number_token;                    // type == Number
+  std::vector<PrefsJsonType> array_elem_types; // type == Array
+};
+
+class PrefsJsonValidator {
+ public:
+  explicit PrefsJsonValidator(const std::string& text) : s_(text) {}
+
+  bool ParseTopObject(std::map<std::string, PrefsJsonField>* fields) {
+    SkipWs();
+    if (!Consume('{')) return false;
+    SkipWs();
+    if (Consume('}')) return AtEnd();
+    for (;;) {
+      SkipWs();
+      std::string key;
+      if (!ParseString(&key)) return false;
+      SkipWs();
+      if (!Consume(':')) return false;
+      PrefsJsonField field;
+      if (!ParseValue(1, &field)) return false;
+      if (!fields->emplace(key, std::move(field)).second) {
+        return false;  // 重复键：宽容解析取首个、校验取后个会不一致，拒绝
+      }
+      SkipWs();
+      if (Consume(',')) continue;
+      if (Consume('}')) break;
+      return false;
+    }
+    return AtEnd();
+  }
+
+ private:
+  bool AtEnd() {
+    SkipWs();
+    return pos_ == s_.size();
+  }
+  void SkipWs() {
+    while (pos_ < s_.size() &&
+           (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\r' ||
+            s_[pos_] == '\n')) {
+      ++pos_;
+    }
+  }
+  bool Consume(char c) {
+    if (pos_ < s_.size() && s_[pos_] == c) {
+      ++pos_;
+      return true;
+    }
+    return false;
+  }
+  bool ParseLiteral(const char* lit) {
+    const size_t n = std::strlen(lit);
+    if (s_.compare(pos_, n, lit) != 0) return false;
+    pos_ += n;
+    return true;
+  }
+  bool ParseString(std::string* out) {
+    if (!Consume('"')) return false;
+    out->clear();
+    while (pos_ < s_.size()) {
+      const unsigned char c = static_cast<unsigned char>(s_[pos_++]);
+      if (c == '"') return true;
+      if (c < 0x20) return false;  // 控制字符必须转义
+      if (c != '\\') {
+        out->push_back(static_cast<char>(c));
+        continue;
+      }
+      if (pos_ >= s_.size()) return false;
+      const char e = s_[pos_++];
+      switch (e) {
+        case '"': out->push_back('"'); break;
+        case '\\': out->push_back('\\'); break;
+        case '/': out->push_back('/'); break;
+        case 'b': out->push_back('\b'); break;
+        case 'f': out->push_back('\f'); break;
+        case 'n': out->push_back('\n'); break;
+        case 'r': out->push_back('\r'); break;
+        case 't': out->push_back('\t'); break;
+        case 'u': {
+          unsigned code = 0;
+          for (int i = 0; i < 4; ++i) {
+            if (pos_ >= s_.size()) return false;
+            const char h = s_[pos_++];
+            code <<= 4;
+            if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
+            else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
+            else return false;
+          }
+          // 校验只关心 ASCII 键名；非 ASCII 一律占位，不做完整解码。
+          out->push_back(code < 0x80 ? static_cast<char>(code) : '?');
+          break;
+        }
+        default: return false;
+      }
+    }
+    return false;
+  }
+  bool ParseNumber(std::string* token) {
+    const size_t begin = pos_;
+    Consume('-');
+    if (pos_ >= s_.size()) return false;
+    if (s_[pos_] == '0') {
+      ++pos_;
+    } else if (s_[pos_] >= '1' && s_[pos_] <= '9') {
+      while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
+    } else {
+      return false;
+    }
+    if (Consume('.')) {
+      if (pos_ >= s_.size() || s_[pos_] < '0' || s_[pos_] > '9') return false;
+      while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
+    }
+    if (pos_ < s_.size() && (s_[pos_] == 'e' || s_[pos_] == 'E')) {
+      ++pos_;
+      if (pos_ < s_.size() && (s_[pos_] == '+' || s_[pos_] == '-')) ++pos_;
+      if (pos_ >= s_.size() || s_[pos_] < '0' || s_[pos_] > '9') return false;
+      while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
+    }
+    *token = s_.substr(begin, pos_ - begin);
+    return true;
+  }
+  bool ParseValue(int depth, PrefsJsonField* field) {
+    if (depth > 32) return false;
+    SkipWs();
+    if (pos_ >= s_.size()) return false;
+    const char c = s_[pos_];
+    if (c == '{') {
+      ++pos_;
+      field->type = PrefsJsonType::Object;
+      SkipWs();
+      if (Consume('}')) return true;
+      for (;;) {
+        SkipWs();
+        std::string key;
+        if (!ParseString(&key)) return false;
+        SkipWs();
+        if (!Consume(':')) return false;
+        PrefsJsonField nested;
+        if (!ParseValue(depth + 1, &nested)) return false;
+        SkipWs();
+        if (Consume(',')) continue;
+        return Consume('}');
+      }
+    }
+    if (c == '[') {
+      ++pos_;
+      field->type = PrefsJsonType::Array;
+      SkipWs();
+      if (Consume(']')) return true;
+      for (;;) {
+        PrefsJsonField elem;
+        if (!ParseValue(depth + 1, &elem)) return false;
+        field->array_elem_types.push_back(elem.type);
+        SkipWs();
+        if (Consume(',')) continue;
+        return Consume(']');
+      }
+    }
+    if (c == '"') {
+      std::string v;
+      if (!ParseString(&v)) return false;
+      field->type = PrefsJsonType::String;
+      return true;
+    }
+    if (c == 't' || c == 'f') {
+      if (!ParseLiteral(c == 't' ? "true" : "false")) return false;
+      field->type = PrefsJsonType::Bool;
+      return true;
+    }
+    if (c == 'n') {
+      if (!ParseLiteral("null")) return false;
+      field->type = PrefsJsonType::Null;
+      return true;
+    }
+    if (!ParseNumber(&field->number_token)) return false;
+    field->type = PrefsJsonType::Number;
+    return true;
+  }
+
+  const std::string& s_;
+  size_t pos_ = 0;
+};
+
+bool ValidateImportedPrefsJson(const std::string& json, std::wstring* error) {
+  auto fail = [&](const std::wstring& msg) {
+    if (error) *error = msg;
+    return false;
+  };
+  if (json.empty() || json.size() > 1024 * 1024) {
+    return fail(L"文件为空或过大，不是有效的 DeskTidy 配置。");
+  }
+  std::map<std::string, PrefsJsonField> fields;
+  if (!PrefsJsonValidator(json).ParseTopObject(&fields)) {
+    return fail(L"文件不是合法的 JSON 配置（结构损坏或顶层不是对象）。");
+  }
+  // 版本：导出文件目前不写版本字段（视为 v1）；带版本字段时必须是
+  // 不超过当前支持版本的整数，过新版本拒绝，避免字段语义已变还硬导入。
+  for (const char* vkey : {"version", "schema_version", "prefs_version"}) {
+    auto it = fields.find(vkey);
+    if (it == fields.end()) continue;
+    const std::string& tok = it->second.number_token;
+    if (it->second.type != PrefsJsonType::Number ||
+        tok.find_first_of(".eE") != std::string::npos) {
+      return fail(L"配置版本字段类型不正确。");
+    }
+    const long long ver = std::atoll(tok.c_str());
+    if (ver < 1 || ver > 1) {
+      return fail(L"配置版本不受支持（可能来自更新版本的 DeskTidy）。");
+    }
+  }
+  // Retired bool keys (minutes_*, clock_widget_*, …) stay listed so
+  // exports from older versions still validate; LoadAppPrefs ignores
+  // the ones whose feature is gone.
+  static const char* kBoolFields[] = {
+      "auto_organize_on_startup", "record_enabled", "minutes_on_bar",
+      "minutes_enabled", "calculator_enabled", "todos_enabled",
+      "notepad_enabled", "record_on_bar", "calculator_on_bar",
+      "todos_on_bar", "notes_migrated", "search_desktop",
+      "search_documents", "search_downloads", "search_all_drives",
+      "search_include_open_folders", "search_include_hidden",
+      "dock_visible", "elevate_hotkey_helper", "desktop_right_click_menu",
+      "session_active", "show_fences", "double_click_hide",
+      "enable_public_desktop", "public_desktop_pref_migrated_v1",
+      "show_page_indicator", "first_run_guide_done",
+      "first_run_organize_done", "notes_search_case_sensitive",
+      "balanced_game_mode", "clock_widget_enabled", "totp_widget_enabled",
+      "totp_panel_open", "dynamic_island_enabled", "ssh_terminal_enabled",
+  };
+  static const char* kIntFields[] = {
+      "record_seconds", "record_max_mb", "record_quality", "record_fps",
+      "screenshot_max_pins", "page_bar_anchor_y", "search_max_results",
+      "search_max_depth", "search_threads", "dock_edge", "dock_opacity",
+      "update_notified_at", "public_icon_zoom", "notes_search_max_hits",
+      "notes_search_max_file_bytes", "glass_radius_override",
+      "glass_opacity_pct", "glass_specular_pct", "clock_widget_x",
+      "clock_widget_y", "totp_widget_x", "totp_widget_y",
+  };
+  static const char* kStringFields[] = {
+      "record_output_dir", "record_mic", "theme_id", "fence_style_preset",
+      "ui_theme", "theme", "notepad_folder", "update_notified_tag",
+      "page_display_mode", "page_bar_style", "last_seen_version",
+      "countdown_title", "countdown_date",
+  };
+  static const char* kStringArrayFields[] = {"exclude_patterns", "dock_items"};
+  int known = 0;
+  auto widen_key = [](const char* k) {
+    return std::wstring(k, k + std::strlen(k));
+  };
+  for (const char* k : kBoolFields) {
+    auto it = fields.find(k);
+    if (it == fields.end()) continue;
+    ++known;
+    if (it->second.type != PrefsJsonType::Bool) {
+      return fail(L"字段「" + widen_key(k) + L"」应为布尔值。");
+    }
+  }
+  for (const char* k : kIntFields) {
+    auto it = fields.find(k);
+    if (it == fields.end()) continue;
+    ++known;
+    if (it->second.type != PrefsJsonType::Number ||
+        it->second.number_token.find_first_of(".eE") != std::string::npos) {
+      return fail(L"字段「" + widen_key(k) + L"」应为整数。");
+    }
+  }
+  for (const char* k : kStringFields) {
+    auto it = fields.find(k);
+    if (it == fields.end()) continue;
+    ++known;
+    if (it->second.type != PrefsJsonType::String) {
+      return fail(L"字段「" + widen_key(k) + L"」应为字符串。");
+    }
+  }
+  for (const char* k : kStringArrayFields) {
+    auto it = fields.find(k);
+    if (it == fields.end()) continue;
+    ++known;
+    if (it->second.type != PrefsJsonType::Array) {
+      return fail(L"字段「" + widen_key(k) + L"」应为字符串数组。");
+    }
+    for (PrefsJsonType t : it->second.array_elem_types) {
+      if (t != PrefsJsonType::String) {
+        return fail(L"字段「" + widen_key(k) + L"」应为字符串数组。");
+      }
+    }
+  }
+  if (known < 3) {
+    return fail(L"文件中几乎没有 DeskTidy 配置字段，可能选错了文件。");
+  }
+  return true;
+}
+
+}  // namespace
+
 void App::ExportPrefs() {
   wchar_t path[MAX_PATH] = L"desktidy_settings.json";
   OPENFILENAMEW ofn{};
@@ -5230,7 +5476,13 @@ void App::ExportPrefs() {
   if (!GetSaveFileNameW(&ofn)) {
     return;
   }
-  SaveAppPrefsToPath(prefs_, path);
+  if (!SaveAppPrefsToPath(prefs_, path)) {
+    MistAlert(settings_.Hwnd(), L"导出失败",
+              L"配置未能写入所选文件（磁盘不可写或路径无权限），"
+              L"未生成有效的导出文件。",
+              MistMsgTone::Warn);
+    return;
+  }
   ShowToast(std::wstring(L"配置已导出到 ") + path);
 }
 
@@ -5247,13 +5499,38 @@ void App::ImportPrefs() {
   if (!GetOpenFileNameW(&ofn)) {
     return;
   }
+  // 先校验再确认：非法文件直接拒绝，当前设置原样保留、不被覆盖。
+  std::string json;
+  // Strict read caps the size before allocating (validator limit is
+  // 1 MiB; an unbounded rdbuf read of a huge file would allocate first
+  // and reject later).
+  if (!ReadUtf8FileStrict(path, &json)) {
+    MistAlert(settings_.Hwnd(), L"导入失败",
+              L"无法读取所选文件，当前设置未改变。", MistMsgTone::Warn);
+    return;
+  }
+  std::wstring error;
+  if (!ValidateImportedPrefsJson(json, &error)) {
+    MistAlert(settings_.Hwnd(), L"导入失败",
+              error + L"\n当前设置未改变。", MistMsgTone::Warn);
+    return;
+  }
   if (!MistConfirm(settings_.Hwnd(), L"确认导入",
                    L"导入配置将覆盖当前设置，是否继续？", MistMsgTone::Warn)) {
     return;
   }
-  prefs_ = LoadAppPrefsFromPath(path);
-  prefs_.ui_theme = NormalizeUiTheme(prefs_.ui_theme);
-  SaveAppPrefs(prefs_);
+  AppPrefs candidate = LoadAppPrefsFromPath(path);
+  candidate.ui_theme = NormalizeUiTheme(candidate.ui_theme);
+  // 显式导入是权威覆盖（force 绕过损坏守卫）；落盘失败则不应用、
+  // 不报成功，内存与磁盘都保持导入前设置。
+  if (!SaveAppPrefs(candidate, /*force=*/true)) {
+    MistAlert(settings_.Hwnd(), L"导入失败",
+              L"配置已校验通过，但未能写入本机设置文件，"
+              L"当前设置未改变。",
+              MistMsgTone::Warn);
+    return;
+  }
+  prefs_ = candidate;
   ApplyLoadedGeneralPrefs();
   ApplyUiThemeId(prefs_.ui_theme);
   settings_.SetOrganizePrefs(prefs_.auto_organize_on_startup);
@@ -5278,7 +5555,7 @@ void App::RequestQuit() {
     }
   }
   prefs_.session_active = false;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   PostQuitMessage(0);
 }
 
@@ -5376,12 +5653,6 @@ void App::SeatAllFencesUnderApps() {
       dock_.RefreshLayer();
     }
   }
-  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
-      clock_widget_.Hwnd()) {
-    if (seat(clock_widget_.Hwnd()) && IsWindowVisible(clock_widget_.Hwnd())) {
-      clock_widget_.RefreshLayer();
-    }
-  }
   if (IslandShouldShow() && dynamic_island_.Hwnd()) {
     if (seat(dynamic_island_.Hwnd()) &&
         IsWindowVisible(dynamic_island_.Hwnd())) {
@@ -5436,7 +5707,6 @@ void App::SeatAllFencesUnderApps() {
       }
     }
     ensure_below_settings(dock_.Hwnd());
-    ensure_below_settings(clock_widget_.Hwnd());
     ensure_below_settings(dynamic_island_.Hwnd());
     ensure_below_settings(pet_.Hwnd());
     ensure_below_settings(pet_.PagesHwnd());
@@ -5480,14 +5750,6 @@ void App::SchedulePersistLayouts() {
   // Coalesce rapid page clicks / geometry tweaks — avoid sync disk on UI path.
   KillTimer(message_hwnd_, kTimerPersistLayouts);
   SetTimer(message_hwnd_, kTimerPersistLayouts, 350, nullptr);
-}
-
-void App::ScheduleWarmFenceLayers() {
-  if (!message_hwnd_) {
-    return;
-  }
-  KillTimer(message_hwnd_, kTimerWarmFences);
-  SetTimer(message_hwnd_, kTimerWarmFences, kWarmFencesTickMs, nullptr);
 }
 
 void App::ReflowPublicFloats() {
@@ -5539,9 +5801,6 @@ void App::ReflowPublicFloats() {
   if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
     push_hwnd_block(dynamic_island_.Hwnd(), 4);
   }
-  if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
-    push_hwnd_block(clock_widget_.Hwnd(), 4);
-  }
   if (pet_visible_ && pet_.Hwnd()) {
     push_hwnd_block(pet_.Hwnd(), 4);
     if (pet_.PagesHwnd()) {
@@ -5582,7 +5841,7 @@ void App::PromptAvailableUpdate(const std::wstring& latest,
                                 const std::wstring& current,
                                 const std::wstring& html_url) {
   const std::wstring msg = L"发现新版本 " + latest + L"（当前 " + current +
-                           L"）。\n\n是：下载并静默安装\n否：打开发布页\n取消：稍后";
+                           L"）。\n\n确定：下载并静默安装\n否：打开发布页\n取消：稍后";
   HWND owner =
       (settings_.Hwnd() && IsWindowVisible(settings_.Hwnd()))
           ? settings_.Hwnd()
@@ -5641,7 +5900,7 @@ void App::OnUpdateCheckDone(UpdateCheckResult* r) {
   }
   prefs_.update_notified_tag = tag;
   prefs_.update_notified_at = now;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
 
   if (r->interactive) {
     PromptAvailableUpdate(r->latest, r->current, r->html_url);
@@ -5681,7 +5940,7 @@ void App::OnUpdateInstallDone(UpdateInstallResult* r) {
           : nullptr;
   if (!MistConfirm(
           owner, L"下载完成",
-          L"安装包已下载并通过校验。\n\n点击「是」将关闭 DeskTidy 并开始安装"
+          L"安装包已下载并通过校验。\n\n点击「确定」将关闭 DeskTidy 并开始安装"
           L"（安装过程中会显示进度窗口）。\n是否立即安装？",
           MistMsgTone::Info, /*topmost=*/true)) {
     return;
@@ -5730,7 +5989,7 @@ void App::ApplyChromeTheme() {
   // 同源派生即时重绘；隐藏面只存预设指针/读全局槽，显示时读最新，
   // 不留旧色。变色龙壁纸变化也走这里（采样色原地刷新后重推）。
   // 不联动：DeskNote 全窗、正文底、宠物/图标本体、语义色、系统
-  // 原生菜单（shell 菜单仅底色安全染色，见 theme_surface）。
+  // 原生菜单保持系统原色（MIM_BACKGROUND 只染文字区不染图标槽，会割裂）。
   const FenceStylePreset* style = FenceStyleById(prefs_.theme_id);
   if (!style) {
     style = &DefaultFenceStyle();
@@ -5743,10 +6002,8 @@ void App::ApplyChromeTheme() {
   pet_.SetPageBarStyle(style);  // Dock 页签 + 气泡 + 右键菜单
   dynamic_island_.SetFenceStyle(style);
   dock_.SetFenceStyle(style);          // 底部快捷 Dock
-  clock_widget_.SetFenceStyle(style);  // 时钟悬浮
   totp_widget_.SetFenceStyle(style);   // TOTP 面板
   search_.ApplyFenceStyle(style);      // 搜索框
-  todos_.ApplyFenceStyle(style);       // todo 悬浮
   RefreshToastTheme();                 // toast（可见时）
   settings_.ApplyStyle(style->background, style->accent, style->title);
   // 设置页/对话框 accent 注入：底维持 mist/obsidian，仅 accent 链
@@ -5763,22 +6020,27 @@ void App::ApplyChromeTheme() {
     }
   }
   ApplyTrayThemeIcon();  // 托盘图标 accent 同源
+  // SSH 终端独立进程：主题变化时转发（仅此事件探测一次互斥量，
+  // 终端未运行时零开销，绝不轮询）。
+  if (prefs_.ssh_terminal_enabled && IsDeskTermRunning()) {
+    ForwardToDeskTerm(L"--theme\n" + WidenUtf8(style_id) + L"\n" +
+                      WidenUtf8(prefs_.ui_theme));
+  }
 }
 
 void App::SyncPageChrome() {
   NormalizePageNames(&page_names_);
-  // 宠物 Dock 的工具位：纪要/验证器按「功能是否启用」走，
+  // 宠物 Dock 的工具位：验证器按「功能是否启用」走，
   // 其余工具项由 pet_.SetToolFlags 直接读 prefs（见下一行）。
-  const bool tool_minutes = prefs_.minutes_enabled;
   const bool tool_totp = prefs_.totp_widget_enabled;
   // Pet Dock and the right-side island are mutually exclusive pagination
   // chromes. *_on_bar is the island's opt-in display choice; applying it
   // again here made enabled extensions vanish in pet mode (and note had
   // no Dock flag at all). In pet mode, feature-enabled is the gate, same
-  // as minutes/TOTP. The island list below keeps its *_on_bar choices.
-  pet_.SetToolFlags(prefs_.record_enabled, tool_minutes,
-                    prefs_.calculator_enabled, prefs_.todos_enabled,
-                    tool_totp, prefs_.notepad_enabled);
+  // as TOTP. The island list below keeps its *_on_bar choices.
+  pet_.SetToolFlags(prefs_.record_enabled, prefs_.calculator_enabled,
+                    tool_totp,
+                    prefs_.notepad_enabled, prefs_.ssh_terminal_enabled);
 
   std::vector<PetWindow::FolderChip> pet_folders;
   std::vector<DynamicIsland::FolderEntry> island_folders;
@@ -5804,12 +6066,6 @@ void App::SyncPageChrome() {
     island_tools.push_back({L"search", L"搜索"});
     island_tools.push_back({L"organize", L"整理"});
     island_tools.push_back({L"note", L"笔记"});
-    if (prefs_.todos_enabled && prefs_.todos_on_bar) {
-      island_tools.push_back({L"todo", L"待办"});
-    }
-    if (prefs_.minutes_enabled && prefs_.minutes_on_bar) {
-      island_tools.push_back({L"minutes", L"纪要"});
-    }
     if (prefs_.calculator_enabled && prefs_.calculator_on_bar) {
       island_tools.push_back({L"calculator", L"计算器"});
     }
@@ -5819,14 +6075,13 @@ void App::SyncPageChrome() {
     if (prefs_.totp_widget_enabled) {
       island_tools.push_back({L"totp", L"验证"});
     }
+    if (prefs_.ssh_terminal_enabled) {
+      island_tools.push_back({L"ssh", L"终端"});
+    }
     dynamic_island_.SetTools(std::move(island_tools));
   }
   // 严格二选一：宠物 Dock 接管时隐藏灵动岛，否则显示灵动岛。
   dynamic_island_.SetVisible(IslandShouldShow());
-  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
-      clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
-    clock_widget_.AttachToDesktopLayer();
-  }
   if (IslandShouldShow() && dynamic_island_.Hwnd() &&
       IsWindowVisible(dynamic_island_.Hwnd())) {
     dynamic_island_.AttachToDesktopLayer();
@@ -6103,13 +6358,11 @@ void App::OpenLayoutEditor() {
 void App::ApplyUiThemeId(const std::string& ui_theme) {
   const std::string id = NormalizeUiTheme(ui_theme);
   prefs_.ui_theme = id;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   SetCurrentUiTheme(id);
   settings_.ApplyUiThemeVars(UiThemeCssVars(id));
-  todos_.ApplyUiTheme(id);
   search_.ApplyUiTheme(id);
   const bool light_ui = (id == "mica");
-  clock_widget_.SetLightTheme(light_ui);
   totp_widget_.SetLightTheme(light_ui);
   ApplyTrayThemeIcon();
   ApplyChromeTheme();
@@ -6230,10 +6483,6 @@ void App::RefreshSettingsList() {
   }
   settings_.SetFenceNames(names);
   // Desktop scan (ScanDesktopItems) is expensive — only when organize page asks.
-}
-
-void App::RefreshOrganizeSettingsPage() {
-  PushOrganizePage(&settings_, pins_, rules_, fences_, current_page_);
 }
 
 DWORD App::OnPathsDropped(FenceWindow* fence,
@@ -7344,7 +7593,8 @@ void App::SetWhitelistForPaths(const std::vector<std::wstring>& paths,
                   names.end());
     }
   }
-  SaveWhitelist(names);
+  // 移除路径是用户显式删除，允许删到空；添加路径 names 非空不受影响。
+  SaveWhitelist(names, /*allow_empty=*/!add);
 }
 
 void App::PruneStickyMissingPins() {
@@ -7596,10 +7846,118 @@ void App::PruneStickyMissingPins() {
 }
 
 void App::RefreshDesktopIcons() {
+  // Coalescing (audit #32, low-risk slice — the full rebuild stays on
+  // the UI thread; worker-ising it means splitting scan/apply across
+  // pins_/fences_/public_host_ and is a separate, larger change):
+  //  1. Re-entrant calls (a SetItems/Present callback asking for a
+  //     refresh mid-refresh) merge into at most 2 reruns after the
+  //     current pass instead of nesting full rebuilds.
+  //  2. A call whose inputs are identical to the last full pass and
+  //     that arrives within 2s of it skips the rebuild entirely
+  //     (burst callers: watch tick + shell notify + organize tail).
+  //     The fingerprint covers every input the body reads; the only
+  //     changes it cannot see are off-desktop pinned files and portal
+  //     folder contents changing on disk, and the 2s bound caps how
+  //     long those can go unnoticed (the next call after the window
+  //     always runs full). A dirty fence layer also forces a full
+  //     pass, so skipping can never swallow a needed Present.
+  static bool in_refresh = false;
+  static bool pending = false;
+  static uint64_t last_fingerprint = 0;
+  static ULONGLONG last_full_ms = 0;
+  if (in_refresh) {
+    pending = true;
+    return;
+  }
+  in_refresh = true;
+  int reruns = 0;
+refresh_body:
+  pending = false;
+  {
   // Owning snapshot: RebuildDockItems may scan again, and the organize worker
   // can invalidate the cache underneath — a reference would dangle.
   // Still one scan (2.5s cache); RebuildPublicItems reuses &items (no 2nd scan).
   const std::vector<DesktopItem> items = ScanDesktopItems();
+  // Keep the synchronous readers' flag correct even on a skipped pass.
+  public_visible_ = !icons_visible_intent_;
+  {
+    uint64_t fp = 1469598103934665603ull;
+    auto mix = [&fp](const void* data, size_t len) {
+      const auto* p = static_cast<const unsigned char*>(data);
+      for (size_t i = 0; i < len; ++i) {
+        fp ^= p[i];
+        fp *= 1099511628211ull;
+      }
+    };
+    auto mix_w = [&mix](const std::wstring& v) {
+      mix(v.data(), v.size() * sizeof(wchar_t));
+      const wchar_t sep = L'\n';
+      mix(&sep, sizeof(sep));
+    };
+    auto mix_s = [&mix](const std::string& v) {
+      mix(v.data(), v.size());
+      const char sep = '\n';
+      mix(&sep, sizeof(sep));
+    };
+    auto mix_i = [&mix](long long v) { mix(&v, sizeof(v)); };
+    mix_i(static_cast<long long>(items.size()));
+    for (const auto& it : items) {
+      mix_w(it.path);
+      mix_w(it.name);
+      mix_i(it.is_link ? 1 : 0);
+    }
+    mix_i(static_cast<long long>(pins_.size()));
+    for (const auto& kv : pins_) {
+      mix_w(kv.first);
+      mix_s(kv.second);
+    }
+    mix_i(static_cast<long long>(fences_.size()));
+    bool any_layer_dirty = false;
+    for (const auto& f : fences_) {
+      if (!f) {
+        mix_i(-1);
+        continue;
+      }
+      mix_s(f->Id());
+      mix_w(f->PortalPath());
+      mix_w(f->PortalBrowsePath());
+      mix_i(f->IconSizePx());
+      mix_i(f->Page());
+      mix_s(f->TabGroup());
+      mix_i(f->TabActive() ? 1 : 0);
+      if (f->LayerDirty()) {
+        any_layer_dirty = true;
+      }
+    }
+    for (const auto& v : prefs_.exclude_patterns) {
+      mix_w(v);
+    }
+    for (const auto& v : prefs_.dock_items) {
+      mix_w(v);
+    }
+    mix_i(prefs_.enable_public_desktop ? 1 : 0);
+    mix_i(icons_visible_intent_ ? 1 : 0);
+    mix_i(current_page_);
+    mix_i(fences_hidden_ ? 1 : 0);
+    mix_i(peek_active_ ? 1 : 0);
+    mix_i(static_cast<long long>(float_placements_.size()));
+    for (const auto& kv : float_placements_) {
+      mix_w(kv.first);
+      mix_i(kv.second.page);
+      mix_i(kv.second.has_pos ? 1 : 0);
+      mix_i(kv.second.page_local ? 1 : 0);
+      mix(&kv.second.rx, sizeof(kv.second.rx));
+      mix(&kv.second.ry, sizeof(kv.second.ry));
+    }
+    const ULONGLONG now_ms = GetTickCount64();
+    if (fp == last_fingerprint && last_full_ms != 0 &&
+        now_ms - last_full_ms < 2000 && !any_layer_dirty &&
+        (public_visible_ || !public_host_.HasItems())) {
+      goto refresh_done;  // inputs unchanged: skip rebuild + Present
+    }
+    last_fingerprint = fp;
+    last_full_ms = now_ms;
+  }
   // Pin-only fence membership (Python get_virtual_items_for_fence). Rule
   // matching is for 一键整理 / auto-pin — not live display — so unpinned
   // desktop files can surface as public/loose floats (P0-2/P0-3).
@@ -7773,6 +8131,12 @@ void App::RefreshDesktopIcons() {
   // Do not WarmLayerOffscreen here — Show/-32000/Hide races SetPage and can
   // leave off-page fences IsWindowVisible (ghost under apps). Hide instead.
   HideOffPageFences();
+  }  // refresh body block (see coalescing note at the top)
+refresh_done:
+  if (pending && ++reruns <= 2) {
+    goto refresh_body;
+  }
+  in_refresh = false;
 }
 
 void App::RefreshIconGrids() {
@@ -7805,9 +8169,6 @@ void App::RefreshOverlays() {
   }
   if (dock_.Hwnd() && IsWindowVisible(dock_.Hwnd())) {
     dock_.RefreshLayer();
-  }
-  if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
-    clock_widget_.RefreshLayer();
   }
   if (dynamic_island_.Hwnd() && IsWindowVisible(dynamic_island_.Hwnd())) {
     dynamic_island_.RefreshLayer();
@@ -8171,8 +8532,6 @@ void App::ApplyPageVisibility() {
   }
   // 旧版右侧页签栏已整体移除：分页器由宠物 Dock 或右侧灵动岛承载。
   dynamic_island_.SetPages(page_names_, current_page_);
-  // 时钟挂件功能已移除，永不显示。
-  clock_widget_.SetVisible(false);
   // 灵动岛为系统默认组件：始终显示，仅当宠物接管分页时让位。
   dynamic_island_.SetVisible(IslandShouldShow());
   if (!icons_visible_intent_ && dock_visible_ && dock_.HasItems() &&
@@ -8219,12 +8578,6 @@ void App::SetPage(int page) {
     island_tools.push_back({L"search", L"搜索"});
     island_tools.push_back({L"organize", L"整理"});
     island_tools.push_back({L"note", L"笔记"});
-    if (prefs_.todos_enabled && prefs_.todos_on_bar) {
-      island_tools.push_back({L"todo", L"待办"});
-    }
-    if (prefs_.minutes_enabled && prefs_.minutes_on_bar) {
-      island_tools.push_back({L"minutes", L"纪要"});
-    }
     if (prefs_.calculator_enabled && prefs_.calculator_on_bar) {
       island_tools.push_back({L"calculator", L"计算器"});
     }
@@ -8234,11 +8587,10 @@ void App::SetPage(int page) {
     if (prefs_.totp_widget_enabled) {
       island_tools.push_back({L"totp", L"验证"});
     }
+    if (prefs_.ssh_terminal_enabled) {
+      island_tools.push_back({L"ssh", L"终端"});
+    }
     dynamic_island_.SetTools(std::move(island_tools));
-  }
-  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
-      clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
-    clock_widget_.AttachToDesktopLayer();
   }
   if (IslandShouldShow() && dynamic_island_.Hwnd() &&
       IsWindowVisible(dynamic_island_.Hwnd())) {
@@ -8574,7 +8926,6 @@ void CALLBACK App::ForegroundWinEvent(HWINEVENTHOOK, DWORD, HWND hwnd, LONG,
 
 bool App::DesktopChromeMayRestack() const {
   // Market: while any owned modal owns FG chrome, do not raise/seat fences.
-  // 注：todos_ 是常驻桌面层小组件，不应阻塞 Win+D 桌面恢复与保活。
   if (settings_.IsOpen()) {
     return false;
   }
@@ -8629,11 +8980,6 @@ bool App::DesktopChromeHealthy() const {
       !mapped_attached(dock_.Hwnd())) {
     return false;
   }
-  if (prefs_.clock_widget_enabled && clock_widget_.Hwnd() &&
-      (!mapped_attached(clock_widget_.Hwnd()) ||
-       !IsOverlayAboveDefView(clock_widget_.Hwnd(), &host))) {
-    return false;
-  }
   if (IslandShouldShow() && dynamic_island_.Hwnd() &&
       (!mapped_attached(dynamic_island_.Hwnd()) ||
        !IsOverlayAboveDefView(dynamic_island_.Hwnd(), &host))) {
@@ -8659,7 +9005,7 @@ void App::RestoreDesktopChrome() {
   // Off-page fences that stay mapped under DefView ghost when an app is FG.
   HideOffPageFences();
 
-  // While settings/todos is open, do NOT re-seat fences.
+  // While settings is open, do NOT re-seat fences.
   if (session_locked_ || !DesktopChromeMayRestack()) {
     if (settings_.IsOpen() && settings_.Hwnd()) {
       SetWindowPos(settings_.Hwnd(), HWND_TOP, 0, 0, 0, 0,
@@ -8818,15 +9164,6 @@ void App::RestoreDesktopChrome() {
     reattach(dock_.Hwnd());
   } else if (dock_.Hwnd() && IsWindowVisible(dock_.Hwnd())) {
     dock_.Hide();
-  }
-  if (!icons_visible_intent_ && prefs_.clock_widget_enabled &&
-      clock_widget_.Hwnd()) {
-    const bool need_present = reattach(clock_widget_.Hwnd());
-    if (need_present && IsWindowVisible(clock_widget_.Hwnd())) {
-      clock_widget_.RefreshLayer();
-    }
-  } else if (clock_widget_.Hwnd() && IsWindowVisible(clock_widget_.Hwnd())) {
-    clock_widget_.SetVisible(false);
   }
   if (IslandShouldShow() && dynamic_island_.Hwnd()) {
     const bool need_present = reattach(dynamic_island_.Hwnd());
@@ -9088,13 +9425,13 @@ void App::OnOrganizeDone(OrganizeJobResult* job) {
 
 void App::SetOrganizeStartup(bool on) {
   prefs_.auto_organize_on_startup = on;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
 }
 
 void App::SetDockVisible(bool on) {
   dock_visible_ = on;
   prefs_.dock_visible = on;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   dock_.SetVisible(on);
   PersistLayouts();
   LogLine(L"[dock] visible=%d", on ? 1 : 0);
@@ -9102,7 +9439,7 @@ void App::SetDockVisible(bool on) {
 
 void App::SetPublicVisible(bool on) {
   prefs_.enable_public_desktop = on;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   // Toggle cross-page sharing; loose floats still need Explorer icons hidden.
   RefreshDesktopIcons();
   LogLine(L"[public] shared=%d floats=%d", on ? 1 : 0,
@@ -9124,8 +9461,6 @@ void App::SetPetVisible(bool on) {
   LogLine(L"[pet] visible=%d", on ? 1 : 0);
 }
 
-void App::ToggleDock() { SetDockVisible(!dock_visible_); }
-
 void App::TogglePet() { SetPetVisible(!pet_visible_); }
 
 void App::SetAutostart(bool on) {
@@ -9135,8 +9470,6 @@ void App::SetAutostart(bool on) {
   }
   settings_.SetToggles(dock_visible_, pet_visible_, IsNativeAutostartEnabled());
 }
-
-void App::ToggleAutostart() { SetAutostart(!IsNativeAutostartEnabled()); }
 
 void App::EditRules() {
   std::vector<std::pair<std::string, std::wstring>> hints;
@@ -9483,7 +9816,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           self->totp_widget_.Reload({});
         }
         self->prefs_.totp_panel_open = false;
-        SaveAppPrefs(self->prefs_);
+        self->SavePrefsChecked();
         self->PushExtensionSettings();
       }
     }
@@ -9647,7 +9980,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         self->totp_widget_.Reload(key);
         if (!key.empty()) SecureZeroMemory(key.data(), key.size());
         self->prefs_.totp_panel_open = true;
-        SaveAppPrefs(self->prefs_);
+        self->SavePrefsChecked();
         self->PushExtensionSettings();
       }
       return 0;
@@ -9657,7 +9990,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (self->totp_widget_.IsVisible()) {
         self->totp_widget_.Hide();
         self->prefs_.totp_panel_open = false;
-        SaveAppPrefs(self->prefs_);
+        self->SavePrefsChecked();
         self->PushExtensionSettings();
       }
       return 0;
@@ -9672,11 +10005,15 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         self->totp_widget_.Reload({});
       }
       self->prefs_.totp_panel_open = false;
-      SaveAppPrefs(self->prefs_);
+      self->SavePrefsChecked();
       self->PushExtensionSettings();
       return 0;
     }
     case kMsgTotpEnableFlow: {
+      if (self->totp_widget_.Importing()) {
+        ShowToast(L"正在导入验证器，完成后可切换账号");
+        return 0;
+      }
       HWND owner = self->settings_.IsOpen() ? self->settings_.Hwnd() : nullptr;
       const bool unlock_mode = VaultHttpLoggedIn();
       bool local_only = false;
@@ -9693,7 +10030,29 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         self->totp_widget_.Reload(key);
         if (!key.empty()) SecureZeroMemory(key.data(), key.size());
       }
-      SaveAppPrefs(self->prefs_);
+      self->SavePrefsChecked();
+      self->PushExtensionSettings();
+      self->SyncPageChrome();
+      return 0;
+    }
+    case kMsgSshDisableFlow: {
+      const int sessions = QueryDeskTermSessionCount();
+      if (sessions > 0) {
+        HWND owner = self->settings_.IsOpen() ? self->settings_.Hwnd()
+                                              : nullptr;
+        const std::wstring text =
+            L"SSH 终端仍有 " + std::to_wstring(sessions) +
+            L" 个会话连接中。关闭功能将断开全部会话并退出终端。"
+            L"确定关闭吗？";
+        if (!MistConfirm(owner, L"SSH 终端", text.c_str(),
+                         MistMsgTone::Warn)) {
+          return 0;  // 取消：开关保持开启，会话不动
+        }
+      }
+      RequestDeskTermQuit();
+      self->prefs_.ssh_terminal_enabled = false;
+      LogLineA("[ssh] enabled=0 reason=settings_toggle_confirmed");
+      self->SavePrefsChecked();
       self->PushExtensionSettings();
       self->SyncPageChrome();
       return 0;
@@ -10090,14 +10449,16 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         HMENU menu = CreatePopupMenu();
         const std::wstring ver_hdr =
             IsDevRuntime()
-                ? (L"DeskTidy v" + NativeDisplayVersion() + L" [源码版]")
+                ? (L"DeskTidy v" + NativeDisplayVersion() + L" [" +
+                   Tr("tray_dev_build") + L"]")
                 : (L"DeskTidy v" + NativeProductVersion());
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, ver_hdr.c_str());
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, 1, L"打开设置");
+        AppendMenuW(menu, MF_STRING, 1, Tr("tray_open_settings").c_str());
         AppendMenuW(menu, MF_STRING, 17, Tr("hk_organize").c_str());
         AppendMenuW(menu, MF_STRING, 13, Tr("peek").c_str());
-        AppendMenuW(menu, MF_STRING, 18, L"折叠/展开所有分区");
+        AppendMenuW(menu, MF_STRING, 18,
+                    Tr("tray_collapse_expand_all").c_str());
         AppendMenuW(menu, MF_STRING, 45,
                     Tr(self->pet_visible_ ? "pet_tray_hide" : "pet_tray_show")
                         .c_str());
@@ -10106,37 +10467,35 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           AppendMenuW(
               menu, MF_STRING, 8,
               IsScreenRecording()
-                  ? (IsScreenRecordPaused() ? L"继续录屏" : L"停止录屏")
+                  ? Tr(IsScreenRecordPaused() ? "tray_record_resume"
+                                              : "tray_record_stop")
+                        .c_str()
                   : Tr("record").c_str());
         }
 
         HMENU ext = CreatePopupMenu();
-        if (self->prefs_.todos_enabled) {
-          AppendMenuW(ext, MF_STRING, 3, Tr("todos").c_str());
-        }
         // DeskNote is a separate exe; tray entry stays (shortcuts gated by prefs).
         AppendMenuW(ext, MF_STRING, 2, Tr("notes").c_str());
-        if (self->prefs_.minutes_enabled) {
-          AppendMenuW(ext, MF_STRING, 6, Tr("minutes").c_str());
-        }
         if (self->prefs_.calculator_enabled) {
           AppendMenuW(ext, MF_STRING, 32, Tr("calculator").c_str());
         }
         AppendMenuW(ext, MF_STRING, 4, Tr("search").c_str());
         AppendMenuW(ext, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(ext, MF_STRING, 42, L"验证器");
-        AppendMenuW(ext, MF_STRING, 43, L"添加验证器…");
-        AppendMenuW(ext, MF_STRING, 44, L"验证器云同步账号…");
+        AppendMenuW(ext, MF_STRING, 42, Tr("tray_authenticator").c_str());
+        AppendMenuW(ext, MF_STRING, 43,
+                    Tr("tray_authenticator_add").c_str());
+        AppendMenuW(ext, MF_STRING, 44,
+                    Tr("tray_authenticator_account").c_str());
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(ext),
-                    L"扩展功能");
+                    Tr("tray_extensions").c_str());
 
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
         HMENU help = CreatePopupMenu();
-        AppendMenuW(help, MF_STRING, 34, L"使用说明");
+        AppendMenuW(help, MF_STRING, 34, Tr("tray_guide").c_str());
         AppendMenuW(help, MF_STRING, 10, Tr("updates").c_str());
         AppendMenuW(help, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(help, MF_STRING, 41, L"关于");
+        AppendMenuW(help, MF_STRING, 41, Tr("tray_about").c_str());
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(help),
                     Tr("help").c_str());
 
@@ -10155,14 +10514,8 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           case 2:
             self->OpenNotes();
             break;
-          case 3:
-            self->OpenTodos();
-            break;
           case 4:
             self->OpenSearch();
-            break;
-          case 6:
-            self->OpenMinutes();
             break;
           case 7:
             // 延后 180ms 启动截图，等待托盘菜单完全淡出并刷新 DWM，防止截进菜单残影。
@@ -10214,7 +10567,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                 L"\n版本 " + NativeDisplayVersion() +
                 L"\n目录 " + NativeExeDir() +
                 L"\n\n官网 / 发布页：\ngithub.com/Bowen-Yu0926/DeskTidy\n\n"
-                L"「是」打开发布页\n「否」打开使用说明";
+                L"「确定」打开发布页\n「取消」打开使用说明";
             if (MistConfirm(hwnd, L"关于 DeskTidy", about_msg.c_str(),
                             MistMsgTone::Info)) {
               ShellExecuteW(
@@ -10251,7 +10604,7 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       LogLine(L"[dpi] WM_DPICHANGED %d -> %d (chrome refresh, no fence frame scale)",
               old_dpi, new_dpi);
       // Fences-class / PerMonitorV2: fence frames are screen-space; chrome
-      // paints via GetDpiForWindow. Globally ScaleGeometryForDpi every fence
+      // paints via GetDpiForWindow. Globally scaling every fence geometry
       // from the message window's DPI delta mis-scales secondary monitors.
       const IconGridMetrics grid = QueryIconGridMetrics();
       for (auto& fence : self->fences_) {
@@ -10302,9 +10655,6 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (self->IslandShouldShow() && self->dynamic_island_.Hwnd()) {
         self->dynamic_island_.SetPages(self->page_names_, self->current_page_);
         self->dynamic_island_.RefreshLayer();
-      }
-      if (self->prefs_.clock_widget_enabled && self->clock_widget_.Hwnd()) {
-        self->clock_widget_.RefreshLayer();
       }
       self->PersistLayouts();
       return 0;
@@ -10536,8 +10886,7 @@ void App::ExportSystemLog(HWND owner) {
       << L", current=" << current_page_
       << L", fences=" << fences_.size()
       << L", pins=" << pins_.size() << L"\r\n";
-  env << L"挂件: clock=" << (prefs_.clock_widget_enabled ? 1 : 0)
-      << L", island=" << (prefs_.dynamic_island_enabled ? 1 : 0)
+  env << L"挂件: island=" << (prefs_.dynamic_island_enabled ? 1 : 0)
       << L", dock=" << (dock_visible_ ? 1 : 0)
       << L", pet=" << (pet_visible_ ? 1 : 0) << L"\r\n";
   env << L"\r\n--- 完整运行日志 ---\r\n";
@@ -10615,7 +10964,9 @@ std::vector<BYTE> App::EnsureTotpMasterKey() {
   // 重启后的场景没有密码，此时主密钥为空，云端验证码无法解密。
   // 这里弹出 Mist 现代解锁卡片（展示当前账号，也可直接切换账号或仅用本机）。
   std::vector<BYTE> key = VaultHttpGetMasterKey();
-  if (key.empty() && VaultHttpLoggedIn()) {
+  if (key.empty() && VaultHttpLoggedIn() && !totp_widget_.Importing()) {
+    // 解锁弹窗可切换账号；导入在途时不弹，避免中途换号（导入线程
+    // 另有会话代次校验兜底）。
     if (TotpAddDialog::ShowAccountDialog(nullptr, instance_, true)) {
       key = VaultHttpGetMasterKey();
     }
@@ -10626,6 +10977,10 @@ std::vector<BYTE> App::EnsureTotpMasterKey() {
 void App::OpenTotpAccountDialog(bool unlock_mode) {
   if (totp_export_in_progress_) {
     ShowToast(L"正在导出验证器，完成后可切换账号");
+    return;
+  }
+  if (totp_widget_.Importing()) {
+    ShowToast(L"正在导入验证器，完成后可切换账号");
     return;
   }
   HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
@@ -10647,6 +11002,13 @@ void App::LogoutTotpAccount() {
     ShowToast(L"正在导出验证器，完成后可退出登录");
     return;
   }
+  if (totp_widget_.Importing()) {
+    ShowToast(L"正在导入验证器，完成后可退出登录");
+    return;
+  }
+  // VaultHttpLogout 内部清在线笔记待上传队列镜像与磁盘缓存正文
+  // （vault_http.cpp ClearOnlineNoteLocalFiles），运行中的 DeskNote
+  // 再经共享会话广播清内存队列/缓存。
   VaultHttpLogout();
   VaultHttpClearMasterKey();
   if (totp_widget_.Hwnd()) {
@@ -10655,9 +11017,22 @@ void App::LogoutTotpAccount() {
   }
   // 退出云同步账号仅清理云端会话与隐藏浮窗，保留功能开关与入口（本机验证器或重新登录仍可用）。
   prefs_.totp_panel_open = false;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   PushExtensionSettings();
   ShowToast(L"已退出云同步账号");
+}
+
+void App::OpenSshTerminal() {
+  if (!prefs_.ssh_terminal_enabled) {
+    ShowToast(L"SSH 终端未启用 — 请在设置 → 扩展功能中打开");
+    return;
+  }
+  if (!LaunchOrFocusDeskTerm(prefs_.theme_id, prefs_.ui_theme)) {
+    MistAlert(settings_.IsOpen() ? settings_.Hwnd() : nullptr, L"SSH 终端",
+              L"未找到 deskTerm.exe。\n请重新编译 native（会同时生成 "
+              L"deskTerm.exe），或重新安装 DeskTidy。",
+              MistMsgTone::Warn);
+  }
 }
 
 void App::ToggleTotpWidget() {
@@ -10674,7 +11049,7 @@ void App::ToggleTotpWidget() {
   if (!prefs_.totp_widget_enabled) {
     // 入口不该出现；若被兜底调用到这里，顺手把功能打开以保持自洽。
     prefs_.totp_widget_enabled = true;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     SyncPageChrome();
   }
 
@@ -10685,7 +11060,7 @@ void App::ToggleTotpWidget() {
     }
     totp_widget_.Hide();
     prefs_.totp_panel_open = false;
-    SaveAppPrefs(prefs_);
+    SavePrefsChecked();
     PushExtensionSettings();
     return;
   }
@@ -10707,7 +11082,7 @@ void App::ToggleTotpWidget() {
     SecureZeroMemory(key.data(), key.size());
   }
   prefs_.totp_panel_open = true;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   PushExtensionSettings();
 }
 
@@ -10728,6 +11103,11 @@ void App::OpenTotpAddDialog() {
   HWND owner = settings_.IsOpen() ? settings_.Hwnd() : nullptr;
   std::vector<BYTE> key = VaultHttpGetMasterKey();
   if (key.empty()) {
+    if (totp_widget_.Importing()) {
+      // 导入在途且主密钥已被清（外部登出等）：不弹可换号的账号窗。
+      ShowToast(L"正在导入验证器，完成后可添加");
+      return;
+    }
     bool local_only = false;
     const bool ready = TotpAddDialog::ShowAccountDialog(
         owner, instance_, VaultHttpLoggedIn(), &local_only);
@@ -10755,7 +11135,7 @@ void App::OpenTotpAddDialog() {
   }
   prefs_.totp_widget_enabled = true;
   prefs_.totp_panel_open = true;
-  SaveAppPrefs(prefs_);
+  SavePrefsChecked();
   PushExtensionSettings();
   SyncPageChrome();
   if (cloud) {
@@ -10811,6 +11191,12 @@ void App::ExportTotpQr(HWND owner_hint) {
   const bool dlg_topmost = owner && owner == totp_widget_.Hwnd();
   std::vector<BYTE> key = VaultHttpGetMasterKey();
   bool local_only = false;
+  if (key.empty() && totp_widget_.Importing()) {
+    ShowToast(L"正在导入验证器，完成后可导出");
+    totp_export_in_progress_ = false;
+    totp_widget_.SetExporting(false);
+    return;
+  }
   if (key.empty()) {
     const bool ready = TotpAddDialog::ShowAccountDialog(
         owner, instance_, VaultHttpLoggedIn(), &local_only);
@@ -11034,10 +11420,13 @@ void App::AdminListUsers() {
   HWND target = message_hwnd_;
   if (!target) return;
   auto alive = admin_alive_;
-  std::thread([alive, target]() {
+  // 确认时捕获期望会话：后台线程发请求前换号则中止，不以新管理员
+  // 身份执行旧确认（请求内部复核，见 vault_session_guard.h）。
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+  std::thread([alive, target, expected]() {
     std::vector<VaultAdminUser> users;
     std::wstring err;
-    const bool ok = VaultHttpAdminListUsers(&users, &err);
+    const bool ok = VaultHttpAdminListUsers(&users, &err, expected, nullptr);
     {
       std::lock_guard<std::mutex> lk(alive->mu);
       if (!alive->alive) return;   // App 已退出
@@ -11070,10 +11459,11 @@ void App::AdminCreateUser(const std::wstring& payload) {
   HWND target = message_hwnd_;
   if (!target) return;
   auto alive = admin_alive_;
-  std::thread([alive, target, login, pwd, name, isAdmin]() mutable {
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+  std::thread([alive, target, login, pwd, name, isAdmin, expected]() mutable {
     std::wstring err;
-    const bool ok =
-        VaultHttpAdminCreateUser(login, pwd, name, isAdmin, &err);
+    const bool ok = VaultHttpAdminCreateUser(login, pwd, name, isAdmin, &err,
+                                             expected, nullptr);
     // 明文密码用完即清（pwd 是按值捕获的副本）。
     if (!pwd.empty()) {
       SecureZeroMemory(pwd.data(), pwd.size() * sizeof(wchar_t));
@@ -11104,9 +11494,11 @@ void App::AdminResetPassword(const std::wstring& payload) {
   HWND target = message_hwnd_;
   if (!target) return;
   auto alive = admin_alive_;
-  std::thread([alive, target, uid, pwd]() mutable {
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+  std::thread([alive, target, uid, pwd, expected]() mutable {
     std::wstring err;
-    const bool ok = VaultHttpAdminResetPassword(uid, pwd, &err);
+    const bool ok =
+        VaultHttpAdminResetPassword(uid, pwd, &err, expected, nullptr);
     if (!pwd.empty()) {
       SecureZeroMemory(pwd.data(), pwd.size() * sizeof(wchar_t));
     }
@@ -11134,9 +11526,10 @@ void App::AdminDeleteUser(const std::wstring& payload) {
   HWND target = message_hwnd_;
   if (!target) return;
   auto alive = admin_alive_;
-  std::thread([alive, target, uid]() {
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+  std::thread([alive, target, uid, expected]() {
     std::wstring err;
-    const bool ok = VaultHttpAdminDeleteUser(uid, &err);
+    const bool ok = VaultHttpAdminDeleteUser(uid, &err, expected, nullptr);
     {
       std::lock_guard<std::mutex> lk(alive->mu);
       if (!alive->alive) return;

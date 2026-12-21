@@ -63,7 +63,6 @@ class PublicHost {
   // Loose-float icon scale, percent of the desktop's own grid metrics.
   // 70–160 mirrors the per-fence zoom range so both surfaces feel the same.
   void SetIconZoom(int percent);
-  int IconZoom() const { return icon_zoom_; }
   // Fired after a user-driven zoom so App can persist it in prefs.
   void SetOnIconZoomChanged(std::function<void(int)> fn) {
     on_icon_zoom_changed_ = std::move(fn);
@@ -184,7 +183,6 @@ class PublicHost {
   void CopySelection();
   void CutSelection();
   void DeleteSelection(bool permanent = false);
-  void RenameSelection();
   void OpenSelection();
   bool IconLabelRect(size_t index, RECT* out) const;
   void NavigateSelection(int dx, int dy, bool extend, bool focus_only = false);

@@ -226,36 +226,6 @@ bool ClipboardGetFilesWithEffect(std::vector<std::wstring>* paths, bool* cut) {
   return !paths->empty();
 }
 
-bool ClipboardGetFiles(std::vector<std::wstring>* paths) {
-  return ClipboardGetFilesWithEffect(paths, nullptr);
-}
-
-bool ClipboardPathIsCut(const std::wstring& path) {
-  static DWORD cached_seq = 0xFFFFFFFF;
-  static std::vector<std::wstring> cached;
-  const DWORD seq = GetClipboardSequenceNumber();
-  if (seq != cached_seq) {
-    std::vector<std::wstring> files;
-    bool is_cut = false;
-    // 优先走 OleGetClipboard + 位掩码；仅在确认读到或剪贴板不含文件时缓存 seq
-    if (ClipboardGetFilesWithEffect(&files, &is_cut)) {
-      cached_seq = seq;
-      cached = is_cut ? std::move(files) : std::vector<std::wstring>{};
-    } else if (!IsClipboardFormatAvailable(CF_HDROP)) {
-      cached_seq = seq;
-      cached.clear();
-    } else {
-      cached.clear();
-    }
-  }
-  for (const auto& p : cached) {
-    if (_wcsicmp(p.c_str(), path.c_str()) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
 bool ClipboardSetText(HWND owner, const std::wstring& text) {
   if (!OpenClipboard(owner)) {
     return false;

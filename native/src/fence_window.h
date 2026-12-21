@@ -166,7 +166,6 @@ class FenceWindow {
   // floating drop hint owned by App.
   void SetOnPinDragEnd(DragDoneFn fn) { on_pin_drag_end_ = std::move(fn); }
   // Legacy whole-fence flash (prefer OLE insert/recycle preview).
-  void SetDropHighlight(bool on);
   void UpdateOleDropPreview(int x, int y);
   void ClearOleDropPreview();
   void SetOnGeometryMoved(GeometryMovedFn fn) {
@@ -174,7 +173,6 @@ class FenceWindow {
   }
   // Per-fence icon zoom percent (70..160). Persisted by app via layout field.
   void SetIconZoom(int percent);
-  int IconZoom() const { return icon_zoom_percent_; }
   int IconSizePx() const;
   // Caption lines shown for an unselected tile (1..3) and caption visibility.
   void SetLabelStyle(int lines, bool show);
@@ -218,13 +216,9 @@ class FenceWindow {
   void RetargetPinOrder(const std::wstring& from, const std::wstring& to);
   // H3: per-page geometry / visibility.
   void SetPageGeometry(int page, const FencePageGeometry& geo);
-  const std::map<int, FencePageGeometry>& PageGeometries() const {
-    return page_geometries_;
-  }
   FencePageGeometry GeometryForPage(int page) const;
   // present=false: move/resize only (page-switch batches Present after show).
   void ApplyPageGeometry(const FencePageGeometry& geo, bool present = true);
-  bool Visible() const { return visible_; }
   void SetVisible(bool visible) { visible_ = visible; }
   bool VisibleOnPage(int page) const;
   void SetOrganizeKinds(std::vector<std::string> kinds);
@@ -234,7 +228,6 @@ class FenceWindow {
   // H6: replace fixed grid constants with queried metrics.
   void SetIconGrid(const IconGridMetrics& m);
   // H5: rescale window rect + per-page geometry for a DPI change.
-  void ScaleGeometryForDpi(int old_dpi, int new_dpi);
 
   void SetItems(std::vector<DesktopItem> items);
   // After STA icon preload: fill nullptr cells from the master cache + Present.
@@ -249,7 +242,6 @@ class FenceWindow {
   const std::string& TabGroup() const { return tab_group_; }
   void SetTabGroup(const std::string& group);
   const std::wstring& TabTitle() const { return tab_title_; }
-  void SetTabTitle(const std::wstring& title) { tab_title_ = title; }
   bool TabActive() const { return tab_active_; }
   void SetTabActive(bool active);
   // Tab strip labels/ids supplied by App (sibling members in layout order).
@@ -284,7 +276,6 @@ class FenceWindow {
   bool SortDescending() const { return sort_desc_; }
   void SetSortDescending(bool desc);
   void SetViewMode(const std::string& mode);
-  const std::string& ViewMode() const { return view_mode_; }
   // 单分区样式覆盖（不透明度 / 圆角 / 自定义配色）已下线：渲染一律取预设
   // 值。以下方法与对应成员仅为存量布局的解析/回写兼容而保留——数值照常
   // 读写，但 ApplyStyle / PresentLayered 不再咨询，改之不影响外观。
@@ -313,7 +304,6 @@ class FenceWindow {
   bool IsCollapsible() const { return collapsible_; }
   void SetCollapsed(bool collapsed, bool persist = true);
   void ToggleCollapsed();
-  bool AutoHide() const { return auto_hide_; }
   void SetAutoHide(bool on);
   bool IsPositionLocked() const { return position_locked_; }
   void SetPositionLocked(bool locked);
@@ -467,7 +457,6 @@ class FenceWindow {
   void EnsureDropTarget();
   void ShowIconMenu(int index, POINT screen);
   void RenameItem(int index);
-  void RecycleItem(int index);
   // Drop onto hosted Recycle Bin pin → FO_DELETE (not pin-into-fence).
   bool IsRecycleBinIconAt(int x, int y) const;
   // Explorer: drop onto a folder icon → import into that directory.
