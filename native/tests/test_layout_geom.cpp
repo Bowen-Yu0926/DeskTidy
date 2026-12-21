@@ -22,20 +22,34 @@ void Expect(bool ok, const char* msg) {
 }
 
 std::vector<FenceLayout> UserResizedSystemRow() {
+  const RECT work = PrimaryWorkArea();
+  const int ww = (std::max)(1, static_cast<int>(work.right - work.left));
+  const int wh = (std::max)(1, static_cast<int>(work.bottom - work.top));
+  // 1920x1080+ 保留原始回归像素；无头 CI 窄屏（如 1024x768）按工作区比例落入屏内，
+  // 避免触发正常的 ClampRectToWorkArea / PromoteHomePageGeometries 越界保护。
+  const bool full_hd = (ww >= 1920 && wh >= 650);
+  const int cx = full_hd ? 14 : (work.left + 8);
+  const int cy = full_hd ? 0 : work.top;
+  const int row_h =
+      full_hd ? 573 : (std::max)(kFenceMinH, (std::min)(573, wh * 60 / 100));
+  const int sw = full_hd ? 275 : (std::max)(kFenceMinW, ww * 20 / 100);
+  const int cw = full_hd ? 1631 : (std::max)(kFenceMinW, ww - sw - 32);
+  const int sx = full_hd ? 1645 : (cx + cw + 8);
+
   std::vector<FenceLayout> fences;
   FenceLayout common;
   common.id = "system_common";
   common.title = L"常用";
   common.page = 0;
-  common.x = 14;
-  common.y = 0;
-  common.w = 1631;
-  common.h = 573;
+  common.x = cx;
+  common.y = cy;
+  common.w = cw;
+  common.h = row_h;
   FencePageGeometry cg;
-  cg.x = 14;
-  cg.y = 0;
-  cg.w = 1631;
-  cg.h = 573;
+  cg.x = cx;
+  cg.y = cy;
+  cg.w = cw;
+  cg.h = row_h;
   common.page_geometries[0] = cg;
   fences.push_back(common);
 
@@ -43,15 +57,15 @@ std::vector<FenceLayout> UserResizedSystemRow() {
   side.id = "system_software_side";
   side.title = L"其他";
   side.page = 0;
-  side.x = 1645;
-  side.y = 0;
-  side.w = 275;
-  side.h = 573;
+  side.x = sx;
+  side.y = cy;
+  side.w = sw;
+  side.h = row_h;
   FencePageGeometry sg;
-  sg.x = 1645;
-  sg.y = 0;
-  sg.w = 275;
-  sg.h = 573;
+  sg.x = sx;
+  sg.y = cy;
+  sg.w = sw;
+  sg.h = row_h;
   side.page_geometries[0] = sg;
   fences.push_back(side);
   return fences;
@@ -63,30 +77,10 @@ int main() {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   // 1) Automatic heal must NOT reset intentional narrow/wide user sizes.
   {
-    const RECT work = PrimaryWorkArea();
-    const int ww = (std::max)(1, static_cast<int>(work.right - work.left));
-    const int wh = (std::max)(1, static_cast<int>(work.bottom - work.top));
     auto fences = UserResizedSystemRow();
-    // 适配无头 CI runner（如 1024x768）：在窄屏上按工作区比例缩放自定义宽高，
-    // 避免触发正常的 ClampRectToWorkArea 越界裁切而误判。
-    int exp_cw = 1631;
-    int exp_sw = 275;
-    int exp_h = 573;
-    if (ww < 1920 || wh < 600) {
-      exp_h = (std::max)(kFenceMinH, (std::min)(exp_h, wh * 60 / 100));
-      exp_sw = (std::max)(kFenceMinW, ww * 20 / 100);
-      exp_cw = (std::max)(kFenceMinW, ww - exp_sw - 32);
-      fences[0].x = work.left + 8;
-      fences[0].y = work.top;
-      fences[0].w = exp_cw;
-      fences[0].h = exp_h;
-      fences[0].page_geometries[0] = {fences[0].x, fences[0].y, exp_cw, exp_h};
-      fences[1].x = fences[0].x + exp_cw + 8;
-      fences[1].y = work.top;
-      fences[1].w = exp_sw;
-      fences[1].h = exp_h;
-      fences[1].page_geometries[0] = {fences[1].x, fences[1].y, exp_sw, exp_h};
-    }
+    const int exp_cw = fences[0].w;
+    const int exp_sw = fences[1].w;
+    const int exp_h = fences[0].h;
     HealFenceLayouts(&fences);
     Expect(fences[0].w == exp_cw && fences[0].h == exp_h,
            "heal keeps custom common size");
@@ -97,14 +91,18 @@ int main() {
   // 2) Divergent page_geometries (user intent) promote over stale top-level.
   {
     auto fences = UserResizedSystemRow();
+    const int exp_cx = fences[0].x;
+    const int exp_cw = fences[0].w;
+    const int exp_sx = fences[1].x;
+    const int exp_sw = fences[1].w;
     fences[0].x = 0;
-    fences[0].w = 1280;
-    fences[1].x = 1284;
-    fences[1].w = 636;
+    fences[0].w = exp_cw - 120;
+    fences[1].x = exp_cw - 116;
+    fences[1].w = exp_sw + 100;
     PromoteHomePageGeometries(&fences);
-    Expect(fences[0].w == 1631 && fences[0].x == 14,
+    Expect(fences[0].w == exp_cw && fences[0].x == exp_cx,
            "promote restores common from page_geometries");
-    Expect(fences[1].w == 275 && fences[1].x == 1645,
+    Expect(fences[1].w == exp_sw && fences[1].x == exp_sx,
            "promote restores side from page_geometries");
   }
 
