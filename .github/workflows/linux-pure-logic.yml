@@ -7,13 +7,20 @@ name: Linux Pure-Logic Gate
 # coverage floors (scripts/check_linux_pure_logic.py), cppcheck and
 # clang-tidy (.clang-tidy). Win32 TUs are out of scope here by design;
 # widen the analysed set as modules are extracted to pure headers.
+# Also the fast WebView CSP gate (AUDIT4 R2): asset-page edits trigger
+# this workflow so a stale inline-script hash goes red in seconds on
+# Ubuntu, not after the Windows build; build-check/release re-check it.
 on:
   push:
     branches: [main]
     paths:
       - 'native/src/**'
       - 'native/tests/**'
+      - 'native/assets/**'
       - 'scripts/check_linux_pure_logic.py'
+      - 'scripts/check_webview_csp.py'
+      - 'scripts/check_i18n_hardcoded.py'
+      - 'scripts/i18n_hardcoded_baseline.txt'
       - '.clang-tidy'
       - '.github/workflows/linux-pure-logic.yml'
   pull_request:
@@ -21,7 +28,11 @@ on:
     paths:
       - 'native/src/**'
       - 'native/tests/**'
+      - 'native/assets/**'
       - 'scripts/check_linux_pure_logic.py'
+      - 'scripts/check_webview_csp.py'
+      - 'scripts/check_i18n_hardcoded.py'
+      - 'scripts/i18n_hardcoded_baseline.txt'
       - '.clang-tidy'
       - '.github/workflows/linux-pure-logic.yml'
   workflow_dispatch:
@@ -39,6 +50,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify WebView CSP hashes
+        run: python3 scripts/check_webview_csp.py
+
+      # AUDIT5: no new hardcoded Chinese string literals in native/src
+      # beyond the frozen exemption baseline (new UI text goes through
+      # Tr()/TrFmt() in i18n.cpp). Self-test first so a lexer regression
+      # cannot silently pass everything.
+      - name: i18n hardcoded-Chinese gate
+        run: |
+          python3 scripts/check_i18n_hardcoded.py --self-test
+          python3 scripts/check_i18n_hardcoded.py
 
       - name: Install static-analysis tools
         run: |

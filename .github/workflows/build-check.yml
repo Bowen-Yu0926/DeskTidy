@@ -26,11 +26,27 @@ concurrency:
 jobs:
   build:
     runs-on: windows-2022
-    # Full native build + 22 test targets; a hung compiler/test must fail
+    # Full native build + 29 test targets; a hung compiler/test must fail
     # the job instead of burning the 6h default.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Verify WebView CSP hashes
+        shell: pwsh
+        run: |
+          # AUDIT4 R2: inline scripts in native/assets pages are pinned by
+          # sha256 in each page's CSP meta. Editing one without re-running
+          # `python scripts/check_webview_csp.py --write` ships a page the
+          # CSP silently blocks at runtime — fail here, before the build.
+          python scripts/check_webview_csp.py
+          if ($LASTEXITCODE -ne 0) {
+            throw 'WebView CSP check failed — run scripts/check_webview_csp.py --write and commit the refreshed hashes'
+          }
 
       - name: Prepare Visual Studio 2022 C++ toolchain
         shell: pwsh
@@ -97,7 +113,10 @@ jobs:
       - name: Build and run all native tests
         shell: pwsh
         run: |
-          # All 23 headless test targets from native/CMakeLists.txt. Previously
+          # All 30 headless test targets from native/CMakeLists.txt. Keep
+          # this list in sync with release.yml (same targets, same order);
+          # linux-pure-logic runs the Win32-free subset via
+          # scripts/check_linux_pure_logic.py. Previously
           # only test_update_verify ran here; the others were compile-only in
           # local build.bat runs, so a logic regression could sit undetected.
           # Every test returns non-zero on failure. Run them all (don't stop
@@ -121,13 +140,19 @@ jobs:
             'test_vault_session_guard',
             'test_screen_record_name',
             'test_security_guards',
+            'test_desktop_icon_fingerprint',
+            'test_display_geom_core',
+            'test_lifecycle_guard',
+            'test_long_path',
+            'test_ssh_output_queue',
             'test_notes_title_model',
             'test_notes_text_model',
             'test_pin_store_model',
             'test_app_prefs_parse',
             'test_notes_cloud_model',
             'test_pet_pack_guard',
-            'test_desktop_refresh_guard'
+            'test_desktop_refresh_guard',
+            'test_audit5_small_fixes'
           )
           $failed = @()
           foreach ($t in $tests) {

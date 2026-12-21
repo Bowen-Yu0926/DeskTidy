@@ -242,6 +242,10 @@ add_executable(deskTerm WIN32
   src/ui_theme.cpp
   src/fence_style.cpp
   src/brand_mark.cpp
+  # Save-failure toast drain (AUDIT5 part1): toast.cpp needs
+  # desktop_shell.cpp's overlay seating helpers.
+  src/toast.cpp
+  src/desktop_shell.cpp
   src/log.cpp
   src/deskterm_version.rc
   src/deskterm_icon.rc
@@ -307,6 +311,16 @@ target_link_libraries(desktidy_native PRIVATE
   gdiplus comdlg32 crypt32 winhttp bcrypt msimg32 version propsys wtsapi32
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2-x64/WebView2LoaderStatic.lib
 )
+
+# longPathAware manifest (AUDIT4 P1-6): merge src/app.manifest into all
+# three executables. /MANIFESTINPUT is generator-independent (VS and
+# Ninja+MSVC both honour it); listing the .manifest as a source is not.
+if(MSVC)
+  foreach(_dt_target desktidy_native deskNote deskTerm)
+    target_link_options(${_dt_target} PRIVATE
+      "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/app.manifest")
+  endforeach()
+endif()
 
 # 避免 desktidy_native 与 deskNote 的 POST_BUILD 并发复制相同资产文件引发共享冲突
 add_dependencies(desktidy_native deskNote deskTerm)
@@ -760,6 +774,20 @@ endif()
 # header-only pure logic (debounce max-wait, background-scan coalescing,
 # allocation-free path identity), no Win32 — also runs on Linux:
 #   g++ -std=c++17 -I native/src native/tests/test_desktop_refresh_guard.cpp
+# Lifecycle/IPC/refresh guards (AUDIT4 core batch): lifecycle_guard.h +
+# vault_refresh_guard.h are header-only pure logic, no Win32 — also
+# runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_lifecycle_guard.cpp
+add_executable(test_lifecycle_guard
+  tests/test_lifecycle_guard.cpp
+)
+target_include_directories(test_lifecycle_guard PRIVATE src)
+target_compile_definitions(test_lifecycle_guard PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_lifecycle_guard PRIVATE /W4 /permissive- /utf-8)
+endif()
+
 add_executable(test_desktop_refresh_guard
   tests/test_desktop_refresh_guard.cpp
 )
@@ -768,4 +796,72 @@ target_compile_definitions(test_desktop_refresh_guard PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
   target_compile_options(test_desktop_refresh_guard PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Display geometry core (AUDIT4 A1/A2/A3/A4): display_geom_core.h is
+# header-only pure logic (rescue clamp, fingerprint format, per-DPI grid
+# scaling, record session decision), no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_display_geom_core.cpp
+add_executable(test_display_geom_core
+  tests/test_display_geom_core.cpp
+)
+target_include_directories(test_display_geom_core PRIVATE src)
+target_compile_definitions(test_display_geom_core PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_display_geom_core PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# SSH output queue (AUDIT4 P1-7): ssh_output_queue.h is header-only pure
+# logic (bounded queue, backpressure, no-drop), no Win32 — also runs on
+# Linux: g++ -std=c++17 -I native/src native/tests/test_ssh_output_queue.cpp
+add_executable(test_ssh_output_queue
+  tests/test_ssh_output_queue.cpp
+)
+target_include_directories(test_ssh_output_queue PRIVATE src)
+target_compile_definitions(test_ssh_output_queue PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_ssh_output_queue PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Long-path prefixing (AUDIT4 P1-6): LongPathForWin32 is header-only pure
+# logic in paths_util.h, no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_long_path.cpp
+add_executable(test_long_path
+  tests/test_long_path.cpp
+)
+target_include_directories(test_long_path PRIVATE src)
+target_compile_definitions(test_long_path PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_long_path PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Icon fingerprint (AUDIT4 A5): desktop_icon_fingerprint.h is header-only
+# pure logic (mtime/size mix, change proof), no Win32 — also runs on
+# Linux: g++ -std=c++17 -I native/src native/tests/test_desktop_icon_fingerprint.cpp
+add_executable(test_desktop_icon_fingerprint
+  tests/test_desktop_icon_fingerprint.cpp
+)
+target_include_directories(test_desktop_icon_fingerprint PRIVATE src)
+target_compile_definitions(test_desktop_icon_fingerprint PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_desktop_icon_fingerprint PRIVATE /W4 /permissive- /utf-8)
+endif()
+# AUDIT5 immediate small-fix guards: pet_tick_guard.h (occlusion
+# throttle), icon_reuse_guard.h (fingerprint reuse pool + layer cache
+# cap), update_release_guard.h (tag binding + request-target query),
+# rule_migration_guard.h (marker/save transaction) — header-only pure
+# logic, no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_audit5_small_fixes.cpp
+add_executable(test_audit5_small_fixes
+  tests/test_audit5_small_fixes.cpp
+)
+target_include_directories(test_audit5_small_fixes PRIVATE src)
+target_compile_definitions(test_audit5_small_fixes PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_audit5_small_fixes PRIVATE /W4 /permissive- /utf-8)
 endif()

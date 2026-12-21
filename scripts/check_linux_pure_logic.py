@@ -40,6 +40,11 @@ PURE_TESTS = [
     "test_pin_store_model",
     "test_app_prefs_parse",
     "test_notes_cloud_model",
+    "test_ssh_output_queue",
+    "test_long_path",
+    "test_desktop_icon_fingerprint",
+    "test_display_geom_core",
+    "test_audit5_small_fixes",
 ]
 
 # Extracted model headers with a per-header line-coverage floor (%).
@@ -56,6 +61,8 @@ COVERAGE_TESTS = [
     "test_pin_store_model",
     "test_app_prefs_parse",
     "test_notes_cloud_model",
+    "test_pet_pack_guard",
+    "test_lifecycle_guard",
 ]
 
 CXX = shutil.which("g++") or shutil.which("c++")
