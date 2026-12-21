@@ -2,15 +2,15 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-1hICvwoVrch9XXBeiegyETys7LbRwd7VCy1pY2RYi2A=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-xCbMxkGaRKuTuYA0ienaw1kpgg7SDZ2Ab13/PqLBcHg=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>验证器云同步账号</title>
+<title>登录云同步账号</title>
 <style>
-  /* 与 account_login.html 共用同一套登录框结构/token（标题+说明、状态/
-     错误横幅、字段、主按钮、浏览器登录、底部取消）；宿主注入六主题
-     派生 vars 覆盖浅色回退，本页不写死蓝色底/边框。功能差异只保留
-     本框的解锁态（已登录账号 pill + 切换账号）、本机模式入口与
-     高级同步服务器地址。 */
+  /* 与 account_login.html 共用同一套登录框骨架/token（品牌头、状态/错误
+     横幅、带图标字段、记住账号、主按钮、浏览器授权卡片、等待授权面板、
+     底部弱取消）；宿主注入六主题派生 vars 覆盖浅色回退，本页不写死
+     蓝色底/边框。功能差异只保留本框的解锁态（账号卡 + 本机模式 +
+     切换账号/退出登录）与高级同步服务器地址。 */
   :root {
     --card: #FFFFFF; --card-sub: #EDF1F4;
     --border: #D9E1E8; --border-hover: #C3CFDA;
@@ -21,8 +21,11 @@
     --nav-active: #3D68AC;
     --primary: #4F7EC4; --primary-hover: #3D68AC;
     --danger: #D83931; --danger-soft: #FDECEC;
+    /* success/warn 宿主暂未注入（settings 侧同名 token 的浅色值回退）。 */
+    --success: #1F7A4D; --success-soft: #E6F2EA;
+    --warn: #B07414;
     --shadow-lg: 0 18px 48px rgba(31, 46, 61, 0.22);
-    --radius: 12px;
+    --radius: 14px;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -38,7 +41,7 @@
   #card {
     width: 100%; max-width: 380px; margin: auto; position: relative;
     background: var(--card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 20px 22px 16px;
+    border-radius: var(--radius); padding: 16px 22px 13px;
     box-shadow: var(--shadow-lg);
     animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -56,59 +59,153 @@
   #close:hover { background: var(--hover); color: var(--text); }
   #close:disabled { opacity: 0.45; cursor: default; }
   #close:disabled:hover { background: transparent; color: var(--faint); }
+  /* 品牌头：叠层标志（同 settings.html brand-mark）+ 标题 + 说明，居中。 */
+  .brand-head { text-align: center; margin-bottom: 12px; }
+  .brand-mark { width: 38px; height: 38px; margin: 0 auto 8px; }
+  .brand-mark svg { width: 38px; height: 38px; display: block; }
   .head-title {
-    margin: 0 28px 4px 0; font-size: 16px; font-weight: 600; color: var(--text);
+    margin: 0 0 5px; font-size: 17px; line-height: 1.3; font-weight: 600; color: var(--text);
   }
-  .head-sub { margin: 0 0 12px; font-size: 12px; color: var(--muted); line-height: 1.5; }
-  /* 状态（进行中，accent）与错误（danger）分开：进行中不再染红。 */
+  .head-sub {
+    margin: 0; font-size: 12px; color: var(--muted); line-height: 1.55;
+    white-space: pre-line;
+  }
+  /* 状态（进行中，accent）与错误（danger 软底 + 图标）分开。 */
   .banner {
     display: none; margin-bottom: 12px; padding: 8px 12px; border-radius: 10px;
     font-size: 12px; line-height: 1.5;
   }
-  .banner.show { display: block; }
-  #status-box { background: var(--accent-soft); color: var(--nav-active); }
-  #error-box { background: var(--danger-soft); color: var(--danger); }
-  /* 已登录未解锁：当前账号 pill + 切换账号（本框独有）。 */
-  .account-pill {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 8px; padding: 9px 12px; margin-bottom: 14px;
-    border-radius: 10px; background: var(--accent-soft);
-    border: 1px solid var(--accent-border);
+  .banner.show { display: flex; align-items: center; gap: 8px; }
+  .banner svg {
+    width: 16px; height: 16px; flex-shrink: 0;
+    stroke: currentColor; fill: none; stroke-width: 1.8;
+    stroke-linecap: round; stroke-linejoin: round;
   }
-  .account-pill .acct-name {
+  #status-box { background: var(--accent-soft); color: var(--nav-active); }
+  #error-box {
+    background: var(--danger-soft);
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    color: var(--danger);
+  }
+  /* 已登录未解锁：账号卡（头像首字母 + 账号名 + 已登录徽标）。 */
+  .account-card {
+    display: flex; align-items: center; gap: 11px;
+    padding: 11px 13px; margin-bottom: 14px;
+    border-radius: 12px; background: var(--card-sub);
+    border: 1px solid var(--border);
+  }
+  .acct-avatar {
+    width: 38px; height: 38px; flex-shrink: 0; border-radius: 50%;
+    background: var(--accent-soft); color: var(--nav-active);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; font-weight: 600; text-transform: uppercase;
+  }
+  .acct-main { flex: 1; min-width: 0; }
+  .acct-name {
     font-weight: 600; color: var(--text); overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap;
   }
-  .account-pill .acct-label { font-size: 11px; color: var(--muted); }
-  .link-btn {
-    border: none; background: none; padding: 2px 4px;
-    color: var(--nav-active); font-size: 12px; cursor: pointer;
-    font-family: inherit; white-space: nowrap;
+  .acct-sub { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+  .acct-badge {
+    flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px;
+    background: var(--success-soft);
+    background: color-mix(in srgb, var(--success) 14%, transparent);
+    color: var(--success);
+    color: color-mix(in srgb, var(--success) 72%, var(--text));
+    font-size: 11px; font-weight: 600;
   }
-  .link-btn:hover { text-decoration: underline; }
-  .link-btn:disabled { opacity: 0.55; cursor: default; text-decoration: none; }
+  .acct-badge::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--success);
+  }
+  .link-btn {
+    border: none; background: none; padding: 4px 6px; border-radius: 6px;
+    color: var(--nav-active); font-size: 12.5px; cursor: pointer;
+    font-family: inherit; white-space: nowrap;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  .link-btn:hover { background: var(--hover); }
+  .link-btn:disabled { opacity: 0.5; cursor: default; }
+  .link-btn:disabled:hover { background: none; }
+  .link-btn.danger { color: var(--danger); }
   .adv { margin: 2px 0 12px; font-size: 12px; color: var(--muted); }
   .adv summary { cursor: pointer; color: var(--muted); }
   .adv summary:hover { color: var(--text); }
   .adv .field { margin-top: 8px; margin-bottom: 0; }
-  .field { margin-bottom: 10px; }
+  .field { margin-bottom: 9px; }
   .field label {
     display: block; margin-bottom: 5px;
-    font-size: 12px; color: var(--muted); font-weight: 500;
+    font-size: 12px; line-height: 1.35; color: var(--muted); font-weight: 500;
   }
-  .field input {
-    width: 100%; height: 36px; padding: 0 11px;
+  /* 字段内嵌图标：边框/聚焦描边在 wrap 上，input 本身无边框。 */
+  .input-wrap {
+    display: flex; align-items: center; gap: 2px; height: 38px;
+    padding: 0 6px 0 11px;
     border: 1px solid var(--border-hover); border-radius: 10px;
-    font: inherit; color: var(--text); background: var(--card-sub);
-    transition: border-color 140ms ease;
+    background: var(--card-sub);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
   }
-  .field input:focus { border-color: var(--accent); }
-  .field input.error { border-color: var(--danger); }
+  .input-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .input-wrap:has(input.error) { border-color: var(--danger); }
+  .input-wrap:has(input.error):focus-within {
+    box-shadow: 0 0 0 3px var(--danger-soft);
+  }
+  .input-wrap > svg {
+    width: 16px; height: 16px; flex-shrink: 0; color: var(--faint);
+    stroke: currentColor; fill: none; stroke-width: 1.7;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .input-wrap:focus-within > svg { color: var(--accent); }
+  .field input {
+    flex: 1; min-width: 0; height: 100%; padding: 0 6px;
+    border: none; outline: none; background: transparent;
+    font: inherit; color: var(--text);
+  }
   .field input:disabled { opacity: 0.6; }
+  .eye-btn {
+    width: 28px; height: 28px; flex-shrink: 0; border: none;
+    background: transparent; color: var(--faint); border-radius: 8px;
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  .eye-btn:hover { background: var(--hover); color: var(--text); }
+  .eye-btn:disabled { opacity: 0.45; cursor: default; }
+  .eye-btn svg {
+    width: 17px; height: 17px;
+    stroke: currentColor; fill: none; stroke-width: 1.7;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .eye-btn .eye-off { display: none; }
+  .eye-btn.showing .eye-on { display: none; }
+  .eye-btn.showing .eye-off { display: block; }
+  /* 大写锁定提示预留位：常占一行高，显隐不跳版。 */
+  #caps-hint {
+    height: 16px; margin: -4px 0 4px; font-size: 11.5px;
+    color: var(--warn);
+    color: color-mix(in srgb, var(--warn) 78%, var(--text));
+    visibility: hidden;
+  }
+  #caps-hint.show { visibility: visible; }
+  .remember-row {
+    display: flex; align-items: center; gap: 7px; margin-bottom: 11px; line-height: 1.35;
+    font-size: 12.5px; color: var(--text);
+  }
+  .remember-row input[type="checkbox"] {
+    width: 15px; height: 15px; margin: 0; accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .remember-row label { cursor: pointer; }
+  .remember-row .spacer { flex: 1; }
+  .remember-row .hint { font-size: 11.5px; color: var(--faint); }
+  /* 主按钮：全框唯一强色。 */
   #submit {
-    width: 100%; height: 36px; margin-top: 2px;
-    background: var(--primary); border: 1px solid transparent; border-radius: 8px;
-    color: #fff; font: inherit; font-size: 13px; font-weight: 600;
+    width: 100%; height: 38px;
+    background: var(--primary); border: 1px solid transparent; border-radius: 10px;
+    color: #fff; font: inherit; font-size: 13.5px; font-weight: 600;
     cursor: pointer; transition: background 140ms ease, transform 140ms ease;
     display: flex; align-items: center; justify-content: center; gap: 7px;
   }
@@ -123,45 +220,104 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   #submit.loading .spin { display: block; }
+  /* 仅使用本机模式：主按钮下的次按钮（解锁/登录两态同位）。 */
+  #btn-local {
+    width: 100%; height: 38px; margin-top: 9px; border-radius: 10px;
+    background: var(--card); border: 1px solid var(--border-hover);
+    color: var(--text); font: inherit; font-size: 13px; font-weight: 500;
+    cursor: pointer; transition: background 140ms ease;
+  }
+  #btn-local:hover { background: var(--hover); }
+  #btn-local:disabled { opacity: 0.55; cursor: default; }
+  #btn-local:disabled:hover { background: var(--card); }
   .divider {
     display: flex; align-items: center; gap: 10px;
-    margin: 10px 0; color: var(--muted); font-size: 11px;
+    margin: 9px 0; color: var(--faint); line-height: 1.35; font-size: 11px;
   }
   .divider::before, .divider::after {
     content: ""; flex: 1; height: 1px; background: var(--border);
   }
+  /* 浏览器一键登录：次强卡片按钮（图标 + 标题 + 说明两行）。 */
   #browser-login {
-    width: 100%; height: 36px;
+    width: 100%; padding: 9px 12px; text-align: left;
     background: var(--accent-soft); border: 1px solid var(--accent-border);
-    border-radius: 8px; color: var(--nav-active);
-    font: inherit; font-size: 13px; font-weight: 600;
-    cursor: pointer; transition: border-color 140ms ease, background 140ms ease;
-    display: flex; align-items: center; justify-content: center; gap: 7px;
+    border-radius: 10px; color: var(--nav-active);
+    font: inherit; cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease;
+    display: flex; align-items: center; gap: 10px;
   }
   #browser-login svg {
-    width: 15px; height: 15px; flex-shrink: 0;
-    stroke: currentColor; fill: none; stroke-width: 1.7;
+    width: 20px; height: 20px; flex-shrink: 0;
+    stroke: currentColor; fill: none; stroke-width: 1.6;
     stroke-linecap: round; stroke-linejoin: round;
+  }
+  #browser-login .bl-title { display: block; font-size: 13px; font-weight: 600; }
+  #browser-login .bl-sub {
+    display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted);
+    line-height: 1.4;
   }
   #browser-login:hover { border-color: var(--accent); }
   #browser-login:disabled { opacity: 0.55; cursor: default; }
   #browser-login:disabled:hover { border-color: var(--accent-border); }
+  /* 等待浏览器授权面板：转圈 + 90 秒倒计时进度。 */
+  #wait-box { text-align: center; padding: 6px 0 2px; }
+  .wait-spin {
+    width: 44px; height: 44px; margin: 4px auto 14px; border-radius: 50%;
+    border: 3px solid var(--accent-soft); border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+  }
+  .wait-track {
+    height: 6px; border-radius: 999px; background: var(--hover);
+    overflow: hidden; margin-bottom: 8px;
+  }
+  #wait-bar {
+    height: 100%; width: 100%; border-radius: 999px;
+    background: var(--accent); transition: width 250ms linear;
+  }
+  .wait-meta {
+    display: flex; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; color: var(--muted); margin-bottom: 14px;
+  }
+  .wait-meta .left { color: var(--faint); white-space: nowrap; }
+  .wait-btn {
+    width: 100%; height: 38px; border-radius: 10px; font: inherit;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+  .wait-btn + .wait-btn { margin-top: 9px; }
+  #wait-reopen {
+    background: var(--primary); border: 1px solid transparent; color: #fff;
+  }
+  #wait-reopen:hover { background: var(--primary-hover); }
+  #wait-cancel {
+    background: var(--card); border: 1px solid var(--border-hover);
+    color: var(--text);
+  }
+  #wait-cancel:hover { background: var(--hover); }
+  .wait-btn:disabled { opacity: 0.5; cursor: default; }
+  .wait-btn:disabled:hover { background: var(--primary); }
+  #wait-cancel:disabled:hover { background: var(--card); }
+  .wait-note {
+    margin: 10px 0 0; font-size: 11.5px; color: var(--faint); line-height: 1.5;
+  }
   .foot {
-    display: flex; align-items: center; gap: 8px; margin-top: 12px;
+    display: flex; align-items: center; gap: 8px; margin-top: 11px;
+    padding-top: 11px; border-top: 1px solid var(--border);
   }
-  .foot .hint { font-size: 12px; color: var(--faint); }
+  .foot .hint { font-size: 11.5px; color: var(--faint); line-height: 1.4; }
   .foot .spacer { flex: 1; }
+  /* 底部取消弱化为文字按钮，不与主/次按钮抢层级。 */
   .btn-cancel {
-    height: 34px; padding: 0 14px; border-radius: 8px;
-    font: inherit; font-weight: 600; cursor: pointer;
-    border: 1px solid var(--border-hover); background: var(--card);
-    color: var(--text); transition: background 140ms ease;
+    padding: 4px 6px; border: none; background: none; border-radius: 6px;
+    font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer;
+    white-space: nowrap; transition: color 140ms ease, background 140ms ease;
   }
-  .btn-cancel:hover { background: var(--hover); }
-  .btn-cancel:disabled { opacity: 0.55; cursor: default; }
-  .btn-cancel:disabled:hover { background: var(--card); }
+  .btn-cancel:hover { color: var(--text); background: var(--hover); }
+  .btn-cancel:disabled { opacity: 0.5; cursor: default; }
+  .btn-cancel:disabled:hover { color: var(--muted); background: none; }
   .hidden { display: none !important; }
-  button:focus-visible, input:focus-visible, summary:focus-visible {
+  button:focus-visible, input[type="checkbox"]:focus-visible,
+  summary:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -179,8 +335,8 @@
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
     }
-    /* Loading spinner is functional feedback, not decoration: keep it. */
-    .spin { animation: spin 0.7s linear infinite !important; }
+    /* Loading spinners are functional feedback, not decoration: keep them. */
+    .spin, .wait-spin { animation: spin 0.9s linear infinite !important; }
   }
 </style>
 </head>
@@ -188,54 +344,133 @@
 <div id="wrap">
   <div id="card" role="dialog" aria-modal="true" aria-labelledby="title">
     <button id="close" type="button" aria-label="关闭" title="关闭" data-i18n-aria="close">×</button>
-    <h2 class="head-title" id="title">云同步账号</h2>
-    <p class="head-sub" id="sub">DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。</p>
+    <div class="brand-head">
+      <div class="brand-mark" aria-hidden="true">
+        <!-- Stacked panes — mirror settings.html brand-mark -->
+        <svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="bm0" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#8FB0E3" stop-opacity="0.35"/>
+              <stop offset="100%" stop-color="#4F7EC4" stop-opacity="0.27"/>
+            </linearGradient>
+            <linearGradient id="bm1" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#A9C3E8" stop-opacity="0.65"/>
+              <stop offset="100%" stop-color="#4F7EC4" stop-opacity="0.55"/>
+            </linearGradient>
+            <linearGradient id="bm2" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#8FB0E3"/>
+              <stop offset="100%" stop-color="#4F7EC4"/>
+            </linearGradient>
+          </defs>
+          <rect x="6" y="10" width="28" height="22" rx="6" fill="url(#bm0)" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
+          <rect x="4" y="6" width="28" height="22" rx="6" fill="url(#bm1)" stroke="rgba(255,255,255,0.45)" stroke-width="1"/>
+          <rect x="2" y="2" width="28" height="22" rx="6" fill="url(#bm2)" stroke="rgba(255,255,255,0.7)" stroke-width="1"/>
+          <circle cx="24.5" cy="10.5" r="2.5" fill="rgba(255,255,255,0.9)"/>
+        </svg>
+      </div>
+      <h2 class="head-title" id="title">登录云同步账号</h2>
+      <p class="head-sub" id="sub">一个账号，同步笔记、验证器、SSH 主机与私钥
+私钥与密钥只以密文上云，服务器无法解密</p>
+    </div>
 
-    <div class="account-pill hidden" id="unlock-pill">
-      <div>
-        <div class="acct-label" data-i18n="current_account">当前已登录账号</div>
+    <div class="account-card hidden" id="unlock-pill">
+      <div class="acct-avatar" id="acct-avatar" aria-hidden="true"></div>
+      <div class="acct-main">
         <div class="acct-name" id="acct-name"></div>
+        <div class="acct-sub" data-i18n="current_account">云同步账号</div>
       </div>
-      <button class="link-btn" id="btn-switch" type="button" data-i18n="switch_account">切换账号</button>
+      <span class="acct-badge" data-i18n="logged_in">已登录</span>
     </div>
 
-    <div class="banner" id="status-box" role="status"></div>
-    <div class="banner" id="error-box" role="alert"></div>
-
-    <div class="field" id="f-login">
-      <label for="inp-login" data-i18n="account_label">账号（用户名或邮箱）</label>
-      <input id="inp-login" type="text" autocomplete="username" placeholder="请输入账号" data-i18n-placeholder="account_ph" />
+    <div class="banner" id="status-box" role="status">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6z"/><path d="M9 12l2 2 4-4.5"/></svg>
+      <span id="status-text"></span>
     </div>
-    <div class="field" id="f-pass">
-      <label for="inp-pass" id="lbl-pass">密码</label>
-      <input id="inp-pass" type="password" autocomplete="current-password" placeholder="请输入密码" data-i18n-placeholder="password_ph" />
+    <div class="banner" id="error-box" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6z"/><path d="M12 8.5V13"/><circle cx="12" cy="16.2" r="0.4" fill="currentColor"/></svg>
+      <span id="error-text"></span>
     </div>
 
-    <details class="adv" id="adv-box">
-      <summary data-i18n="adv_summary">高级：同步服务器地址（支持自建 HTTPS）</summary>
-      <div class="field">
-        <input id="inp-api" type="text" aria-label="同步服务器地址" data-i18n-aria="api_label"
-               placeholder="https://your-server.example/api/" />
+    <div id="form-block">
+      <div class="field" id="f-login">
+        <label for="inp-login" data-i18n="account_label">账号（用户名或邮箱）</label>
+        <div class="input-wrap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c1.2-3.4 3.8-5 7-5s5.8 1.6 7 5"/></svg>
+          <input id="inp-login" type="text" autocomplete="username" placeholder="请输入账号" data-i18n-placeholder="account_ph" />
+        </div>
       </div>
-    </details>
+      <div class="field" id="f-pass">
+        <label for="inp-pass" id="lbl-pass">密码</label>
+        <div class="input-wrap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.1" fill="currentColor" stroke="none"/></svg>
+          <input id="inp-pass" type="password" autocomplete="current-password" placeholder="请输入密码" data-i18n-placeholder="password_ph" />
+          <button class="eye-btn" id="btn-eye" type="button" aria-label="显示密码" aria-pressed="false">
+            <svg class="eye-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l16 16"/><path d="M9.9 5.9A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17.6 17.6 0 0 1-3.3 3.9M6.1 8A16.9 16.9 0 0 0 2.5 12S6 18.5 12 18.5c1.5 0 2.9-.4 4.1-1"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="caps-hint" role="status" data-i18n="caps_lock">大写锁定已开启</div>
 
-    <button id="submit" type="button">
-      <span class="spin"></span>
-      <span id="submit-label">登录</span>
-    </button>
-    <div id="browser-block">
-      <div class="divider" data-i18n="or">或</div>
-      <button id="browser-login" type="button">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
-        <span id="browser-label">使用浏览器一键登录</span>
+      <div class="remember-row" id="remember-row">
+        <input id="chk-remember" type="checkbox" />
+        <label for="chk-remember" data-i18n="remember">记住账号</label>
+        <span class="spacer"></span>
+        <span class="hint" data-i18n="remember_hint">只记账号，不保存密码</span>
+      </div>
+
+      <details class="adv" id="adv-box">
+        <summary data-i18n="adv_summary">高级：同步服务器地址（支持自建 HTTPS）</summary>
+        <div class="field">
+          <div class="input-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
+            <input id="inp-api" type="text" aria-label="同步服务器地址" data-i18n-aria="api_label"
+                   placeholder="https://your-server.example/api/" />
+          </div>
+        </div>
+      </details>
+
+      <button id="submit" type="button">
+        <span class="spin"></span>
+        <span id="submit-label">登录</span>
       </button>
+      <button class="hidden" id="btn-local" type="button">仅使用本机模式</button>
+      <div id="browser-block">
+        <div class="divider" data-i18n="or">或</div>
+        <button id="browser-login" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
+          <span>
+            <span class="bl-title" id="browser-label">使用浏览器一键登录</span>
+            <span class="bl-sub" data-i18n="browser_sub">在星航导航网页授权，无需输入密码 · 90 秒内有效</span>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div id="wait-box" class="hidden">
+      <div class="wait-spin" aria-hidden="true"></div>
+      <div class="wait-track" role="progressbar" aria-valuemin="0" aria-valuemax="90" aria-valuenow="90" id="wait-progress">
+        <div id="wait-bar"></div>
+      </div>
+      <div class="wait-meta">
+        <span data-i18n="wait_valid">授权链接 90 秒内有效</span>
+        <span class="left" id="wait-left">剩余 90 秒</span>
+      </div>
+      <!-- 宿主等待授权期间 busy 守卫会拒绝重复发起/取消（见报告），
+           两按钮先禁用占位，待宿主支持取消/重开后再启用。 -->
+      <button class="wait-btn" id="wait-reopen" type="button" data-i18n="wait_reopen">重新打开授权页</button>
+      <button class="wait-btn" id="wait-cancel" type="button" data-i18n="wait_cancel">取消等待，改用账号密码登录</button>
+      <p class="wait-note" data-i18n="wait_note">授权页没打开可点「重新打开授权页」；取消后回到账号密码登录。</p>
     </div>
 
     <div class="foot">
-      <button class="link-btn hidden" id="btn-local" type="button" data-i18n="local_only">仅使用本机模式</button>
-      <span class="hint" id="foot-hint" data-i18n="foot_hint">账号由站长开通</span>
+      <button class="link-btn hidden" id="btn-switch" type="button" data-i18n="switch_account">切换账号</button>
+      <span class="hint" id="foot-hint" data-i18n="foot_hint">账号由站长开通 · 不登录也能本机使用</span>
       <span class="spacer"></span>
       <button class="btn-cancel" id="btn-cancel" type="button" data-i18n="cancel">取消</button>
+      <!-- 退出登录：本框此前无此入口，宿主尚未处理 logout 消息
+           （见交付报告），先按效果图落位并发消息。 -->
+      <button class="link-btn danger hidden" id="btn-logout" type="button" data-i18n="logout">退出登录</button>
     </div>
   </div>
 </div>
@@ -246,19 +481,28 @@
   // 动态文案 tx()。zh 为原文，en 缺失回退 zh。
   const I18N = {
     zh: {
-      "doc_title": "验证器云同步账号",
+      "doc_title": "登录云同步账号",
       "close": "关闭",
-      "title_login": "云同步账号",
-      "title_unlock": "解锁桌面验证器",
-      "sub_login": "DeskTidy 与 DeskNote 共享登录状态，密钥仅在本机端到端加密。",
-      "sub_unlock": "重启后需输入一次密码以在内存中派生解密密钥（本机不保存密码）。",
-      "current_account": "当前已登录账号",
+      "title_login": "登录云同步账号",
+      "title_unlock": "解锁验证器金库",
+      "sub_login": "一个账号，同步笔记、验证器、SSH 主机与私钥\n私钥与密钥只以密文上云，服务器无法解密",
+      "sub_unlock": "已登录云同步账号，输入密码解锁本机金库\n解锁只在本机解密，密码不会上传或保存",
+      "wait_title": "等待浏览器授权",
+      "wait_sub": "已打开星航导航授权页，在浏览器里确认登录\n授权完成后这里会自动继续",
+      "current_account": "云同步账号",
+      "logged_in": "已登录",
       "switch_account": "切换账号",
+      "logout": "退出登录",
       "account_label": "账号（用户名或邮箱）",
       "account_ph": "请输入账号",
       "password_label": "密码",
-      "password_label_unlock": "账号密码",
+      "password_label_unlock": "金库密码",
       "password_ph": "请输入密码",
+      "show_password": "显示密码",
+      "hide_password": "隐藏密码",
+      "caps_lock": "大写锁定已开启",
+      "remember": "记住账号",
+      "remember_hint": "只记账号，不保存密码",
       "adv_summary": "高级：同步服务器地址（支持自建 HTTPS）",
       "api_label": "同步服务器地址",
       "login": "登录",
@@ -267,10 +511,16 @@
       "unlock_busy": "解锁中…",
       "or": "或",
       "browser_login": "使用浏览器一键登录",
+      "browser_sub": "在星航导航网页授权，无需输入密码 · 90 秒内有效",
       "browser_wait": "等待浏览器授权…",
-      "browser_status": "已打开浏览器，请在星航导航完成登录授权（90 秒内有效）…",
+      "wait_valid": "授权链接 90 秒内有效",
+      "wait_left": "剩余 {n} 秒",
+      "wait_reopen": "重新打开授权页",
+      "wait_cancel": "取消等待，改用账号密码登录",
+      "wait_note": "授权页没打开可点「重新打开授权页」；取消后回到账号密码登录。",
       "local_only": "仅使用本机模式",
-      "foot_hint": "账号由站长开通",
+      "local_only_unlock": "仅使用本机模式（不看云端验证器）",
+      "foot_hint": "账号由站长开通 · 不登录也能本机使用",
       "cancel": "取消",
       "err_account": "请输入账号。",
       "err_password": "请输入密码。",
@@ -280,19 +530,28 @@
       "err_fallback": "操作失败，请重试。"
     },
     en: {
-      "doc_title": "Authenticator cloud account",
+      "doc_title": "Sign in to cloud sync",
       "close": "Close",
-      "title_login": "Cloud account",
-      "title_unlock": "Unlock desktop authenticator",
-      "sub_login": "DeskTidy and DeskNote share the sign-in; keys are end-to-end encrypted on this PC only.",
-      "sub_unlock": "After a restart, enter your password once to derive the decryption key in memory (the password is not saved on this PC).",
-      "current_account": "Signed-in account",
+      "title_login": "Sign in to cloud sync",
+      "title_unlock": "Unlock authenticator vault",
+      "sub_login": "One account syncs notes, authenticator, SSH hosts and private keys\nPrivate keys and secrets sync as ciphertext only; the server cannot decrypt them",
+      "sub_unlock": "Signed in to cloud sync; enter your password to unlock the local vault\nUnlocking decrypts on this PC only; the password is never uploaded or saved",
+      "wait_title": "Waiting for browser authorization",
+      "wait_sub": "The StarNav authorization page is open; confirm sign-in in your browser\nThis dialog continues automatically once authorized",
+      "current_account": "Cloud sync account",
+      "logged_in": "Signed in",
       "switch_account": "Switch account",
+      "logout": "Log out",
       "account_label": "Account (username or email)",
       "account_ph": "Enter your account",
       "password_label": "Password",
-      "password_label_unlock": "Account password",
+      "password_label_unlock": "Vault password",
       "password_ph": "Enter your password",
+      "show_password": "Show password",
+      "hide_password": "Hide password",
+      "caps_lock": "Caps Lock is on",
+      "remember": "Remember account",
+      "remember_hint": "Account only; password is never saved",
       "adv_summary": "Advanced: sync server URL (self-hosted HTTPS supported)",
       "api_label": "Sync server URL",
       "login": "Sign in",
@@ -301,10 +560,16 @@
       "unlock_busy": "Unlocking…",
       "or": "or",
       "browser_login": "Sign in with browser",
+      "browser_sub": "Authorize on the StarNav web page, no password needed · valid for 90 seconds",
       "browser_wait": "Waiting for browser authorization…",
-      "browser_status": "Browser opened. Finish sign-in authorization in StarNav (valid for 90 seconds)…",
+      "wait_valid": "Authorization link is valid for 90 seconds",
+      "wait_left": "{n}s remaining",
+      "wait_reopen": "Reopen authorization page",
+      "wait_cancel": "Cancel wait and use account password",
+      "wait_note": "If the authorization page did not open, tap Reopen; cancelling returns to account-password sign-in.",
       "local_only": "Use local mode only",
-      "foot_hint": "Accounts are created by the site admin",
+      "local_only_unlock": "Use local mode only (skip cloud authenticator)",
+      "foot_hint": "Accounts are created by the site admin · local use works without sign-in",
       "cancel": "Cancel",
       "err_account": "Enter your account.",
       "err_password": "Enter your password.",
@@ -335,6 +600,7 @@
       el.setAttribute('aria-label', v);
       if (el.hasAttribute('title')) el.setAttribute('title', v);
     });
+    refreshDynamicText();
   }
   const post = obj => {
     try { window.chrome.webview.postMessage(JSON.stringify(obj)); } catch (e) {}
@@ -344,28 +610,107 @@
   let busy = false;
   let allowLocal = false;
   let busyKind = '';
+  let waitTimer = null;
+  let waitDeadline = 0;
+  let waitCancelled = false;
+  let bannerExtra = 0;
+
+  // 记住账号：只存账号名，绝不存密码。localStorage 在本机 WebView
+  // file:// 下已有先例（搜索最近记录/笔记排序）；不可用时静默降级，
+  // 勾选状态仅本次会话有效。本框与账号登录框共用 webview2-mist-account-login
+  // profile，记住的账号互通。
+  const REMEMBER_KEY = 'desktidy_remember_login';
+  function rememberedLogin() {
+    try { return localStorage.getItem(REMEMBER_KEY) || ''; } catch (e) { return ''; }
+  }
+  function storeRemembered(login) {
+    try {
+      if (login) localStorage.setItem(REMEMBER_KEY, login);
+      else localStorage.removeItem(REMEMBER_KEY);
+    } catch (e) {}
+  }
+  function applyRemembered() {
+    const saved = rememberedLogin();
+    if (saved && !$('inp-login').value) $('inp-login').value = saved;
+    $('chk-remember').checked = !!saved;
+  }
+  function persistRemember(login) {
+    storeRemembered($('chk-remember').checked ? login : '');
+  }
 
   function showError(msg) {
-    const box = $('error-box');
     $('status-box').classList.remove('show');
-    box.textContent = msg || '';
-    box.classList.toggle('show', !!msg);
+    $('error-text').textContent = msg || '';
+    $('error-box').classList.toggle('show', !!msg);
+    setBannerExtra(!!msg);
   }
   function showStatus(msg) {
-    const box = $('status-box');
     $('error-box').classList.remove('show');
-    box.textContent = msg || '';
-    box.classList.toggle('show', !!msg);
+    $('status-text').textContent = msg || '';
+    $('status-box').classList.toggle('show', !!msg);
+    setBannerExtra(!!msg);
   }
   function clearBanners() {
     $('error-box').classList.remove('show');
     $('status-box').classList.remove('show');
     document.querySelectorAll('input.error')
       .forEach(el => el.classList.remove('error'));
+    setBannerExtra(false);
+  }
+
+  function refreshDynamicText() {
+    $('btn-eye').setAttribute('aria-label',
+      tx($('inp-pass').type === 'text' ? 'hide_password' : 'show_password'));
+    if (busyKind === 'browser') {
+      $('title').textContent = tx('wait_title');
+      $('sub').textContent = tx('wait_sub');
+      renderWaitLeft();
+    } else {
+      const isUnlock = mode === 'unlock';
+      $('title').textContent = tx(isUnlock ? 'title_unlock' : 'title_login');
+      $('sub').textContent = tx(isUnlock ? 'sub_unlock' : 'sub_login');
+      $('lbl-pass').textContent =
+        tx(isUnlock ? 'password_label_unlock' : 'password_label');
+      $('btn-local').textContent =
+        tx(isUnlock ? 'local_only_unlock' : 'local_only');
+      if (!busy) {
+        $('submit-label').textContent = tx(isUnlock ? 'unlock' : 'login');
+        $('browser-label').textContent = tx('browser_login');
+      }
+    }
+  }
+
+  // 等待授权：90 秒倒计时与宿主 VaultHttpBrowserHandoffLogin 的
+  // deadline 同口径；到 0 后仍等宿主结果回填，不自行解锁表单。
+  function renderWaitLeft() {
+    const left = Math.max(0,
+      Math.ceil((waitDeadline - Date.now()) / 1000));
+    $('wait-left').textContent = tx('wait_left').replace('{n}', left);
+    $('wait-bar').style.width = (left / 90 * 100) + '%';
+    $('wait-progress').setAttribute('aria-valuenow', left);
+  }
+  function startWait() {
+    $('form-block').classList.add('hidden');
+    $('wait-box').classList.remove('hidden');
+    $('title').textContent = tx('wait_title');
+    $('sub').textContent = tx('wait_sub');
+    waitCancelled = false;
+    $('wait-cancel').disabled = false;
+    waitDeadline = Date.now() + 90000;
+    renderWaitLeft();
+    clearInterval(waitTimer);
+    waitTimer = setInterval(renderWaitLeft, 250);
+  }
+  function stopWait() {
+    clearInterval(waitTimer);
+    waitTimer = null;
+    $('wait-box').classList.add('hidden');
+    $('form-block').classList.remove('hidden');
+    refreshDynamicText();
   }
 
   // busy 口径与在线笔记登录框一致：进行中禁用提交/浏览器/取消/关闭/
-  // 本机模式/切换账号，Esc 也不关窗，等宿主结果回填。
+  // 本机模式/切换账号/退出登录，Esc 也不关窗，等宿主结果回填。
   function setBusy(on, kind) {
     busy = on;
     busyKind = on ? (kind || mode) : '';
@@ -382,9 +727,14 @@
     $('close').disabled = on;
     $('btn-local').disabled = on;
     $('btn-switch').disabled = on;
+    $('btn-logout').disabled = on;
     $('inp-login').disabled = on;
     $('inp-pass').disabled = on;
     $('inp-api').disabled = on;
+    $('btn-eye').disabled = on;
+    $('chk-remember').disabled = on;
+    if (on && busyKind === 'browser') startWait();
+    else if (!on) stopWait();
   }
 
   function cancel() {
@@ -394,9 +744,17 @@
 
   // 解锁窗比登录窗矮：切换账号进登录态时请宿主把窗口长高，
   // 否则登录表单会被裁掉（宿主 totp_add_dialog 处理 resize）。
+  // 新骨架实测高度（卡片 + wrap 内边距）：解锁 480 / 登录 572
+  // （带本机模式按钮时 620），横幅出现时 +44，均在宿主钳制
+  // 区间 300–640 内。
   function requestResize() {
     post({ type: 'action', id: 'resize',
-           height: mode === 'unlock' ? 368 : 512 });
+           height: (mode === 'unlock' ? 480 : (allowLocal ? 620 : 572))
+                   + bannerExtra });
+  }
+  function setBannerExtra(on) {
+    const next = on ? 44 : 0;
+    if (next !== bannerExtra) { bannerExtra = next; requestResize(); }
   }
 
   function applyMode(nextMode, loginName) {
@@ -406,21 +764,24 @@
     const isUnlock = mode === 'unlock';
     $('unlock-pill').classList.toggle('hidden', !isUnlock);
     $('f-login').classList.toggle('hidden', isUnlock);
+    $('remember-row').classList.toggle('hidden', isUnlock);
     $('adv-box').classList.toggle('hidden', isUnlock);
     $('browser-block').classList.toggle('hidden', isUnlock);
     $('btn-local').classList.toggle('hidden', !allowLocal);
-    $('foot-hint').classList.toggle('hidden', isUnlock || allowLocal);
-    $('title').textContent = tx(isUnlock ? 'title_unlock' : 'title_login');
-    $('sub').textContent = tx(isUnlock ? 'sub_unlock' : 'sub_login');
-    $('lbl-pass').textContent = tx(isUnlock ? 'password_label_unlock' : 'password_label');
-    $('submit-label').textContent = tx(isUnlock ? 'unlock' : 'login');
+    $('btn-switch').classList.toggle('hidden', !isUnlock);
+    $('btn-logout').classList.toggle('hidden', !isUnlock);
+    $('btn-cancel').classList.toggle('hidden', isUnlock);
+    $('foot-hint').classList.toggle('hidden', isUnlock);
     if (typeof loginName === 'string' && loginName) {
       $('acct-name').textContent = loginName;
+      $('acct-avatar').textContent = loginName.trim().charAt(0) || '';
       if (!$('inp-login').value) $('inp-login').value = loginName;
     }
+    if (!isUnlock) applyRemembered();
+    refreshDynamicText();
     requestResize();
     setTimeout(() => {
-      if (isUnlock) $('inp-pass').focus();
+      if (isUnlock || $('inp-login').value.trim()) $('inp-pass').focus();
       else $('inp-login').focus();
     }, 30);
   }
@@ -429,6 +790,15 @@
     if (busy) return;
     $('inp-pass').value = '';
     applyMode('login', $('acct-name').textContent);
+  });
+
+  // 退出登录：本框此前无此入口，宿主 totp_add_dialog 尚未处理
+  // logout 消息（点击暂无可见效果，需宿主补 VaultHttpLogout 后
+  // 回登录态或关窗，见交付报告）。不做本地假退出，避免会话仍
+  // 有效却显示已退出的误导。
+  $('btn-logout').addEventListener('click', () => {
+    if (busy) return;
+    post({ type: 'action', id: 'logout' });
   });
 
   $('btn-local').addEventListener('click', () => {
@@ -441,14 +811,38 @@
   $('browser-login').addEventListener('click', () => {
     if (busy) return;
     clearBanners();
+    persistRemember($('inp-login').value.trim());
     setBusy(true, 'browser');
-    showStatus(tx('browser_status'));
     post({ type: 'action', id: 'browser_login',
            api_base: $('inp-api').value.trim() });
   });
 
   $('btn-cancel').addEventListener('click', cancel);
   $('close').addEventListener('click', cancel);
+  // 等待态取消/重开：宿主 VaultHttpCancelBrowserHandoff 让阻塞等待
+  // 约 1 秒内返回；取消是用户主动动作，结果回来不报错误横幅。
+  $('wait-reopen').addEventListener('click', () => {
+    if (busyKind !== 'browser') return;
+    post({ type: 'action', id: 'browser_reopen' });
+  });
+  $('wait-cancel').addEventListener('click', () => {
+    if (busyKind !== 'browser') return;
+    waitCancelled = true;
+    $('wait-cancel').disabled = true;
+    post({ type: 'action', id: 'browser_cancel' });
+  });
+  $('btn-eye').addEventListener('mousedown', e => e.preventDefault());
+  $('btn-eye').addEventListener('click', () => {
+    const inp = $('inp-pass');
+    const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    $('btn-eye').classList.toggle('showing', show);
+    $('btn-eye').setAttribute('aria-pressed', show ? 'true' : 'false');
+    refreshDynamicText();
+  });
+  $('chk-remember').addEventListener('change', () => {
+    if (!$('chk-remember').checked) storeRemembered('');
+  });
 
   function submit() {
     if (busy) return;
@@ -467,6 +861,7 @@
       showError(tx('err_password'));
       return;
     }
+    if (mode !== 'unlock') persistRemember(login);
     setBusy(true, mode);
     showStatus(tx(mode === 'unlock' ? 'unlock_status' : 'login_status'));
     post({ type: 'action', id: mode, login, password: pass,
@@ -476,11 +871,22 @@
   document.querySelectorAll('input').forEach(el => {
     el.addEventListener('input', () => el.classList.remove('error'));
   });
+  // 大写锁定提示：keydown/keyup 都查，失焦隐藏避免状态过期。
+  const capsCheck = e => {
+    if (e.getModifierState) {
+      $('caps-hint').classList.toggle('show', e.getModifierState('CapsLock'));
+    }
+  };
+  $('inp-pass').addEventListener('keydown', capsCheck);
+  $('inp-pass').addEventListener('keyup', capsCheck);
+  $('inp-pass').addEventListener('blur', () =>
+    $('caps-hint').classList.remove('show'));
   document.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     else if (e.key === 'Enter' &&
-             !/^(BUTTON|SUMMARY|A)$/.test(document.activeElement.tagName)) {
+             !/^(BUTTON|SUMMARY|A)$/.test(document.activeElement.tagName) &&
+             document.activeElement.type !== 'checkbox') {
       e.preventDefault();
       submit();
     }
@@ -499,12 +905,24 @@
       applyMode(msg.mode || 'login', msg.login || '');
     } else if (msg.type === 'busy') {
       // Argon2id 派生要跑几百毫秒到一秒：状态横幅（accent）明确告诉
-      // 用户正在处理，不再借红色错误横幅。
+      // 用户正在处理，不再借红色错误横幅。浏览器等待态已有等待
+      // 面板，不再叠状态横幅。
       if (!busy) setBusy(true, mode);
-      showStatus(msg.message || tx('busy_fallback'));
+      if (busyKind !== 'browser') {
+        showStatus(msg.message || tx('busy_fallback'));
+      }
     } else if (msg.type === 'error') {
+      const wasBrowser = busyKind === 'browser';
       setBusy(false);
+      if (waitCancelled) {  // 主动取消等待：静默回表单，不报错误
+        waitCancelled = false;
+        clearBanners();
+        $('inp-pass').focus();
+        return;
+      }
       showError(msg.message || tx('err_fallback'));
+      // 浏览器授权失败不染红密码框；账号保留不清空。
+      if (!wasBrowser) $('inp-pass').classList.add('error');
       $('inp-pass').select();
       $('inp-pass').focus();
     }
@@ -514,6 +932,7 @@
     window.chrome.webview.addEventListener('message',
       ev => handleHostMessage(ev.data));
   } catch (e) {}
+  applyRemembered();
   post({ type: 'action', id: 'ready' });
 })();
 </script>

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-46TaC+5cGXxvBfuKUVxZwQm/Y8Tv85gZY+jxYOP/uy0='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-0/iWnz3Q3klMVh+0bjqDPeYgEbM1LgOw/hM6cMJwNgA='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
@@ -201,21 +201,6 @@
 
   .nav.active svg {
     stroke: var(--nav-active);
-  }
-  .account-card {
-    display: none; margin: 0 2px; padding: 10px 10px;
-    border-radius: 12px; background: var(--card);
-    border: 1px solid var(--border); cursor: pointer;
-  }
-  .account-card.on { display: block; }
-  .account-card:hover { background: var(--sidebar-hover); }
-  .account-card .ac-name {
-    color: var(--sidebar-text); font-size: 13px; font-weight: 600;
-    line-height: 1.3; word-break: break-word;
-  }
-  .account-card .ac-login {
-    color: var(--sidebar-muted); font-size: 11px; margin-top: 2px;
-    word-break: break-all;
   }
   .help-btn {
     border: 0; background: transparent; text-align: left;
@@ -1113,45 +1098,110 @@
   .wl-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12px; }
   #page-extensions .card .row { margin-top: 10px; }
   #page-extensions .card .toggles + .field-row { margin-top: 10px; }
-  /* Extensions page: card grid. Colours come only from the family tokens
-     (ui_theme vars); the state badge is pure CSS — it mirrors the card's
-     .ext-state-src enable checkbox via :has(), no JS involved. */
+  /* Extensions page: compact card grid + per-feature settings modal.
+     Colours come only from the family tokens (ui_theme vars). The state
+     badge mirrors the card's .ext-state-src enable checkbox via :has();
+     .is-off (JS-synced) desaturates disabled cards. Cards are sorted on
+     page entry (enabled > always-on > disabled), never while toggling. */
   .ext-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr));
-    gap: 14px; align-items: start;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+    gap: 14px; align-items: stretch;
   }
   .ext-grid .card { margin-bottom: 0; }
   .ext-card {
-    border-radius: 16px;
-    transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease;
+    border-radius: 16px; cursor: pointer;
+    display: flex; flex-direction: column;
+    transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease, filter 140ms ease;
   }
-  .ext-card:hover { transform: translateY(-2px); }
-  .ext-card-head { display: flex; align-items: center; gap: 10px; }
-  .ext-card-head h3 { flex: 1; min-width: 0; }
-  .ext-card-head + .hint { margin-top: 8px; }
-  /* The head wrapper costs the first field-row its :first-of-type margin
-     reset (see .card > .field-row:first-of-type); restore it here. */
-  #page-extensions .ext-card > .hint + .field-row { margin-top: 0; }
-  /* Same story for a toggles group right after the hint: it is no longer
-     :first-of-type either, so restore its zero top margin the same way. */
-  #page-extensions .ext-card > .hint + .toggles { margin-top: 0; }
+  .ext-card:hover { transform: translateY(-2px); border-color: var(--border-hover); }
+  .ext-card.is-off { filter: saturate(0.3); }
+  .ext-card.is-off h3, .ext-card.is-off .ext-desc,
+  .ext-card.is-off .ext-sum-val { color: var(--muted); }
+  .ext-card.is-off .ext-ic { background: var(--card-sub); color: var(--muted); }
+  .ext-card-head { display: flex; align-items: flex-start; gap: 10px; }
+  .ext-card-titles { flex: 1; min-width: 0; }
+  .ext-card-titles h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ext-ic {
     width: 38px; height: 38px; flex-shrink: 0; border-radius: 10px;
     background: var(--accent-soft); color: var(--accent);
     display: flex; align-items: center; justify-content: center;
-    font-size: 17px; font-weight: 700; line-height: 1;
   }
+  .ext-ic svg { width: 22px; height: 22px; fill: none; stroke: currentColor;
+    stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   .ext-badge {
-    flex-shrink: 0; padding: 2px 8px; border-radius: 999px;
+    display: inline-block; margin-top: 3px; padding: 1px 8px; border-radius: 999px;
     font-size: 11px; font-weight: 700; line-height: 1.5;
     background: var(--card-sub); color: var(--muted); border: 1px solid var(--border);
   }
   .ext-badge .on { display: none; }
-  .ext-card:has(.ext-state-src:checked) .ext-badge {
+  .ext-card:has(.ext-state-src:checked) .ext-badge,
+  .ext-sheet-head:has(.ext-mirror:checked) .ext-badge {
+    background: var(--success-soft); color: var(--success); border-color: transparent;
+  }
+  .ext-card:has(.ext-state-src:checked) .ext-badge .on,
+  .ext-sheet-head:has(.ext-mirror:checked) .ext-badge .on { display: inline; }
+  .ext-card:has(.ext-state-src:checked) .ext-badge .off,
+  .ext-sheet-head:has(.ext-mirror:checked) .ext-badge .off { display: none; }
+  .ext-badge.always {
     background: var(--accent-soft); color: var(--nav-active); border-color: transparent;
   }
-  .ext-card:has(.ext-state-src:checked) .ext-badge .on { display: inline; }
-  .ext-card:has(.ext-state-src:checked) .ext-badge .off { display: none; }
+  .ext-switch { padding: 2px; margin: -2px -2px 0 0; flex-shrink: 0; }
+  .ext-switch:hover { background: transparent; }
+  .ext-desc { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ext-sum { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 5px; }
+  .ext-sum-row { display: flex; gap: 10px; font-size: 12px; line-height: 1.4; }
+  .ext-sum-row[hidden] { display: none; }
+  .ext-sum-key { flex-shrink: 0; min-width: 52px; color: var(--faint); }
+  .ext-sum-val { flex: 1; min-width: 0; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ext-card-foot { margin-top: auto; padding-top: 10px; display: flex; justify-content: flex-end; }
+  .ext-open { color: var(--accent-hover); font-size: 12px; font-weight: 700; }
+  /* Settings modal: one overlay, one sheet per feature. Sheets live inside
+     #page-extensions so the [data-hk] hotkey wiring keeps matching. */
+  .ext-overlay {
+    position: fixed; inset: 0; z-index: 110;
+    background: rgba(10, 14, 22, 0.46);
+    display: none; align-items: center; justify-content: center;
+    padding: 24px;
+  }
+  .ext-overlay.on { display: flex; }
+  .ext-sheet {
+    width: min(620px, 100%); max-height: min(88vh, 760px);
+    background: var(--card); border: 1px solid var(--border); border-radius: 18px;
+    box-shadow: var(--shadow-lg);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .ext-sheet[hidden] { display: none; }
+  .ext-sheet-head {
+    display: flex; align-items: flex-start; gap: 12px;
+    padding: 18px 20px 14px; border-bottom: 1px solid var(--border);
+  }
+  .ext-sheet-titles { flex: 1; min-width: 0; }
+  .ext-sheet-title { font-size: 16px; font-weight: 700; color: var(--text); letter-spacing: -0.1px; }
+  .ext-sheet-desc { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .ext-sheet-close {
+    width: 28px; height: 28px; flex-shrink: 0; border: 0; border-radius: 8px;
+    background: transparent; color: var(--muted); font-size: 15px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .ext-sheet-close:hover { background: var(--card-sub); color: var(--text); }
+  .ext-sheet-body { padding: 6px 20px 16px; overflow-y: auto; }
+  .ext-sheet-body .group:first-child { margin-top: 10px; }
+  .ext-sheet-body .hint { margin-bottom: 0; }
+  .ext-sheet-body .field-row { flex-wrap: nowrap; }
+  .ext-sheet-body .field-row .btn { flex-shrink: 0; }
+  .ext-sheet-body .ext-actions { flex-wrap: wrap; margin-top: 10px; }
+  .ext-sheet-foot {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 20px; border-top: 1px solid var(--border);
+  }
+  .ext-sheet-foot .hint { flex: 1; margin: 0; }
+  @media (max-width: 640px) {
+    .ext-overlay { padding: 12px; }
+    .ext-sheet-body .field-row { flex-wrap: wrap; }
+  }
   #page-organize .card > .row { margin-top: 0; }
 
   /* Batch-3 component spec: one focus ring (2px accent, 2px offset).
@@ -1435,160 +1485,353 @@
     <section class="panel" id="page-extensions">
       <div class="page-header">
         <h1 class="page-title" data-i18n="title_extensions">扩展功能</h1>
-        <p class="page-sub" data-i18n="sub_extensions">身份验证器、笔记与录屏</p>
+        <p class="page-sub" data-i18n="sub_extensions">点任意卡片打开它的设置；开关可直接在卡上拨，改动即时生效。</p>
       </div>
-      <div class="ext-grid">
-      <div class="card ext-card">
+      <div class="ext-grid" id="ext-grid">
+      <div class="card ext-card" data-ext="totp" data-ext-order="0" tabindex="0" role="button" aria-haspopup="dialog">
         <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">钥</div>
-          <h3 data-i18n="ext_totp_title">身份验证器（TOTP）</h3>
-          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="8" cy="16" r="4.5"/><path d="M11.2 12.8 20 4"/><path d="M16.5 7.5l3 3"/></svg></div>
+          <div class="ext-card-titles">
+            <h3 data-i18n="ext_totp_title">身份验证器（TOTP）</h3>
+            <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" data-i18n-aria="ext_totp_enable" aria-label="启用" /></label>
         </div>
-        <p class="hint" data-i18n="ext_totp_hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 共享；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。</p>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" /> <span data-i18n="ext_totp_enable">启用身份验证器</span></label>
+        <p class="ext-desc" data-i18n="ext_totp_desc_local">两步验证码，本机加密保存</p>
+        <div class="ext-sum">
+          <div class="ext-sum-row" id="ext_sum_totp_cloud_row" hidden><span class="ext-sum-key" data-i18n="ext_sum_cloud">云同步</span><span class="ext-sum-val" id="ext_sum_totp_cloud"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_entry">入口</span><span class="ext-sum-val" id="ext_sum_totp_entry"></span></div>
         </div>
-        <p class="hint" id="totp_account_status" style="margin-top:8px;margin-bottom:0">云同步账号：未登录（仅本机加密保存）</p>
-        <div class="field-row" style="margin-top:10px;gap:8px">
-          <button class="btn primary" data-act="totp_add" data-i18n="ext_totp_add">添加验证器…</button>
-          <button class="btn" data-act="totp_export_qr" data-i18n="ext_totp_export_qr">导出二维码…</button>
-          <button class="btn" id="btn_totp_account" data-act="totp_account">登录云同步…</button>
-          <button class="btn" id="btn_totp_logout" data-act="totp_logout" hidden data-i18n="ext_totp_logout">退出登录</button>
-        </div>
+        <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card">
+      <div class="card ext-card" data-ext="ssh" data-ext-order="1" tabindex="0" role="button" aria-haspopup="dialog">
         <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">终</div>
-          <h3 data-i18n="ext_ssh_title">SSH 终端</h3>
-          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 3-3 3"/><path d="M12.5 15.5H17"/></svg></div>
+          <div class="ext-card-titles">
+            <h3 data-i18n="ext_ssh_title">SSH 终端</h3>
+            <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_ssh_terminal" data-i18n-aria="ext_ssh_enable" aria-label="启用" /></label>
         </div>
-        <p class="hint" data-i18n="ext_ssh_hint">多页签 SSH 终端（独立进程 deskTerm.exe，未打开时不占内存）。启用后宠物气泡簇 / 右侧灵动岛出现「终端」入口。主机列表在本机加密保存，密码不保存——连接时在终端里输入，或使用密钥 / ssh-agent。需要系统 OpenSSH 客户端（Windows 可选功能）。</p>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_ssh_terminal" /> <span data-i18n="ext_ssh_enable">启用 SSH 终端</span></label>
+        <p class="ext-desc" data-i18n="ext_ssh_desc_local">独立进程终端，主机本机加密保存</p>
+        <div class="ext-sum">
+          <div class="ext-sum-row" id="ext_sum_ssh_account_row" hidden><span class="ext-sum-key" data-i18n="ext_sum_account">账号</span><span class="ext-sum-val" id="ext_sum_ssh_account"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_entry">入口</span><span class="ext-sum-val" id="ext_sum_ssh_entry"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_password">密码</span><span class="ext-sum-val" id="ext_sum_ssh_pwd"></span></div>
         </div>
-        <div class="field-row" style="margin-top:10px;gap:8px">
-          <button class="btn primary" data-act="ssh_open" data-i18n="ext_ssh_open">打开终端…</button>
-        </div>
+        <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card">
+      <div class="card ext-card" data-ext="desknote" data-ext-order="2" tabindex="0" role="button" aria-haspopup="dialog">
         <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">记</div>
-          <h3>DeskNote</h3>
-          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/></svg></div>
+          <div class="ext-card-titles">
+            <h3>DeskNote</h3>
+            <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_notepad" data-i18n-aria="ext_desknote_enable" aria-label="启用" /></label>
         </div>
-        <p class="hint" data-i18n="ext_desknote_hint">DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。启用后宠物 Dock 显示「笔记」入口；也可双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。</p>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_notepad" /> <span data-i18n="ext_desknote_enable">启用 DeskNote（桌面 + 开始菜单快捷方式）</span></label>
+        <p class="ext-desc" data-i18n="ext_desknote_desc">本地优先的笔记与文档</p>
+        <div class="ext-sum">
+          <div class="ext-sum-row" id="ext_sum_note_account_row" hidden><span class="ext-sum-key" data-i18n="ext_sum_account">账号</span><span class="ext-sum-val" id="ext_sum_note_account"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_folder">文件夹</span><span class="ext-sum-val" id="ext_sum_note_folder"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_shortcut">快捷方式</span><span class="ext-sum-val" id="ext_sum_note_shortcut"></span></div>
         </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_default_folder">默认文件夹</span>
-          <input type="text" id="ext_notepad_folder" placeholder="留空 = 安装目录\笔记" />
-          <button class="btn" data-act="notepad_browse" data-i18n="common_browse">浏览…</button>
-        </div>
+        <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
+      <div class="card ext-card" data-ext="shot" data-ext-order="3" tabindex="0" role="button" aria-haspopup="dialog">
+        <div class="ext-card-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3"/><path d="M16 4h3a1 1 0 0 1 1 1v3"/><path d="M20 16v3a1 1 0 0 1-1 1h-3"/><path d="M8 20H5a1 1 0 0 1-1-1v-3"/></svg></div>
+          <div class="ext-card-titles">
+            <h3 data-i18n="ext_shot_title">区域截图</h3>
+            <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
+          </div>
 
-      <div class="card ext-card">
+        </div>
+        <p class="ext-desc" data-i18n="ext_shot_desc">截图、标注与贴图</p>
+        <div class="ext-sum">
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_shot">截图</span><span class="ext-sum-val" id="ext_sum_shot_hk"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_pin">贴图</span><span class="ext-sum-val" id="ext_sum_pin_hk"></span></div>
+        </div>
+        <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
+      </div>
+      <div class="card ext-card" data-ext="record" data-ext-order="4" tabindex="0" role="button" aria-haspopup="dialog">
         <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">截</div>
-          <h3 data-i18n="ext_shot_title">区域截图</h3>
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="11" rx="2"/><path d="M16 10.5l5-3v10l-5-3"/></svg></div>
+          <div class="ext-card-titles">
+            <h3 data-i18n="ext_record_title">桌面录屏</h3>
+            <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" data-i18n-aria="ext_record_enable" aria-label="启用" /></label>
         </div>
-        <p class="hint" data-i18n="ext_shot_hint">框选屏幕区域进行截图。可在下方配置全局快捷键；「显示贴图」/ F2 会按「同时贴图最多」从最近截图一次贴满多张。</p>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_shot_max">同时贴图最多</span>
-          <input type="number" id="ext_shot_max" min="1" max="5" value="3" />
-          <span class="label" style="min-width:auto" data-i18n="ext_shot_unit">张</span>
+        <p class="ext-desc" data-i18n="ext_record_desc">录制屏幕，可带麦克风</p>
+        <div class="ext-sum">
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_hotkey">快捷键</span><span class="ext-sum-val" id="ext_sum_record_hk"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_save">保存到</span><span class="ext-sum-val" id="ext_sum_record_dir"></span></div>
         </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_shot_hk">截图快捷键</span>
-          <input type="text" class="hk-chord" id="ext_hk_shot" readonly data-hk="screenshot" />
-          <button class="btn" type="button" data-hk-edit="screenshot" data-i18n="hk_edit">修改</button>
-        </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_pin_hk">显示贴图快捷键</span>
-          <input type="text" class="hk-chord" id="ext_hk_pin" readonly data-hk="show_screenshot" />
-          <button class="btn" type="button" data-hk-edit="show_screenshot" data-i18n="hk_edit">修改</button>
-        </div>
+        <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-
-      <div class="card ext-card">
+      <div class="card ext-card" data-ext="search" data-ext-order="5" tabindex="0" role="button" aria-haspopup="dialog">
         <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">录</div>
-          <h3 data-i18n="ext_record_title">桌面录屏</h3>
-          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
-        </div>
-        <p class="hint" data-i18n="ext_record_hint">关闭「启用」后气泡簇 / 灵动岛不显示「录屏」，快捷键也不响应。开启后宠物气泡簇直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在灵动岛显示」才会出现按钮。FFmpeg 不随安装包分发，首次录屏时按提示下载（约 80MB）或使用系统已装的 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" /> <span data-i18n="ext_record_enable">启用录屏功能</span></label>
-          <label class="toggle"><input type="checkbox" id="ext_record_bar" /> <span data-i18n="ext_record_bar">在灵动岛显示「录屏」</span></label>
-        </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_record_hk">录屏快捷键</span>
-          <input type="text" class="hk-chord" id="ext_hk_record" readonly data-hk="screen_record" />
-          <button class="btn" type="button" data-hk-edit="screen_record" data-i18n="hk_edit">修改</button>
-        </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_record_dir">保存目录</span>
-          <input type="text" id="ext_record_dir" placeholder="留空 = 安装目录\录屏" />
-          <button class="btn" data-act="record_browse" data-i18n="common_browse">浏览…</button>
-          <button class="btn" data-act="record_reset" data-i18n="common_default">默认</button>
-          <button class="btn" data-act="record_open" data-i18n="common_open">打开</button>
-        </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_record_quality">画质</span>
-          <select id="ext_record_quality">
-            <option value="2" selected data-i18n="ext_record_quality_high">高（默认，清晰保真）</option>
-            <option value="1" data-i18n="ext_record_quality_mid">中</option>
-            <option value="0" data-i18n="ext_record_quality_low">低（省空间）</option>
-          </select>
-        </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_record_mic">麦克风</span>
-          <select id="ext_record_mic"></select>
-          <button class="btn" data-act="record" data-i18n="common_more">更多…</button>
-        </div>
-      </div>
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 21 21"/></svg></div>
+          <div class="ext-card-titles">
+            <h3 data-i18n="ext_search_title">文件搜索</h3>
+            <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
+          </div>
 
-      <div class="card ext-card">
+        </div>
+        <p class="ext-desc" data-i18n="ext_search_desc">全盘快速查找文件</p>
+        <div class="ext-sum">
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_hotkey">快捷键</span><span class="ext-sum-val" id="ext_sum_search_hk"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_scope">范围</span><span class="ext-sum-val" id="ext_sum_search_scope"></span></div>
+        </div>
+        <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
+      </div>
+      <div class="card ext-card" data-ext="calc" data-ext-order="6" tabindex="0" role="button" aria-haspopup="dialog">
         <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">搜</div>
-          <h3 data-i18n="ext_search_title">文件搜索</h3>
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 7h6"/><path d="M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01"/></svg></div>
+          <div class="ext-card-titles">
+            <h3 data-i18n="ext_calc_title">计算器</h3>
+            <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" data-i18n-aria="ext_calc_enable" aria-label="启用" /></label>
         </div>
-        <p class="hint" data-i18n="ext_search_hint">内置 fd，按文件名快速查找；默认包含桌面 / 文档 / 下载，并含当前已打开的资源管理器文件夹。本地搜完后可在弹窗上点「全局搜索」扫全盘。</p>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_search_hk">搜索快捷键</span>
-          <input type="text" class="hk-chord" id="ext_hk_search" readonly data-hk="file_search" />
-          <button class="btn" type="button" data-hk-edit="file_search" data-i18n="hk_edit">修改</button>
+        <p class="ext-desc" data-i18n="ext_calc_desc">随手算，灵动岛直达</p>
+        <div class="ext-sum">
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_hotkey">快捷键</span><span class="ext-sum-val" id="ext_sum_calc_hk"></span></div>
+          <div class="ext-sum-row"><span class="ext-sum-key" data-i18n="ext_sum_entry">入口</span><span class="ext-sum-val" id="ext_sum_calc_entry"></span></div>
         </div>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" id="ext_search_open_folders" /> <span data-i18n="ext_search_open_folders">包含已打开的资源管理器文件夹</span></label>
-          <label class="toggle"><input type="checkbox" id="ext_search_hidden" /> <span data-i18n="ext_search_hidden">包含隐藏文件</span></label>
+        <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
+      </div>
+      </div>
+      <div class="ext-overlay" id="ext-overlay" role="dialog" aria-modal="true" hidden>
+      <div class="ext-sheet" data-ext-sheet="totp" hidden>
+        <div class="ext-sheet-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="8" cy="16" r="4.5"/><path d="M11.2 12.8 20 4"/><path d="M16.5 7.5l3 3"/></svg></div>
+          <div class="ext-sheet-titles">
+            <div class="ext-sheet-title" id="ext-sheet-title-totp"><span data-i18n="ext_totp_title">身份验证器（TOTP）</span></div>
+            <div class="ext-sheet-desc" data-i18n="ext_totp_desc_local">两步验证码，本机加密保存</div>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_totp_widget_card" data-i18n-aria="ext_totp_enable" aria-label="启用" /></label>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
         </div>
-        <div class="field-row">
-          <span class="label" data-i18n="ext_search_threads">搜索线程数</span>
-          <input type="number" id="ext_search_threads" min="1" max="64" value="2" />
+        <div class="ext-sheet-body">
+          <div class="group" id="totp_account_group" data-i18n="ext_grp_account" hidden>账号与同步</div>
+          <p class="hint" id="totp_account_status" hidden></p>
+          <div class="field-row ext-actions">
+            <button class="btn primary" data-act="totp_add" data-i18n="ext_totp_add">添加验证器…</button>
+            <button class="btn" data-act="totp_export_qr" data-i18n="ext_totp_export_qr">导出二维码…</button>
+            <button class="btn" id="btn_totp_account" data-act="totp_account">登录云同步…</button>
+            <button class="btn danger" id="btn_totp_logout" data-act="totp_logout" hidden data-i18n="ext_totp_logout">退出登录</button>
+          </div>
+          <div class="group" data-i18n="ext_grp_about">说明</div>
+          <p class="hint" data-i18n="ext_totp_hint">桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。</p>
+          <p class="hint" style="margin-top:8px" data-i18n="ext_totp_export_warn">导出二维码包含账号密钥，等同密码，请妥善保管，不要分享或上传网盘。</p>
+        </div>
+        <div class="ext-sheet-foot">
+          <p class="hint" data-i18n="ext_modal_instant">改动即时生效，无需保存</p>
+          <button type="button" class="btn primary" data-ext-close data-i18n="ext_modal_done">完成</button>
         </div>
       </div>
-
-      <div class="card ext-card">
-        <div class="ext-card-head">
-          <div class="ext-ic" aria-hidden="true">算</div>
-          <h3 data-i18n="ext_calc_title">计算器</h3>
-          <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
+      <div class="ext-sheet" data-ext-sheet="ssh" hidden>
+        <div class="ext-sheet-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 3-3 3"/><path d="M12.5 15.5H17"/></svg></div>
+          <div class="ext-sheet-titles">
+            <div class="ext-sheet-title" id="ext-sheet-title-ssh"><span data-i18n="ext_ssh_title">SSH 终端</span></div>
+            <div class="ext-sheet-desc" data-i18n="ext_ssh_desc_local">独立进程终端，主机本机加密保存</div>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_ssh_terminal" data-i18n-aria="ext_ssh_enable" aria-label="启用" /></label>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
         </div>
-        <p class="hint" data-i18n="ext_calc_hint">关闭「启用」后气泡簇 / 灵动岛不显示「计算器」，快捷键也不响应。开启后宠物气泡簇直接显示「计算器」；右侧灵动岛需再勾选「在灵动岛显示」。打开的是系统计算器；已打开时再次操作会把它恢复并置于前台。</p>
-        <div class="toggles" style="margin-top:0">
-          <label class="toggle"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" /> <span data-i18n="ext_calc_enable">启用计算器</span></label>
-          <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> <span data-i18n="ext_calc_bar">在灵动岛显示「计算器」</span></label>
+        <div class="ext-sheet-body">
+          <div class="group" data-i18n="ext_grp_entry">入口与连接</div>
+          <div class="field-row ext-actions" style="margin-top:0">
+            <button class="btn primary" data-act="ssh_open" data-i18n="ext_ssh_open">打开终端…</button>
+          </div>
+          <div class="group" data-i18n="ext_grp_about">说明</div>
+          <p class="hint" data-i18n="ext_ssh_hint">多页签 SSH 终端（独立进程 deskTerm.exe，未打开时不占内存）。启用后宠物气泡簇 / 右侧灵动岛出现「终端」入口。主机列表在本机加密保存，密码不保存——连接时在终端里输入，或使用密钥 / ssh-agent。需要系统 OpenSSH 客户端（Windows 可选功能）。</p>
         </div>
-        <div class="field-row">
-          <span class="label" data-i18n="hk_label">快捷键</span>
-          <input type="text" class="hk-chord" id="ext_hk_calc" readonly data-hk="calculator" />
-          <button class="btn" type="button" data-hk-edit="calculator" data-i18n="hk_edit">修改</button>
+        <div class="ext-sheet-foot">
+          <p class="hint" data-i18n="ext_modal_instant">改动即时生效，无需保存</p>
+          <button type="button" class="btn primary" data-ext-close data-i18n="ext_modal_done">完成</button>
         </div>
       </div>
-
+      <div class="ext-sheet" data-ext-sheet="desknote" hidden>
+        <div class="ext-sheet-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/></svg></div>
+          <div class="ext-sheet-titles">
+            <div class="ext-sheet-title" id="ext-sheet-title-desknote">DeskNote</div>
+            <div class="ext-sheet-desc" data-i18n="ext_desknote_desc">本地优先的笔记与文档</div>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_notepad" data-i18n-aria="ext_desknote_enable" aria-label="启用" /></label>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+        </div>
+        <div class="ext-sheet-body">
+          <div class="group" data-i18n="ext_grp_folder">文件夹与快捷方式</div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_default_folder">默认文件夹</span>
+            <input type="text" id="ext_notepad_folder" placeholder="留空 = 安装目录\笔记" />
+            <button class="btn" data-act="notepad_browse" data-i18n="common_browse">浏览…</button>
+          </div>
+          <p class="hint" style="margin-top:8px" data-i18n="ext_desknote_shortcut_hint">标题行开关控制是否创建桌面 / 开始菜单快捷方式（不卸载程序）。</p>
+          <div class="group" data-i18n="ext_grp_about">说明</div>
+          <p class="hint" data-i18n="ext_desknote_hint">DeskNote 为独立程序 deskNote.exe（与 DeskTidy 同目录）。启用后宠物 Dock 显示「笔记」入口；也可双击桌面快捷方式、Ctrl+Shift+N 或托盘「记事本」打开。支持 Markdown 预览与大纲；默认保存在「笔记」文件夹。下方勾选控制是否创建桌面 / 开始菜单快捷方式。</p>
+        </div>
+        <div class="ext-sheet-foot">
+          <p class="hint" data-i18n="ext_modal_instant">改动即时生效，无需保存</p>
+          <button type="button" class="btn primary" data-ext-close data-i18n="ext_modal_done">完成</button>
+        </div>
       </div>
-
+      <div class="ext-sheet" data-ext-sheet="shot" hidden>
+        <div class="ext-sheet-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3"/><path d="M16 4h3a1 1 0 0 1 1 1v3"/><path d="M20 16v3a1 1 0 0 1-1 1h-3"/><path d="M8 20H5a1 1 0 0 1-1-1v-3"/></svg></div>
+          <div class="ext-sheet-titles">
+            <div class="ext-sheet-title" id="ext-sheet-title-shot"><span data-i18n="ext_shot_title">区域截图</span></div>
+            <div class="ext-sheet-desc" data-i18n="ext_shot_desc">截图、标注与贴图</div>
+          </div>
+          <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+        </div>
+        <div class="ext-sheet-body">
+          <div class="group" data-i18n="ext_grp_pin">贴图</div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_shot_max">同时贴图最多</span>
+            <input type="number" id="ext_shot_max" min="1" max="5" value="3" />
+            <span class="label" style="min-width:auto" data-i18n="ext_shot_unit">张</span>
+          </div>
+          <div class="group" data-i18n="ext_grp_hotkeys">快捷键</div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_shot_hk">截图快捷键</span>
+            <input type="text" class="hk-chord" id="ext_hk_shot" readonly data-hk="screenshot" />
+            <button class="btn" type="button" data-hk-edit="screenshot" data-i18n="hk_edit">修改</button>
+          </div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_pin_hk">显示贴图快捷键</span>
+            <input type="text" class="hk-chord" id="ext_hk_pin" readonly data-hk="show_screenshot" />
+            <button class="btn" type="button" data-hk-edit="show_screenshot" data-i18n="hk_edit">修改</button>
+          </div>
+          <div class="group" data-i18n="ext_grp_about">说明</div>
+          <p class="hint" data-i18n="ext_shot_hint">框选屏幕区域进行截图。可在下方配置全局快捷键；「显示贴图」/ F2 会按「同时贴图最多」从最近截图一次贴满多张。</p>
+        </div>
+        <div class="ext-sheet-foot">
+          <p class="hint" data-i18n="ext_modal_instant">改动即时生效，无需保存</p>
+          <button type="button" class="btn primary" data-ext-close data-i18n="ext_modal_done">完成</button>
+        </div>
+      </div>
+      <div class="ext-sheet" data-ext-sheet="record" hidden>
+        <div class="ext-sheet-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="11" rx="2"/><path d="M16 10.5l5-3v10l-5-3"/></svg></div>
+          <div class="ext-sheet-titles">
+            <div class="ext-sheet-title" id="ext-sheet-title-record"><span data-i18n="ext_record_title">桌面录屏</span></div>
+            <div class="ext-sheet-desc" data-i18n="ext_record_desc">录制屏幕，可带麦克风</div>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_record_enabled" data-i18n-aria="ext_record_enable" aria-label="启用" /></label>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+        </div>
+        <div class="ext-sheet-body">
+          <div class="group" data-i18n="ext_grp_display_quality">显示与画质</div>
+          <div class="toggles" style="margin-top:0">
+            <label class="toggle"><input type="checkbox" id="ext_record_bar" /> <span data-i18n="ext_record_bar">在灵动岛显示「录屏」</span></label>
+          </div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_record_quality">画质</span>
+            <select id="ext_record_quality">
+              <option value="2" selected data-i18n="ext_record_quality_high">高（默认，清晰保真）</option>
+              <option value="1" data-i18n="ext_record_quality_mid">中</option>
+              <option value="0" data-i18n="ext_record_quality_low">低（省空间）</option>
+            </select>
+          </div>
+          <div class="group" data-i18n="ext_grp_hotkey_save">快捷键与保存</div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_record_hk">录屏快捷键</span>
+            <input type="text" class="hk-chord" id="ext_hk_record" readonly data-hk="screen_record" />
+            <button class="btn" type="button" data-hk-edit="screen_record" data-i18n="hk_edit">修改</button>
+          </div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_record_dir">保存目录</span>
+            <input type="text" id="ext_record_dir" placeholder="留空 = 安装目录\录屏" />
+            <button class="btn" data-act="record_browse" data-i18n="common_browse">浏览…</button>
+            <button class="btn" data-act="record_reset" data-i18n="common_default">默认</button>
+            <button class="btn" data-act="record_open" data-i18n="common_open">打开</button>
+          </div>
+          <div class="group" data-i18n="ext_grp_sound">声音</div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_record_mic">麦克风</span>
+            <select id="ext_record_mic"></select>
+            <button class="btn" data-act="record" data-i18n="common_more">更多…</button>
+          </div>
+          <div class="group" data-i18n="ext_grp_about">说明</div>
+          <p class="hint" data-i18n="ext_record_hint">关闭「启用」后气泡簇 / 灵动岛不显示「录屏」，快捷键也不响应。开启后宠物气泡簇直接显示「录屏」，也可用下方快捷键开始/结束；右侧灵动岛则需勾选「在灵动岛显示」才会出现按钮。FFmpeg 不随安装包分发，首次录屏时按提示下载（约 80MB）或使用系统已装的 FFmpeg；留空保存目录则使用安装目录下的「录屏」文件夹。</p>
+        </div>
+        <div class="ext-sheet-foot">
+          <p class="hint" data-i18n="ext_modal_instant">改动即时生效，无需保存</p>
+          <button type="button" class="btn primary" data-ext-close data-i18n="ext_modal_done">完成</button>
+        </div>
+      </div>
+      <div class="ext-sheet" data-ext-sheet="search" hidden>
+        <div class="ext-sheet-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 21 21"/></svg></div>
+          <div class="ext-sheet-titles">
+            <div class="ext-sheet-title" id="ext-sheet-title-search"><span data-i18n="ext_search_title">文件搜索</span></div>
+            <div class="ext-sheet-desc" data-i18n="ext_search_desc">全盘快速查找文件</div>
+          </div>
+          <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+        </div>
+        <div class="ext-sheet-body">
+          <div class="group" data-i18n="ext_grp_hotkeys">快捷键</div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_search_hk">搜索快捷键</span>
+            <input type="text" class="hk-chord" id="ext_hk_search" readonly data-hk="file_search" />
+            <button class="btn" type="button" data-hk-edit="file_search" data-i18n="hk_edit">修改</button>
+          </div>
+          <div class="group" data-i18n="ext_grp_scope">搜索范围</div>
+          <div class="toggles" style="margin-top:0">
+            <label class="toggle"><input type="checkbox" id="ext_search_open_folders" /> <span data-i18n="ext_search_open_folders">包含已打开的资源管理器文件夹</span></label>
+            <label class="toggle"><input type="checkbox" id="ext_search_hidden" /> <span data-i18n="ext_search_hidden">包含隐藏文件</span></label>
+          </div>
+          <div class="group" data-i18n="ext_grp_perf">性能</div>
+          <div class="field-row">
+            <span class="label" data-i18n="ext_search_threads">搜索线程数</span>
+            <input type="number" id="ext_search_threads" min="1" max="64" value="2" />
+          </div>
+          <div class="group" data-i18n="ext_grp_about">说明</div>
+          <p class="hint" data-i18n="ext_search_hint">内置 fd，按文件名快速查找；默认包含桌面 / 文档 / 下载，并含当前已打开的资源管理器文件夹。本地搜完后可在弹窗上点「全局搜索」扫全盘。</p>
+        </div>
+        <div class="ext-sheet-foot">
+          <p class="hint" data-i18n="ext_modal_instant">改动即时生效，无需保存</p>
+          <button type="button" class="btn primary" data-ext-close data-i18n="ext_modal_done">完成</button>
+        </div>
+      </div>
+      <div class="ext-sheet" data-ext-sheet="calc" hidden>
+        <div class="ext-sheet-head">
+          <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 7h6"/><path d="M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01"/></svg></div>
+          <div class="ext-sheet-titles">
+            <div class="ext-sheet-title" id="ext-sheet-title-calc"><span data-i18n="ext_calc_title">计算器</span></div>
+            <div class="ext-sheet-desc" data-i18n="ext_calc_desc">随手算，灵动岛直达</div>
+          </div>
+          <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_calc_enabled" data-i18n-aria="ext_calc_enable" aria-label="启用" /></label>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+        </div>
+        <div class="ext-sheet-body">
+          <div class="group" data-i18n="ext_grp_display">显示</div>
+          <div class="toggles" style="margin-top:0">
+            <label class="toggle"><input type="checkbox" id="ext_calc_bar" /> <span data-i18n="ext_calc_bar">在灵动岛显示「计算器」</span></label>
+          </div>
+          <div class="group" data-i18n="ext_grp_hotkeys">快捷键</div>
+          <div class="field-row">
+            <span class="label" data-i18n="hk_label">快捷键</span>
+            <input type="text" class="hk-chord" id="ext_hk_calc" readonly data-hk="calculator" />
+            <button class="btn" type="button" data-hk-edit="calculator" data-i18n="hk_edit">修改</button>
+          </div>
+          <div class="group" data-i18n="ext_grp_about">说明</div>
+          <p class="hint" data-i18n="ext_calc_hint">关闭「启用」后气泡簇 / 灵动岛不显示「计算器」，快捷键也不响应。开启后宠物气泡簇直接显示「计算器」；右侧灵动岛需再勾选「在灵动岛显示」。打开的是系统计算器；已打开时再次操作会把它恢复并置于前台。</p>
+        </div>
+        <div class="ext-sheet-foot">
+          <p class="hint" data-i18n="ext_modal_instant">改动即时生效，无需保存</p>
+          <button type="button" class="btn primary" data-ext-close data-i18n="ext_modal_done">完成</button>
+        </div>
+      </div>
+      </div>
     </section>
 
     <section class="panel" id="page-settings">
@@ -1746,6 +1989,10 @@
       <div class="page-header">
         <h1 class="page-title" data-i18n="nav_admin">账号管理</h1>
         <p class="page-sub" data-i18n="admin_sub">创建、重置密码、删除云端账号。仅管理员可见。</p>
+        <div class="row" style="align-items:center;gap:12px;flex-wrap:wrap">
+          <span class="hint" style="margin:0"><span data-i18n="admin_current_account">当前账号</span>：<span id="admin-current-account"></span></span>
+          <button class="btn danger" id="btn_admin_logout" data-act="totp_logout" hidden data-i18n="ext_totp_logout">退出登录</button>
+        </div>
       </div>
 
       <div class="card">
@@ -2250,9 +2497,67 @@
       "title_pet": "桌面宠物",
       "sub_pet": "形象、互动与桌面显示",
       "title_extensions": "扩展功能",
-      "sub_extensions": "验证器、录屏与文件夹",
+      "sub_extensions": "点任意卡片打开它的设置；开关可直接在卡上拨，改动即时生效。",
       "ext_badge_on": "已启用",
       "ext_badge_off": "未启用",
+      "ext_badge_always": "常开",
+      "ext_open_settings": "设置 ›",
+      "ext_modal_done": "完成",
+      "ext_modal_instant": "改动即时生效，无需保存",
+      "ext_close": "关闭",
+      "ext_totp_desc": "两步验证码，随账号云同步",
+      "ext_totp_desc_local": "两步验证码，本机加密保存",
+      "ext_ssh_desc": "独立进程终端，私钥加密同步",
+      "ext_ssh_desc_local": "独立进程终端，主机本机加密保存",
+      "ext_desknote_desc": "本地优先的笔记与文档",
+      "ext_shot_desc": "截图、标注与贴图",
+      "ext_record_desc": "录制屏幕，可带麦克风",
+      "ext_search_desc": "全盘快速查找文件",
+      "ext_calc_desc": "随手算，灵动岛直达",
+      "ext_grp_account": "账号与同步",
+      "ext_grp_entry": "入口与连接",
+      "ext_grp_folder": "文件夹与快捷方式",
+      "ext_grp_pin": "贴图",
+      "ext_grp_hotkeys": "快捷键",
+      "ext_grp_display_quality": "显示与画质",
+      "ext_grp_hotkey_save": "快捷键与保存",
+      "ext_grp_sound": "声音",
+      "ext_grp_scope": "搜索范围",
+      "ext_grp_perf": "性能",
+      "ext_grp_display": "显示",
+      "ext_grp_about": "说明",
+      "ext_totp_export_warn": "导出二维码包含账号密钥，等同密码，请妥善保管，不要分享或上传网盘。",
+      "ext_desknote_shortcut_hint": "标题行开关控制是否创建桌面 / 开始菜单快捷方式（不卸载程序）。",
+      "ext_sum_cloud": "云同步",
+      "ext_sum_account": "账号",
+      "acct_status_unlocked": "{login} · 已登录已解锁",
+      "acct_status_locked": "{login} · 已登录待解锁",
+      "acct_status_signed_out": "未登录 · 仅本机",
+      "ext_sum_entry": "入口",
+      "ext_sum_password": "密码",
+      "ext_sum_folder": "文件夹",
+      "ext_sum_shortcut": "快捷方式",
+      "ext_sum_shot": "截图",
+      "ext_sum_pin": "贴图",
+      "ext_sum_hotkey": "快捷键",
+      "ext_sum_save": "保存到",
+      "ext_sum_scope": "范围",
+      "ext_sum_not_signed": "未登录 · 仅本机",
+      "ext_sum_entry_both": "宠物气泡 · 灵动岛",
+      "ext_sum_entry_bubble": "宠物气泡",
+      "ext_sum_ssh_pwd": "不保存 · 密钥 / Agent",
+      "ext_sum_shortcut_on": "桌面 + 开始菜单",
+      "ext_sum_shortcut_off": "未创建",
+      "ext_sum_pin_max": "最多 {n} 张",
+      "ext_sum_quality": "画质 {q}",
+      "ext_q_high": "高",
+      "ext_q_mid": "中",
+      "ext_q_low": "低",
+      "ext_sum_hidden_on": "含隐藏文件",
+      "ext_sum_hidden_off": "不含隐藏文件",
+      "ext_sum_threads": "线程 {n}",
+      "ext_sum_install_notes": "安装目录\\笔记",
+      "ext_sum_install_record": "安装目录\\录屏",
       "title_settings": "设置",
       "sub_settings": "主题、快捷键与应用行为",
       "rules_save": "保存整理规则",
@@ -2373,14 +2678,13 @@
       "pet_show": "显示到桌面",
       "pet_fallback_blurb": "桌面小伙伴",
       "ext_totp_title": "身份验证器（TOTP）",
-      "ext_totp_hint": "桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存，云同步账号与 DeskNote 共享；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。",
+      "ext_totp_hint": "桌面两步验证（2FA），兼容 Google Authenticator / GitHub / Cloudflare。启用后入口出现在宠物气泡簇 / 右侧灵动岛里，点击打开验证码面板；点击桌面空白处或按 Esc 收起。默认本机加密保存；全部账号可导出为二维码图片备份/迁移（面板头部也有导出入口）。",
       "ext_totp_enable": "启用身份验证器",
       "ext_totp_add": "添加验证器…",
       "ext_totp_export_qr": "导出二维码…",
       "ext_totp_logout": "退出登录",
-      "ext_totp_status_unlocked": "云同步账号：{login}（已解锁）",
-      "ext_totp_status_locked": "云同步账号：{login}（需输入密码解锁）",
-      "ext_totp_status_signed_out": "云同步账号：未登录（仅本机加密保存）",
+      "ext_totp_status_unlocked": "云同步账号：{login} · 已登录已解锁",
+      "ext_totp_status_locked": "云同步账号：{login} · 已登录待解锁（输入密码解锁）",
       "ext_totp_switch": "切换账号…",
       "ext_totp_unlock_switch": "解锁 / 切换账号…",
       "ext_totp_login": "登录云同步…",
@@ -2501,6 +2805,7 @@
       "backup_export": "导出配置",
       "backup_import": "导入配置",
       "admin_sub": "创建、重置密码、删除云端账号。仅管理员可见。",
+      "admin_current_account": "当前账号",
       "admin_new_title": "新建账号",
       "admin_new_hint": "自助注册已关闭，新账号只能在这里创建。密码至少 12 位——它同时是账号金库的加密种子。",
       "admin_new_login_ph": "用户名（≥3 字符）",
@@ -2547,9 +2852,67 @@
       "title_pet": "Desktop pet",
       "sub_pet": "Character, actions, and display",
       "title_extensions": "Extensions",
-      "sub_extensions": "Notes, recording, folders…",
+      "sub_extensions": "Click a card to open its settings; switches work right on the card, changes apply immediately.",
       "ext_badge_on": "Enabled",
       "ext_badge_off": "Disabled",
+      "ext_badge_always": "Always on",
+      "ext_open_settings": "Settings ›",
+      "ext_modal_done": "Done",
+      "ext_modal_instant": "Changes apply immediately — no saving needed",
+      "ext_close": "Close",
+      "ext_totp_desc": "Two-step codes, synced with your account",
+      "ext_totp_desc_local": "Two-step codes, encrypted on this PC",
+      "ext_ssh_desc": "Separate-process terminal, keys E2E-synced",
+      "ext_ssh_desc_local": "Separate-process terminal, hosts encrypted on this PC",
+      "ext_desknote_desc": "Local-first notes and documents",
+      "ext_shot_desc": "Capture, annotate and pin",
+      "ext_record_desc": "Record the screen, mic optional",
+      "ext_search_desc": "Fast file search across drives",
+      "ext_calc_desc": "Quick math from the island",
+      "ext_grp_account": "Account & sync",
+      "ext_grp_entry": "Entry & connection",
+      "ext_grp_folder": "Folder & shortcuts",
+      "ext_grp_pin": "Pinned shots",
+      "ext_grp_hotkeys": "Hotkeys",
+      "ext_grp_display_quality": "Display & quality",
+      "ext_grp_hotkey_save": "Hotkey & saving",
+      "ext_grp_sound": "Sound",
+      "ext_grp_scope": "Search scope",
+      "ext_grp_perf": "Performance",
+      "ext_grp_display": "Display",
+      "ext_grp_about": "About",
+      "ext_totp_export_warn": "Exported QR codes contain account secrets — treat them like passwords. Keep them safe; do not share or upload them.",
+      "ext_desknote_shortcut_hint": "The switch in the header controls the desktop / Start menu shortcuts (it does not uninstall the program).",
+      "ext_sum_cloud": "Cloud",
+      "ext_sum_account": "Account",
+      "acct_status_unlocked": "{login} · Signed in, unlocked",
+      "acct_status_locked": "{login} · Signed in, unlock needed",
+      "acct_status_signed_out": "Not signed in · This PC only",
+      "ext_sum_entry": "Entry",
+      "ext_sum_password": "Password",
+      "ext_sum_folder": "Folder",
+      "ext_sum_shortcut": "Shortcuts",
+      "ext_sum_shot": "Capture",
+      "ext_sum_pin": "Pin",
+      "ext_sum_hotkey": "Hotkey",
+      "ext_sum_save": "Save to",
+      "ext_sum_scope": "Scope",
+      "ext_sum_not_signed": "Not signed in · This PC only",
+      "ext_sum_entry_both": "Pet bubble · Island",
+      "ext_sum_entry_bubble": "Pet bubble",
+      "ext_sum_ssh_pwd": "Not saved · key / agent",
+      "ext_sum_shortcut_on": "Desktop + Start menu",
+      "ext_sum_shortcut_off": "Not created",
+      "ext_sum_pin_max": "up to {n}",
+      "ext_sum_quality": "Quality {q}",
+      "ext_q_high": "High",
+      "ext_q_mid": "Medium",
+      "ext_q_low": "Low",
+      "ext_sum_hidden_on": "Hidden files included",
+      "ext_sum_hidden_off": "Hidden files excluded",
+      "ext_sum_threads": "{n} threads",
+      "ext_sum_install_notes": "Install folder\\Notes",
+      "ext_sum_install_record": "Install folder\\Recordings",
       "title_settings": "Settings",
       "sub_settings": "Theme, hotkeys, and behavior",
       "rules_save": "Save organize rules",
@@ -2670,14 +3033,13 @@
       "pet_show": "Show on desktop",
       "pet_fallback_blurb": "Desktop companion",
       "ext_totp_title": "Authenticator (TOTP)",
-      "ext_totp_hint": "Desktop two-step verification (2FA), compatible with Google Authenticator / GitHub / Cloudflare. When enabled, its entry appears in the pet bubble cluster / right island; click to open the codes panel, click empty desktop or press Esc to close. Stored encrypted on this PC by default; the cloud account is shared with DeskNote. All accounts can be exported as QR-code images for backup or migration (also from the panel header).",
+      "ext_totp_hint": "Desktop two-step verification (2FA), compatible with Google Authenticator / GitHub / Cloudflare. When enabled, its entry appears in the pet bubble cluster / right island; click to open the codes panel, click empty desktop or press Esc to close. Stored encrypted on this PC by default. All accounts can be exported as QR-code images for backup or migration (also from the panel header).",
       "ext_totp_enable": "Enable authenticator",
       "ext_totp_add": "Add authenticator…",
       "ext_totp_export_qr": "Export QR codes…",
       "ext_totp_logout": "Log out",
-      "ext_totp_status_unlocked": "Cloud account: {login} (unlocked)",
-      "ext_totp_status_locked": "Cloud account: {login} (password needed to unlock)",
-      "ext_totp_status_signed_out": "Cloud account: not signed in (encrypted on this PC only)",
+      "ext_totp_status_unlocked": "Cloud account: {login} · Signed in, unlocked",
+      "ext_totp_status_locked": "Cloud account: {login} · Signed in, unlock needed (enter password to unlock)",
       "ext_totp_switch": "Switch account…",
       "ext_totp_unlock_switch": "Unlock / switch account…",
       "ext_totp_login": "Sign in to cloud sync…",
@@ -2798,6 +3160,7 @@
       "backup_export": "Export configuration",
       "backup_import": "Import configuration",
       "admin_sub": "Create, reset passwords and delete cloud accounts. Admins only.",
+      "admin_current_account": "Current account",
       "admin_new_title": "New account",
       "admin_new_hint": "Self-registration is closed; new accounts are created here only. Passwords need at least 12 characters — they also seed the account vault encryption.",
       "admin_new_login_ph": "Username (≥3 characters)",
@@ -2837,6 +3200,14 @@
       });
     }
     return s;
+  }
+  // 账号三态统一口径（与 DeskNote / DeskTerm 一致），三张扩展卡
+  // 摘要与账号管理页眉共用同一 state 字段，不各写一套判断。
+  function accountStatusText() {
+    const login = state.totp_account_login || '';
+    if (!login) return tx('acct_status_signed_out');
+    return tx(state.totp_account_unlocked
+      ? 'acct_status_unlocked' : 'acct_status_locked', { login: login });
   }
   function applyI18n() {
     const pack = I18N[state.lang === 'en' ? 'en' : 'zh'] || I18N.zh;
@@ -3791,15 +4162,17 @@
     set('ext_totp_widget_card', !!state.totp_widget_enabled);
     set('ext_ssh_terminal', !!state.ssh_terminal_enabled);
     const totpStatus = document.getElementById('totp_account_status');
+    const totpGroup = document.getElementById('totp_account_group');
     const totpAcctBtn = document.getElementById('btn_totp_account');
     const totpLogoutBtn = document.getElementById('btn_totp_logout');
     const totpLogin = state.totp_account_login || '';
+    // 未登录不显示账号分组与状态行，只留「登录云同步…」按钮。
+    if (totpGroup) totpGroup.hidden = !totpLogin;
     if (totpStatus) {
-      if (totpLogin) {
-        totpStatus.textContent = tx(state.totp_account_unlocked ? 'ext_totp_status_unlocked' : 'ext_totp_status_locked', { login: totpLogin });
-      } else {
-        totpStatus.textContent = tx('ext_totp_status_signed_out');
-      }
+      totpStatus.hidden = !totpLogin;
+      totpStatus.textContent = totpLogin
+        ? tx(state.totp_account_unlocked ? 'ext_totp_status_unlocked' : 'ext_totp_status_locked', { login: totpLogin })
+        : '';
     }
     if (totpAcctBtn) {
       totpAcctBtn.textContent = tx(totpLogin ? (state.totp_account_unlocked ? 'ext_totp_switch' : 'ext_totp_unlock_switch') : 'ext_totp_login');
@@ -3807,6 +4180,10 @@
     if (totpLogoutBtn) {
       totpLogoutBtn.hidden = !totpLogin;
     }
+    const adminCurrent = document.getElementById('admin-current-account');
+    if (adminCurrent) adminCurrent.textContent = accountStatusText();
+    const adminLogoutBtn = document.getElementById('btn_admin_logout');
+    if (adminLogoutBtn) adminLogoutBtn.hidden = !totpLogin;
     setVal('ext_page_display_mode', state.page_display_mode === 'edge' ? 'edge' : 'pet');
     const themeSel = document.getElementById('ext_ui_theme');
     if (themeSel) {
@@ -3841,6 +4218,7 @@
     if (langEl) {
       langEl.value = state.lang === 'en' ? 'en' : 'zh';
     }
+    syncExtCards();
   }
 
   function hotkeyRow(id) {
@@ -4566,6 +4944,12 @@
       const isAdmin = msg.is_admin === true;
       navAdmin.hidden = !isAdmin;
       if (!isAdmin) {
+        const list = document.getElementById('admin-user-list');
+        if (list) list.innerHTML = '';
+        ['admin-list-msg', 'admin-create-msg'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = '';
+        });
         const page = document.getElementById('page-admin');
         if (page && page.classList.contains('active')) {
           const first = document.querySelector('.nav[data-page="organize"]');
@@ -4750,6 +5134,10 @@
       if (btn.dataset.page === 'pet') {
         renderPetChars();
       }
+      if (btn.dataset.page === 'extensions') {
+        sortExtCards();
+        syncExtCards();
+      }
       if (btn.dataset.page === 'admin') {
         // 进入管理页时自动拉一次账号列表。
         setAdminMsg('admin-list-msg', tx('common_loading'), false);
@@ -4770,6 +5158,172 @@
     });
   });
   wireExtHotkeyInputs();
+
+  // ── 扩展功能卡片 + 设置弹窗 ──────────────────────────────────
+  // 卡上开关是原 .ext-state-src checkbox（id/绑定不变）；弹窗标题行
+  // 开关是镜像，拨动时写回原 checkbox 并派发 change，走原有绑定
+  // 排序只在进入扩展页时做，拨开关不跳位。
+  let extOpenKey = null;
+  let extReturnFocus = null;
+
+  function extCardRank(card) {
+    const sw = card.querySelector('.ext-state-src');
+    if (!sw) return 1;  // 常开（截图/搜索）
+    return sw.checked ? 0 : 2;
+  }
+  function sortExtCards() {
+    const grid = document.getElementById('ext-grid');
+    if (!grid) return;
+    Array.from(grid.querySelectorAll('.ext-card'))
+      .sort((a, b) => (extCardRank(a) - extCardRank(b)) ||
+        (Number(a.dataset.extOrder) - Number(b.dataset.extOrder)))
+      .forEach((card) => grid.appendChild(card));
+  }
+  function extSumSet(id, text) {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = text; el.title = text; }
+  }
+  function syncExtCards() {
+    document.querySelectorAll('#ext-grid .ext-card').forEach((card) => {
+      const sw = card.querySelector('.ext-state-src');
+      card.classList.toggle('is-off', !!sw && !sw.checked);
+    });
+    document.querySelectorAll('.ext-mirror').forEach((m) => {
+      const src = document.getElementById(m.dataset.mirrorFor);
+      if (src) m.checked = !!src.checked;
+    });
+    // 卡片摘要：全部取真实当前值（state / 实际生效快捷键），无来源
+    // 的项（验证器绑定数、SSH 主机数）不编造，用入口/密码口径代替。
+    const chord = (id) => hotkeyChord(id) || tx('common_unset');
+    // 未登录整行隐藏三卡账号摘要，副标题切中性本机文案；已登录保持。
+    // 同步改 data-i18n 键，applyI18n（renderToggles 之后跑）才不会
+    // 把副标题覆盖回在线文案。
+    const signedIn = !!state.totp_account_login;
+    ['ext_sum_totp_cloud_row', 'ext_sum_ssh_account_row',
+     'ext_sum_note_account_row'].forEach((id) => {
+      const row = document.getElementById(id);
+      if (row) row.hidden = !signedIn;
+    });
+    const setDesc = (cloudKey, localKey) => {
+      document.querySelectorAll(
+        '[data-i18n="' + cloudKey + '"], [data-i18n="' + localKey + '"]'
+      ).forEach((el) => {
+        el.dataset.i18n = signedIn ? cloudKey : localKey;
+        el.textContent = tx(el.dataset.i18n);
+      });
+    };
+    setDesc('ext_totp_desc', 'ext_totp_desc_local');
+    setDesc('ext_ssh_desc', 'ext_ssh_desc_local');
+    extSumSet('ext_sum_totp_cloud', accountStatusText());
+    extSumSet('ext_sum_totp_entry', tx('ext_sum_entry_both'));
+    extSumSet('ext_sum_ssh_account', accountStatusText());
+    extSumSet('ext_sum_note_account', accountStatusText());
+    extSumSet('ext_sum_ssh_entry', tx('ext_sum_entry_both'));
+    extSumSet('ext_sum_ssh_pwd', tx('ext_sum_ssh_pwd'));
+    extSumSet('ext_sum_note_folder',
+      state.notepad_folder || state.notepad_folder_default || tx('ext_sum_install_notes'));
+    extSumSet('ext_sum_note_shortcut',
+      tx(state.notepad_enabled ? 'ext_sum_shortcut_on' : 'ext_sum_shortcut_off'));
+    extSumSet('ext_sum_shot_hk', chord('screenshot'));
+    extSumSet('ext_sum_pin_hk', chord('show_screenshot') + ' · ' +
+      tx('ext_sum_pin_max', { n: state.screenshot_max_pins != null ? state.screenshot_max_pins : 3 }));
+    const q = state.record_quality != null ? Number(state.record_quality) : 2;
+    extSumSet('ext_sum_record_hk', chord('screen_record') + ' · ' +
+      tx('ext_sum_quality', { q: tx(q >= 2 ? 'ext_q_high' : (q === 1 ? 'ext_q_mid' : 'ext_q_low')) }));
+    extSumSet('ext_sum_record_dir',
+      state.record_dir || state.record_dir_default || tx('ext_sum_install_record'));
+    extSumSet('ext_sum_search_hk', chord('file_search'));
+    extSumSet('ext_sum_search_scope',
+      tx(state.search_include_hidden ? 'ext_sum_hidden_on' : 'ext_sum_hidden_off') +
+      ' · ' + tx('ext_sum_threads', { n: state.search_threads != null ? state.search_threads : 2 }));
+    extSumSet('ext_sum_calc_hk', chord('calculator'));
+    extSumSet('ext_sum_calc_entry',
+      tx(state.calculator_on_bar ? 'ext_sum_entry_both' : 'ext_sum_entry_bubble'));
+  }
+  function openExtSheet(key, fromCard) {
+    const ov = document.getElementById('ext-overlay');
+    if (!ov) return;
+    let shown = null;
+    ov.querySelectorAll('.ext-sheet').forEach((sheet) => {
+      const on = sheet.dataset.extSheet === key;
+      sheet.hidden = !on;
+      if (on) shown = sheet;
+    });
+    if (!shown) return;
+    extOpenKey = key;
+    extReturnFocus = fromCard || null;
+    ov.hidden = false;
+    ov.classList.add('on');
+    ov.setAttribute('aria-labelledby', 'ext-sheet-title-' + key);
+    syncExtCards();
+    const first = shown.querySelector('.ext-sheet-close');
+    if (first) first.focus();
+  }
+  function closeExtSheet() {
+    const ov = document.getElementById('ext-overlay');
+    if (!ov || !extOpenKey) return;
+    extOpenKey = null;
+    ov.classList.remove('on');
+    ov.hidden = true;
+    syncExtCards();
+    if (extReturnFocus) { extReturnFocus.focus(); extReturnFocus = null; }
+  }
+  function wireExtCards() {
+    document.querySelectorAll('#ext-grid .ext-card').forEach((card) => {
+      card.addEventListener('click', (ev) => {
+        if (ev.target.closest('.ext-switch')) return;  // 拨开关不进弹窗
+        openExtSheet(card.dataset.ext, card);
+      });
+      card.addEventListener('keydown', (ev) => {
+        if (ev.target !== card) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openExtSheet(card.dataset.ext, card);
+        }
+      });
+      const sw = card.querySelector('.ext-state-src');
+      if (sw) sw.addEventListener('change', syncExtCards);
+    });
+    document.querySelectorAll('.ext-mirror').forEach((m) => {
+      m.addEventListener('change', () => {
+        const src = document.getElementById(m.dataset.mirrorFor);
+        if (!src) return;
+        src.checked = !!m.checked;
+        src.dispatchEvent(new Event('change', { bubbles: true }));
+        m.checked = !!src.checked;
+        syncExtCards();
+      });
+    });
+    const ov = document.getElementById('ext-overlay');
+    if (!ov) return;
+    ov.addEventListener('click', (ev) => {
+      if (ev.target === ov || ev.target.closest('[data-ext-close]')) closeExtSheet();
+    });
+    ov.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Tab' || !extOpenKey) return;
+      const sheet = ov.querySelector('.ext-sheet:not([hidden])');
+      if (!sheet) return;
+      const items = Array.from(sheet.querySelectorAll(
+        'button:not([hidden]), input, select, [tabindex]'))
+        .filter((el) => !el.disabled && el.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (ev.shiftKey && document.activeElement === first) {
+        ev.preventDefault(); last.focus();
+      } else if (!ev.shiftKey && document.activeElement === last) {
+        ev.preventDefault(); first.focus();
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape' || !extOpenKey) return;
+      // 快捷键录入中的 Esc 是取消录入，不关弹窗。
+      if (ev.target && ev.target.classList &&
+          ev.target.classList.contains('hk-chord')) return;
+      ev.preventDefault();
+      closeExtSheet();
+    });
+  }
+  wireExtCards();
 
   function bindToggle(elId, logicalId) {
     const el = document.getElementById(elId);
@@ -4813,24 +5367,6 @@
     ext_ssh_terminal: 'ssh_terminal_enabled',
   };
   Object.keys(extToggles).forEach((elId) => {
-    if (elId === 'ext_totp_widget_card') {
-      const el = document.getElementById(elId);
-      if (!el) return;
-      el.addEventListener('change', () => {
-        const value = !!el.checked;
-        // 仅当完全未登录时才引导登录/本机模式弹窗；已登录（含重启后未解锁）直接开启，
-        // 点击验证器入口时再按需解锁。
-        if (value && !state.totp_account_login) {
-          el.checked = false;
-          state.totp_widget_enabled = false;
-          post({ type: 'action', id: 'totp_enable_flow' });
-          return;
-        }
-        state.totp_widget_enabled = value;
-        post({ type: 'toggle', id: 'totp_widget_enabled', value });
-      });
-      return;
-    }
     bindToggle(elId, extToggles[elId]);
   });
 
