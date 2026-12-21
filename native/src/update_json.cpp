@@ -1,5 +1,6 @@
 #include "update_json.h"
 #include "paths_util.h"
+#include "update_release_guard.h"
 
 #include <Windows.h>
 
@@ -287,6 +288,47 @@ bool FindExeAsset(const std::string& json, std::string* name,
   }
   if (size) {
     *size = best;
+  }
+  return true;
+}
+
+bool FindExeAssetForTag(const std::string& json, const std::string& tag,
+                        std::string* name, std::wstring* url,
+                        long long* size) {
+  const std::string want = updguard::InstallerAssetNameForTag(tag);
+  if (want.empty()) {
+    return false;
+  }
+  std::string found_url;
+  long long found_size = 0;
+  bool found = false;
+  ForEachArrayObject(json, "assets", [&](const std::string& obj) {
+    if (found) {
+      return;
+    }
+    if (JsonStringField(obj, "name") != want) {
+      return;
+    }
+    const std::string ur = JsonStringField(obj, "browser_download_url");
+    if (ur.empty()) {
+      return;
+    }
+    const std::string szs = JsonNumberField(obj, "size");
+    found_size = szs.empty() ? 0 : std::atoll(szs.c_str());
+    found_url = ur;
+    found = true;
+  });
+  if (!found) {
+    return false;
+  }
+  if (name) {
+    *name = want;
+  }
+  if (url) {
+    *url = Widen(found_url);
+  }
+  if (size) {
+    *size = found_size;
   }
   return true;
 }

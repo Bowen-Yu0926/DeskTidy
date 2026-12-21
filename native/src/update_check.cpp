@@ -1,7 +1,9 @@
 #include "update_check.h"
 
+#include "i18n.h"
 #include "paths_util.h"
 #include "update_json.h"
+#include "update_release_guard.h"
 #include "update_verify.h"
 
 #include <Shellapi.h>
@@ -32,7 +34,6 @@ constexpr wchar_t kPath[] =
     L"/repos/Bowen-Yu0926/DeskTidy/releases/latest";
 constexpr wchar_t kReleasesPage[] =
     L"https://github.com/Bowen-Yu0926/DeskTidy/releases/latest";
-constexpr const wchar_t* kInstallerPrefix = L"DeskTidy_Setup_";
 
 std::atomic<bool> g_update_shutdown{false};
 
@@ -151,6 +152,37 @@ bool AllowedDownloadHost(const std::wstring& url) {
   return h == L"github.com" || h == L"objects.githubusercontent.com" ||
          (h.size() >= suffix.size() &&
           h.compare(h.size() - suffix.size(), suffix.size(), suffix) == 0);
+}
+
+// Crack an https URL into connect host/port + WinHttpOpenRequest target.
+// AUDIT5 P1: "?query#fragment" lives in URL_COMPONENTS::lpszExtraInfo,
+// not lpszUrlPath. Reading only the path dropped the signed query on
+// GitHub's 302 target (release-assets...?sp=...&sig=...), so the
+// follow-up request would be rejected. JoinRequestTarget reassembles
+// path+query and strips the fragment.
+bool CrackUrlForRequest(const std::wstring& url, std::wstring* host,
+                        INTERNET_PORT* port, std::wstring* target) {
+  URL_COMPONENTS uc{};
+  wchar_t host_buf[256] = {};
+  wchar_t path_buf[4096] = {};
+  wchar_t extra_buf[8192] = {};
+  uc.dwStructSize = sizeof(uc);
+  uc.lpszHostName = host_buf;
+  uc.dwHostNameLength = 256;
+  uc.lpszUrlPath = path_buf;
+  uc.dwUrlPathLength = 4096;
+  uc.lpszExtraInfo = extra_buf;
+  uc.dwExtraInfoLength = 8192;
+  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) ||
+      uc.nScheme != INTERNET_SCHEME_HTTPS) {
+    return false;
+  }
+  *host = std::wstring(host_buf, uc.dwHostNameLength);
+  *port = uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT;
+  *target = updguard::JoinRequestTarget(
+      std::wstring(path_buf, uc.dwUrlPathLength),
+      std::wstring(extra_buf, uc.dwExtraInfoLength));
+  return !host->empty();
 }
 
 HINTERNET OpenUpdaterHttpSession() {
@@ -369,24 +401,18 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
       WinHttpCloseHandle(session);
       return false;
     }
-    URL_COMPONENTS uc{};
-    wchar_t host[256] = {};
-    wchar_t path[2048] = {};
-    uc.dwStructSize = sizeof(uc);
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(cur_url.c_str(), 0, 0, &uc)) {
+    std::wstring host;
+    std::wstring target;
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+    if (!CrackUrlForRequest(cur_url, &host, &port, &target)) {
       *err = L"无法解析链接";
       WinHttpCloseHandle(session);
       return false;
     }
-    const INTERNET_PORT port =
-        uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT;
-    HINTERNET conn = WinHttpConnect(session, host, port, 0);
+    HINTERNET conn = WinHttpConnect(session, host.c_str(), port, 0);
     HINTERNET req = conn ? WinHttpOpenRequest(
-                               conn, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+                               conn, L"GET", target.c_str(), nullptr,
+                               WINHTTP_NO_REFERER,
                                WINHTTP_DEFAULT_ACCEPT_TYPES,
                                WINHTTP_FLAG_SECURE)
                          : nullptr;
@@ -611,23 +637,16 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
       WinHttpCloseHandle(session);
       return false;
     }
-    URL_COMPONENTS uc{};
-    wchar_t host[256] = {};
-    wchar_t path[2048] = {};
-    uc.dwStructSize = sizeof(uc);
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(cur_url.c_str(), 0, 0, &uc)) {
+    std::wstring host;
+    std::wstring target;
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+    if (!CrackUrlForRequest(cur_url, &host, &port, &target)) {
       *err = L"无法解析下载地址";
       WinHttpCloseHandle(session);
       return false;
     }
-    const INTERNET_PORT port =
-        uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT;
-    conn = WinHttpConnect(session, host, port, 0);
-    req = conn ? WinHttpOpenRequest(conn, L"GET", path, nullptr,
+    conn = WinHttpConnect(session, host.c_str(), port, 0);
+    req = conn ? WinHttpOpenRequest(conn, L"GET", target.c_str(), nullptr,
                                     WINHTTP_NO_REFERER,
                                     WINHTTP_DEFAULT_ACCEPT_TYPES,
                                     WINHTTP_FLAG_SECURE)
@@ -970,13 +989,14 @@ void StartUpdateCheckAsync(HWND owner, bool force, bool interactive) {
   }).detach();
 }
 
-void StartUpdateInstallAsync(HWND owner) {
+void StartUpdateInstallAsync(HWND owner,
+                             const std::wstring& expected_latest) {
   static std::atomic<bool> g_installing{false};
   if (g_installing.exchange(true)) {
     LogLine(L"[update] install already in progress, ignoring duplicate request");
     return;
   }
-  std::thread([owner]() {
+  std::thread([owner, expected_latest]() {
     struct ResetGuard {
       std::atomic<bool>* flag;
       ~ResetGuard() { flag->store(false); }
@@ -1001,23 +1021,41 @@ void StartUpdateInstallAsync(HWND owner) {
       std::wstring asset_url;
       long long asset_size = 0;
       bool have_asset = false;
-      if (!used_web_fallback) {
-        have_asset = FindExeAsset(body, &asset_name, &asset_url, &asset_size);
-      } else {
-        std::wstring ver = web_tag;
-        while (!ver.empty() && (ver.front() == L'v' || ver.front() == L'V')) {
-          ver.erase(ver.begin());
-        }
-        if (!ver.empty()) {
-          const std::wstring wname = std::wstring(kInstallerPrefix) + ver + L".exe";
-          asset_name = NarrowUtf8(wname);
-          asset_url = L"https://github.com/Bowen-Yu0926/DeskTidy/releases/download/" +
-                      web_tag + L"/" + wname;
-          have_asset = true;
-        }
+      // Bind the whole install to one release (AUDIT5 P1): the tag the
+      // user confirmed must still be the latest tag, and only that
+      // tag's exact installer asset may be downloaded — never the
+      // largest Setup exe in the release (intermediate-version replay).
+      const std::wstring latest_tag =
+          used_web_fallback ? web_tag
+                            : Widen(JsonStringField(body, "tag_name"));
+      r->version = updguard::NormalizeTagVersion(latest_tag);
+      const bool version_changed =
+          !expected_latest.empty() &&
+          !updguard::SameReleaseVersion(expected_latest, latest_tag);
+      if (version_changed) {
+        r->error = TrFmt("update_version_changed",
+                         updguard::NormalizeTagVersion(expected_latest),
+                         r->version);
+        LogLine(L"[update] confirmed tag '%s' != latest '%s' — refuse",
+                expected_latest.c_str(), latest_tag.c_str());
+      } else if (!used_web_fallback) {
+        have_asset = FindExeAssetForTag(body, NarrowUtf8(latest_tag),
+                                        &asset_name, &asset_url,
+                                        &asset_size);
+      } else if (!r->version.empty()) {
+        const std::wstring wname =
+            updguard::InstallerAssetNameForTag(latest_tag);
+        asset_name = NarrowUtf8(wname);
+        asset_url = L"https://github.com/Bowen-Yu0926/DeskTidy/releases/download/" +
+                    latest_tag + L"/" + wname;
+        have_asset = true;
       }
-      if (!have_asset) {
-        r->error = L"该版本未提供 Windows 安装包";
+      if (version_changed) {
+        // Error already set above; do not download anything.
+      } else if (!have_asset) {
+        r->error = TrFmt(
+            "update_asset_missing_for_tag", r->version,
+            updguard::InstallerAssetNameForTag(latest_tag));
       } else {
         std::string checksum;
         if (!used_web_fallback) {
@@ -1068,9 +1106,17 @@ void StartUpdateInstallAsync(HWND owner) {
             }
           } else {
             r->path = dest;
+            r->bytes = bytes;
             r->has_checksum = true;
             std::string hex;
-            r->verify_ok = ComputeSha256Hex(dest, &hex) &&
+            const bool size_ok = asset_size <= 0 || bytes == asset_size;
+            if (!size_ok) {
+              r->error = Tr("update_size_mismatch");
+              LogLine(L"[update] downloaded %lld bytes, asset size %lld "
+                      L"— refuse",
+                      bytes, asset_size);
+            }
+            r->verify_ok = size_ok && ComputeSha256Hex(dest, &hex) &&
                            ToLowerW(Widen(hex)) == ToLowerW(Widen(checksum));
             LogLine(L"[update] sha256 verify %s",
                     r->verify_ok ? L"ok" : L"FAIL");
@@ -1165,12 +1211,18 @@ void StartUpdateInstallAsync(HWND owner) {
                     LogLine(L"[update] manifest exe_sha256 != downloaded "
                             L"digest — refuse (signature/file mismatch)");
                   } else {
-                    // 防降级重放：校验签名清单中的 version 必须严格高于当前版本，
-                    // 且若存在 asset 字段则需与实际下载的文件名一致。
+                    // 防降级重放（AUDIT5 P1）：签名清单 version 必须
+                    // 严格高于当前版本，且必须等于本次 latest tag、
+                    // asset 必须存在且等于实际下载的精确文件名。
+                    // 只比「高于当前版」会放行中间版本重放。
                     const std::string signed_ver =
                         JsonStringField(manifest, "version");
                     const std::string signed_asset =
                         JsonStringField(manifest, "asset");
+                    const std::string signed_schema =
+                        JsonNumberField(manifest, "schema");
+                    const std::string signed_size =
+                        JsonNumberField(manifest, "exe_size");
                     if (signed_ver.empty() ||
                         !IsNewer(Widen(signed_ver), NativeProductVersion())) {
                       sig_ok = false;
@@ -1178,12 +1230,28 @@ void StartUpdateInstallAsync(HWND owner) {
                       LogLine(L"[update] signed manifest version '%ls' <= current '%ls' — refuse rollback",
                               Widen(signed_ver).c_str(),
                               NativeProductVersion().c_str());
-                    } else if (!signed_asset.empty() &&
-                               _stricmp(signed_asset.c_str(),
-                                        asset_name.c_str()) != 0) {
+                    } else if (!updguard::SignedManifestBindsToRelease(
+                                   signed_ver, signed_asset,
+                                   NarrowUtf8(latest_tag), asset_name)) {
                       sig_ok = false;
-                      r->error = L"更新签名清单文件名不匹配，已拒绝安装";
-                      LogLine(L"[update] signed manifest asset mismatch");
+                      r->error = TrFmt("update_signed_version_mismatch",
+                                       r->version);
+                      LogLine(L"[update] signed manifest ver='%ls' "
+                              L"asset='%ls' does not bind to latest "
+                              L"'%s' asset '%ls' — refuse replay",
+                              Widen(signed_ver).c_str(),
+                              Widen(signed_asset).c_str(),
+                              latest_tag.c_str(),
+                              Widen(asset_name).c_str());
+                    } else if ((!signed_schema.empty() &&
+                                signed_schema != "1") ||
+                               (!signed_size.empty() &&
+                                std::atoll(signed_size.c_str()) != bytes)) {
+                      sig_ok = false;
+                      r->error = TrFmt("update_signed_version_mismatch",
+                                       r->version);
+                      LogLine(L"[update] signed manifest schema/size "
+                              L"mismatch — refuse");
                     }
                   }
                 }
@@ -1204,7 +1272,6 @@ void StartUpdateInstallAsync(HWND owner) {
             }
           }
           (void)asset_size;
-          (void)bytes;
         }
       }
     }

@@ -34,6 +34,10 @@ struct UpdateInstallResult {
   bool has_checksum = false;  // release published a sha256 digest.
   bool verify_ok = false;     // digest (or size) verification passed.
   std::wstring path;          // installer path — kept so failures can be shown.
+  std::wstring version;       // confirmed release version actually downloaded
+                              // (normalised, no v prefix) — shown in the
+                              // second confirmation before installing.
+  long long bytes = 0;        // downloaded installer size.
   std::string expected_sha256;  // 已验签/校验的期望 SHA256（小写 hex），启动前二次复验防 TOCTOU。
   std::wstring error;
 };
@@ -44,7 +48,14 @@ void StartUpdateCheckAsync(HWND owner, bool force, bool interactive);
 
 // Start background download → verify → post kMsgUpdateInstallDone. The caller
 // (UI thread) asks the user to confirm and then calls LaunchInstallerSilent.
-void StartUpdateInstallAsync(HWND owner);
+// `expected_latest` is the tag/version the user confirmed in the first
+// prompt: the install thread re-reads the latest release and refuses if
+// it no longer matches, picks exactly that tag's installer asset, and
+// binds the signed manifest version/asset to the same tag (AUDIT5 P1
+// anti-downgrade-replay). Empty expected_latest = bind to whatever the
+// freshly-read latest tag is.
+void StartUpdateInstallAsync(HWND owner,
+                             const std::wstring& expected_latest);
 
 // Launch the downloaded installer (/SILENT keeps Inno progress UI).
 // Returns false + err on failure.

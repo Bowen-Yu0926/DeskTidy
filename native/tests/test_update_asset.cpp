@@ -109,6 +109,35 @@ void TestNoAsset() {
         "no asset: outputs untouched");
 }
 
+// AUDIT5 P1: exact-tag selection must not fall back to the largest
+// (intermediate-version) installer in the same release.
+void TestExactTagAsset() {
+  const char* json =
+      "{\"tag_name\": \"v5.1.0\", \"assets\": ["
+      "{\"name\": \"DeskTidy_Setup_5.0.9.exe\", \"size\": 9999,"
+      " \"browser_download_url\": \"https://github.com/o/r/old.exe\"},"
+      "{\"name\": \"DeskTidy_Setup_5.1.0.exe\", \"size\": 100,"
+      " \"browser_download_url\": \"https://github.com/o/r/new.exe\"}"
+      "]}";
+  std::string name;
+  std::wstring url;
+  long long size = 0;
+  Check(FindExeAssetForTag(json, "v5.1.0", &name, &url, &size),
+        "exact tag: found");
+  Check(name == "DeskTidy_Setup_5.1.0.exe",
+        "exact tag: picks the tag's own installer, not the largest");
+  Check(url == L"https://github.com/o/r/new.exe", "exact tag: URL matches");
+  Check(size == 100, "exact tag: size matches");
+  Check(FindExeAssetForTag(json, "5.1.0", &name, &url, &size),
+        "exact tag: bare version also binds");
+  name = "untouched";
+  Check(!FindExeAssetForTag(json, "v5.2.0", &name, &url, &size),
+        "exact tag: absent asset refuses instead of substituting");
+  Check(name == "untouched", "exact tag: outputs untouched on refusal");
+  Check(!FindExeAssetForTag(json, "", &name, &url, &size),
+        "exact tag: empty tag refuses");
+}
+
 }  // namespace
 
 int main() {
@@ -116,6 +145,7 @@ int main() {
   TestBracesInStrings();
   TestPicksLargest();
   TestNoAsset();
+  TestExactTagAsset();
   if (g_failures == 0) {
     std::printf("all update asset parse tests passed\n");
     return 0;

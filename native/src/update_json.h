@@ -36,6 +36,15 @@ void ForEachArrayObject(const std::string& json, const char* key,
 bool FindExeAsset(const std::string& json, std::string* name,
                   std::wstring* url, long long* size);
 
+// Pick exactly DeskTidy_Setup_<tag version>.exe for a release tag
+// ("v5.1.0" or "5.1.0"). AUDIT5 P1: largest-asset selection let a
+// release replay an intermediate installer under the latest tag; the
+// updater now refuses anything but the confirmed tag's own asset.
+// Returns false (outputs untouched) when that exact asset is absent.
+bool FindExeAssetForTag(const std::string& json, const std::string& tag,
+                        std::string* name, std::wstring* url,
+                        long long* size);
+
 // Pick a sibling asset by exact name (e.g. "<Setup>.exe.manifest" /
 // "<Setup>.exe.sig"). Returns false when absent.
 bool FindAssetByName(const std::string& json, const std::string& want_name,
