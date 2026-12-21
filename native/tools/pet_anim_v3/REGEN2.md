@@ -1,6 +1,6 @@
 # REGEN2 宠物重生成装配记录（2026-12-21）
 
-额度：首轮 5 段 + 贝贝瘦身 5 段 = 10 段，留 1 段重试未用。
+额度：首轮 5 段 + 贝贝瘦身 5 段 + 布里茨 wait 1 段 = 11 段。
 装配：fixed2/work/build_regen.py（24fps 抽帧、u2net 抠图、单全局仿射锚站立高、
 画布/帧数与现行包一致），stage 接触表验收后 install。
 接触表：~/workspace/desktidy_audit_2026-12-21/fixed2/regen_sheets/stage_*.jpg（+feet_*.jpg）
@@ -9,7 +9,11 @@
 
 ## 切点（24fps 源帧 start/stride/count，target 站立高 px）
 - mech enter 26：13/4.36，target366。粗腿青眼、无影条、尾侧面站姿。
-  注：wait 仍旧细腿机体，enter→wait 机体跳变未在本轮范围。
+- mech wait 33：24/2.0，target366，ref36，mech-key。粗装甲腿、青眼、
+  侧面蒸汽泄压循环（cel0/12-16/30-32 喷汽）；mech-key 带入地面影椭圆，
+  已按低饱和中灰+底部区域清除，gapB=8、绿色机体高 356 与 idle 一致。
+  旧 wait（细腿背面）备份 fixed2/backup/mech_wait/，机体跳变消除；
+  enter 尾侧面与 wait 三分之四侧面朝向仍有差，靠接缝溶解缓解。
 - mech fall 66：144/1.446，target325（源片腾空横展超画布 308 宽，降锚保完整；
   站立高 325 vs idle 365，fall 段约 -11%）。白底残块已按近白低饱和清除。
   腾空极值帧手/脚贴边。

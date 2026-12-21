@@ -5,6 +5,7 @@
 #include "fence_style.h"
 #include "theme_surface.h"
 #include "pet_lines.h"
+#include "pet_pack_guard.h"
 #include "display_geom.h"
 #include "i18n.h"
 #include "paths_util.h"
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <new>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -713,7 +715,8 @@ namespace {
 // alpha (see pet_window.h) — ULW must use these pixels, not GetHBITMAP.
 bool ExtractPargb(Gdiplus::Bitmap& bmp, int w, int h, std::vector<BYTE>* pargb,
                   std::vector<BYTE>* alpha) {
-  if (!pargb || w <= 0 || h <= 0) {
+  if (!pargb || w <= 0 || h <= 0 ||
+      static_cast<int64_t>(w) * h > petguard::kMaxExtractPixels) {
     return false;
   }
   Gdiplus::BitmapData bd{};
@@ -730,9 +733,19 @@ bool ExtractPargb(Gdiplus::Bitmap& bmp, int w, int h, std::vector<BYTE>* pargb,
     return false;
   }
   const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
-  pargb->assign(n * 4, 0);
-  if (alpha) {
-    alpha->assign(n, 0);
+  try {
+    pargb->assign(n * 4, 0);
+    if (alpha) {
+      alpha->assign(n, 0);
+    }
+  } catch (const std::bad_alloc&) {
+    // A hostile/oversize pack must degrade to a missing cel, never
+    // terminate the process (AUDIT3: uncaught bad_alloc).
+    bmp.UnlockBits(&bd);
+    pargb->clear();
+    if (alpha) alpha->clear();
+    LogLineA("[pet] PARGB alloc failed %dx%d", w, h);
+    return false;
   }
   const BYTE* base = static_cast<const BYTE*>(bd.Scan0);
   int nonzero = 0;
@@ -775,6 +788,49 @@ bool ExtractPargb(Gdiplus::Bitmap& bmp, int w, int h, std::vector<BYTE>* pargb,
 
 }  // namespace
 
+namespace {
+// Cheap pre-decode validation for user-supplied images: file size +
+// PNG IHDR dimensions from the first 24 bytes, so an oversize source
+// is rejected before GDI+ allocates a full-size bitmap. Non-PNG data
+// (renamed file) reports probed=false; callers then check the
+// decoder's header dimensions before any scaled allocation.
+struct ImageProbe {
+  bool probed = false;  // PNG header parsed
+  int w = 0;
+  int h = 0;
+  uint64_t file_bytes = 0;
+};
+ImageProbe ProbeImageFile(const std::wstring& path) {
+  ImageProbe probe;
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+    probe.file_bytes =
+        (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+  }
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return probe;
+  }
+  unsigned char header[24] = {};
+  in.read(reinterpret_cast<char*>(header), sizeof(header));
+  if (in.gcount() >= 24) {
+    probe.probed = petguard::ParsePngSize(
+        header, static_cast<size_t>(in.gcount()), &probe.w, &probe.h);
+  }
+  return probe;
+}
+// True when the source may proceed to decode. A probed PNG must meet
+// the source caps outright; an unprobed file must at least meet the
+// file-size cap (dimensions are checked again post-header in decode).
+bool SourceProbeOk(const ImageProbe& probe) {
+  if (probe.file_bytes > petguard::kMaxSourceFileBytes) return false;
+  if (probe.probed) {
+    return petguard::SourceImageOk(probe.w, probe.h, probe.file_bytes);
+  }
+  return true;
+}
+}  // namespace
+
 std::vector<std::wstring> PetWindow::PetAssetRoots() {
   return {
       JoinPath(NativeDataDir(), L"pets"),
@@ -791,19 +847,33 @@ void PetWindow::TryLoadSprite() {
   };
   EnsureGdiplus();
   for (const auto& path : candidates) {
+    // Validate before decode: a user pet.png used to be capped by
+    // width only, so 10x100000 went straight into PARGB (AUDIT3).
+    const ImageProbe probe = ProbeImageFile(path);
+    if (!SourceProbeOk(probe)) {
+      LogLine(L"[pet] sprite rejected (oversize) %s", path.c_str());
+      continue;
+    }
     Gdiplus::Bitmap src(path.c_str());
     if (src.GetLastStatus() != Gdiplus::Ok) {
       continue;
     }
     sprite_w_ = static_cast<int>(src.GetWidth());
     sprite_h_ = static_cast<int>(src.GetHeight());
-    if (sprite_w_ > kSpriteMaxW) {
-      // lround, not truncating division: the integer form shaved up to a
-      // full pixel off the height and skewed the aspect on short sprites.
-      sprite_h_ = (std::max)(
-          1, static_cast<int>(std::lround(static_cast<double>(sprite_h_) *
-                                          kSpriteMaxW / sprite_w_)));
-      sprite_w_ = kSpriteMaxW;
+    if (!petguard::SourceImageOk(sprite_w_, sprite_h_, probe.file_bytes)) {
+      LogLine(L"[pet] sprite rejected (dims %dx%d) %s", sprite_w_, sprite_h_,
+              path.c_str());
+      sprite_w_ = 0;
+      sprite_h_ = 0;
+      continue;
+    }
+    // Proportional cap on both dimensions (aspect preserved).
+    if (sprite_w_ > kSpriteMaxW || sprite_h_ > petguard::kMaxSpriteH) {
+      const double scale =
+          (std::min)(static_cast<double>(kSpriteMaxW) / sprite_w_,
+                     static_cast<double>(petguard::kMaxSpriteH) / sprite_h_);
+      sprite_w_ = (std::max)(1, static_cast<int>(std::lround(sprite_w_ * scale)));
+      sprite_h_ = (std::max)(1, static_cast<int>(std::lround(sprite_h_ * scale)));
     }
     base_sprite_h_ = sprite_h_;
     Gdiplus::Bitmap scaled(sprite_w_, sprite_h_, PixelFormat32bppPARGB);
@@ -917,7 +987,7 @@ void PetWindow::StorePoseCache() {
   entry.lru_it = pose_cache_lru_.begin();
   pose_cache_bytes_ += entry.bytes;
   pose_cache_[key] = std::move(entry);
-  EvictPoseCache();
+  EnforceMemoryBudget();
 }
 
 bool PetWindow::RestorePoseCache(const std::wstring& pose) {
@@ -964,20 +1034,85 @@ bool PetWindow::RestorePoseCache(const std::wstring& pose) {
   return true;
 }
 
-void PetWindow::EvictPoseCache() {
-  while (pose_cache_bytes_ > kPoseCacheBudgetBytes &&
-         !pose_cache_lru_.empty()) {
-    // Evict the least-recently-used non-hot pack first; hot packs
-    // (idle/wait/pet/enter/sleep) are only evicted when nothing else
-    // remains and the budget is still exceeded.
+size_t PetWindow::CurrentPackBytes() const {
+  // Aliased scaled slots are empty vectors, so this is actual
+  // occupancy; the shared pargb/flip buffer counts exactly once.
+  return PosePackBytes(frames_pargb_) + PosePackBytes(frames_pargb_flip_) +
+         PosePackBytes(scaled_cels_);
+}
+
+void PetWindow::StripCachedScaledCels() {
+  for (auto& kv : pose_cache_) {
+    PoseCelCacheEntry& entry = kv.second;
+    const size_t scaled_bytes = PosePackBytes(entry.scaled);
+    if (scaled_bytes == 0 && entry.scaled.empty()) {
+      continue;
+    }
+    entry.bytes -= scaled_bytes;
+    pose_cache_bytes_ -= scaled_bytes;
+    entry.scaled.clear();
+    entry.scaled.shrink_to_fit();
+    entry.scaled_alias.clear();
+    entry.scaled_w = 0;
+    entry.scaled_h = 0;
+    entry.scaled_facing = 0;
+  }
+}
+
+void PetWindow::EnforceMemoryBudget(int protect_scaled_idx) {
+  // One budget for cache + current pose (AUDIT3: the old 96MiB covered
+  // only the cache, so at 150% DPI the current pose's scaled cels
+  // stacked on top to ~153MiB). Eviction order preserves smoothness:
+  // derived scaled cels of cached packs go first (pargb kept, scaled
+  // rebuilds lazily / pre-warms on restore), then whole cached packs
+  // (non-hot LRU first), then current-pose scaled cels farthest from
+  // the playhead. Current pargb is never evicted — it is bounded by
+  // the pack validation caps instead.
+  const size_t budget = petguard::kPetMemoryBudgetBytes;
+  auto over_budget = [&] {
+    return pose_cache_bytes_ + CurrentPackBytes() > budget;
+  };
+  if (!over_budget()) {
+    return;
+  }
+  auto entry_pose = [](const std::wstring& key) {
+    const size_t nl = key.find(L'\n');
+    return nl == std::wstring::npos ? key : key.substr(nl + 1);
+  };
+  // Pass 1+2: strip scaled from cached packs, non-hot LRU first, then
+  // hot LRU. One entry per iteration so we stop as soon as we fit.
+  for (int pass = 0; pass < 2 && over_budget(); ++pass) {
+    for (auto rit = pose_cache_lru_.rbegin();
+         rit != pose_cache_lru_.rend() && over_budget(); ++rit) {
+      const bool hot = IsHotPose(entry_pose(*rit));
+      if ((pass == 0) == hot) {
+        continue;
+      }
+      auto it = pose_cache_.find(*rit);
+      if (it == pose_cache_.end()) {
+        continue;
+      }
+      PoseCelCacheEntry& entry = it->second;
+      const size_t scaled_bytes = PosePackBytes(entry.scaled);
+      if (scaled_bytes == 0) {
+        continue;
+      }
+      entry.bytes -= scaled_bytes;
+      pose_cache_bytes_ -= scaled_bytes;
+      entry.scaled.clear();
+      entry.scaled.shrink_to_fit();
+      entry.scaled_alias.clear();
+      entry.scaled_w = 0;
+      entry.scaled_h = 0;
+      entry.scaled_facing = 0;
+    }
+  }
+  // Pass 3: evict whole cached packs, non-hot LRU first, hot last.
+  while (over_budget() && !pose_cache_lru_.empty()) {
     auto victim = pose_cache_lru_.end();
     for (auto rit = pose_cache_lru_.rbegin(); rit != pose_cache_lru_.rend();
          ++rit) {
-      const std::wstring& key = *rit;
-      const size_t nl = key.find(L'\n');
-      const std::wstring pose =
-          nl == std::wstring::npos ? key : key.substr(nl + 1);
-      if (!IsHotPose(pose)) {
+      if (!IsHotPose(entry_pose(*rit))) {
         victim = std::prev(rit.base());
         break;
       }
@@ -991,6 +1126,37 @@ void PetWindow::EvictPoseCache() {
       pose_cache_.erase(it);
     }
     pose_cache_lru_.erase(victim);
+  }
+  // Pass 4: current-pose scaled window — evict the resident cel
+  // farthest from the playhead (behind it during forward play, the
+  // turnaround end while ping-ponging). The displayed cel, the
+  // crossfade partner and the just-built cel are protected.
+  const int next_i = CrossfadeActive() ? CrossfadeNextIndex() : -1;
+  while (over_budget()) {
+    int victim = -1;
+    int victim_dist = -1;
+    for (size_t i = 0; i < scaled_cels_.size(); ++i) {
+      if (scaled_cels_[i].empty()) {
+        continue;
+      }
+      const int idx = static_cast<int>(i);
+      if (idx == protect_scaled_idx || idx == frame_i_ || idx == next_i) {
+        continue;
+      }
+      const int dist = idx > frame_i_ ? idx - frame_i_ : frame_i_ - idx;
+      if (dist > victim_dist) {
+        victim_dist = dist;
+        victim = idx;
+      }
+    }
+    if (victim < 0) {
+      break;  // only protected cels + current pargb remain: bounded
+    }
+    scaled_cels_[static_cast<size_t>(victim)].clear();
+    scaled_cels_[static_cast<size_t>(victim)].shrink_to_fit();
+    if (static_cast<size_t>(victim) < scaled_alias_.size()) {
+      scaled_alias_[static_cast<size_t>(victim)] = 0;
+    }
   }
 }
 
@@ -1108,15 +1274,49 @@ void PetWindow::PersistPrefs() {
 void PetWindow::LoadCharacters() {
   character_ids_.clear();
   auto push_unique = [&](const std::wstring& name) {
-    if (name.empty() || _wcsicmp(name.c_str(), L"pixehood") == 0) {
+    if (name.empty() || _wcsicmp(name.c_str(), L"pixehood") == 0 ||
+        character_ids_.size() >= petguard::kMaxCharactersListed) {
       return;
     }
+    // Case-insensitive dedupe: Hoodie and hoodie are one character on
+    // a case-insensitive filesystem; listing both split the calibrated
+    // branches (frame intervals / props) from the frames.
     for (const auto& existing : character_ids_) {
-      if (existing == name) {
+      if (_wcsicmp(existing.c_str(), name.c_str()) == 0) {
         return;
       }
     }
     character_ids_.push_back(name);
+  };
+  // A character directory only registers when it actually contains a
+  // pose pack (AUDIT3: any empty directory used to register, and
+  // selecting it persisted a blank pet). The check is directory
+  // listing only — no image decode, bounded per root — so it never
+  // stalls the UI. Flat files only register when their pose token is
+  // a known pose (foo_bar.png no longer invents character "foo").
+  auto dir_has_pose_pack = [](const std::wstring& char_root) {
+    const wchar_t* poses[] = {L"idle", L"sleep", L"wait", L"pet",
+                              L"fall", L"hold",  L"trash", L"enter"};
+    for (const wchar_t* pose : poses) {
+      WIN32_FIND_DATAW fd{};
+      HANDLE h = FindFirstFileW(
+          JoinPath(JoinPath(char_root, pose), L"*.png").c_str(), &fd);
+      if (h == INVALID_HANDLE_VALUE) {
+        continue;
+      }
+      bool found = false;
+      do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+          found = true;
+          break;
+        }
+      } while (FindNextFileW(h, &fd));
+      FindClose(h);
+      if (found) {
+        return true;
+      }
+    }
+    return false;
   };
   const auto roots = PetAssetRoots();
   for (const auto& root : roots) {
@@ -1125,39 +1325,39 @@ void PetWindow::LoadCharacters() {
     if (h == INVALID_HANDLE_VALUE) {
       continue;
     }
+    size_t scanned = 0;
     do {
+      if (++scanned > petguard::kMaxScanEntriesPerRoot) {
+        LogLine(L"[pet] character scan truncated root=%s", root.c_str());
+        break;
+      }
       const std::wstring name = fd.cFileName;
       if (name.empty() || name[0] == L'.') {
         continue;
       }
       if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-        // Character dirs contain pose subdirs or pngs; skip known pose & asset dirs.
-        if (_wcsicmp(name.c_str(), L"idle") == 0 ||
-            _wcsicmp(name.c_str(), L"sleep") == 0 ||
-            _wcsicmp(name.c_str(), L"wait") == 0 ||
-            _wcsicmp(name.c_str(), L"pet") == 0 ||
-            _wcsicmp(name.c_str(), L"fall") == 0 ||
-            _wcsicmp(name.c_str(), L"hold") == 0 ||
-            _wcsicmp(name.c_str(), L"trash") == 0 ||
-            _wcsicmp(name.c_str(), L"enter") == 0 ||
+        // Character dirs contain pose subdirs; skip known pose & asset dirs.
+        std::wstring lower = name;
+        for (wchar_t& c : lower) {
+          if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        }
+        if (petguard::IsKnownPoseName(lower) ||
             _wcsicmp(name.c_str(), L"props") == 0) {
           continue;
         }
-        push_unique(name);
+        if (dir_has_pose_pack(JoinPath(root, name))) {
+          push_unique(name);
+        } else {
+          LogLine(L"[pet] character dir skipped (no pose pack) %s\\%s",
+                  root.c_str(), name.c_str());
+        }
         continue;
       }
-      // Flat Python layout: hoodie_idle.png / voyage_pet_0.png
-      const size_t under = name.find(L'_');
-      const size_t dot = name.rfind(L'.');
-      if (under == std::wstring::npos || dot == std::wstring::npos ||
-          under >= dot) {
-        continue;
+      // Flat layout: hoodie_idle_0.png / my_pet_idle_12.png
+      const petguard::FlatPackName flat = petguard::ParseFlatPackName(name);
+      if (flat.ok) {
+        push_unique(flat.character);
       }
-      const std::wstring ext = name.substr(dot);
-      if (_wcsicmp(ext.c_str(), L".png") != 0) {
-        continue;
-      }
-      push_unique(name.substr(0, under));
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     // Keep scanning every root — a user pet in NativeDataDir\pets must not hide
@@ -1185,9 +1385,22 @@ void PetWindow::LoadPosePacks() {
   pose_files_.clear();
   char_scale_factor_ = 0.0;
   idle_canvas_h_ = 0;
+  petguard::PackReport report;
   const auto roots = PetAssetRoots();
   const wchar_t* poses[] = {L"idle", L"sleep", L"wait", L"pet",
-                            L"fall", L"hold", L"trash", L"enter"};
+                            L"fall", L"hold",  L"trash", L"enter"};
+  // Truncation priority when budgets bind (lower = keep): idle/rest
+  // poses first, loop/one-shot tails (hold/fall) give up frames first.
+  auto pose_priority = [](const std::wstring& pose) {
+    if (pose == L"idle") return 0;
+    if (pose == L"sleep") return 1;
+    if (pose == L"wait") return 2;
+    if (pose == L"pet") return 3;
+    if (pose == L"enter") return 4;
+    if (pose == L"trash") return 5;
+    if (pose == L"fall") return 6;
+    return 7;  // hold
+  };
   // Standalone sleep exists only for xianjian (its wait pose, leaning on
   // the tree); other characters never load a sleep pack.
   std::vector<const wchar_t*> active_poses;
@@ -1197,136 +1410,282 @@ void PetWindow::LoadPosePacks() {
     }
     active_poses.push_back(poses[pi]);
   }
-  auto scan_pose_dir = [&](const std::wstring& dir, const wchar_t* pose) {
+  // Directory scans are metadata-only (names + file sizes from
+  // FindFirstFile) and entry-capped, so validation never decodes an
+  // image or stalls the UI before load. Oversize files are dropped
+  // here; dimension checks happen on PNG headers below.
+  constexpr size_t kMaxScanEntries = 8192;
+  constexpr size_t kMaxCollectedFiles = 2048;
+  auto scan_dir = [&](const std::wstring& dir) {
     std::vector<std::wstring> files;
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW(JoinPath(dir, L"*.png").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
-      return;
+      return files;
     }
+    size_t scanned = 0;
     do {
-      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        files.push_back(JoinPath(dir, fd.cFileName));
+      if (++scanned > kMaxScanEntries) {
+        report.truncated_frames += 1;
+        LogLine(L"[pet] pose dir scan truncated %s", dir.c_str());
+        break;
       }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    if (!files.empty()) {
-      SortFrameFilesNumeric(&files);
-      pose_names_.push_back(pose);
-      pose_files_.push_back(std::move(files));
-    }
-  };
-  auto scan_flat_prefix = [&](const std::wstring& root, const wchar_t* pose) {
-    // Python assets: hoodie_idle_0.png … (base hoodie_idle.png is NOT a cel).
-    const std::wstring pattern =
-        JoinPath(root, character_ + L"_" + pose + L"*.png");
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) {
-      return;
-    }
-    std::vector<std::wstring> numbered;
-    std::vector<std::wstring> base;
-    do {
       if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
         continue;
       }
+      const uint64_t bytes =
+          (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+      if (bytes > petguard::kMaxSourceFileBytes) {
+        ++report.dropped_files;
+        continue;
+      }
+      if (files.size() < kMaxCollectedFiles) {
+        files.push_back(JoinPath(dir, fd.cFileName));
+      } else {
+        report.truncated_frames += 1;
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    SortFrameFilesNumeric(&files);
+    return files;
+  };
+  auto scan_flat = [&](const std::wstring& root, const wchar_t* pose) {
+    // Python assets: hoodie_idle_0.png … (base hoodie_idle.png is NOT a
+    // cel when numbered cels exist). Files must parse as exactly this
+    // character+pose — the old prefix glob swallowed hoodie_idleX_0.png
+    // into the idle pack.
+    const std::wstring pattern =
+        JoinPath(root, character_ + L"_" + pose + L"*.png");
+    std::vector<std::wstring> numbered;
+    std::vector<std::wstring> base;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+      return numbered;
+    }
+    size_t scanned = 0;
+    do {
+      if (++scanned > kMaxScanEntries) {
+        report.truncated_frames += 1;
+        break;
+      }
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        continue;
+      }
+      const petguard::FlatPackName flat =
+          petguard::ParseFlatPackName(fd.cFileName);
+      if (!flat.ok || _wcsicmp(flat.character.c_str(), character_.c_str()) != 0 ||
+          flat.pose != pose) {
+        continue;
+      }
+      const uint64_t bytes =
+          (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+      if (bytes > petguard::kMaxSourceFileBytes) {
+        ++report.dropped_files;
+        continue;
+      }
       const std::wstring path = JoinPath(root, fd.cFileName);
-      if (FrameIndexFromName(path) >= 0) {
-        numbered.push_back(path);
+      if (flat.index >= 0) {
+        if (numbered.size() < kMaxCollectedFiles) {
+          numbered.push_back(path);
+        } else {
+          report.truncated_frames += 1;
+        }
       } else {
         base.push_back(path);
       }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
-    std::vector<std::wstring> files;
     if (!numbered.empty()) {
-      files = std::move(numbered);
-      SortFrameFilesNumeric(&files);
-    } else if (!base.empty()) {
-      // No numbered cels → fall back to the single base image (Python behavior).
-      files.push_back(base.front());
+      SortFrameFilesNumeric(&numbered);
+      return numbered;
     }
-    if (!files.empty()) {
-      pose_names_.push_back(pose);
-      pose_files_.push_back(std::move(files));
+    if (!base.empty()) {
+      // No numbered cels → fall back to the single base image.
+      return std::vector<std::wstring>{base.front()};
     }
+    return numbered;
   };
-  std::wstring matched_root;
-  for (const auto& root : roots) {
-    // Prefer pets/<character>/<pose>/
-    const std::wstring char_root = JoinPath(root, character_);
-    for (const wchar_t* pose : active_poses) {
-      scan_pose_dir(JoinPath(char_root, pose), pose);
-    }
-    // Also pets/<character>_idle.png style (Python product pack)
-    if (pose_names_.empty()) {
-      for (const wchar_t* pose : active_poses) {
-        scan_flat_prefix(root, pose);
+  struct FoundPose {
+    std::wstring pose;
+    std::vector<std::wstring> files;
+    std::wstring root;
+    size_t cel_bytes = 0;  // estimated decoded bytes per cel
+  };
+  std::vector<FoundPose> found;
+  // Per-pose root fallback (AUDIT3: a partial same-name user pack used
+  // to shadow the whole built-in character — idle-only custom hoodie
+  // lost wait/pet/trash/... with no hint). Each pose independently
+  // takes the highest-priority root that provides it, so missing
+  // poses fall back to the built-in pack.
+  for (const wchar_t* pose : active_poses) {
+    for (const auto& root : roots) {
+      std::vector<std::wstring> files =
+          scan_dir(JoinPath(JoinPath(root, character_), pose));
+      if (files.empty()) {
+        files = scan_flat(root, pose);
       }
-    }
-    if (!pose_names_.empty()) {
-      matched_root = root;
-      break;
-    }
-    // Flat pets/<pose>/
-    for (const wchar_t* pose : active_poses) {
-      scan_pose_dir(JoinPath(root, pose), pose);
-    }
-    if (!pose_names_.empty()) {
-      matched_root = root;
-      break;
-    }
-  }
-  // Capture the per-character constant decode factor from the idle pack's
-  // first cel canvas height (see char_scale_factor_ in the header). Done
-  // here — after the scan, before any SetPose decodes a cel — so startup
-  // (LoadFramePack) and character switches (SetCharacter) both see it.
-  if (!IsPixelArtCharacter(character_)) {
-    for (size_t i = 0; i < pose_names_.size(); ++i) {
-      if (pose_names_[i] == L"idle" && !pose_files_[i].empty()) {
-        EnsureGdiplus();
-        Gdiplus::Bitmap probe(pose_files_[i][0].c_str());
-        if (probe.GetLastStatus() == Gdiplus::Ok &&
-            probe.GetHeight() > 0) {
-          idle_canvas_h_ = static_cast<int>(probe.GetHeight());
-          char_scale_factor_ = 220.0 / idle_canvas_h_;
-        }
+      if (!files.empty()) {
+        found.push_back({pose, std::move(files), root, 0});
         break;
       }
     }
   }
-  // Diagnostic (aspect audit): which root actually supplied this character
-  // — a user pack under LOCALAPPDATA\...\pets shadows the built-in
-  // assets\pets pack, and a deformed-looking pet on a real machine is
-  // indistinguishable from a geometry bug without this line.
-  LogLine(L"[pet] load character=%s root=%s idle_canvas_h=%d "
-          L"char_scale_factor=%.6f poses=%zu",
-          character_.c_str(),
-          matched_root.empty() ? L"(none)" : matched_root.c_str(),
-          idle_canvas_h_, char_scale_factor_, pose_names_.size());
-  // P1 self-check: log pose → numeric frame order (base image excluded).
-  for (size_t i = 0; i < pose_names_.size(); ++i) {
-    std::wstring joined;
-    for (size_t k = 0; k < pose_files_[i].size(); ++k) {
-      if (k) {
-        joined += L",";
+  if (found.empty()) {
+    // Flat pets/<pose>/ generic pack (no character level).
+    for (const auto& root : roots) {
+      for (const wchar_t* pose : active_poses) {
+        std::vector<std::wstring> files = scan_dir(JoinPath(root, pose));
+        if (!files.empty()) {
+          found.push_back({pose, std::move(files), root, 0});
+        }
       }
-      const auto& f = pose_files_[i][k];
-      const size_t slash = f.find_last_of(L"\\/");
-      joined += (slash == std::wstring::npos) ? f : f.substr(slash + 1);
+      if (!found.empty()) {
+        break;
+      }
     }
-    LogLine(L"[pet] pose=%s frames=[%s]", pose_names_[i].c_str(),
-            joined.c_str());
+  }
+  // Probe the first few cels of a pose (PNG headers only). A pose
+  // whose probed cels are all oversize is dropped outright instead of
+  // decoding into blank frames; unprobeable (non-PNG) cels defer to
+  // the decode-time dimension guard.
+  auto probe_pose = [&](const FoundPose& fp, int* src_w, int* src_h) {
+    *src_w = 0;
+    *src_h = 0;
+    const size_t tries = (std::min)(fp.files.size(), size_t{3});
+    bool saw_probed = false;
+    for (size_t i = 0; i < tries; ++i) {
+      const ImageProbe probe = ProbeImageFile(fp.files[i]);
+      if (!probe.probed) {
+        continue;
+      }
+      saw_probed = true;
+      if (petguard::SourceImageOk(probe.w, probe.h, probe.file_bytes)) {
+        *src_w = probe.w;
+        *src_h = probe.h;
+        return true;
+      }
+    }
+    return !saw_probed;  // unknown format: let decode-time guard decide
+  };
+  // Capture the per-character constant decode factor from the idle
+  // pack's first valid cel (see char_scale_factor_ in the header),
+  // clamped so a tiny idle cannot blow up every other pose.
+  if (!IsPixelArtCharacter(character_)) {
+    for (const auto& fp : found) {
+      if (fp.pose != L"idle") {
+        continue;
+      }
+      int src_w = 0;
+      int src_h = 0;
+      if (probe_pose(fp, &src_w, &src_h) && src_h > 0) {
+        idle_canvas_h_ = src_h;
+      } else if (!fp.files.empty()) {
+        // Non-PNG idle: decoder header dimensions, still cap-checked.
+        EnsureGdiplus();
+        Gdiplus::Bitmap probe(fp.files[0].c_str());
+        if (probe.GetLastStatus() == Gdiplus::Ok &&
+            petguard::SourceImageOk(static_cast<int>(probe.GetWidth()),
+                                    static_cast<int>(probe.GetHeight()), 0)) {
+          idle_canvas_h_ = static_cast<int>(probe.GetHeight());
+        }
+      }
+      if (idle_canvas_h_ > 0) {
+        const double raw = 220.0 / idle_canvas_h_;
+        char_scale_factor_ = petguard::ClampCharScaleFactor(raw);
+        if (char_scale_factor_ < raw) {
+          report.factor_clamped = true;
+        }
+      }
+      break;
+    }
+  }
+  // Validate poses + estimate decoded size, then apply frame/byte
+  // budgets as one plan (truncation degrades animation length, never
+  // blanks a pose: every kept pose retains at least one frame).
+  std::vector<FoundPose> kept;
+  for (auto& fp : found) {
+    int src_w = 0;
+    int src_h = 0;
+    if (!probe_pose(fp, &src_w, &src_h)) {
+      ++report.dropped_poses;
+      LogLine(L"[pet] pose dropped (oversize cels) character=%s pose=%s "
+              L"root=%s",
+              character_.c_str(), fp.pose.c_str(), fp.root.c_str());
+      continue;
+    }
+    if (src_w > 0 && src_h > 0) {
+      const int legacy_max_h =
+          (character_ == L"xianjian" &&
+           (fp.pose == L"sleep" || fp.pose == L"enter"))
+              ? 285
+              : 220;
+      int canvas_w = src_w;
+      int canvas_h = src_h;
+      if (!IsPixelArtCharacter(character_)) {
+        petguard::ComputeCanvasDims(src_w, src_h, char_scale_factor_,
+                                    legacy_max_h, &canvas_w, &canvas_h);
+      }
+      fp.cel_bytes = petguard::CelPargbBytes(canvas_w, canvas_h);
+    }
+    kept.push_back(std::move(fp));
+  }
+  std::vector<petguard::PoseBudgetInput> inputs;
+  for (const auto& fp : kept) {
+    inputs.push_back(
+        {fp.files.size(), fp.cel_bytes, pose_priority(fp.pose)});
+  }
+  const petguard::PoseBudgetPlan plan = petguard::PlanPoseBudgets(inputs);
+  report.truncated_frames += plan.truncated_frames;
+  bool has_idle = false;
+  for (size_t i = 0; i < kept.size(); ++i) {
+    if (kept[i].files.size() > plan.allowed_frames[i]) {
+      kept[i].files.resize(plan.allowed_frames[i]);
+    }
+    if (kept[i].pose == L"idle") {
+      has_idle = true;
+    }
+    pose_names_.push_back(kept[i].pose);
+    pose_files_.push_back(std::move(kept[i].files));
+  }
+  report.missing_idle = !pose_names_.empty() && !has_idle;
+  pending_pack_notice_ = petguard::PackNoticeText(report);
+  // Diagnostic (aspect audit): which root supplied each pose — a user
+  // pack shadowing built-ins is indistinguishable from a geometry bug
+  // without this. Frame lists are summarised, not dumped whole (a
+  // custom pack could carry thousands of names).
+  LogLine(L"[pet] load character=%s idle_canvas_h=%d "
+          L"char_scale_factor=%.6f poses=%zu dropped_files=%zu "
+          L"dropped_poses=%zu truncated=%zu missing_idle=%d",
+          character_.c_str(), idle_canvas_h_, char_scale_factor_,
+          pose_names_.size(), report.dropped_files, report.dropped_poses,
+          report.truncated_frames, report.missing_idle ? 1 : 0);
+  for (size_t i = 0; i < kept.size(); ++i) {
+    const auto& files = pose_files_[i];
+    auto base_name = [](const std::wstring& f) {
+      const size_t slash = f.find_last_of(L"\\/");
+      return slash == std::wstring::npos ? f : f.substr(slash + 1);
+    };
+    LogLine(L"[pet] pose=%s frames=%zu root=%s first=%s last=%s",
+            kept[i].pose.c_str(), files.size(), kept[i].root.c_str(),
+            files.empty() ? L"(none)" : base_name(files.front()).c_str(),
+            files.empty() ? L"(none)" : base_name(files.back()).c_str());
   }
 }
 
-void PetWindow::SetCharacter(const std::wstring& character) {
-  if (character == L"pixehood") {
-    character_ = L"hoodie";
-  } else {
-    character_ = character;
+void PetWindow::FlushPackNotice() {
+  if (pending_pack_notice_.empty() || !hwnd_) {
+    return;
   }
+  const std::wstring notice = pending_pack_notice_;
+  pending_pack_notice_.clear();
+  SayText(notice);
+}
+
+void PetWindow::SetCharacter(const std::wstring& character) {
+  const std::wstring previous = character_;
+  const std::wstring candidate =
+      character == L"pixehood" ? L"hoodie" : character;
   // Reset transient overlays / transition state so previous character's
   // butterfly, trash prop, or enter sequence never bleeds onto the new one.
   bfly_env_ = 0.f;
@@ -1335,6 +1694,7 @@ void PetWindow::SetCharacter(const std::wstring& character) {
   enter_done_ = false;
   enter_reverse_ = false;
   enter_target_.clear();
+  rest_anchor_valid_ = false;
   hearts_.clear();
   // Character switch (and the pose-pack rescan below) invalidates every
   // cached pack — keys are per character and pack contents may differ.
@@ -1343,11 +1703,52 @@ void PetWindow::SetCharacter(const std::wstring& character) {
   // otherwise park them in the cache under the NEW character's key
   // (StorePoseCache keys by the already-updated character_).
   ClearFrames();
+  character_ = candidate;
   LoadPosePacks();
-  if (!pose_names_.empty()) {
-    SetPose(pose_names_[0]);
+  if (pose_names_.empty()) {
+    // Blank-pet guard (AUDIT3): an empty/invalid pack must never be
+    // committed or persisted. Fall back to the previous character,
+    // then the built-in default, then any listed character with a
+    // usable pack, and tell the user what happened.
+    std::vector<std::wstring> fallbacks;
+    auto add_fallback = [&](const std::wstring& name) {
+      if (name.empty() || name == candidate) return;
+      for (const auto& f : fallbacks) {
+        if (f == name) return;
+      }
+      fallbacks.push_back(name);
+    };
+    add_fallback(previous);
+    add_fallback(L"hoodie");
+    for (const auto& id : character_ids_) add_fallback(id);
+    bool recovered = false;
+    for (const auto& fallback : fallbacks) {
+      character_ = fallback;
+      LoadPosePacks();
+      if (!pose_names_.empty()) {
+        recovered = true;
+        break;
+      }
+    }
+    if (!recovered) {
+      // Nothing usable anywhere: keep the candidate name in memory
+      // only (never persist a blank pet) and say so.
+      character_ = candidate;
+      pose_names_.clear();
+      pose_files_.clear();
+      pending_pack_notice_ = L"宠物包无效，未找到可用宠物";
+      LogLine(L"[pet] character rejected, no fallback character=%s",
+              candidate.c_str());
+      FlushPackNotice();
+      return;
+    }
+    pending_pack_notice_ = L"宠物包无效，已切回可用宠物";
+    LogLine(L"[pet] character rejected character=%s fallback=%s",
+            candidate.c_str(), character_.c_str());
   }
+  SetPose(pose_names_[0]);
   PersistPrefs();
+  FlushPackNotice();
 }
 
 void PetWindow::SetPose(const std::wstring& pose) {
@@ -1359,10 +1760,24 @@ void PetWindow::SetPose(const std::wstring& pose) {
     return;
   }
   // v2 layer C — capture the outgoing display cel for a ~150ms ease
-  // dissolve into the new pose (visual layer only). Only between calm,
-  // fast-path poses: drag/fall/trash are position-sensitive and
-  // keep their hard cuts, sleep/lie render through the GDI+ path (their
-  // scaled-cel cache is not authoritative), pixel art stays crisp.
+  // dissolve into the new pose (visual layer only). AUDIT3 seam fix:
+  // the dissolve now also covers the seams that used to hard-cut —
+  // fall→idle (landing recovery end), the whole rest chain
+  // idle↔enter↔wait/sleep (enter tail → wait head, wait/sleep at an
+  // arbitrary ping-pong phase → reversed enter, enter head → idle) —
+  // on top of the original calm idle/wait/pet switches. Drag/hold/
+  // trash entry stay hard cuts (mouse/physics own the position; trash
+  // is a designed one-shot), pixel art stays crisp. Incoming
+  // sleep/lie renders through the fast path while the dissolve runs
+  // (see Present), outgoing sleep builds its scaled cel on demand
+  // below, so neither side needs the GDI+ path for the blend.
+  auto is_rest_pose = [](const std::wstring& p) {
+    return p == L"idle" || p == L"wait" || p == L"sleep" ||
+           p == L"lie" || p == L"enter";
+  };
+  const bool rest_seam =
+      pose != pose_ && is_rest_pose(pose_) && is_rest_pose(pose);
+  const bool fall_to_idle = pose_ == L"fall" && pose == L"idle";
   {
     auto calm = [](const std::wstring& p) {
       return p == L"idle" || p == L"wait" || p == L"pet";
@@ -1381,13 +1796,47 @@ void PetWindow::SetPose(const std::wstring& pose) {
         cur_scaled = ScaledAliasSource(frame_i_, scaled_facing_);
       }
     }
-    const bool has_cur_scaled = cur_scaled && !cur_scaled->empty();
-    if (hwnd_ && present_content_valid_ && !dragging_ && !falling_ &&
-        !IsPixelArtCharacter(character_) && calm(pose_) &&
-        calm(pose) && has_cur_scaled) {
+    int cap_w = scaled_buf_w_;
+    int cap_h = scaled_buf_h_;
+    const bool dissolve_seam =
+        (calm(pose_) && calm(pose)) || rest_seam || fall_to_idle;
+    if (!cur_scaled && dissolve_seam && !frames_pargb_.empty()) {
+      // Outgoing sleep/lie never built a scaled slot (GDI+ Paint path),
+      // and a just-entered pose may not have Presented yet. Build the
+      // one outgoing cel at display size so the seam still dissolves
+      // instead of hard-cutting (AUDIT3 §2.1/2.5).
+      cur_scaled = GetScaledCelPtr(frame_i_, ScaledW(), ScaledH());
+      cap_w = ScaledW();
+      cap_h = ScaledH();
+    }
+    const bool has_cur_scaled =
+        cur_scaled && !cur_scaled->empty() && cap_w > 0 && cap_h > 0 &&
+        cur_scaled->size() >= petguard::CelPargbBytes(cap_w, cap_h);
+    // No present_content_valid_ requirement: the captured cel comes
+    // from the live frame pack, so a pose switched away before its
+    // first Present (rapid clicks, enter tail) still dissolves.
+    if (hwnd_ && !dragging_ && !falling_ &&
+        !IsPixelArtCharacter(character_) && dissolve_seam &&
+        has_cur_scaled) {
       trans_src_pargb_ = *cur_scaled;
-      trans_src_w_ = scaled_buf_w_;
-      trans_src_h_ = scaled_buf_h_;
+      trans_src_w_ = cap_w;
+      trans_src_h_ = cap_h;
+      trans_anchor_valid_ = false;  // align block below may set it
+      {
+        double sum_a = 0.0;
+        double sum_ax = 0.0;
+        for (int y = 0; y < cap_h; ++y) {
+          const BYTE* row =
+              trans_src_pargb_.data() + static_cast<size_t>(y) * cap_w * 4;
+          for (int x = 0; x < cap_w; ++x) {
+            const double a = row[x * 4 + 3];
+            sum_a += a;
+            sum_ax += a * x;
+          }
+        }
+        trans_src_cx_ =
+            sum_a > 0.0 ? static_cast<float>(sum_ax / sum_a) : cap_w / 2.f;
+      }
       trans_scaled_.clear();
       trans_scaled_w_ = 0;
       trans_scaled_h_ = 0;
@@ -1405,11 +1854,21 @@ void PetWindow::SetPose(const std::wstring& pose) {
   // first cel's centroid onto the outgoing cel's by shifting pos_x_ at
   // the trash seams (into trash from any calm pose, trash→enter/idle,
   // and the post-trash enter→wait landing) — the generic form of the
-  // audit's offset table, which only fits idle entry. Scoped to the
-  // trash chain on purpose: aligning every idle↔enter↔wait rest cycle
-  // would random-walk pos_x_ by the packs' centroid wander. Drag/fall/
-  // hold (position owned by mouse/physics), sleep (tree in frame) and
-  // pet (designed lunge) are excluded.
+  // audit's offset table, which only fits idle entry. AUDIT3 extends
+  // the same compensation to the two remaining jump seams:
+  //   * fall→idle aligns directly onto the fall tail centroid
+  //     (jiaojiao measured −74.5px: the wide fall canvas halves);
+  //   * the rest chain idle↔enter↔wait/sleep aligns onto a fixed
+  //     screen-space anchor captured at cycle start (see
+  //     rest_anchor_* in the header) — aligning seam-to-seam would
+  //     random-walk pos_x_ by the packs' centroid wander, anchoring
+  //     to the cycle start cannot. If the pet moved mid-cycle (drag,
+  //     clamp), the anchor re-bases on the current position instead
+  //     of snapping back.
+  // Drag/hold (mouse owns the position) and pet (designed lunge)
+  // remain excluded. Fall/rest compensation is capped so a
+  // pathological custom pack cannot teleport the pet; the trash
+  // chain keeps its historical uncapped behaviour.
   auto calm_ground = [](const std::wstring& p) {
     return p == L"idle" || p == L"wait" || p == L"enter" || p == L"trash";
   };
@@ -1417,11 +1876,16 @@ void PetWindow::SetPose(const std::wstring& pose) {
       pose_ == L"trash" || pose == L"trash" ||
       (post_trash_wait_ && pose_ == L"enter" &&
        (pose == L"wait" || pose == L"idle"));
-  const bool align_centroid = !dragging_ && !falling_ && pose != pose_ &&
-                              trash_seam && calm_ground(pose_) &&
-                              calm_ground(pose);
+  const bool align_centroid =
+      !dragging_ && !falling_ && pose != pose_ &&
+      ((trash_seam && calm_ground(pose_) && calm_ground(pose)) ||
+       fall_to_idle || rest_seam);
   float old_centroid_disp = 0.f;
   bool have_old_centroid = false;
+  float align_target_cx = 0.f;
+  bool have_align_target = false;
+  const bool align_is_rest = rest_seam && !trash_seam;
+  const float align_cap = trash_seam ? 0.f : 160.f;
   auto cel_centroid_disp = [this](float* out) {
     if (frame_i_ < 0 ||
         static_cast<size_t>(frame_i_) >= frames_pargb_.size() ||
@@ -1430,7 +1894,7 @@ void PetWindow::SetPose(const std::wstring& pose) {
     }
     const std::vector<BYTE>& cel =
         frames_pargb_[static_cast<size_t>(frame_i_)];
-    if (static_cast<int>(cel.size()) < sprite_w_ * sprite_h_ * 4) {
+    if (cel.size() < petguard::CelPargbBytes(sprite_w_, sprite_h_)) {
       return false;
     }
     double sum_a = 0.0;
@@ -1462,7 +1926,32 @@ void PetWindow::SetPose(const std::wstring& pose) {
     return true;
   };
   if (align_centroid) {
+    if (frame_i_ >= 0 &&
+        static_cast<size_t>(frame_i_) < frames_pargb_.size()) {
+      EnsureDecodedCel(static_cast<size_t>(frame_i_));
+    }
     have_old_centroid = cel_centroid_disp(&old_centroid_disp);
+    if (have_old_centroid) {
+      if (align_is_rest && rest_anchor_valid_ &&
+          std::fabs(pos_x_ - rest_anchor_pos_x_) <= 1.f) {
+        align_target_cx = rest_anchor_cx_;
+      } else {
+        align_target_cx = pos_x_ + old_centroid_disp;
+        if (align_is_rest) {
+          // Cycle start (or the pet moved mid-cycle): (re)base the
+          // anchor on where the figure actually is now.
+          rest_anchor_cx_ = align_target_cx;
+          rest_anchor_valid_ = true;
+        }
+      }
+      have_align_target = true;
+      if (trans_active_) {
+        // Keep the dissolve ghost on the same screen centroid the
+        // incoming cel is being aligned to (see EnsureTransCel).
+        trans_anchor_cx_ = align_target_cx;
+        trans_anchor_valid_ = true;
+      }
+    }
   }
   // Park the outgoing pose's decoded cels in the cache before
   // ClearFrames() wipes them — the next switch back is then a memcpy,
@@ -1549,13 +2038,31 @@ void PetWindow::SetPose(const std::wstring& pose) {
             static_cast<double>(size_scale_), restored ? 1 : 0,
             first_file ? first_file->c_str() : L"(none)");
   }
-  if (have_old_centroid) {
+  if (have_align_target) {
+    if (frame_i_ >= 0 &&
+        static_cast<size_t>(frame_i_) < frames_pargb_.size()) {
+      EnsureDecodedCel(static_cast<size_t>(frame_i_));
+    }
     float new_centroid_disp = 0.f;
     if (cel_centroid_disp(&new_centroid_disp)) {
-      const float comp = old_centroid_disp - new_centroid_disp;
+      float comp = align_target_cx - (pos_x_ + new_centroid_disp);
+      if (align_cap > 0.f) {
+        comp = (std::max)(-align_cap, (std::min)(align_cap, comp));
+      }
       if (std::fabs(comp) >= 2.f) {
         pos_x_ += comp;  // work-area clamp below keeps it on-screen
       }
+    }
+    if (align_is_rest) {
+      // Remember where this seam left the pet; the next seam only
+      // trusts the anchor if the pet is still there. Landing back on
+      // idle closes the cycle — the next rest entry re-anchors.
+      rest_anchor_pos_x_ = pos_x_;
+      if (pose == L"idle") {
+        rest_anchor_valid_ = false;
+      }
+    } else if (trash_seam) {
+      rest_anchor_valid_ = false;
     }
   }
   present_dirty_ = true;
@@ -1607,6 +2114,31 @@ void PetWindow::LoadFramePack() {
     character_ = character_ids_[0];
   }
   LoadPosePacks();
+  if (pose_names_.empty()) {
+    // Saved character's pack is gone/invalid (or was persisted blank
+    // by an older build): fall back to a usable character instead of
+    // starting blank, and persist the correction.
+    const std::wstring saved = character_;
+    std::vector<std::wstring> fallbacks;
+    if (saved != L"hoodie") fallbacks.push_back(L"hoodie");
+    for (const auto& id : character_ids_) {
+      if (id != saved && id != L"hoodie") fallbacks.push_back(id);
+    }
+    for (const auto& fallback : fallbacks) {
+      character_ = fallback;
+      LoadPosePacks();
+      if (!pose_names_.empty()) {
+        pending_pack_notice_ = L"宠物包无效，已切回可用宠物";
+        LogLine(L"[pet] startup character fallback saved=%s fallback=%s",
+                saved.c_str(), fallback.c_str());
+        PersistPrefs();
+        break;
+      }
+    }
+    if (pose_names_.empty()) {
+      character_ = saved;
+    }
+  }
   if (!pose_names_.empty()) {
     bool pose_ok = false;
     for (const auto& p : pose_names_) {
@@ -1636,8 +2168,20 @@ void PetWindow::LoadFramePack() {
     if (h == INVALID_HANDLE_VALUE) {
       continue;
     }
+    size_t scanned = 0;
     do {
-      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      if (++scanned > 8192) {
+        break;
+      }
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        continue;
+      }
+      const uint64_t bytes =
+          (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+      if (bytes > petguard::kMaxSourceFileBytes) {
+        continue;
+      }
+      if (files.size() < petguard::kMaxFramesPerPose) {
         files.push_back(JoinPath(root, fd.cFileName));
       }
     } while (FindNextFileW(h, &fd));
@@ -1836,6 +2380,7 @@ void PetWindow::EnterPet(DWORD now) {
   enter_done_ = false;
   enter_reverse_ = false;
   enter_target_.clear();
+  rest_anchor_valid_ = false;
   SpawnHearts(5);
   falling_ = false;
   if (HasPose(L"pet")) {
@@ -2190,6 +2735,17 @@ void PetWindow::AdvanceFrames(DWORD elapsed_ms, DWORD, bool* frame_changed) {
     const float enter_step =
         elapsed_ms / static_cast<float>(FrameIntervalMs(L"enter"));
     if (enter_reverse_) {
+      // Exit phase handling (AUDIT3 §2.1): wait/sleep ping-pong stops
+      // at an arbitrary phase, so the reversed enter segment starts
+      // from a stance that need not match the outgoing cel. Hold the
+      // enter tail cel while the 150ms seam dissolve runs — the blend
+      // absorbs the phase mismatch, then reverse playback starts
+      // from a settled frame instead of double-exposing motion.
+      // ExitRest's state budget carries a 300ms margin over the
+      // segment, so the hold never truncates the tail.
+      if (trans_active_ && PoseTransFrac() < 1.f) {
+        return;
+      }
       frame_pos_ -= enter_step;
       if (frame_pos_ <= 0.f) {
         frame_pos_ = 0.f;
@@ -2679,11 +3235,27 @@ bool PetWindow::Create(HINSTANCE instance) {
   GetCursorPos(&start_cursor);
   const RECT work = WorkAreaAtPoint(start_cursor);
   current_dpi_ = DpiAtPoint({work.left + 4, work.top + 4});
-  const int ww = (sprite_ || !frames_.empty()) ? ScaledW() : kSize;
-  const int hh = (sprite_ || !frames_.empty()) ? ScaledH() : kSize;
   // P2: restore saved position (falls back to primary bottom-right when the
   // saved monitor is disconnected).
   RestorePosition();
+  // The saved position may be on a different-DPI monitor than the cursor:
+  // re-derive DPI from where the pet will actually sit and re-size/clamp
+  // with it, instead of waiting for a WM_DPICHANGED that may never come
+  // (AUDIT2/3 P2 初始 DPI 取光标屏).
+  current_dpi_ = DpiAtPoint({static_cast<LONG>(pos_x_) + 4,
+                             static_cast<LONG>(pos_y_) + 4});
+  int ww = (sprite_ || !frames_.empty()) ? ScaledW() : kSize;
+  int hh = (sprite_ || !frames_.empty()) ? ScaledH() : kSize;
+  {
+    RECT rc{static_cast<LONG>(pos_x_), static_cast<LONG>(pos_y_),
+            static_cast<LONG>(pos_x_) + ww, static_cast<LONG>(pos_y_) + hh};
+    ClampRectToWorkArea(&rc);
+    pos_x_ = static_cast<float>(rc.left);
+    pos_y_ = static_cast<float>(rc.top);
+    ww = rc.right - rc.left;
+    hh = rc.bottom - rc.top;
+  }
+  RebaseFloor();
   hwnd_ = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kClassName, L"Pet",
       WS_POPUP, static_cast<int>(pos_x_), static_cast<int>(pos_y_), ww, hh,
@@ -2714,6 +3286,9 @@ bool PetWindow::Create(HINSTANCE instance) {
     PersistPrefs();
     SayText(Tr("pet_menu_hint"));
   }
+  // Pack-validation / fallback notice from the startup load (packs
+  // load before hwnd_ exists, so it was queued).
+  FlushPackNotice();
   return true;
 }
 
@@ -2841,6 +3416,9 @@ void PetWindow::SetSizeScale(float scale) {
     scale = 2.0f;
   }
   size_scale_ = scale;
+  // Cached scaled cels were built at the old display size; strip them
+  // (pargb kept) instead of letting them occupy budget until restore.
+  StripCachedScaledCels();
   PersistPrefs();
   if (hwnd_ && sprite_w_ > 0 && sprite_h_ > 0) {
     // P6: apply scale + DPI immediately without losing it on the next pose swap.
@@ -4103,9 +4681,18 @@ void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
   // nothing the mouse triggers directly （摸摸/跌落/拎起/删除/过渡）.
   const bool has_rest = HasPose(L"wait") || HasPose(L"sleep");
   const int pills = has_rest ? 3 : 2;
-  const int w = kMenuW;
-  const int h = kMenuPad + kMenuHeaderH + kMenuGap +
-                pills * kMenuPillH + (pills - 1) * kMenuGap + kMenuPad;
+  // Design px scaled by monitor DPI (same proportion rule as the bubble
+  // cluster): the panel used raw 96-DPI metrics, so it shrank relative to
+  // the pet on 150%/200% displays (AUDIT2/3 P2 宠物菜单不随 DPI).
+  const float dpi_s = (current_dpi_ > 0 ? current_dpi_ : 96) / 96.f;
+  const float sc = dpi_s * (std::max)(0.85f, (std::min)(1.2f, size_scale_));
+  auto S = [sc](int v) { return static_cast<int>(std::lround(v * sc)); };
+  const int pad = S(kMenuPad);
+  const int header_h = S(kMenuHeaderH);
+  const int pill_h = S(kMenuPillH);
+  const int gap = S(kMenuGap);
+  const int w = S(kMenuW);
+  const int h = pad + header_h + gap + pills * pill_h + (pills - 1) * gap + pad;
   if (items) {
     items->clear();
     const bool resting =
@@ -4115,15 +4702,15 @@ void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
     const bool idle_now =
         pose_ == L"idle" ||
         (pose_ == L"enter" && enter_reverse_ && enter_target_ == L"idle");
-    int y = kMenuPad + kMenuHeaderH + kMenuGap;
+    int y = pad + header_h + gap;
     PanelItem idle;
     idle.index = 0;
     idle.label = Tr("pet_menu_idle");
     idle.hot = idle_now;
-    idle.rc = {kMenuPad, y, w - kMenuPad, y + kMenuPillH};
+    idle.rc = {pad, y, w - pad, y + pill_h};
     items->push_back(idle);
     if (has_rest) {
-      y += kMenuPillH + kMenuGap;
+      y += pill_h + gap;
       PanelItem it;
       it.index = 1;
       it.hot = resting;
@@ -4137,15 +4724,15 @@ void PetWindow::LayoutPanel(std::vector<PanelItem>* items, int* out_w,
       else if (character_ == L"philosopher") key = "pet_wait_philosopher";
       else if (character_ == L"mech") key = "pet_wait_mech";
       it.label = Tr(key);
-      it.rc = {kMenuPad, y, w - kMenuPad, y + kMenuPillH};
+      it.rc = {pad, y, w - pad, y + pill_h};
       items->push_back(it);
-      y += kMenuPillH + kMenuGap;
+      y += pill_h + gap;
     }
     PanelItem close;
     close.index = 2;
     close.label = Tr("pet_menu_close");
     close.muted = true;
-    close.rc = {kMenuPad, y, w - kMenuPad, y + kMenuPillH};
+    close.rc = {pad, y, w - pad, y + pill_h};
     items->push_back(close);
   }
   if (out_w) {
@@ -4340,6 +4927,8 @@ void PetWindow::PaintMenu(HDC) {
       char_name = Tr(key);
     }
   }
+  const float dpi_s = (current_dpi_ > 0 ? current_dpi_ : 96) / 96.f;
+  const float sc = dpi_s * (std::max)(0.85f, (std::min)(1.2f, size_scale_));
   PresentTransparent(menu_, &menu_dib_, [&](Gdiplus::Graphics& g, int, int) {
     // Glass panel in the bubble-cluster language: preset gradient at
     // bubble_alpha, edge hairline, top specular sheen, radius 16.
@@ -4347,7 +4936,7 @@ void PetWindow::PaintMenu(HDC) {
       const Gdiplus::RectF bg(0.f, 0.f, static_cast<float>(pw),
                               static_cast<float>(ph));
       Gdiplus::GraphicsPath path;
-      AddRoundRectPath(path, bg, 16.f);
+      AddRoundRectPath(path, bg, 16.f * sc);
       Gdiplus::LinearGradientBrush fill(
           Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, bg.Height),
           CrColor(pal.bg_top,
@@ -4368,7 +4957,7 @@ void PetWindow::PaintMenu(HDC) {
       Gdiplus::Region clip(&path);
       g.SetClip(&clip);
       Gdiplus::LinearGradientBrush sheen(
-          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, 26.f),
+          Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, 26.f * sc),
           Gdiplus::Color(52, 255, 255, 255), Gdiplus::Color(0, 255, 255, 255));
       g.FillRectangle(&sheen, bg);
       g.ResetClip();
@@ -4378,9 +4967,9 @@ void PetWindow::PaintMenu(HDC) {
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
     const Gdiplus::FontFamily* face =
         family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif();
-    Gdiplus::Font header_font(face, 11.f, Gdiplus::FontStyleBold,
+    Gdiplus::Font header_font(face, 11.f * sc, Gdiplus::FontStyleBold,
                               Gdiplus::UnitPixel);
-    Gdiplus::Font pill_font(face, 12.f, Gdiplus::FontStyleBold,
+    Gdiplus::Font pill_font(face, 12.f * sc, Gdiplus::FontStyleBold,
                             Gdiplus::UnitPixel);
     Gdiplus::StringFormat fmt;
     fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -4389,10 +4978,11 @@ void PetWindow::PaintMenu(HDC) {
     fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
     // Header: accent dot + character name, left aligned.
     {
-      const float dot_d = 7.f;
-      const float dot_x = static_cast<float>(kMenuPad) + 2.f;
-      const float dot_y = static_cast<float>(kMenuPad) +
-                          (kMenuHeaderH - dot_d) * 0.5f;
+      const float pad = kMenuPad * sc;
+      const float header_h = kMenuHeaderH * sc;
+      const float dot_d = 7.f * sc;
+      const float dot_x = pad + 2.f * sc;
+      const float dot_y = pad + (header_h - dot_d) * 0.5f;
       Gdiplus::SolidBrush dot(CrColor(pal.accent, 255));
       g.FillEllipse(&dot, dot_x, dot_y, dot_d, dot_d);
       Gdiplus::StringFormat left_fmt;
@@ -4402,11 +4992,10 @@ void PetWindow::PaintMenu(HDC) {
       left_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
       Gdiplus::SolidBrush ink(CrColor(pal.ink, 255));
       g.DrawString(char_name.c_str(), -1, &header_font,
-                   Gdiplus::RectF(dot_x + dot_d + 6.f,
-                                  static_cast<float>(kMenuPad),
+                   Gdiplus::RectF(dot_x + dot_d + 6.f * sc, pad,
                                   static_cast<float>(pw) - dot_x - dot_d -
-                                      6.f - kMenuPad,
-                                  static_cast<float>(kMenuHeaderH)),
+                                      6.f * sc - pad,
+                                  header_h),
                    &left_fmt, &ink);
     }
     for (const auto& item : items) {
@@ -4701,6 +5290,16 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
   if (idx >= active_pose_files_.size() || active_pose_files_[idx].empty()) {
     return false;
   }
+  // Validate before decode (AUDIT3: no size limits at all — GDI+
+  // allocated the full source bitmap, then bad_alloc terminated the
+  // process). PNG dimensions come from the header; the file-size cap
+  // applies to every format.
+  const ImageProbe probe = ProbeImageFile(active_pose_files_[idx]);
+  if (!SourceProbeOk(probe)) {
+    LogLine(L"[pet] cel rejected (oversize %dx%d) %s", probe.w, probe.h,
+            active_pose_files_[idx].c_str());
+    return false;
+  }
   EnsureGdiplus();
   Gdiplus::Bitmap src(active_pose_files_[idx].c_str());
   if (src.GetLastStatus() != Gdiplus::Ok) {
@@ -4708,32 +5307,30 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
   }
   int w = static_cast<int>(src.GetWidth());
   int h = static_cast<int>(src.GetHeight());
-  if (w <= 0 || h <= 0) {
+  if (!petguard::SourceImageOk(w, h, probe.file_bytes)) {
+    LogLine(L"[pet] cel rejected (dims %dx%d) %s", w, h,
+            active_pose_files_[idx].c_str());
     return false;
   }
   if (!IsPixelArtCharacter(character_)) {
-    if (char_scale_factor_ > 0.0) {
-      // Per-character constant factor: every pose of this character scales
-      // by 220 / idle canvas height, so pose switches keep the figure at
-      // one screen size (idle maps to exactly 220 tall, unchanged). This
-      // replaces the per-pose height cap whose canvas-height dependence —
-      // and the xianjian sleep/enter 285 exception — made figures drift
-      // (enter +29%, sleep head 1.7x, voyage fall factor 0.811).
-      w = (std::max)(1, static_cast<int>(std::lround(w * char_scale_factor_)));
-      h = (std::max)(1, static_cast<int>(std::lround(h * char_scale_factor_)));
-    } else {
-      // No idle pack to anchor the factor on → legacy per-pose cap.
-      const int kSpriteMaxH =
-          (character_ == L"xianjian" &&
-           (pose_ == L"sleep" || pose_ == L"lie" || pose_ == L"enter"))
-              ? 285
-              : 220;
-      if (h > kSpriteMaxH) {
-        w = (std::max)(1, static_cast<int>(std::lround(
-                              static_cast<double>(w) * kSpriteMaxH / h)));
-        h = kSpriteMaxH;
-      }
-    }
+    // Per-character constant factor: every pose of this character scales
+    // by 220 / idle canvas height, so pose switches keep the figure at
+    // one screen size (idle maps to exactly 220 tall, unchanged). This
+    // replaces the per-pose height cap whose canvas-height dependence —
+    // and the xianjian sleep/enter 285 exception — made figures drift
+    // (enter +29%, sleep head 1.7x, voyage fall factor 0.811). The
+    // factor is clamped at load and the canvas is clamped here, so a
+    // tiny idle or a huge pose degrades in size, never in memory.
+    const int legacy_max_h =
+        (character_ == L"xianjian" &&
+         (pose_ == L"sleep" || pose_ == L"lie" || pose_ == L"enter"))
+            ? 285
+            : 220;
+    petguard::ComputeCanvasDims(w, h, char_scale_factor_, legacy_max_h, &w,
+                                &h);
+  } else {
+    petguard::ClampCanvasDims(&w, &h, petguard::kMaxCanvasDim,
+                              petguard::kMaxCanvasPixels);
   }
   // The pose canvas freezes at the first decoded cel (sprite_w_/sprite_h_);
   // every later cel is letterboxed into it at its own aspect-correct size
@@ -4766,7 +5363,11 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
   if (!ExtractPargb(scaled, canvas_w, canvas_h, &pargb, nullptr)) {
     return false;
   }
-  frames_pargb_[idx] = std::move(pargb);
+  try {
+    frames_pargb_[idx] = std::move(pargb);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
   ++decoded_cel_count_;
   if (sprite_w_ <= 0 || sprite_h_ <= 0) {
     sprite_w_ = canvas_w;
@@ -4774,16 +5375,64 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
     if (pose_ == L"idle") {
       base_sprite_h_ = canvas_h;
     }
+    // Backstop for packs whose scan-time estimate was unknown (non-PNG
+    // first cel) or wrong (mixed canvas): if the frozen canvas makes
+    // the whole pose exceed the per-pose byte cap, trim the tail now
+    // instead of decoding into unbounded memory.
+    const size_t cel_bytes = petguard::CelPargbBytes(canvas_w, canvas_h);
+    if (cel_bytes > 0 &&
+        frames_pargb_.size() * cel_bytes > petguard::kMaxPosePargbBytes) {
+      const size_t allowed = (std::max)(
+          size_t{1}, petguard::kMaxPosePargbBytes / cel_bytes);
+      if (allowed < frames_pargb_.size()) {
+        LogLine(L"[pet] pose trimmed to byte cap pose=%s frames=%zu->%zu",
+                pose_.c_str(), frames_pargb_.size(), allowed);
+        frames_pargb_.resize(allowed);
+        frames_.resize(allowed);
+        if (active_pose_files_.size() > allowed) {
+          active_pose_files_.resize(allowed);
+        }
+        if (frames_pargb_flip_.size() > allowed) {
+          frames_pargb_flip_.resize(allowed);
+        }
+        if (scaled_cels_.size() > allowed) {
+          scaled_cels_.resize(allowed);
+          scaled_alias_.resize(allowed);
+        }
+        if (frame_i_ >= static_cast<int>(allowed)) {
+          frame_i_ = static_cast<int>(allowed) - 1;
+          frame_pos_ = static_cast<float>(frame_i_);
+        }
+      }
+    }
   }
+  // Decoded pargb counts against the shared budget; cached packs
+  // yield (scaled first) before the current pose grows unbounded.
+  EnforceMemoryBudget();
   return true;
 }
 
 void PetWindow::PredecodeNextCels(int budget_ms) {
-  if (budget_ms <= 0 || decoded_cel_count_ >= frames_pargb_.size() ||
-      active_pose_files_.empty()) {
+  const size_t n = frames_pargb_.size();
+  if (budget_ms <= 0 || n == 0) {
     return;
   }
-  const size_t n = frames_pargb_.size();
+  // Scaled warming applies only to dense packs (breathing scale is
+  // pinned at 1000 there, so ScaledW/H is the size Present will ask
+  // for) with a non-alias scaled cache already established by Present.
+  // It spreads the bicubic re-scale of budget-stripped/evicted scaled
+  // cels ahead of the playhead instead of paying it on the frame the
+  // cel first shows.
+  const bool warm_scaled =
+      n >= 12 && scaled_buf_w_ == ScaledW() && scaled_buf_h_ == ScaledH() &&
+      scaled_cels_.size() == n &&
+      !(scaled_buf_w_ == sprite_w_ && scaled_buf_h_ == sprite_h_);
+  if (decoded_cel_count_ >= n && !warm_scaled) {
+    return;
+  }
+  if (decoded_cel_count_ < n && active_pose_files_.empty()) {
+    return;
+  }
   // Time budget (audit #22): decode upcoming cels until ~budget_ms of
   // UI-thread time is spent, measured with QPC between cels. A single
   // cel decode+scale is indivisible (2-8ms), so the first cel always
@@ -4807,7 +5456,11 @@ void PetWindow::PredecodeNextCels(int budget_ms) {
   const size_t scan_from = first;
   for (size_t step = 0; step < n; ++step) {
     const size_t idx = (scan_from + step) % n;
-    if (!frames_pargb_[idx].empty()) {
+    const bool need_decode = frames_pargb_[idx].empty();
+    const bool need_scaled =
+        warm_scaled && scaled_cels_[idx].empty() &&
+        (idx >= scaled_alias_.size() || !scaled_alias_[idx]);
+    if (!need_decode && !need_scaled) {
       continue;
     }
     if (step > 0 && qpf > 0) {
@@ -4820,7 +5473,7 @@ void PetWindow::PredecodeNextCels(int budget_ms) {
         break;
       }
     }
-    if (!EnsureDecodedCel(idx)) {
+    if (need_decode && !EnsureDecodedCel(idx)) {
       // Undecodable cel (missing/corrupt file): leave the slot empty
       // (Present's fallback stays identical) and advance the cursor
       // past it so one bad file cannot eat every tick's budget
@@ -4828,10 +5481,10 @@ void PetWindow::PredecodeNextCels(int budget_ms) {
       predecode_cursor_ = (idx + 1) % n;
       continue;
     }
-    predecode_cursor_ = (idx + 1) % n;
-    if (decoded_cel_count_ >= n) {
-      break;
+    if (need_scaled && !frames_pargb_[idx].empty()) {
+      GetScaledCelPtr(static_cast<int>(idx), scaled_buf_w_, scaled_buf_h_);
     }
+    predecode_cursor_ = (idx + 1) % n;
   }
 }
 
@@ -4852,10 +5505,15 @@ void PetWindow::EnsureFlippedPargbCel(size_t idx) {
   const int bw = sprite_w_;
   const int bh = sprite_h_;
   if (bw <= 0 || bh <= 0 ||
-      static_cast<int>(src.size()) < bw * bh * 4) {
+      src.size() < petguard::CelPargbBytes(bw, bh)) {
     return;
   }
-  std::vector<BYTE> dst(src.size());
+  std::vector<BYTE> dst;
+  try {
+    dst.resize(src.size());
+  } catch (const std::bad_alloc&) {
+    return;
+  }
   for (int y = 0; y < bh; ++y) {
     const BYTE* row = src.data() + static_cast<size_t>(y) * bw * 4;
     BYTE* out = dst.data() + static_cast<size_t>(y) * bw * 4;
@@ -4869,6 +5527,7 @@ void PetWindow::EnsureFlippedPargbCel(size_t idx) {
     }
   }
   frames_pargb_flip_[idx] = std::move(dst);
+  EnforceMemoryBudget();
 }
 
 void PetWindow::ReleaseScaledCels() {
@@ -4920,8 +5579,9 @@ bool PetWindow::EnsureScaledCel(int idx, int w, int h,
     }
   }
   if (bw <= 0 || bh <= 0 ||
-      static_cast<int>(frames_pargb_[static_cast<size_t>(idx)].size()) <
-          bw * bh * 4) {
+      frames_pargb_[static_cast<size_t>(idx)].size() <
+          petguard::CelPargbBytes(bw, bh) ||
+      static_cast<int64_t>(w) * h > petguard::kMaxExtractPixels) {
     return false;
   }
   if (bw == w && bh == h) {
@@ -5002,6 +5662,43 @@ const std::vector<BYTE>* PetWindow::GetScaledCelPtr(int idx, int w, int h) {
       scaled_alias_[i] = 1;
       return ScaledAliasSource(idx, scaled_facing_);
     }
+    // Tier cap on resident scaled cels of the current pose: at 150%
+    // DPI a 66-cel pose would otherwise hold ~40MiB of display-size
+    // copies on top of its pargb. Evict farthest-from-playhead cels
+    // (rebuilt/pre-warmed on demand); the displayed cel, crossfade
+    // partner and the just-built cel are protected.
+    if (sprite_w_ > 0 && sprite_h_ > 0) {
+      const double display_scale =
+          (std::max)(static_cast<double>(w) / sprite_w_,
+                     static_cast<double>(h) / sprite_h_);
+      const petguard::ScaledTier tier =
+          petguard::ScaledTierFor(display_scale);
+      if (tier.tier > 0) {
+        const int next_i = CrossfadeActive() ? CrossfadeNextIndex() : -1;
+        while (PosePackBytes(scaled_cels_) > tier.current_scaled_budget) {
+          int victim = -1;
+          int victim_dist = -1;
+          for (size_t k = 0; k < scaled_cels_.size(); ++k) {
+            if (scaled_cels_[k].empty()) continue;
+            const int kidx = static_cast<int>(k);
+            if (kidx == idx || kidx == frame_i_ || kidx == next_i) continue;
+            const int dist =
+                kidx > frame_i_ ? kidx - frame_i_ : frame_i_ - kidx;
+            if (dist > victim_dist) {
+              victim_dist = dist;
+              victim = kidx;
+            }
+          }
+          if (victim < 0) break;
+          scaled_cels_[static_cast<size_t>(victim)].clear();
+          scaled_cels_[static_cast<size_t>(victim)].shrink_to_fit();
+          if (static_cast<size_t>(victim) < scaled_alias_.size()) {
+            scaled_alias_[static_cast<size_t>(victim)] = 0;
+          }
+        }
+      }
+    }
+    EnforceMemoryBudget(idx);
   }
   return &slot;
 }
@@ -5043,8 +5740,24 @@ bool PetWindow::EnsureTransCel(int w, int h) {
   // the ghost to fill a differently-shaped rect deformed it for the whole
   // dissolve (blackcat idle->pet +29.6% wide), and upscaling it to fill a
   // larger rect would make it jump size the moment the dissolve starts.
-  const RECT fit = FitContainBottomCenter(trans_src_w_, trans_src_h_, w, h,
-                                          /*allow_upscale=*/false);
+  RECT fit = FitContainBottomCenter(trans_src_w_, trans_src_h_, w, h,
+                                    /*allow_upscale=*/false);
+  if (trans_anchor_valid_ && ScaledW() > 0) {
+    // Seam compensation moved the window so the incoming centroid
+    // lands on trans_anchor_cx_; shift the ghost by the same logic
+    // so it stays where the outgoing figure actually was on screen
+    // instead of jumping with the window. Desired ghost centroid in
+    // this buffer's coordinates (breath-scaled w vs ScaledW()).
+    const float fit_w = static_cast<float>(fit.right - fit.left);
+    const float ghost_cx =
+        fit.left + trans_src_cx_ * fit_w / trans_src_w_;
+    const float want_cx =
+        (trans_anchor_cx_ - pos_x_) * w / ScaledW();
+    float shift = want_cx - ghost_cx;
+    shift = (std::max)(-w / 2.f, (std::min)(w / 2.f, shift));
+    fit.left += static_cast<LONG>(std::lround(shift));
+    fit.right += static_cast<LONG>(std::lround(shift));
+  }
   EnsureGdiplus();
   Gdiplus::Bitmap src(trans_src_w_, trans_src_h_, trans_src_w_ * 4,
                       PixelFormat32bppPARGB, trans_src_pargb_.data());
@@ -5832,6 +6545,7 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       // P6: recalc size on monitor DPI change (Per-Monitor V2).
       const int dpi = HIWORD(wparam);
       current_dpi_ = dpi > 0 ? dpi : SystemDpi();
+      StripCachedScaledCels();  // stale-size derived cels, see SetSizeScale
       // Cluster geometry scales with DPI; PlacePages below re-seats it.
       const RECT* prc = reinterpret_cast<const RECT*>(lparam);
       if (prc) {
@@ -6006,12 +6720,26 @@ bool PetWindow::LoadPropPargb(const wchar_t* name, std::vector<BYTE>* out,
     const std::wstring candidates[] = {
         JoinPath(JoinPath(root, L"props"), name), JoinPath(root, name)};
     for (const auto& path : candidates) {
+      // A user prop replaces the built-in one; cap it like any other
+      // user image (AUDIT3: arbitrary-size prop stayed resident).
+      // Oversize candidates fall through to the built-in prop.
+      const ImageProbe probe = ProbeImageFile(path);
+      if (probe.file_bytes > petguard::kMaxPropFileBytes ||
+          (probe.probed &&
+           !petguard::PropImageOk(probe.w, probe.h, probe.file_bytes))) {
+        LogLine(L"[pet] prop rejected (oversize) %s", path.c_str());
+        continue;
+      }
       Gdiplus::Bitmap src(path.c_str());
       if (src.GetLastStatus() != Gdiplus::Ok) {
         continue;
       }
       const int w = static_cast<int>(src.GetWidth());
       const int h = static_cast<int>(src.GetHeight());
+      if (!petguard::PropImageOk(w, h, probe.file_bytes)) {
+        LogLine(L"[pet] prop rejected (dims %dx%d) %s", w, h, path.c_str());
+        continue;
+      }
       if (ExtractPargb(src, w, h, out, nullptr)) {
         *pw = w;
         *ph = h;
@@ -6738,7 +7466,12 @@ void PetWindow::Present() {
   bool soft_pargb = false;
   // Hearts/leaves/sparkles no longer force the GDI+ path: they are
   // stamped into the DIB below (StampHearts), over either render path.
-  if (pose_ != L"sleep" && pose_ != L"lie") {
+  // Sleep/lie normally render via Paint (GDI+ Zzz), but while a seam
+  // dissolve into sleep is running (enter→sleep, AUDIT3) the blend
+  // only exists on this premultiplied fast path — take it for those
+  // ~150ms (Zzz pauses, bob/breath formulas are shared), then Paint
+  // resumes once trans_active_ retires.
+  if ((pose_ != L"sleep" && pose_ != L"lie") || trans_active_) {
     const PetMotion motion =
         ComputePetMotion(character_, pose_, anim_time_s_);
     const int bob_y = static_cast<int>(std::lround(motion.bob));

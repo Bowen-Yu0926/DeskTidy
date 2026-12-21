@@ -154,8 +154,21 @@ class PetWindow {
   // Decoded-cel cache (see pose_cache_ below).
   void StorePoseCache();
   bool RestorePoseCache(const std::wstring& pose);
-  void EvictPoseCache();
   void InvalidatePoseCache();
+  // Total-memory budget enforcement (pet_pack_guard.h): pose cache +
+  // current pose together <= kPetMemoryBudgetBytes. Eviction order:
+  // strip derived scaled cels from cached packs (LRU, non-hot first),
+  // evict whole cached packs, then evict current-pose scaled cels
+  // farthest from the playhead (never protect_idx / frame_i_ /
+  // crossfade partner). Current pargb is never evicted.
+  void EnforceMemoryBudget(int protect_scaled_idx = -1);
+  size_t CurrentPackBytes() const;
+  // Drop every cached pack's scaled cels (stale display size after a
+  // DPI / size_scale change; pargb kept, scaled rebuilds on restore).
+  void StripCachedScaledCels();
+  // Show the pending pack-validation notice in the speech bubble once
+  // the window exists (startup loads packs before Create finishes).
+  void FlushPackNotice();
   // P1/P3/P4/P5/P6 helpers
   bool HasPose(const std::wstring& pose) const;
   int FrameIntervalMs(const std::wstring& pose) const;
@@ -391,10 +404,12 @@ class PetWindow {
   // the decoded PARGB cels + alpha masks + any lazily built flips per
   // (character, pose). The displayed pose is never in the cache: it is
   // moved out on restore and stored back when it becomes the outgoing
-  // pose, so memory is never double-counted. LRU by total bytes with a
-  // ~64MB budget; hot poses (idle/wait/pet/enter/sleep) are evicted last,
-  // transient packs (hold/fall/trash) go first. Character switch and
-  // pose-pack reloads invalidate the whole table.
+  // pose, so memory is never double-counted. LRU by total bytes under
+  // one 96MiB budget shared with the current pose (EnforceMemoryBudget);
+  // hot poses (idle/wait/pet/enter/sleep) are evicted last, transient
+  // packs (hold/fall/trash) go first, and a cached pack's derived
+  // scaled cels are stripped before the pack itself is evicted.
+  // Character switch and pose-pack reloads invalidate the whole table.
   struct PoseCelCacheEntry {
     std::vector<std::vector<BYTE>> pargb;
     std::vector<std::vector<BYTE>> flip;
@@ -421,7 +436,10 @@ class PetWindow {
   std::list<std::wstring> pose_cache_lru_;  // front = most recently used
   std::unordered_map<std::wstring, PoseCelCacheEntry> pose_cache_;
   size_t pose_cache_bytes_ = 0;
-  static constexpr size_t kPoseCacheBudgetBytes = 96ull * 1024 * 1024;
+  // Pending user-facing pack-validation notice (pet_pack_guard.h
+  // PackNoticeText / character-fallback message), flushed to the
+  // speech bubble by FlushPackNotice once hwnd_ exists.
+  std::wstring pending_pack_notice_;
   // Physics
   float vel_x_ = 0.f;
   float vel_y_ = 0.f;
@@ -542,8 +560,9 @@ class PetWindow {
   // can never double-free; the source cel lives and dies with
   // frames_pargb_/frames_pargb_flip_, which move with the scaled cache
   // through Store/RestorePoseCache. This halves the per-character cel
-  // footprint (66-100MiB -> 33-50MiB) and keeps every character's
-  // cached packs inside the 96MiB pose-cache budget.
+  // footprint (66-100MiB -> 33-50MiB). Above 100% display scale the
+  // scaled cache is tier-capped (pet_pack_guard.h ScaledTierFor) and
+  // counted in the same 96MiB total budget as the pose cache.
   std::vector<std::vector<BYTE>> scaled_cels_;
   std::vector<char> scaled_alias_;
   int scaled_buf_w_ = 0;
@@ -562,6 +581,25 @@ class PetWindow {
   std::vector<BYTE> trans_scaled_;
   int trans_scaled_w_ = 0;
   int trans_scaled_h_ = 0;
+  // Rest-chain centroid anchor (AUDIT3 pet seams): screen-space alpha
+  // centroid captured when the idle→enter→wait/sleep→enter→idle cycle
+  // starts. Every seam in the cycle aligns the incoming cel onto this
+  // fixed anchor instead of onto the previous cel, so compensation can
+  // never random-walk pos_x_ across cycles. rest_anchor_pos_x_ is the
+  // pos_x_ the last seam left behind; if the pet moved since (drag,
+  // work-area clamp), the anchor is re-based on the current position
+  // rather than snapping the pet back to where the cycle started.
+  float rest_anchor_cx_ = 0.f;
+  float rest_anchor_pos_x_ = 0.f;
+  bool rest_anchor_valid_ = false;
+  // Dissolve ghost anchoring: alpha centroid of the captured
+  // outgoing cel (source px) and the screen-space centroid it must
+  // stay on while the window shifts by the seam compensation —
+  // without this the ghost itself jumps by the compensation amount
+  // at dissolve start, undoing the alignment for 150ms.
+  float trans_src_cx_ = 0.f;
+  float trans_anchor_cx_ = 0.f;
+  bool trans_anchor_valid_ = false;
   // Quantized breathing scale (per-mille, 0.5% steps) used by the last
   // Present; Tick/MoveOnly compare against it to skip redundant uploads.
   int present_breath_q_ = 1000;
