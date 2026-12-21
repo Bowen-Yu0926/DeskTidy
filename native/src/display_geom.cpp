@@ -1,5 +1,7 @@
 #include "display_geom.h"
 
+#include "display_geom_core.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -307,6 +309,25 @@ void ClampRectToWorkArea(RECT* rc) {
   rc->bottom = y + h;
 }
 
+RECT ClampRectToExistingWorkAreas(const RECT& rc, bool* changed) {
+  std::vector<display_core::MonitorGeomI> mons;
+  for (const auto& m : CachedMonitors()) {
+    display_core::MonitorGeomI g;
+    g.monitor = {m.monitor.left, m.monitor.top, m.monitor.right,
+                 m.monitor.bottom};
+    g.work = {m.work.left, m.work.top, m.work.right, m.work.bottom};
+    g.primary = m.primary;
+    mons.push_back(g);
+  }
+  const display_core::RectI in{rc.left, rc.top, rc.right, rc.bottom};
+  const display_core::RectI out =
+      display_core::ClampRectToExistingWorkAreas(in, mons);
+  if (changed) {
+    *changed = (out != in);
+  }
+  return RECT{out.left, out.top, out.right, out.bottom};
+}
+
 void SnapRectToWorkArea(RECT* rc, int threshold) {
   if (!rc) {
     return;
@@ -373,42 +394,31 @@ void SnapRectToWorkArea(RECT* rc, int threshold) {
 std::string DisplayFingerprint() {
   auto mons = EnumMonitors();
   if (mons.empty()) {
-    return "0,0,1920x1080@520x290mm@1";
+    return "0,0,1920x1080@520x290mm@1~0,0,1920x1040P";
   }
-  std::sort(mons.begin(), mons.end(), [](const MonitorInfo& a,
-                                         const MonitorInfo& b) {
-    if (a.monitor.left != b.monitor.left) {
-      return a.monitor.left < b.monitor.left;
-    }
-    return a.monitor.top < b.monitor.top;
-  });
-
-  std::string out;
-  for (size_t i = 0; i < mons.size(); ++i) {
-    const auto& m = mons[i];
-    const int x = m.monitor.left;
-    const int y = m.monitor.top;
-    const int w = m.monitor.right - m.monitor.left;
-    const int h = m.monitor.bottom - m.monitor.top;
+  std::vector<display_core::FingerprintPanel> panels;
+  panels.reserve(mons.size());
+  for (const auto& m : mons) {
+    display_core::FingerprintPanel panel;
+    panel.monitor = {m.monitor.left, m.monitor.top, m.monitor.right,
+                     m.monitor.bottom};
+    panel.work = {m.work.left, m.work.top, m.work.right, m.work.bottom};
+    panel.primary = m.primary;
     int mm_w = 520;
     int mm_h = 290;
     PhysicalMm(m, &mm_w, &mm_h);
-    if (mm_w < 1) {
-      mm_w = 520;
-    }
-    if (mm_h < 1) {
-      mm_h = 290;
-    }
+    panel.mm_w = mm_w < 1 ? 520 : mm_w;
+    panel.mm_h = mm_h < 1 ? 290 : mm_h;
     const double dpr = static_cast<double>(MonitorDpi(m.handle)) / 96.0;
-    char buf[160];
-    sprintf_s(buf, "%d,%d,%dx%d@%dx%dmm@%s", x, y, w, h, mm_w, mm_h,
-              FormatDpr(dpr).c_str());
-    if (i > 0) {
-      out.push_back('|');
+    panel.dpr = FormatDpr(dpr);
+    // Device name is only the sort tiebreak for stacked monitors sharing an
+    // origin (A10); it is never serialised into the key.
+    for (const wchar_t* d = m.device; *d; ++d) {
+      panel.device.push_back(static_cast<char>(*d & 0x7F));
     }
-    out += buf;
+    panels.push_back(std::move(panel));
   }
-  return out;
+  return display_core::FormatDisplayFingerprint(std::move(panels));
 }
 
 bool FingerprintIsTransient(const std::string& fp) {
@@ -644,12 +654,19 @@ IconGridMetrics QueryIconGridMetrics() {
   }
 
   if (native_w == 0 || native_h == 0) {
+    // Design-value defaults: physical at 96 DPI (source_dpi stays 96), so
+    // per-fence scaling (A2) grows them on scaled monitors instead of the
+    // old fixed-physical-pixel behaviour.
     std::lock_guard<std::mutex> lock(g_grid_mu);
     g_grid_cache = out;
     g_grid_tick = now;
     g_grid_valid = true;
     return out;  // keep legacy defaults
   }
+  // Explorer pitch / SPI spacing / comfort padding above are all measured
+  // at the system (primary) DPI; tag it so fences on other-DPI monitors
+  // can rescale the cell to their own DPI (A2).
+  out.source_dpi = SystemDpi();
 
   const int icon = DesktopBagIconSize();
   out.icon_size = icon > 0 ? icon : out.icon_size;
@@ -682,8 +699,25 @@ IconGridMetrics QueryIconGridMetrics() {
   return out;
 }
 
+IconGridMetrics ScaleIconGridMetricsForDpi(const IconGridMetrics& m,
+                                           int target_dpi) {
+  display_core::GridMetricsI core{m.cell_w, m.cell_h, m.icon_size,
+                                  m.caption_lines, m.source_dpi};
+  core = display_core::ScaleGridMetricsForDpi(core, target_dpi);
+  IconGridMetrics out = m;
+  out.cell_w = core.cell_w;
+  out.cell_h = core.cell_h;
+  out.icon_size = core.icon_size;
+  out.caption_lines = core.caption_lines;
+  out.source_dpi = core.source_dpi;
+  return out;
+}
+
 int MinFenceHeightForIconRows(int rows, const IconGridMetrics* metrics) {
-  const IconGridMetrics local = metrics ? *metrics : QueryIconGridMetrics();
+  // Estimate at the system DPI: rescale metrics measured elsewhere (the
+  // 96-DPI design fallback) so cell/icon and chrome share one DPI (A2).
+  const IconGridMetrics local = ScaleIconGridMetricsForDpi(
+      metrics ? *metrics : QueryIconGridMetrics(), SystemDpi());
   const int n = (std::max)(1, rows);
   // Match fence_window chrome: header 32 + pad 10 + footer 24 @ 96dpi, then DPI.
   const int dpi = SystemDpi();

@@ -325,14 +325,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
   }
 
   if (!AcquireNativeInstanceLock()) {
-    if (effective_action.empty()) {
+    const bool implicit_focus = effective_action.empty();
+    if (implicit_focus) {
       // T6: second launch focuses the existing instance instead of a dead
       // "already running" dialog.
       effective_action = L"--focus";
     }
     DWORD instance_pid = FindInstancePid();
     DWORD fwd_pid = 0;
-    if (ForwardCliToRunningInstance(effective_action, &fwd_pid)) {
+    const lifeguard::IpcOutcome fwd_outcome =
+        ForwardCliToRunningInstanceEx(effective_action, &fwd_pid);
+    if (lifeguard::IpcDelivered(fwd_outcome)) {
       if (fwd_pid != 0) {
         instance_pid = fwd_pid;
       }
@@ -361,13 +364,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmd_line, int) {
       LogShutdown();
       return still_running ? 1 : 0;
     }
-    if (effective_action.empty() || effective_action == L"--focus") {
+    // Rejected / oversize / timeout: the action did NOT provably run.
+    // An explicit CLI action reports failure (exit 1) instead of the
+    // old silent success; a bare second launch keeps the info dialog.
+    LogLine(L"[boot] CLI forward failed outcome=%d action=%s",
+            static_cast<int>(fwd_outcome), effective_action.c_str());
+    if (implicit_focus || effective_action == L"--focus") {
       MessageBoxW(nullptr, L"DeskTidy Native 已在运行。", L"DeskTidy Native",
                   MB_OK | MB_ICONINFORMATION);
+      LogShutdown();
+      return implicit_focus ? 0 : 1;
     }
-    LogLineA("[boot] instance lock held by another process, exiting");
     LogShutdown();
-    return 0;
+    return 1;
   }
 
   // No instance was running when --quit / --quit-silent was requested: exit

@@ -210,6 +210,16 @@ std::vector<HotkeyDef> DefaultHotkeys() {
       H("screen_record", "hk_screen_record", MOD_CONTROL | MOD_ALT, '3'),
       H("file_search", "hk_file_search", MOD_CONTROL | MOD_ALT, '4'),
       H("calculator", "hk_calculator", MOD_CONTROL | MOD_ALT, 'C'),
+      // Keyboard entry to the two NOACTIVATE surfaces (AUDIT5 A2): the
+      // Ctrl+Alt+digit tool row continues 1 screenshot / 3 record /
+      // 4 search -> 5 island expand+slot keys / 6 authenticator card.
+      // Digits avoid the letter chords apps commonly claim (Ctrl+Alt+T
+      // terminal, Ctrl+Alt+I devtools) and none of the existing defaults
+      // (Ctrl+Shift+O/H/N/arrows, Ctrl+Space, F2) collide. Occupied
+      // chords surface through the usual register-failed toast and can
+      // be rebound/unbound in Settings like every other action.
+      H("island", "hk_island", MOD_CONTROL | MOD_ALT, '5'),
+      H("totp", "hk_totp", MOD_CONTROL | MOD_ALT, '6'),
       H("settings", "hk_settings", 0, 0),
       // DeskNote / 记事本 — match docs + Python Ctrl+Shift+N.
       H("notes", "hk_notes", MOD_CONTROL | MOD_SHIFT, 'N'),

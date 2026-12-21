@@ -8,6 +8,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -196,6 +198,46 @@ int main() {
     Check(EstimatePeakBytes(96 * kMiB, 32 * kMiB, 1.5) <=
               kPetMemoryBudgetBytes,
           "capped custom pack within budget");
+  }
+
+  // --- Character scan limits (AUDIT4 R1) ---
+  {
+    Check(ScanEntryLimit(false) == kMaxScanEntriesPerRoot,
+          "user root scan cap unchanged");
+    Check(ScanEntryLimit(true) == kMaxScanEntriesBuiltinRoot,
+          "builtin root scan cap separate");
+    Check(ScanEntryLimit(true) > 2037,
+          "builtin cap above shipped 2037 flat PNGs");
+    // Simulate the shipped flat pack: 7 characters, 2037 files in
+    // alphabetical enumeration order. With the old single 1024 cap the
+    // scan broke inside mech and the last three characters vanished.
+    const std::vector<std::pair<const wchar_t*, int>> shipped = {
+        {L"blackcat", 287}, {L"hoodie", 287},   {L"jiaojiao", 286},
+        {L"mech", 287},     {L"philosopher", 287},
+        {L"voyage", 301},   {L"xianjian", 302}};
+    auto scan = [](size_t limit) {
+      std::set<std::wstring> chars;
+      size_t scanned = 0;
+      const std::vector<std::pair<const wchar_t*, int>> shipped = {
+          {L"blackcat", 287}, {L"hoodie", 287},   {L"jiaojiao", 286},
+          {L"mech", 287},     {L"philosopher", 287},
+          {L"voyage", 301},   {L"xianjian", 302}};
+      for (const auto& [name, count] : shipped) {
+        for (int i = 0; i < count; ++i) {
+          if (++scanned > limit) return chars;
+          const auto flat = ParseFlatPackName(
+              std::wstring(name) + L"_idle_" + std::to_wstring(i) +
+              L".png");
+          if (flat.ok) chars.insert(flat.character);
+        }
+      }
+      return chars;
+    };
+    Check(scan(ScanEntryLimit(true)).size() == 7,
+          "builtin scan registers all 7 characters");
+    Check(scan(ScanEntryLimit(false)).size() < 7,
+          "user cap would truncate (kept for user packs only)");
+    (void)shipped;
   }
 
   // --- Notice text ---

@@ -1,6 +1,7 @@
 #include "hotkey_relay.h"
 
 #include "desktop_shell.h"
+#include "lifecycle_guard.h"
 #include "log.h"
 #include "paths_util.h"
 
@@ -202,7 +203,15 @@ void HotkeyRelay::Stop() {
     state_->stop.store(true, std::memory_order_release);
   }
   if (thread_) {
-    WaitForSingleObject(thread_, 5000);
+    // ServeLoop polls stop every 200ms; 2s is ample. On timeout the
+    // thread keeps its shared RelayState alive and exits on its own —
+    // closing the handle does not kill it, and exit must not wait
+    // unbounded (AUDIT4 P1-3). Its PostMessage target may be gone by
+    // then; PostMessage to a dead HWND simply fails.
+    const DWORD r = WaitForSingleObject(thread_, lifeguard::kRelayJoinMs);
+    if (r != WAIT_OBJECT_0) {
+      LogLineA("[hotkey_relay] stop join timeout; thread detached");
+    }
     CloseHandle(thread_);
     thread_ = nullptr;
   }

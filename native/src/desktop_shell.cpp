@@ -833,6 +833,23 @@ bool IsBalancedGameModeSuspended() {
   return HasVisibleFullscreenCover();
 }
 
+bool SystemReducedMotion() {
+  static bool cached_reduced = false;
+  static ULONGLONG cached_tick = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (cached_tick != 0 && now - cached_tick < 1000) {
+    return cached_reduced;
+  }
+  BOOL animations = TRUE;
+  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0)) {
+    cached_reduced = animations == FALSE;
+  } else {
+    cached_reduced = false;  // unknown: keep the designed motion
+  }
+  cached_tick = now;
+  return cached_reduced;
+}
+
 void InvalidateFullscreenCoverCache() {
   const HWND prev = g_cover_cache;
   g_cover_valid = false;

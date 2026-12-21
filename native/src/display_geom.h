@@ -27,11 +27,23 @@ RECT WorkAreaAtPoint(POINT pt);
 RECT WorkAreaForRect(const RECT& rc);
 // Clamp window rect into nearest monitor work area (keeps size if possible).
 void ClampRectToWorkArea(RECT* rc);
+// A1 rescue clamp for stored absolute geometry (per-page fence seats): if
+// the rect is still usable on an existing monitor it is returned untouched
+// (straddles / taskbar overlap keep user intent); if its monitor is gone
+// (or it sits in an L-shaped dead zone / outgrew every work area) it is
+// clamped fully into the best existing work area. `changed` (optional)
+// reports whether the rect moved — callers must not persist a changed
+// result over the stored geometry, or the seat is lost when the monitor
+// returns. Pure logic in display_geom_core.h.
+RECT ClampRectToExistingWorkAreas(const RECT& rc, bool* changed = nullptr);
 // Magnetic snap to work-area edges then clamp (Python snap_geometry).
 // threshold<=0 uses 24 px @ 96 DPI, scaled by monitor DPI (min 24).
 void SnapRectToWorkArea(RECT* rc, int threshold = 0);
 
-// Stable key: sorted monitors as `{x},{y},{w}x{h}@{mmW}x{mmH}mm@{dpr}` joined by `|`.
+// Stable key: sorted monitors as
+// `{x},{y},{w}x{h}@{mmW}x{mmH}mm@{dpr}~{wx},{wy},{ww}x{wh}[P]` joined by
+// `|` (A3: work area + primary included, so taskbar move/resize/autohide
+// and primary-display switches change the key and trigger convergence).
 std::string DisplayFingerprint();
 // True for plug/unplug intermediates and tiny/square fake panels (~800x800).
 bool FingerprintIsTransient(const std::string& fp);
@@ -51,11 +63,19 @@ void ScaleRectForDpi(int* x, int* y, int* w, int* h, int old_dpi, int new_dpi);
 // G7 — Explorer icon grid metrics (Python desktop_icon_metrics.py).
 // ---------------------------------------------------------------------------
 struct IconGridMetrics {
-  int cell_w = 96;   // grid pitch (logical px @ 96 DPI)
+  int cell_w = 96;  // grid pitch, physical px at source_dpi
   int cell_h = 102;
   int icon_size = 40;
   int caption_lines = 2;
+  // A2: DPI cell_w/cell_h/icon_size were measured at (system/primary DPI
+  // for Explorer-derived metrics, 96 for the design-value fallback).
+  // Consumers on another monitor scale via ScaleIconGridMetricsForDpi.
+  int source_dpi = 96;
 };
+// Scale grid metrics from their source_dpi to target_dpi (A2 per-fence
+// DPI). No-op when equal or target_dpi <= 0.
+IconGridMetrics ScaleIconGridMetricsForDpi(const IconGridMetrics& m,
+                                           int target_dpi);
 // Explorer DefView LVM spacing → SPI icon spacing → safe fallback, with
 // DPI/font-scaled comfort padding. Falls back to the legacy fixed values.
 // Hot-path cached (~750ms); call InvalidateIconGridMetricsCache before a

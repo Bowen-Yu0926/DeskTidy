@@ -7,6 +7,7 @@
 #include "display_geom.h"
 #include "fence_style.h"
 #include "icon_actions.h"
+#include "icon_reuse_guard.h"
 #include "log.h"
 #include "namespace_icons.h"
 #include "paths_util.h"
@@ -653,6 +654,10 @@ void FenceWindow::DrawIconCached(Gdiplus::Graphics& g, HICON icon, int x, int y,
   auto it = icon_cache_.find(key);
   Gdiplus::Bitmap* bmp = nullptr;
   if (it == icon_cache_.end()) {
+    // Bounded layer cache (AUDIT5 P2): evict a batch before inserting
+    // past the cap instead of growing for the process lifetime.
+    iconreuse::TrimLayerIconCache(
+        &icon_cache_, [](Gdiplus::Bitmap* b) { delete b; });
     bmp = BuildPremultipliedIcon(icon, dest, opacity);
     if (!bmp) {
       return;
@@ -2163,14 +2168,23 @@ void FenceWindow::SetCustomColors(bool enabled, COLORREF bg, COLORREF accent) {
   ApplyStyle();
 }
 
+IconGridMetrics FenceWindow::EffectiveGridMetrics() const {
+  // S(96) is this fence's monitor DPI (cached; system DPI before the
+  // window exists). Metrics measured at the primary DPI rescale to it.
+  return ScaleIconGridMetricsForDpi(grid_metrics_, S(96));
+}
+
 int FenceWindow::IconSizePx() const {
   if (view_mode_ == "list") {
     return S(kListIcon0);  // kListIcon0 is a 96-dpi design value.
   }
-  // grid_metrics_ is already physical px (queried from the DPI-aware desktop
-  // ListView / registry). Re-scaling by DPI/96 double-counts and inflates icons
-  // on scaled displays (150% laptops showed oversized / clipped icons).
-  const int base = MulDiv(grid_metrics_.icon_size, icon_zoom_percent_, 100);
+  // A2: grid_metrics_ is physical px at its source (primary) DPI. On the
+  // primary that is already right — re-scaling by DPI/96 double-counted
+  // and inflated icons on scaled displays — but on a different-DPI
+  // secondary the cell/icon must follow this fence's DPI like the caption
+  // font does, or labels truncate (200% secondary, 100% primary).
+  const int base =
+      MulDiv(EffectiveGridMetrics().icon_size, icon_zoom_percent_, 100);
   // The desktop icon size alone left glyphs small inside the wide comfort
   // cell (icon ≈40% of cell width, plate mostly empty). Size the glyph to
   // the cell instead: ~46% of cell width. Row height is derived from this
@@ -2264,7 +2278,9 @@ FenceWindow::GridCellGeom FenceWindow::GridGeom(const RECT& b) const {
 }
 
 int FenceWindow::CellWidthPx() const {
-  return MulDiv(MulDiv(grid_metrics_.cell_w, cell_scale_, 100),
+  // A2: per-fence DPI cell width. LayoutCells, label width and hit-testing
+  // all derive from this one value, so geometry stays in sync.
+  return MulDiv(MulDiv(EffectiveGridMetrics().cell_w, cell_scale_, 100),
                 icon_zoom_percent_, 100);
 }
 
@@ -2716,14 +2732,29 @@ FencePageGeometry FenceWindow::GeometryForPage(int page) const {
 
 void FenceWindow::ApplyPageGeometry(const FencePageGeometry& geo,
                                     bool present) {
-  const int w = (std::max)(geo.w, 120);
-  const int h = (std::max)(geo.h, 80);
+  const int raw_w = (std::max)(geo.w, 120);
+  const int raw_h = (std::max)(geo.h, 80);
+  // A1: page geometry is absolute pixels with no fingerprint key. If its
+  // monitor was unplugged (or shrank) since it was stored, rescue-clamp
+  // the *window* into an existing work area so the fence is visible and
+  // clickable after a page switch. page_geometries_ is deliberately NOT
+  // updated with the clamped rect, and SyncPageGeometryFromTopLevel
+  // refuses to overwrite a rescue-needing stored seat, so the original
+  // position returns when the monitor does.
+  const RECT seat = ClampRectToExistingWorkAreas(
+      RECT{geo.x, geo.y, geo.x + raw_w, geo.y + raw_h});
+  const int w = (std::max)(120, static_cast<int>(seat.right - seat.left));
+  const int h = (std::max)(80, static_cast<int>(seat.bottom - seat.top));
   collapsed_ = geo.collapsed;
   expanded_h_ = (std::max)(h, kFenceExpandedFloor);
   if (hwnd_) {
     const int win_h = collapsed_ ? S(kCollapsedH0) : expanded_h_;
-    SetOverlayScreenPos(hwnd_, geo.x, geo.y, w, win_h,
+    SetOverlayScreenPos(hwnd_, seat.left, seat.top, w, win_h,
                         SWP_NOZORDER | SWP_NOREDRAW);
+    // The seat may be on a different-DPI monitor than the previous page's;
+    // drop the cached DPI so LayoutCells (cell width, fonts) re-queries at
+    // the new seat instead of waiting for WM_DPICHANGED (A2).
+    dpi_ = 0;
     LayoutCells();
     // Skip expensive layered present for fences that are (or will stay) hidden
     // on this page — page switches used to redraw every fence twice.
@@ -2752,7 +2783,8 @@ void FenceWindow::SetIconGrid(const IconGridMetrics& m) {
   // CPU and made drags feel stuck. Skip the no-op case.
   if (grid_metrics_.cell_w == m.cell_w && grid_metrics_.cell_h == m.cell_h &&
       grid_metrics_.icon_size == m.icon_size &&
-      grid_metrics_.caption_lines == m.caption_lines) {
+      grid_metrics_.caption_lines == m.caption_lines &&
+      grid_metrics_.source_dpi == m.source_dpi) {
     return;
   }
   grid_metrics_ = m;
@@ -3632,13 +3664,21 @@ void FenceWindow::ApplyVisibleItems(std::vector<DesktopItem> items) {
     prev_focus_key = NormalizePinKey(
         cells_[static_cast<size_t>(selection_focus_)].item.path);
   }
-  std::unordered_map<std::wstring, HICON> reuse;
-  reuse.reserve(cells_.size());
+  // Reuse pool keyed by path, carrying each icon's fingerprint (AUDIT5
+  // P1: path-only reuse kept the stale HICON after an icon-body change)
+  // and queuing duplicates instead of leaking the second handle (P2).
+  iconreuse::Pool<std::wstring, HICON> reuse;
   for (auto& c : cells_) {
-    if (c.icon && !c.item.path.empty()) {
-      reuse.emplace(NormalizePinKey(c.item.path), c.icon);
-      c.icon = nullptr;
+    if (!c.icon) {
+      continue;
     }
+    if (c.item.path.empty()) {
+      DestroyIcon(c.icon);  // no reuse key: do not leak it via clear()
+    } else {
+      reuse.Add(NormalizePinKey(c.item.path), c.item.icon_fingerprint,
+                c.icon);
+    }
+    c.icon = nullptr;
   }
   cells_.clear();
   cells_.reserve(items.size());
@@ -3648,10 +3688,8 @@ void FenceWindow::ApplyVisibleItems(std::vector<DesktopItem> items) {
     Cell cell;
     cell.item = std::move(it);
     const std::wstring key = NormalizePinKey(cell.item.path);
-    auto hit = reuse.find(key);
-    if (hit != reuse.end()) {
-      cell.icon = hit->second;
-      reuse.erase(hit);
+    if (HICON reused = reuse.Take(key, cell.item.icon_fingerprint)) {
+      cell.icon = reused;
     } else if (ItemIconCached(cell.item.path, icon_sz)) {
       cell.icon = LoadItemIcon(cell.item.path, icon_sz);
       loaded_any = true;
@@ -3664,9 +3702,9 @@ void FenceWindow::ApplyVisibleItems(std::vector<DesktopItem> items) {
     cells_.push_back(std::move(cell));
   }
   const bool destroyed_unused = !reuse.empty();
-  for (auto& kv : reuse) {
-    if (kv.second) {
-      DestroyIcon(kv.second);
+  for (HICON stale : reuse.Remaining()) {
+    if (stale) {
+      DestroyIcon(stale);
     }
   }
   // Manual: honor pin_order_ (drop insert / drag reorder). Else name/date/…
@@ -4768,6 +4806,16 @@ void FenceWindow::ShowSelectionContextMenu() {
 void FenceWindow::HandleFenceHotkey(int vk, bool ctrl, bool shift) {
   if (rename_edit_) {
     return;
+  }
+  if (vk == VK_TAB) {
+    // Keyboard activation landing (Tab/F6 rotation in fence_keys.cpp):
+    // a collapsed fence expands so the selection is visible, then the
+    // landing selects the first item exactly like Home.
+    if (collapsed_) {
+      SetCollapsed(false, /*persist=*/true);
+    }
+    vk = VK_HOME;
+    shift = false;
   }
   if (vk == 'F' && ctrl && !shift) {
     BeginFilter();
@@ -8867,6 +8915,22 @@ void FenceWindow::Paint(HDC hdc) {
             Gdiplus::Color(on ? 255 : (hov ? 235 : 190),
                            GetRValue(title_color_), GetGValue(title_color_),
                            GetBValue(title_color_)));
+        if (!on && light_panel_ && alpha_mid_ <= 170) {
+          // Unselected tab label sits on a faint plate wash: same halo
+          // ring as the title/captions (AUDIT5 A7).
+          const BYTE halo_alpha = alpha_mid_ <= 60 ? 128 : 90;
+          Gdiplus::SolidBrush halo_br(
+              Gdiplus::Color(halo_alpha, 255, 255, 255));
+          const float offs[4][2] = {
+              {-1.f, 0.f}, {1.f, 0.f}, {0.f, -1.f}, {0.f, 1.f}};
+          for (const auto& o : offs) {
+            Gdiplus::RectF hb = rf;
+            hb.X += o[0];
+            hb.Y += o[1];
+            g.DrawString(tab_entries_[i].label.c_str(), -1, title_font_, hb,
+                         &tf, &halo_br);
+          }
+        }
         g.DrawString(tab_entries_[i].label.c_str(), -1, title_font_, rf, &tf,
                      &ink);
       }
@@ -8901,14 +8965,34 @@ void FenceWindow::Paint(HDC hdc) {
           (std::max)(0.f, title_right - static_cast<float>(title_left)),
           static_cast<Gdiplus::REAL>(header));
       // Soft shadow for readability on glass (360-like caption).
-      Gdiplus::SolidBrush shadow_br(Gdiplus::Color(
-          light_panel_ ? 40 : 90,
-          light_panel_ ? 255 : 0, light_panel_ ? 255 : 0,
-          light_panel_ ? 255 : 0));
-      Gdiplus::RectF shadow_box = title_box;
-      shadow_box.Y += 1.f;
-      g.DrawString(caption.c_str(), -1, title_font_, shadow_box,
-                   &title_fmt_left, &shadow_br);
+      // High-transparency light themes get the same white halo ring as
+      // icon captions (AUDIT5 A7: glass title over a black wallpaper is
+      // 1.18:1 panel-only; the halo neighbourhood is ~5.4:1, and the
+      // ring is invisible on light wallpapers).
+      if (light_panel_ && alpha_mid_ <= 170) {
+        const BYTE halo_alpha = alpha_mid_ <= 60 ? 128 : 90;
+        Gdiplus::SolidBrush halo_br(
+            Gdiplus::Color(halo_alpha, 255, 255, 255));
+        const float offs[8][2] = {{-1.f, 0.f}, {1.f, 0.f},  {0.f, -1.f},
+                                  {0.f, 1.f},  {-1.f, -1.f}, {1.f, -1.f},
+                                  {-1.f, 1.f}, {1.f, 1.f}};
+        for (const auto& o : offs) {
+          Gdiplus::RectF hb = title_box;
+          hb.X += o[0];
+          hb.Y += o[1];
+          g.DrawString(caption.c_str(), -1, title_font_, hb, &title_fmt_left,
+                       &halo_br);
+        }
+      } else {
+        Gdiplus::SolidBrush shadow_br(Gdiplus::Color(
+            light_panel_ ? 40 : 90,
+            light_panel_ ? 255 : 0, light_panel_ ? 255 : 0,
+            light_panel_ ? 255 : 0));
+        Gdiplus::RectF shadow_box = title_box;
+        shadow_box.Y += 1.f;
+        g.DrawString(caption.c_str(), -1, title_font_, shadow_box,
+                     &title_fmt_left, &shadow_br);
+      }
       g.DrawString(caption.c_str(), -1, title_font_, title_box,
                    &title_fmt_left, &title_brush);
       // When collapsed, show a subtle item-count pill badge next to
@@ -9188,16 +9272,21 @@ void FenceWindow::Paint(HDC hdc) {
       Gdiplus::Color(light_panel_ ? 48 : 96,
                      light_panel_ ? 255 : 0, light_panel_ ? 255 : 0,
                      light_panel_ ? 255 : 0));
-  // 去框后标签直接落在面板上：浅色高透主题（云白 αmid142 / 琉璃 45 /
-  // 跟随壁纸浅态借云白 142）壁纸透出时深色字可能压在深色壁纸上，给标签
-  // 一圈极淡白晕兜底。青瓷 αmid180 面板足够实、深色组 αmid>=202，均只
-  // 保留上面原有的单向柔影，不加晕。判据用 alpha_mid_ 而非 style_id，
-  // 跟随壁纸明暗切换自动跟随。
-  const bool caption_halo = light_panel_ && alpha_mid_ <= 150;
-  Gdiplus::SolidBrush cap_halo(Gdiplus::Color(60, 255, 255, 255));
-  Gdiplus::SolidBrush cap_halo_cut(Gdiplus::Color(25, 255, 255, 255));
-  // 标签绘制（grid/list 共用）：光晕 = 四向 1px 偏移半透明重绘（仅标签
-  // 本身多 4 次 DrawString，无路径/缓存开销；剪切/拖拽幽灵态同步降
+  // 去框后标签直接落在面板上：浅色高透主题（云白 αmid156 / 琉璃 45 /
+  // 跟随壁纸浅态借云白 156）壁纸透出时深色字可能压在深色壁纸上，给标签
+  // 一圈白晕兜底（AUDIT5 A7 分档加强：琉璃极透面板压纯黑壁纸时标题
+  // 面板对比仅 1.18:1，光晕环 α128 八向后字形邻域 ≈5.4:1；云白
+  // α90 后底止点邻域 ≈5.9:1。光晕在亮壁纸上白压白不可见，只在深
+  // 壁纸上显形，不动主题 alpha 身份）。青瓷 αmid180 面板足够实、
+  // 深色组 αmid>=202，均只保留上面原有的单向柔影，不加晕。判据用
+  // alpha_mid_ 而非 style_id，跟随壁纸明暗切换自动跟随。
+  const bool caption_halo = light_panel_ && alpha_mid_ <= 170;
+  const BYTE halo_alpha = alpha_mid_ <= 60 ? 128 : 90;
+  Gdiplus::SolidBrush cap_halo(Gdiplus::Color(halo_alpha, 255, 255, 255));
+  Gdiplus::SolidBrush cap_halo_cut(
+      Gdiplus::Color(static_cast<BYTE>(halo_alpha * 2 / 5), 255, 255, 255));
+  // 标签绘制（grid/list 共用）：光晕 = 八向 1px 偏移半透明重绘（仅标签
+  // 本身多 8 次 DrawString，无路径/缓存开销；剪切/拖拽幽灵态同步降
   // alpha），非光晕主题 = 原单向柔影。最后画正文。
   auto draw_caption = [&](const std::wstring& name, const Gdiplus::RectF& box,
                           Gdiplus::StringFormat* fmt,
@@ -9205,7 +9294,8 @@ void FenceWindow::Paint(HDC hdc) {
     if (caption_halo) {
       Gdiplus::SolidBrush* halo = ghost ? &cap_halo_cut : &cap_halo;
       const float d = 1.f;
-      const float offs[4][2] = {{-d, 0.f}, {d, 0.f}, {0.f, -d}, {0.f, d}};
+      const float offs[8][2] = {{-d, 0.f}, {d, 0.f},  {0.f, -d}, {0.f, d},
+                                {-d, -d},  {d, -d},   {-d, d},   {d, d}};
       for (const auto& o : offs) {
         Gdiplus::RectF hb = box;
         hb.X += o[0];

@@ -17,7 +17,12 @@ std::wstring IdentityPathKey(const std::wstring& path) {
 }  // namespace
 
 bool DesktopItemIdentityEqual(const DesktopItem& a, const DesktopItem& b) {
+  // Icon fingerprint: a known change at the same path (exe/ico replaced,
+  // .lnk retargeted) must break identity so SetItems reloads the icon
+  // instead of keeping the stale bitmap forever (AUDIT4 A5). Unknown
+  // (0) on either side proves nothing and keeps the old behaviour.
   return a.is_link == b.is_link && a.name == b.name &&
+         !iconfp::ProvesChange(a.icon_fingerprint, b.icon_fingerprint) &&
          IdentityPathKey(a.path) == IdentityPathKey(b.path);
 }
 

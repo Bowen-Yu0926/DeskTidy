@@ -2,6 +2,7 @@
 
 #include "display_geom.h"
 #include "fence_style.h"
+#include "lifecycle_guard.h"
 #include "log.h"
 #include "paths_util.h"
 
@@ -1023,6 +1024,15 @@ bool SaveAppState(const AppState& state, bool force) {
   // profile donor 只取完整旧文件：损坏原文的行不回灌新文件。
   const bool previous_complete =
       !previous.empty() && LayoutJsonComplete(previous);
+  // Defence-in-depth (AUDIT4 P0): an empty fence list never overwrites
+  // a non-empty on-disk layout outside an explicit force save. The
+  // logoff double-Shutdown path is latched in App, but any future
+  // teardown-order bug must not be able to erase the layout + .bak.
+  if (!force && state.fences.empty() && previous_complete &&
+      lifeguard::JsonArrayFieldNonEmpty(previous, "fences")) {
+    LogLine(L"[layout] skip SaveAppState: empty fences over non-empty disk layout");
+    return false;
+  }
   while (previous_complete && NextFlatJsonObject(previous, &pos, &obj)) {
     std::string fp, id;
     if (!FindString(obj, "fp", &fp) || fp.empty() ||
@@ -1171,18 +1181,29 @@ bool SaveAppState(const AppState& state, bool force) {
   }
   if (can_recompute_profile && !FingerprintIsTransient(profile_fp)) {
     for (const auto& f : state.fences) {
+      // A1: the profile row for the *current* fingerprint must describe a
+      // seat on a monitor that exists now. If the top-level rect still
+      // points at a removed display, write the rescue-clamped rect (the
+      // stored page_geometries below keep the original seat untouched, and
+      // other fingerprints' rows are kept verbatim above).
+      const RECT seat = ClampRectToExistingWorkAreas(
+          RECT{f.x, f.y, f.x + f.w, f.y + f.h});
+      const int sx = seat.left;
+      const int sy = seat.top;
+      const int sw = seat.right - seat.left;
+      const int sh = seat.bottom - seat.top;
       // U3: ratios are relative to the fence's own monitor work area (Python
       // _target_screen_rect / _ratios_for), not the primary work area. This
       // keeps each fence anchored to its display across hot-plug changes.
-      const POINT c{f.x + f.w / 2, f.y + f.h / 2};
+      const POINT c{sx + sw / 2, sy + sh / 2};
       const RECT wa = WorkAreaAtPoint(c);
       const int ww = (std::max)(1, static_cast<int>(wa.right - wa.left));
       const int wh = (std::max)(1, static_cast<int>(wa.bottom - wa.top));
-      const int rx = (f.x - wa.left) * 10000 / ww;
-      const int ry = (f.y - wa.top) * 10000 / wh;
-      const int rw = f.w * 10000 / ww;
-      const int rh = f.h * 10000 / wh;
-      write_row(profile_fp, f.id, f.x, f.y, f.w, f.h, rx, ry, rw, rh);
+      const int rx = (sx - wa.left) * 10000 / ww;
+      const int ry = (sy - wa.top) * 10000 / wh;
+      const int rw = sw * 10000 / ww;
+      const int rh = sh * 10000 / wh;
+      write_row(profile_fp, f.id, sx, sy, sw, sh, rx, ry, rw, rh);
     }
   }
   out << "\n  ],\n  \"page_geometries\": [";
@@ -1288,7 +1309,6 @@ void PromoteHomePageGeometries(std::vector<FenceLayout>* fences) {
   if (!fences) {
     return;
   }
-  const RECT virt = VirtualScreenRect();
   for (auto& f : *fences) {
     const auto it = f.page_geometries.find(f.page);
     if (it == f.page_geometries.end()) {
@@ -1313,9 +1333,15 @@ void PromoteHomePageGeometries(std::vector<FenceLayout>* fences) {
     if (g.h > wh || g.h * 100 >= wh * 95) {
       continue;
     }
-    const RECT rc{g.x, g.y, g.x + g.w, g.y + g.h};
-    if (rc.right < virt.left + 40 || rc.bottom < virt.top + 40 ||
-        rc.left > virt.right - 40 || rc.top > virt.bottom - 40) {
+    // A1: a seat on a removed monitor (or in an L-shaped dead zone, which
+    // the old virtual-screen test missed) must not promote over the
+    // donor/healed top-level; ApplyPageGeometry rescue-clamps it for
+    // display while the stored geometry stays intact for the monitor's
+    // return.
+    bool rescue_needed = false;
+    ClampRectToExistingWorkAreas(
+        RECT{g.x, g.y, g.x + g.w, g.y + g.h}, &rescue_needed);
+    if (rescue_needed) {
       continue;
     }
     f.x = g.x;
@@ -1334,6 +1360,23 @@ void SyncPageGeometryFromTopLevel(FenceLayout* fence, int page) {
   auto it = fence->page_geometries.find(page);
   if (it == fence->page_geometries.end()) {
     return;
+  }
+  // A1: never overwrite a stored page seat that currently needs rescue
+  // clamping (its monitor is unplugged / shrank) with the clamped
+  // top-level rect — that would persist the rescue position and lose the
+  // original seat when the monitor returns. Explicit user moves write the
+  // page geometry directly (SetPageGeometry) before any sync, so they are
+  // unaffected: by sync time the stored rect is the new on-screen one.
+  const FencePageGeometry& stored = it->second;
+  if (stored.x != fence->x || stored.y != fence->y ||
+      stored.w != fence->w || stored.h != fence->h) {
+    bool rescue_needed = false;
+    ClampRectToExistingWorkAreas(
+        RECT{stored.x, stored.y, stored.x + stored.w, stored.y + stored.h},
+        &rescue_needed);
+    if (rescue_needed) {
+      return;
+    }
   }
   it->second.x = fence->x;
   it->second.y = fence->y;
@@ -1487,11 +1530,21 @@ int HealFenceLayouts(std::vector<FenceLayout>* fences) {
       f.h = rc.bottom - rc.top;
     }
     // Keep G3 page overrides from re-promoting corrupt heights on next load.
+    // A1: only for seats on a monitor that still exists — a tall seat on an
+    // unplugged taller monitor is not corruption, and capping it here
+    // would persist the smaller height over the original.
     for (auto& kv : f.page_geometries) {
       if (kv.second.h > f.h &&
           (kv.second.h > wh || kv.second.h * 100 >= wh * 95 ||
            kv.second.h >= 2000)) {
-        kv.second.h = f.h;
+        bool rescue_needed = false;
+        ClampRectToExistingWorkAreas(
+            RECT{kv.second.x, kv.second.y, kv.second.x + kv.second.w,
+                 kv.second.y + kv.second.h},
+            &rescue_needed);
+        if (!rescue_needed) {
+          kv.second.h = f.h;
+        }
       }
     }
     if (f.x != before.x || f.y != before.y || f.w != before.w ||

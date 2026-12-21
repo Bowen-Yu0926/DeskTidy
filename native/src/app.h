@@ -9,6 +9,7 @@
 #include "dynamic_island.h"
 #include "fence_window.h"
 #include "hotkey_relay.h"
+#include "lifecycle_guard.h"
 #include "hotkey_store.h"
 #include "layout.h"
 #include "pet_window.h"
@@ -137,8 +138,14 @@ class App {
   bool TransferPins(const std::wstring& src, const std::wstring& dst,
                     const std::vector<std::wstring>& paths, int at = -1);
   void TogglePeek();
-  // 验证器面板：切换显示 / 打开添加对话框。
-  void ToggleTotpWidget();
+  // 验证器面板：切换显示 / 打开添加对话框。keyboard=true（热键打开）
+  // 时给卡片键盘焦点 + 首行选中，上下键/Enter 可直接复制。
+  void ToggleTotpWidget(bool keyboard = false);
+  // 灵动岛键盘模式（热键展开 + 槽位光标）：LL 钩子据此路由方向键。
+  bool IslandKeyboardModeActive() const {
+    return dynamic_island_.KeyboardModeActive();
+  }
+  HWND IslandHwnd() const { return dynamic_island_.Hwnd(); }
   // SSH 终端：拉起/聚焦独立进程 deskTerm.exe（主程序零终端开销）。
   void OpenSshTerminal();
   bool TotpPanelVisible() const { return totp_widget_.IsVisible(); }
@@ -240,6 +247,12 @@ class App {
   void ImportPrefs();
   // 保存 prefs 并如实报错：失败记日志 + 节流 toast，绝不报成功。
   bool SavePrefsChecked();
+  // 存量整理规则词边界迁移提示（AUDIT4 R6）：一次性可点击 toast，
+  // 点击后确认才把 setup 改写为 *setup*，不静默改用户规则。
+  void MaybePromptLegacyRuleMigration();
+  // 数据目录可写探针 + 保存失败提示排水（节流 toast）。
+  void CheckDataDirWritableOnce();
+  void DrainSaveFailureNotice();
   void ApplyLoadedGeneralPrefs();
   void OnDesktopBlankDoubleClick();
   // Explorer / Fences: left-click blank desktop clears fence icon selection.
@@ -387,6 +400,10 @@ class App {
   HWINEVENTHOOK fg_hook_ = nullptr;
   HWINEVENTHOOK min_hook_ = nullptr;
   std::vector<std::thread> workers_;
+  // Shutdown 幂等闩（AUDIT4 P0）：WM_ENDSESSION 内 Shutdown 后 main
+  // 还会再调一次，第二次必须直接返回，绝不能把已清空的 fences
+  // 持久化覆盖好布局与 .bak。
+  lifeguard::ShutdownOnce shutdown_once_;
   int band_restore_left_ = 0;
   bool band_restore_force_ = false;
   ULONGLONG win_d_restore_deadline_ms_ = 0;

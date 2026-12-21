@@ -1057,7 +1057,9 @@ void DockWindow::KickHoverAnim() {
   if (!hwnd_) {
     return;
   }
-  if (IsBalancedGameModeSuspended()) {
+  if (IsBalancedGameModeSuspended() || SystemReducedMotion()) {
+    // Reduced motion: hover state still shows, it just snaps instead of
+    // tweening the icon scale/lift (AUDIT5 B1).
     for (size_t i = 0; i < slots_.size(); ++i) {
       slots_[i].anim_t = (static_cast<int>(i) == hover_index_) ? 1.f : 0.f;
     }

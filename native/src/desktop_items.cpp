@@ -1,7 +1,11 @@
 #include "desktop_items.h"
 
+#include "lifecycle_guard.h"
+#include "log.h"
+
 #include "namespace_icons.h"
 #include "organize.h"
+#include "paths_util.h"
 
 #include <CommCtrl.h>
 #include <ShlObj.h>
@@ -79,7 +83,7 @@ void AppendFolder(const std::wstring& folder,
           : (folder + L"\\");
   const std::wstring pattern = prefix + L"*";
   WIN32_FIND_DATAW fd{};
-  HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+  HANDLE h = FindFirstFileW(LongPathForWin32(pattern).c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) {
     return;
   }
@@ -122,6 +126,19 @@ void AppendFolder(const std::wstring& folder,
     item.name = fd.cFileName;
     item.is_link = EndsWithIgnoreCase(item.name, L".lnk") ||
                    EndsWithIgnoreCase(item.name, L".url");
+    // Icon fingerprint from the FindData stat we already have (no extra
+    // stat on the scan path); .lnk additionally mixes its target/icon
+    // file stat inside the helper (30s-cached resolution).
+    {
+      ULARGE_INTEGER mtime{};
+      mtime.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+      mtime.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+      ULARGE_INTEGER size{};
+      size.LowPart = fd.nFileSizeLow;
+      size.HighPart = fd.nFileSizeHigh;
+      item.icon_fingerprint = DesktopIconFingerprintFromStat(
+          item.path, mtime.QuadPart, size.QuadPart, fd.dwFileAttributes);
+    }
     // SHGetFileInfo(DISPLAYNAME) is ~1–5ms per call. Ordinary files keep the
     // FindFirst name (Fences-class); only resolve shell display names for
     // shortcuts / internet shortcuts where the caption differs from the file.
@@ -298,6 +315,10 @@ int IconSizeBucket(int size_px) {
 constexpr size_t kMaxMasterIconCacheEntries = 1024;
 struct MasterIconEntry {
   HICON icon = nullptr;
+  // Icon-content fingerprint at extraction time (A5). A cache hit is
+  // only served while the file's current fingerprint still matches;
+  // 0 = unknown at extraction (namespace/vanished), served as before.
+  uint64_t fingerprint = 0;
   std::list<std::wstring>::iterator lru_it;
 };
 std::unordered_map<std::wstring, MasterIconEntry> g_master_icon_cache;
@@ -328,6 +349,17 @@ void TrimMasterIconCacheLocked() {
       g_master_icon_cache.erase(it);
     }
   }
+}
+
+// Caller must hold g_master_icon_cache_mutex. Drop one entry (stale
+// fingerprint) so the next load re-extracts through the shell.
+void EraseMasterIconLocked(
+    std::unordered_map<std::wstring, MasterIconEntry>::iterator it) {
+  g_master_icon_lru.erase(it->second.lru_it);
+  if (it->second.icon) {
+    DestroyIcon(it->second.icon);
+  }
+  g_master_icon_cache.erase(it);
 }
 
 void DestroyMasterIconCache() {
@@ -369,6 +401,143 @@ std::wstring ResolveCachedLinkDisplayName(const std::wstring& path,
   }
   s_disp_cache.emplace(dkey, name);
   return name;
+}
+
+namespace {
+
+uint64_t StatFingerprint(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (!GetFileAttributesExW(LongPathForWin32(path).c_str(),
+                            GetFileExInfoStandard, &fad)) {
+    return 0;
+  }
+  ULARGE_INTEGER mtime{};
+  mtime.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+  mtime.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+  ULARGE_INTEGER size{};
+  size.LowPart = fad.nFileSizeLow;
+  size.HighPart = fad.nFileSizeHigh;
+  return iconfp::FromStat(mtime.QuadPart, size.QuadPart,
+                          fad.dwFileAttributes);
+}
+
+std::wstring ExpandEnv(const std::wstring& in) {
+  if (in.find(L'%') == std::wstring::npos) return in;
+  const DWORD need = ExpandEnvironmentStringsW(in.c_str(), nullptr, 0);
+  if (need == 0) return in;
+  std::wstring out(need, L'\0');
+  const DWORD got =
+      ExpandEnvironmentStringsW(in.c_str(), out.data(), need);
+  if (got == 0 || got > need) return in;
+  out.resize(got - 1);
+  return out;
+}
+
+// .lnk target + icon-location stat fingerprint. An app update that swaps
+// the target exe's icon (or a retargeted shortcut whose .lnk bytes were
+// rewritten with preserved timestamps) changes this even when the .lnk
+// file's own stat does not move. 0 when nothing resolves.
+uint64_t ResolveLinkTargetFingerprint(const std::wstring& path) {
+  const HRESULT com_hr =
+      CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  const bool com_owned = com_hr == S_OK || com_hr == S_FALSE;
+  uint64_t combined = 0;
+  IShellLinkW* link = nullptr;
+  if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr,
+                                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) &&
+      link) {
+    IPersistFile* persist = nullptr;
+    if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&persist))) && persist) {
+      if (SUCCEEDED(persist->Load(LongPathForWin32(path).c_str(),
+                                  STGM_READ))) {
+        std::vector<wchar_t> buf(32768, L'\0');
+        if (SUCCEEDED(link->GetPath(buf.data(),
+                                    static_cast<int>(buf.size()), nullptr,
+                                    0)) &&
+            buf[0] != L'\0') {
+          combined = iconfp::Combine(
+              combined, StatFingerprint(ExpandEnv(buf.data())));
+        }
+        int icon_index = 0;
+        std::fill(buf.begin(), buf.end(), L'\0');
+        if (SUCCEEDED(link->GetIconLocation(
+                buf.data(), static_cast<int>(buf.size()), &icon_index)) &&
+            buf[0] != L'\0') {
+          combined = iconfp::Combine(
+              combined, StatFingerprint(ExpandEnv(buf.data())));
+          combined = iconfp::Combine(
+              combined, iconfp::Mix(iconfp::kSeed,
+                                    static_cast<uint64_t>(
+                                        static_cast<int64_t>(icon_index))));
+        }
+      }
+      persist->Release();
+    }
+    link->Release();
+  }
+  if (com_owned) {
+    CoUninitialize();
+  }
+  return combined;
+}
+
+}  // namespace
+
+uint64_t DesktopIconFingerprintFromStat(const std::wstring& path,
+                                        uint64_t mtime_quad,
+                                        uint64_t size_bytes,
+                                        uint32_t attributes) {
+  const uint64_t own = iconfp::FromStat(mtime_quad, size_bytes, attributes);
+  if (!EndsWithIgnoreCase(path, L".lnk")) {
+    return own;
+  }
+  // Resolving a shortcut (COM + target stat) per scan per .lnk would
+  // tax every refresh; cache the combined fingerprint per path+own-stat
+  // for 30s. A target-only change therefore surfaces within 30s + the
+  // next refresh, instead of never (the A5 bug) — and a .lnk rewrite
+  // (own stat moves) invalidates immediately.
+  struct LinkFpEntry {
+    uint64_t own = 0;
+    uint64_t combined = 0;
+    ULONGLONG tick = 0;
+  };
+  static std::mutex s_link_mu;
+  static std::unordered_map<std::wstring, LinkFpEntry> s_link_cache;
+  const std::wstring key = ScanDedupKey(path);
+  const ULONGLONG now = GetTickCount64();
+  {
+    std::lock_guard<std::mutex> lk(s_link_mu);
+    const auto hit = s_link_cache.find(key);
+    if (hit != s_link_cache.end() && hit->second.own == own &&
+        now - hit->second.tick < 30000) {
+      return hit->second.combined;
+    }
+  }
+  const uint64_t combined =
+      iconfp::Combine(own, ResolveLinkTargetFingerprint(path));
+  std::lock_guard<std::mutex> lk(s_link_mu);
+  if (s_link_cache.size() > 2048) {
+    s_link_cache.clear();
+  }
+  s_link_cache[key] = LinkFpEntry{own, combined, now};
+  return combined;
+}
+
+uint64_t DesktopIconFingerprintForPath(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (path.empty() ||
+      !GetFileAttributesExW(LongPathForWin32(path).c_str(),
+                            GetFileExInfoStandard, &fad)) {
+    return 0;
+  }
+  ULARGE_INTEGER mtime{};
+  mtime.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+  mtime.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+  ULARGE_INTEGER size{};
+  size.LowPart = fad.nFileSizeLow;
+  size.HighPart = fad.nFileSizeHigh;
+  return DesktopIconFingerprintFromStat(path, mtime.QuadPart, size.QuadPart,
+                                        fad.dwFileAttributes);
 }
 
 static uint64_t g_scan_gen = 0;
@@ -427,9 +596,10 @@ void InvalidateDesktopScanCache() {
   g_scan_cache.clear();
   g_scan_tick = 0;
   g_scan_valid = false;
-  // Do NOT clear g_master_icon_cache here — icons are keyed by path@bucket and
-  // stay valid when the file list changes (copy/paste/delete). Clearing it made
-  // every refresh reload all icons (hundreds of ms of ShellItemImageFactory).
+  // Do NOT clear g_master_icon_cache here — entries are fingerprint-
+  // validated on use (A5), so a changed file re-extracts while unchanged
+  // icons stay warm. Clearing it made every refresh reload all icons
+  // (hundreds of ms of ShellItemImageFactory).
 }
 
 // P2-18: crop sparse shell jumbo padding (Python _trim_icon_padding).
@@ -601,12 +771,20 @@ HICON LoadItemIcon(const std::wstring& path, int size_px) {
   }
 
   const std::wstring key = IconCacheKey(path, size_px);
+  // A5: validate the master against the file's current icon fingerprint
+  // (one stat; .lnk target resolution is 30s-cached). Same path with a
+  // changed body/target must re-extract, not serve the stale bitmap
+  // until restart. Unknown fingerprint (0) keeps serving the cache.
+  const uint64_t fingerprint = DesktopIconFingerprintForPath(path);
   {
     std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
     const auto hit = g_master_icon_cache.find(key);
     if (hit != g_master_icon_cache.end()) {
-      TouchMasterIconLocked(hit);
-      return CopyIcon(hit->second.icon);
+      if (!iconfp::ProvesChange(hit->second.fingerprint, fingerprint)) {
+        TouchMasterIconLocked(hit);
+        return CopyIcon(hit->second.icon);
+      }
+      EraseMasterIconLocked(hit);  // stale: fall through to re-extract
     }
   }
 
@@ -674,15 +852,20 @@ HICON LoadItemIcon(const std::wstring& path, int size_px) {
   {
     std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
     const auto existing = g_master_icon_cache.find(key);
-    if (existing != g_master_icon_cache.end()) {
+    if (existing != g_master_icon_cache.end() &&
+        !iconfp::ProvesChange(existing->second.fingerprint, fingerprint)) {
       // Another worker already cached this icon — drop our duplicate.
       DestroyIcon(master);
       TouchMasterIconLocked(existing);
       return CopyIcon(existing->second.icon);
     }
+    if (existing != g_master_icon_cache.end()) {
+      EraseMasterIconLocked(existing);  // stale entry from before the change
+    }
     g_master_icon_lru.push_front(key);
     MasterIconEntry entry;
     entry.icon = master;
+    entry.fingerprint = fingerprint;
     entry.lru_it = g_master_icon_lru.begin();
     g_master_icon_cache.emplace(key, entry);
     // LRU cap: evict least-recently-used masters (never the just-inserted
@@ -699,8 +882,19 @@ bool ItemIconCached(const std::wstring& path, int size_px) {
     return false;
   }
   const std::wstring key = IconCacheKey(path, size_px);
-  std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
-  return g_master_icon_cache.find(key) != g_master_icon_cache.end();
+  uint64_t cached_fingerprint = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
+    const auto hit = g_master_icon_cache.find(key);
+    if (hit == g_master_icon_cache.end()) {
+      return false;
+    }
+    cached_fingerprint = hit->second.fingerprint;
+  }
+  // A stale master counts as not cached, so callers route through the
+  // preload/re-extract path instead of painting the old icon (A5).
+  return !iconfp::ProvesChange(cached_fingerprint,
+                               DesktopIconFingerprintForPath(path));
 }
 
 namespace {
@@ -775,24 +969,36 @@ void PreloadIconsAsync(const std::vector<std::pair<std::wstring, int>>& jobs,
   std::vector<std::pair<std::wstring, int>> cold;
   cold.reserve(jobs.size());
   {
-    std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
-    // De-dupe within the batch as well: RefreshDesktopIcons builds this list
+    // De-dupe within the batch first: RefreshDesktopIcons builds this list
     // from every fence + public slot, so the same file commonly appears many
-    // times and each duplicate became another shell icon extraction.
+    // times and each duplicate became another shell icon extraction (and,
+    // now, another fingerprint stat).
     std::unordered_set<std::wstring> seen;
     seen.reserve(jobs.size() * 2);
     for (const auto& job : jobs) {
       const std::wstring key = IconCacheKey(job.first, job.second);
-      const auto hit = g_master_icon_cache.find(key);
-      if (hit != g_master_icon_cache.end()) {
-        // About to be displayed — count as use so this batch's cold inserts
-        // cannot LRU-evict the visible set before the next paint.
-        TouchMasterIconLocked(hit);
-        continue;
-      }
       if (!seen.insert(key).second) {
         continue;
       }
+      uint64_t cached_fingerprint = 0;
+      bool cached = false;
+      {
+        std::lock_guard<std::mutex> lk(g_master_icon_cache_mutex);
+        const auto hit = g_master_icon_cache.find(key);
+        if (hit != g_master_icon_cache.end()) {
+          cached = true;
+          cached_fingerprint = hit->second.fingerprint;
+          // About to be displayed — count as use so this batch's cold
+          // inserts cannot LRU-evict the visible set before the next paint.
+          TouchMasterIconLocked(hit);
+        }
+      }
+      if (cached &&
+          !iconfp::ProvesChange(cached_fingerprint,
+                                DesktopIconFingerprintForPath(job.first))) {
+        continue;  // fresh master already cached
+      }
+      // Cold, or cached-but-stale (A5): (re-)extract on the worker.
       cold.push_back(job);
     }
   }
@@ -810,14 +1016,41 @@ void PreloadIconsAsync(const std::vector<std::pair<std::wstring, int>>& jobs,
     if (!g_icon_worker_q.empty() &&
         g_icon_worker_q.back().notify == notify &&
         g_icon_worker_q.back().done_msg == done_msg) {
+      // Merge de-duped against what is already pending: repeated
+      // RefreshDesktopIcons while the worker is stuck on a slow icon
+      // used to append the same jobs again and again (AUDIT4 P2-1).
       auto& pending = g_icon_worker_q.back().jobs;
-      pending.insert(pending.end(), cold.begin(), cold.end());
+      std::unordered_set<std::wstring> pending_keys;
+      pending_keys.reserve(pending.size() * 2);
+      for (const auto& job : pending) {
+        pending_keys.insert(IconCacheKey(job.first, job.second));
+      }
+      for (const auto& job : cold) {
+        if (pending_keys.insert(IconCacheKey(job.first, job.second))
+                .second) {
+          pending.push_back(job);
+        }
+      }
     } else {
       IconPreloadBatch batch;
       batch.jobs = std::move(cold);
       batch.notify = notify;
       batch.done_msg = done_msg;
       g_icon_worker_q.push_back(std::move(batch));
+    }
+    // Bound total pending preload work: dropping the oldest pending
+    // batches only delays those icons (the next refresh re-enqueues
+    // whatever is still cold); it never loses user data. The newest
+    // batch is always kept.
+    constexpr size_t kMaxPendingPreloadJobs = 8192;
+    size_t pending_total = 0;
+    for (const auto& batch : g_icon_worker_q) {
+      pending_total += batch.jobs.size();
+    }
+    while (pending_total > kMaxPendingPreloadJobs &&
+           g_icon_worker_q.size() > 1) {
+      pending_total -= g_icon_worker_q.front().jobs.size();
+      g_icon_worker_q.pop_front();
     }
   }
   g_icon_worker_cv.notify_one();
@@ -845,14 +1078,34 @@ void ShutdownIconPreloadWorker() {
       g_icon_worker_q.clear();
     }
   }
+  bool joined = true;
   if (was_started) {
     g_icon_worker_cv.notify_all();
     if (g_icon_worker.joinable()) {
-      g_icon_worker.join();
+      // Bounded join (AUDIT4 P1-3): LoadItemIcon can park inside a
+      // shell extension / network path indefinitely; exit must not.
+      const HANDLE h = static_cast<HANDLE>(g_icon_worker.native_handle());
+      const DWORD r =
+          h ? WaitForSingleObject(h, lifeguard::kIconWorkerJoinMs)
+            : WAIT_TIMEOUT;
+      if (r == WAIT_OBJECT_0) {
+        g_icon_worker.join();
+      } else {
+        LogLineA("[shutdown] icon worker join timeout; detaching");
+        g_icon_worker.detach();
+        joined = false;
+      }
     }
-    std::lock_guard<std::mutex> lk(g_icon_worker_mu);
-    g_icon_worker_started = false;
-    g_icon_worker_stop = false;
+    if (joined) {
+      std::lock_guard<std::mutex> lk(g_icon_worker_mu);
+      g_icon_worker_started = false;
+      g_icon_worker_stop = false;
+    }
+    // On timeout the started/stop flags stay set: the detached worker
+    // still owns the queue/cache globals, and the process is exiting.
+  }
+  if (!joined) {
+    return;  // never destroy the cache under a live worker
   }
   // Audit #17: wire the master-cache cleanup into the exit path that already
   // calls this (App shutdown). The master-cache cleanup had zero callers,

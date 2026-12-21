@@ -2,17 +2,38 @@
 
 #include <Windows.h>
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "desktop_icon_fingerprint.h"
 
 struct DesktopItem {
   std::wstring path;
   std::wstring name;
   bool is_link = false;
+  // Icon-content fingerprint (mtime/size/attrs, plus .lnk target/icon
+  // stat — see desktop_icon_fingerprint.h). 0 = unknown (namespace
+  // items / no stat available). A known change at the same path breaks
+  // identity equality so the icon actually reloads (AUDIT4 A5).
+  uint64_t icon_fingerprint = 0;
 };
 
-// Path (case/slash) + name + is_link — used to skip fence/public icon reloads.
+// Fingerprint from stat fields the caller already has (WIN32_FIND_DATA /
+// WIN32_FILE_ATTRIBUTE_DATA), resolving the .lnk target/icon file when
+// path is a shortcut (cached 30s per path+own-stat). 0 when unresolvable
+// and no stat was supplied.
+uint64_t DesktopIconFingerprintFromStat(const std::wstring& path,
+                                        uint64_t mtime_quad,
+                                        uint64_t size_bytes,
+                                        uint32_t attributes);
+// Fingerprint by stating path now. 0 when the path cannot be stated
+// (shell namespace items, vanished files).
+uint64_t DesktopIconFingerprintForPath(const std::wstring& path);
+
+// Path (case/slash) + name + is_link + icon fingerprint — used to skip
+// fence/public icon reloads.
 bool DesktopItemIdentityEqual(const DesktopItem& a, const DesktopItem& b);
 bool DesktopItemListsIdentityEqual(const std::vector<DesktopItem>& a,
                                    const std::vector<DesktopItem>& b);

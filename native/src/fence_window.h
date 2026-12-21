@@ -508,6 +508,9 @@ class FenceWindow {
   // F4: icon zoom + geometry helpers.
   int CellWidthPx() const;
   int CellHeightPx() const;
+  // A2: grid metrics rescaled from their measured (primary) DPI to this
+  // fence's monitor DPI, so cell width/icon track the caption font size.
+  IconGridMetrics EffectiveGridMetrics() const;
   void RebuildIconsForZoom();
   void ApplyZoomWheel(int delta);
   // F7: scrollbar interaction.

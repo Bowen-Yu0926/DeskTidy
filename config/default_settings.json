@@ -30,7 +30,9 @@
     "show_screenshot": "Ctrl+Alt+2",
     "screen_record": "Ctrl+Alt+3",
     "file_search": "Ctrl+Alt+4",
-    "calculator": "Ctrl+Alt+C"
+    "calculator": "Ctrl+Alt+C",
+    "island": "Ctrl+Alt+5",
+    "totp": "Ctrl+Alt+6"
   },
   "screenshot": {
     "auto_pin_after_copy": false,

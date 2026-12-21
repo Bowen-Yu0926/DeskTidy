@@ -4,6 +4,10 @@
 
 #include <Windows.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
 namespace {
 
 HWND g_key_target = nullptr;
@@ -56,6 +60,74 @@ bool ForegroundAllowsFenceKeys() {
   s_cached_tick = now;
   s_cached_allow = allow;
   return allow;
+}
+
+// Keyboard-only entry (AUDIT5 A2): Tab / Shift+Tab and F6 / Shift+F6 cycle
+// the keyboard target across the public float host + every visible fence,
+// so a pure-keyboard user can reach a fence without a first mouse click.
+// Order is spatial and stable: public host (the desktop itself) first,
+// then fences top-to-bottom, left-to-right. Landing posts VK_TAB through
+// the usual WM_APP+60 channel; the fence/public handlers treat it as
+// "keyboard activation" (expand if collapsed, select the first item) so
+// the landing spot is visible and arrows/Enter work immediately.
+struct CycleEntry {
+  HWND hwnd;
+  bool is_public;
+  int top;
+  int left;
+};
+
+BOOL CALLBACK CollectCycleEntry(HWND hwnd, LPARAM lparam) {
+  auto* out = reinterpret_cast<std::vector<CycleEntry>*>(lparam);
+  if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+    return TRUE;
+  }
+  wchar_t cls[64] = {};
+  GetClassNameW(hwnd, cls, 64);
+  const bool is_fence = wcscmp(cls, L"DeskTidyNativeFence") == 0;
+  const bool is_public = wcscmp(cls, L"DeskTidyNativePublic") == 0;
+  if (!is_fence && !is_public) {
+    return TRUE;
+  }
+  RECT rc{};
+  GetWindowRect(hwnd, &rc);
+  out->push_back(CycleEntry{hwnd, is_public, rc.top, rc.left});
+  return TRUE;
+}
+
+bool CycleFenceKeyTarget(bool reverse) {
+  std::vector<CycleEntry> entries;
+  EnumWindows(CollectCycleEntry, reinterpret_cast<LPARAM>(&entries));
+  if (entries.empty()) {
+    return false;
+  }
+  std::sort(entries.begin(), entries.end(),
+            [](const CycleEntry& a, const CycleEntry& b) {
+              if (a.is_public != b.is_public) {
+                return a.is_public;  // desktop float host first
+              }
+              if (a.top != b.top) {
+                return a.top < b.top;
+              }
+              if (a.left != b.left) {
+                return a.left < b.left;
+              }
+              return reinterpret_cast<uintptr_t>(a.hwnd) <
+                     reinterpret_cast<uintptr_t>(b.hwnd);
+            });
+  const int n = static_cast<int>(entries.size());
+  int cur = -1;
+  for (int i = 0; i < n; ++i) {
+    if (entries[static_cast<size_t>(i)].hwnd == g_key_target) {
+      cur = i;
+      break;
+    }
+  }
+  const int next = cur < 0 ? (reverse ? n - 1 : 0)
+                           : (cur + (reverse ? n - 1 : 1)) % n;
+  g_key_target = entries[static_cast<size_t>(next)].hwnd;
+  PostMessageW(g_key_target, WM_APP + 60, VK_TAB, 0);
+  return true;
 }
 
 HWND ResolveFenceKeyTarget(POINT pt) {
@@ -187,6 +259,16 @@ bool HandleFenceKeyDown(DWORD vk) {
   }
   if (wcscmp(focus_cls, L"EDIT") == 0 && !IsFenceFilterEdit(focus)) {
     return false;
+  }
+
+  // Tab / F6 rotation (Shift reverses). Only on the desktop foreground
+  // (checked above) and never with Ctrl/Alt, so app Tab/F6 keep working
+  // everywhere else; on the desktop this replaces Explorer's own Tab
+  // cycle (desktop -> taskbar -> tray) while fences are up — F6 remains
+  // available as the Explorer-style pane-cycle key either way.
+  if (!ctrl && !alt && (vk == VK_TAB || vk == VK_F6) &&
+      !IsFenceFilterEdit(focus)) {
+    return CycleFenceKeyTarget(shift);
   }
 
   wchar_t type_ch = 0;

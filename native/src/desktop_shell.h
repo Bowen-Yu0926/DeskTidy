@@ -62,6 +62,14 @@ bool HasVisibleFullscreenCover();
 // 返回 true 提示桌面挂件、Dock 与桌宠暂停动画定时器和高频重绘。
 void SetBalancedGameModeEnabled(bool enabled);
 bool IsBalancedGameModeSuspended();
+// System reduced motion (AUDIT5 B1): Windows Settings > Accessibility >
+// Visual effects > Animation effects off (SPI_GETCLIENTAREAANIMATION ==
+// FALSE, the same signal Chromium maps to prefers-reduced-motion).
+// Native UI animation (island expand, Dock hover) snaps to its end state
+// instead of tweening; the pet's own frame animation is product content
+// and is not gated here. Cached briefly; toggling the OS setting takes
+// effect within about a second without a restart.
+bool SystemReducedMotion();
 // Call right after issuing a minimize to a cover window (Win+D over a
 // borderless game): the window stays "visible" for a few frames, so it must
 // not count as a cover while the animation lands.

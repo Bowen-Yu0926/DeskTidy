@@ -29,7 +29,18 @@ namespace petguard {
 inline constexpr size_t kMaxFramesPerPose = 240;       // built-in max 96
 inline constexpr size_t kMaxFramesPerCharacter = 1200; // built-in max ~301
 inline constexpr size_t kMaxCharactersListed = 128;
-inline constexpr size_t kMaxScanEntriesPerRoot = 1024;
+// Character-listing scan cap. This bounds USER pack roots only: the
+// built-in assets/pets root ships 2037 flat PNGs (7 characters), and the
+// old single 1024 cap truncated the scan mid-alphabet so philosopher /
+// voyage / xianjian never registered in the character menu (AUDIT4 R1).
+// The built-in root keeps a generous sanity cap so a corrupt install
+// still cannot make the listing scan unbounded.
+inline constexpr size_t kMaxScanEntriesPerRoot = 1024;        // user roots
+inline constexpr size_t kMaxScanEntriesBuiltinRoot = 65536;   // assets/pets
+inline size_t ScanEntryLimit(bool builtin_root) {
+  return builtin_root ? kMaxScanEntriesBuiltinRoot
+                      : kMaxScanEntriesPerRoot;
+}
 inline constexpr int kMaxSourceDim = 2048;             // built-in max 563
 inline constexpr int64_t kMaxSourcePixels = 4 * 1024 * 1024;  // 4MP, 16MiB transient
 inline constexpr uint64_t kMaxSourceFileBytes = 16ull * 1024 * 1024;

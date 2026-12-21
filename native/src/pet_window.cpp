@@ -6,6 +6,7 @@
 #include "theme_surface.h"
 #include "pet_lines.h"
 #include "pet_pack_guard.h"
+#include "pet_tick_guard.h"
 #include "display_geom.h"
 #include "i18n.h"
 #include "paths_util.h"
@@ -1319,7 +1320,23 @@ void PetWindow::LoadCharacters() {
     return false;
   };
   const auto roots = PetAssetRoots();
-  for (const auto& root : roots) {
+  // PetAssetRoots order: [user data pets, exe pets, exe assets\pets].
+  // Scan the built-in root FIRST and with the built-in scan cap: it ships
+  // 2037 flat PNGs, so the user-pack cap (1024) truncated the listing
+  // mid-alphabet and the last built-in characters never registered
+  // (AUDIT4 R1); scanning it first also keeps the 128-character listing
+  // cap from being crowded out by user-pack junk. Pose loading keeps its
+  // own root priority (user packs still override built-in art).
+  std::vector<size_t> root_order;
+  if (roots.size() == 3) {
+    root_order = {2, 0, 1};
+  } else {
+    for (size_t i = 0; i < roots.size(); ++i) root_order.push_back(i);
+  }
+  for (const size_t root_index : root_order) {
+    const std::wstring& root = roots[root_index];
+    const bool builtin_root = roots.size() == 3 && root_index == 2;
+    const size_t scan_limit = petguard::ScanEntryLimit(builtin_root);
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW(JoinPath(root, L"*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -1327,8 +1344,9 @@ void PetWindow::LoadCharacters() {
     }
     size_t scanned = 0;
     do {
-      if (++scanned > petguard::kMaxScanEntriesPerRoot) {
-        LogLine(L"[pet] character scan truncated root=%s", root.c_str());
+      if (++scanned > scan_limit) {
+        LogLine(L"[pet] character scan truncated root=%s limit=%zu",
+                root.c_str(), scan_limit);
         break;
       }
       const std::wstring name = fd.cFileName;
@@ -6084,27 +6102,34 @@ void PetWindow::SampleCelJitter(bool frame_changed) {
 }
 
 int PetWindow::WantedTickMs() const {
-  if (!hwnd_ || !IsWindowVisible(hwnd_)) {
-    return 1000;
-  }
-  if (dragging_) {
-    return 16;
-  }
-  if (IsBalancedGameModeSuspended()) {
-    return 1000;
-  }
-  // 60Hz (16ms) only for high-rate motion (physics fall, pose dissolve,
-  // crossfade, or heart particles); regular 15fps cel loops and butterfly
-  // overlays run smoothly at 30Hz (33ms), halving idle timer wakeups and ULW.
-  if (falling_ || trans_active_ || CrossfadeActive() || !hearts_.empty()) {
-    return 16;
-  }
-  if (frames_pargb_.size() > 1 || PoseNeedsLivePaint(character_, pose_) ||
-      OverlayActive() || BubbleVisible() || DockAnimInProgress()) {
-    return 33;
-  }
-  // Static single-cel pose: nothing moves between events, keep it cheap.
-  return 250;
+  // Cadence decision is pure logic (pet_tick_guard.h, AUDIT5 P1): when a
+  // normal app owns the foreground the pet sits in the desktop band
+  // behind it, so the regular cel loop drops 33ms -> 250ms and a static
+  // pose 250ms -> 1000ms instead of waking 30x/s for an unseen surface.
+  // Drag/fall/dissolve/crossfade/hearts keep 16ms (transient, user-caused;
+  // physics dt is clamped, so throttling would slow the motion itself).
+  // The animation clocks integrate QPC/elapsed time, so the throttled
+  // loop resumes on-phase when the desktop returns — no frame drift.
+  // IsAppsForegroundQuiet() is only consulted when it can change the
+  // answer (visible, not dragging/suspended/high-rate).
+  pettick::Inputs in;
+  in.visible = hwnd_ && IsWindowVisible(hwnd_);
+  in.dragging = dragging_;
+  in.game_suspended = in.visible && !in.dragging &&
+                      IsBalancedGameModeSuspended();
+  // Bubble/dock-cluster animation is user-facing interaction with the
+  // pet itself (it can be visible beside a non-maximized app), so it
+  // also keeps the fast cadence rather than the occlusion throttle.
+  in.high_rate_motion =
+      falling_ || trans_active_ || CrossfadeActive() || !hearts_.empty();
+  in.interactive_animation = BubbleVisible() || DockAnimInProgress();
+  in.animated = frames_pargb_.size() > 1 ||
+                PoseNeedsLivePaint(character_, pose_) || OverlayActive();
+  in.apps_foreground_quiet = in.visible && !in.dragging &&
+                             !in.game_suspended && !in.high_rate_motion &&
+                             !in.interactive_animation &&
+                             IsAppsForegroundQuiet();
+  return pettick::WantedTickMs(in);
 }
 
 void PetWindow::Tick() {

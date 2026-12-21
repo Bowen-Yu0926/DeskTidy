@@ -64,7 +64,7 @@ std::wstring LowerSuffix(const std::wstring& name) {
 }
 
 bool DirExists(const std::wstring& dir) {
-  const DWORD a = GetFileAttributesW(dir.c_str());
+  const DWORD a = GetFileAttributesW(LongPathForWin32(dir).c_str());
   return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
@@ -92,68 +92,14 @@ std::wstring WideLower(const std::wstring& s) {
 }
 
 bool DecodeBytes(const std::string& data, std::wstring* out) {
-  if (data.empty()) {
-    out->clear();
-    return true;
-  }
-  const auto* raw = reinterpret_cast<const BYTE*>(data.data());
-  const size_t size = data.size();
-  // UTF-16 BOM detection (LE / BE).
-  if (size >= 2) {
-    if (raw[0] == 0xFF && raw[1] == 0xFE) {
-      const size_t units = (size - 2) / 2;
-      out->assign(reinterpret_cast<const wchar_t*>(raw + 2),
-                  reinterpret_cast<const wchar_t*>(raw + 2) + units);
-      return true;
-    }
-    if (raw[0] == 0xFE && raw[1] == 0xFF) {
-      const size_t units = (size - 2) / 2;
-      out->resize(units);
-      for (size_t i = 0; i < units; ++i) {
-        const wchar_t c = static_cast<wchar_t>((raw[2 + i * 2] << 8) |
-                                               raw[2 + i * 2 + 1]);
-        (*out)[i] = c;
-      }
-      return true;
-    }
-  }
-  // Strip UTF-8 BOM.
-  const char* begin = data.data();
-  int utf8_len = static_cast<int>(size);
-  if (size >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
-    begin += 3;
-    utf8_len -= 3;
-    if (utf8_len == 0) {
-      out->clear();
-      return true;
-    }
-  }
-  // Try UTF-8 (strict).
-  int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, begin, utf8_len,
-                                 nullptr, 0);
-  if (wlen > 0) {
-    out->resize(static_cast<size_t>(wlen));
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, begin, utf8_len,
-                        out->data(), wlen);
-    return true;
-  }
-  // Try GBK (codepage 936).
-  wlen = MultiByteToWideChar(936, 0, data.data(), static_cast<int>(size), nullptr,
-                             0);
-  if (wlen > 0) {
-    out->resize(static_cast<size_t>(wlen));
-    MultiByteToWideChar(936, 0, data.data(), static_cast<int>(size), out->data(),
-                        wlen);
-    return true;
-  }
-  // Try UTF-16 LE without BOM (even length).
-  if (size % 2 == 0) {
-    const size_t units = size / 2;
-    out->assign(reinterpret_cast<const wchar_t*>(raw),
-                reinterpret_cast<const wchar_t*>(raw) + units);
-    return true;
-  }
-  return false;
+  // One decoder for library search, editor and markdown preview
+  // (AUDIT5 part2 B7): this used to try hard-coded GBK (936) before
+  // BOM-less UTF-16, so a BOM-less UTF-16 note "decoded" as GBK
+  // mojibake here while the editor read it correctly, and on a
+  // non-Chinese system (ACP != 936) library and editor disagreed on
+  // GBK notes. DecodeTextFileBytes is the editor's path: BOMs,
+  // BOM-less UTF-16 detection, strict UTF-8, then ACP (936 on zh-CN).
+  return DecodeTextFileBytes(data, out, nullptr);
 }
 
 bool HasNul(const std::wstring& s) {
@@ -457,14 +403,8 @@ bool DirHasEntries(const std::wstring& dir) {
 }
 
 void EnsureDirRecursive(const std::wstring& dir) {
-  if (dir.empty() || DirExists(dir)) {
-    return;
-  }
-  const size_t slash = dir.find_last_of(L"\\/");
-  if (slash != std::wstring::npos) {
-    EnsureDirRecursive(dir.substr(0, slash));
-  }
-  CreateDirectoryW(dir.c_str(), nullptr);
+  // Long-path safe shared implementation (deep notes library roots).
+  EnsureDirectoryTree(dir);
 }
 
 bool IsSameOrSubPath(const std::wstring& parent, const std::wstring& child) {

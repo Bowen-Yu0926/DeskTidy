@@ -8,7 +8,10 @@
 #include "notes_webview.h"
 #include "notes_window.h"
 #include "paths_util.h"
+#include "save_failure_notice.h"
+#include "toast.h"
 #include "ui_theme.h"
+#include "vault_http.h"
 
 #include <Windows.h>
 #include <ole2.h>
@@ -21,6 +24,20 @@ namespace {
 
 NotesWindow* g_notes = nullptr;
 HWND g_msg = nullptr;
+// Authenticated actions are queued to this message (LPARAM =
+// std::wstring*) instead of executing inside WM_COPYDATA: a slow
+// OpenPaths used to block the sender for seconds, its timeout retry
+// then delivered the same --open again (AUDIT4 P1-2). TRUE now means
+// "authenticated, whitelisted and queued".
+constexpr UINT kMsgDeskNoteActionQueued = WM_APP + 95;
+// Save-failure toast drain (AUDIT5 part1): AtomicWrite failures recorded
+// in this process (tabs/session/notes stores) used to have no drain at
+// all — only the main process toasted them, and it never sees this
+// process's queue. 2s tick on the message window, same cadence as the
+// main process's watch drain; the queue throttles to one toast/minute
+// and re-reports throttled failures on a later tick.
+constexpr UINT_PTR kTimerSaveFailureDrain = 1;
+bool g_end_session_saved = false;
 
 struct CmdParse {
   std::vector<std::wstring> paths;
@@ -153,12 +170,43 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       if (ipcguard::DecodeAuthenticatedAction(
               L"desknote", cds->lpData, cds->cbData,
               secguard::IsAllowedDeskNoteAction, &action)) {
-        HandleDeskNoteAction(action);
-        return TRUE;
+        auto* queued = new std::wstring(std::move(action));
+        if (PostMessageW(hwnd, kMsgDeskNoteActionQueued, 0,
+                         reinterpret_cast<LPARAM>(queued))) {
+          return TRUE;
+        }
+        delete queued;
+        LogLineA("[ipc] DeskNote action queue post failed");
+        return FALSE;
       }
       LogLineA("[ipc] rejected unauthenticated/invalid DeskNote payload");
     }
     return FALSE;
+  }
+  if (msg == kMsgDeskNoteActionQueued) {
+    auto* action = reinterpret_cast<std::wstring*>(lparam);
+    if (action) {
+      HandleDeskNoteAction(*action);
+      delete action;
+    }
+    return 0;
+  }
+  if (msg == WM_TIMER && wparam == kTimerSaveFailureDrain) {
+    DrainSaveFailureNoticeToast();
+    return 0;
+  }
+  if (msg == WM_QUERYENDSESSION) {
+    return TRUE;
+  }
+  if (msg == WM_ENDSESSION) {
+    // Logoff/shutdown: persist dirty note + tabs synchronously now;
+    // the process may be killed before the normal close path runs.
+    // Once only — Destroy() after the loop must not re-save over it.
+    if (wparam != 0 && g_notes && !g_end_session_saved) {
+      g_end_session_saved = true;
+      g_notes->SaveForEndSession();
+    }
+    return 0;
   }
   if (msg == WM_DESTROY) {
     PostQuitMessage(0);
@@ -182,6 +230,7 @@ bool CreateMsgWindow(HINSTANCE instance) {
   if (g_msg) {
     // 允许低权限/中权限进程向单实例消息窗口转发 WM_COPYDATA（UIPI 兼容）
     ChangeWindowMessageFilterEx(g_msg, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+    SetTimer(g_msg, kTimerSaveFailureDrain, 2000, nullptr);
   }
   return g_msg != nullptr;
 }
@@ -252,11 +301,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         action += p;
       }
     }
-    // 热启动优先直接转发，不再盲等 2 秒；若目标正在启动或刚退出则短重试
+    // 热启动优先直接转发；目标正在启动/刚退出/token 轮换时短重试。
+    // 只重试「确定没执行」的结果（Rejected/NoReceiver），总预算 3s：
+    // 超时结果可能已被接收端入队，重发会重复打开（AUDIT4 P1-2）。
     bool forwarded = false;
-    for (int i = 0; i < 40; ++i) {
-      if (ForwardToDeskNote(action)) {
+    const ULONGLONG retry_start = GetTickCount64();
+    for (;;) {
+      const lifeguard::IpcOutcome outcome = ForwardToDeskNoteEx(action);
+      if (lifeguard::IpcDelivered(outcome)) {
         forwarded = true;
+        break;
+      }
+      if (!lifeguard::IpcShouldRetry(outcome) ||
+          !lifeguard::IpcRetryBudgetLeft(GetTickCount64() - retry_start)) {
+        LogLine(L"[ipc] DeskNote forward failed outcome=%d",
+                static_cast<int>(outcome));
         break;
       }
       if (AcquireDeskNoteInstanceLock()) {
@@ -317,12 +376,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     notes.OpenPaths(cmd.paths);
   }
 
+  if (!NativeDataDirWritable()) {
+    ShowToastTimed(Tr("toast_data_dir_unwritable"), 10000);
+  }
+  VaultHttpMaybeRefreshSession();
+
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
     if (notes.TranslateAccel(&msg)) {
       continue;
     }
-    if (notes.Hwnd() && IsDialogMessageW(notes.Hwnd(), &msg)) {
+    if (notes.HandleDialogKey(&msg)) {
       continue;
     }
     TranslateMessage(&msg);

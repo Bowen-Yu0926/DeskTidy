@@ -2,8 +2,10 @@
 
 #include "app_prefs.h"
 #include "display_geom.h"
+#include "display_geom_core.h"
 #include "ffmpeg_fetch.h"
 #include "i18n.h"
+#include "lifecycle_guard.h"
 #include "log.h"
 #include "mist_msg.h"
 #include "mist_webview.h"
@@ -19,6 +21,7 @@
 #include <objbase.h>
 #include <ocidl.h>
 #include <windowsx.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -77,6 +80,10 @@ std::wstring g_out_path;  // current (segment) output path
 bool g_class_reg = false;
 bool g_border_class_reg = false;
 bool g_paused = false;
+// A4: true only when *we* paused for lock/suspend. Unlock/resume offers
+// to continue (action toast + badge resume); a manual pause never prompts
+// and recording never auto-resumes into a just-unlocked desktop.
+bool g_auto_paused = false;
 std::atomic<bool> g_merging{false};
 std::thread g_merge_thread;
 // Audit #16: crash recovery (orphan kill + ffmpeg remux/concat, up to 120s
@@ -476,6 +483,8 @@ void DestroyBadges() {
   for (HWND h : g_badges) {
     if (h) {
       KillTimer(h, kBadgeTimer);
+      // A4: badge owns the session-lock registration (see ShowBadges).
+      WTSUnRegisterSessionNotification(h);
       DestroyWindow(h);
     }
   }
@@ -735,8 +744,53 @@ void PaintBadge(HWND hwnd, HDC hdc) {
 ULONGLONG TotalRecordedBytes();
 void FinalizeAndMergeAsync();
 
+// A4: lock/suspend auto-pauses a live recording through the existing
+// segment-finalize pause path, so ffmpeg (screen + microphone) stops
+// instead of capturing the lock screen / room audio. Unlock/resume does
+// not silently restart capture: it offers resume via an action toast
+// (the badge's resume button remains as the persistent affordance).
+void HandleRecordSessionEvent(display_core::RecordSessionEvent ev) {
+  const auto action = display_core::DecideRecordSessionAction(
+      ev, g_proc != nullptr || g_paused, g_paused, g_auto_paused);
+  if (action == display_core::RecordSessionAction::AutoPause) {
+    g_auto_paused = true;
+    LogLineA("[record] session lock/suspend — auto-pausing recording");
+    PauseScreenRecord(true);
+    if (!g_paused) {
+      g_auto_paused = false;  // pause did not take (ffmpeg already gone)
+    }
+  } else if (action == display_core::RecordSessionAction::OfferResume) {
+    ShowActionToast(Tr("toast_record_paused_lock"), []() {
+      if (g_auto_paused && g_paused) {
+        g_auto_paused = false;
+        PauseScreenRecord(false);
+      }
+    });
+  }
+}
+
 LRESULT CALLBACK BadgeProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   switch (msg) {
+    case WM_WTSSESSION_CHANGE:
+      // A4: the badge window registers for session notifications in
+      // ShowBadges, so lock handling needs no app.cpp message forwarding.
+      if (wparam == WTS_SESSION_LOCK) {
+        HandleRecordSessionEvent(display_core::RecordSessionEvent::Lock);
+      } else if (wparam == WTS_SESSION_UNLOCK) {
+        HandleRecordSessionEvent(display_core::RecordSessionEvent::Unlock);
+      }
+      return 0;
+    case WM_POWERBROADCAST:
+      // Broadcast to top-level windows. Suspend finalizes the current
+      // segment before the machine sleeps (no timestamp jump / mic gap
+      // inside a segment); resume offers to continue like unlock does.
+      if (wparam == PBT_APMSUSPEND) {
+        HandleRecordSessionEvent(display_core::RecordSessionEvent::Suspend);
+      } else if (wparam == PBT_APMRESUMEAUTOMATIC ||
+                 wparam == PBT_APMRESUMESUSPEND) {
+        HandleRecordSessionEvent(display_core::RecordSessionEvent::Resume);
+      }
+      return TRUE;
     case WM_TIMER:
       if (wparam == kBadgeTimer) {
         // 直接在 Badge 定时器检测 ffmpeg 退出，解除对桌宠定时器的耦合（隐藏桌宠并
@@ -887,6 +941,10 @@ void ShowBadges(HINSTANCE instance) {
       }  // else the system owns rgn
     }
     ExcludeOverlayFromCapture(b);
+    // A4: session lock/unlock notifications land on BadgeProc. The badge
+    // exists exactly while a recording session is live (incl. paused), so
+    // registration lifetime matches the thing being protected.
+    WTSRegisterSessionNotification(b, NOTIFY_FOR_THIS_SESSION);
     SetTimer(b, kBadgeTimer, 500, nullptr);
     ShowWindow(b, SW_SHOWNOACTIVATE);
     g_badges.push_back(b);
@@ -1938,6 +1996,7 @@ void FinalizeAndMergeAsync() {
   g_stdin_wr = nullptr;
   g_adopted = false;
   g_paused = false;
+  g_auto_paused = false;
   g_pause_tick = 0;
   g_out_path.clear();
   g_segments.clear();
@@ -1985,6 +2044,9 @@ void FinalizeAndMergeAsync() {
       segments.push_back(out_path);
     }
     const std::wstring saved = MergeSegmentsForCmd(cmd, segments);
+    if (!saved.empty()) {
+      LogLine(L"[record] merge saved %s", saved.c_str());
+    }
     ClearRecordState();
     if (!saved.empty() && g_done_hwnd) {
       auto* heap_saved = new std::wstring(saved);
@@ -2208,6 +2270,7 @@ void PauseScreenRecord(bool pause) {
   }
   // resume
   if (g_paused) {
+    g_auto_paused = false;  // any explicit resume ends the A4 prompt state
     g_paused_accum_ms += GetTickCount() - g_pause_tick;
     g_pause_tick = 0;
     g_paused = false;
@@ -2410,21 +2473,38 @@ void ReapScreenRecordOnExit() {
       g_recovery_thread.join();
     }
   }
-  if (g_merge_thread.joinable()) {
-    g_merge_thread.join();
+  // Bounded merge join (AUDIT4 P1-3): concat can wait 120s/segment, so
+  // exit waits at most kRecordMergeJoinMs, then detaches and leaves
+  // screen_record_state.json + segments for next-launch recovery
+  // (segments are only deleted after a successful merge).
+  auto join_merge_bounded = []() -> bool {
+    if (!g_merge_thread.joinable()) return true;
+    const HANDLE h = static_cast<HANDLE>(g_merge_thread.native_handle());
+    const DWORD r =
+        h ? WaitForSingleObject(h, lifeguard::kRecordMergeJoinMs)
+          : WAIT_TIMEOUT;
+    if (r == WAIT_OBJECT_0) {
+      g_merge_thread.join();
+      return true;
+    }
+    LogLineA("[record] exit merge join timeout — state kept, retry next launch");
+    g_merge_thread.detach();
+    return false;
+  };
+  if (!join_merge_bounded()) {
+    return;  // merge still owns the state file; touch nothing else
   }
   // P1-25: clean exit merges segments instead of deleting them. Crash path
   // leaves screen_record_state.json so the next launch can AdoptOrphan…
   const bool had_active = (g_proc != nullptr || g_paused);
   if (had_active) {
-    if (g_proc) {
-      FinalizeCurrentSegment();
-    }
-    g_paused = false;
-    DestroyBadges();
-    const std::wstring saved = MergeSegments();
-    if (!saved.empty()) {
-      LogLine(L"[record] exit-merge saved %s", saved.c_str());
+    g_auto_paused = false;
+    // Same async finalize as a manual stop (ffmpeg 'q' + concat on the
+    // merge thread), then the same bounded join — the old synchronous
+    // MergeSegments() here could block logoff for minutes.
+    FinalizeAndMergeAsync();
+    if (!join_merge_bounded()) {
+      return;  // state kept for recovery; globals already handed off
     }
   }
   g_out_path.clear();

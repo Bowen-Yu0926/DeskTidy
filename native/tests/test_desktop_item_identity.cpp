@@ -18,11 +18,13 @@ void Expect(bool ok, const char* msg) {
   }
 }
 
-DesktopItem Make(const wchar_t* path, const wchar_t* name, bool link = true) {
+DesktopItem Make(const wchar_t* path, const wchar_t* name, bool link = true,
+                 uint64_t fingerprint = 0) {
   DesktopItem it;
   it.path = path;
   it.name = name;
   it.is_link = link;
+  it.icon_fingerprint = fingerprint;
   return it;
 }
 
@@ -38,6 +40,18 @@ int main() {
   Expect(!DesktopItemIdentityEqual(Make(L"D:\\desktop\\A.lnk", L"A", true),
                                    Make(L"D:\\desktop\\A.lnk", L"A", false)),
          "is_link mismatch");
+  // A5: same path/name, icon body changed (fingerprint differs) must
+  // break identity so the icon reloads.
+  Expect(!DesktopItemIdentityEqual(
+             Make(L"D:\\desktop\\A.exe", L"A", false, 111),
+             Make(L"D:\\desktop\\A.exe", L"A", false, 222)),
+         "icon fingerprint change breaks identity");
+  Expect(DesktopItemIdentityEqual(Make(L"D:\\desktop\\A.exe", L"A", false, 111),
+                                  Make(L"D:\\desktop\\A.exe", L"A", false, 111)),
+         "same fingerprint stays identical");
+  Expect(DesktopItemIdentityEqual(Make(L"D:\\desktop\\A.exe", L"A", false, 111),
+                                  Make(L"D:\\desktop\\A.exe", L"A", false, 0)),
+         "unknown fingerprint proves nothing");
 
   std::vector<DesktopItem> a{Make(L"D:\\a.lnk", L"a"), Make(L"D:\\b.lnk", L"b")};
   std::vector<DesktopItem> b{Make(L"d:\\a.lnk", L"a"), Make(L"d:\\b.lnk", L"b")};

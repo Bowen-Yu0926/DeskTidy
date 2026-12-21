@@ -506,6 +506,16 @@ void AppendPublicSystemItems(std::vector<DesktopItem>* out) {
     item.path = dir + L"\\" + fd.cFileName;
     item.name = fd.cFileName;
     item.is_link = true;
+    {
+      ULARGE_INTEGER mtime{};
+      mtime.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+      mtime.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+      ULARGE_INTEGER size{};
+      size.LowPart = fd.nFileSizeLow;
+      size.HighPart = fd.nFileSizeHigh;
+      item.icon_fingerprint = DesktopIconFingerprintFromStat(
+          item.path, mtime.QuadPart, size.QuadPart, fd.dwFileAttributes);
+    }
     if (item.name.size() > 4) {
       item.name.resize(item.name.size() - 4);
     }

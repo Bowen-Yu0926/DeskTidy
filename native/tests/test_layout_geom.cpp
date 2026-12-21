@@ -254,6 +254,78 @@ int main() {
            "fit zero box is empty");
   }
 
+  // 12) AUDIT4 display batch: A3 fingerprint, A1 rescue clamp + no
+  // write-back, A2 per-DPI grid scaling.
+  {
+    const std::string fp = DisplayFingerprint();
+    Expect(fp.find('~') != std::string::npos,
+           "A3 fingerprint carries work area");
+    Expect(fp.find('P') != std::string::npos,
+           "A3 fingerprint marks primary");
+    Expect(!FingerprintIsTransient(fp), "A3 fingerprint not transient");
+
+    // Far off any existing monitor: rescue-clamped into a work area.
+    bool changed = false;
+    const RECT seat = ClampRectToExistingWorkAreas(
+        RECT{100000, 100000, 100800, 100600}, &changed);
+    const RECT work = PrimaryWorkArea();
+    Expect(changed && seat.left >= work.left - 4000 &&
+               seat.right <= work.right + 4000 &&
+               seat.bottom - seat.top == 600,
+           "A1 off-topology rect rescue-clamped, size kept");
+
+    // Sync must not overwrite a stored seat on a removed monitor with the
+    // clamped top-level rect (original returns with the monitor).
+    FenceLayout f;
+    f.x = work.left + 40;
+    f.y = work.top + 40;
+    f.w = 400;
+    f.h = 300;
+    FencePageGeometry off;
+    off.x = 100000;
+    off.y = 100000;
+    off.w = 800;
+    off.h = 600;
+    f.page_geometries[1] = off;
+    SyncPageGeometryFromTopLevel(&f, 1);
+    Expect(f.page_geometries[1].x == 100000 &&
+               f.page_geometries[1].h == 600,
+           "A1 sync preserves unplugged page seat");
+    // On-screen stored seat still syncs normally.
+    FencePageGeometry on;
+    on.x = work.left + 10;
+    on.y = work.top + 10;
+    on.w = 320;
+    on.h = 240;
+    f.page_geometries[2] = on;
+    SyncPageGeometryFromTopLevel(&f, 2);
+    Expect(f.page_geometries[2].x == f.x && f.page_geometries[2].w == f.w,
+           "A1 sync still updates on-screen page seat");
+
+    // Heal must not cap a tall seat belonging to an unplugged monitor.
+    auto fences = UserResizedSystemRow();
+    fences[0].page_geometries[1] = off;
+    fences[0].page_geometries[1].h = 5000;
+    HealFenceLayouts(&fences);
+    Expect(fences[0].page_geometries[1].h == 5000,
+           "A1 heal preserves unplugged page height");
+
+    // A2: metrics measured at 96 DPI double at 192, identity at source.
+    IconGridMetrics m;
+    m.cell_w = 116;
+    m.cell_h = 120;
+    m.icon_size = 48;
+    m.source_dpi = 96;
+    const IconGridMetrics scaled = ScaleIconGridMetricsForDpi(m, 192);
+    Expect(scaled.cell_w == 232 && scaled.icon_size == 96 &&
+               scaled.source_dpi == 192,
+           "A2 grid metrics scale to fence DPI");
+    Expect(ScaleIconGridMetricsForDpi(m, 96).cell_w == 116,
+           "A2 grid metrics identity at source DPI");
+    const IconGridMetrics queried = QueryIconGridMetrics();
+    Expect(queried.source_dpi > 0, "A2 queried metrics carry source DPI");
+  }
+
   if (g_fails) {
     std::fprintf(stderr, "%d assertion(s) failed\n", g_fails);
     return 1;

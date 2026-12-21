@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- longPathAware (AUDIT4 part2 P1-6): opt all three executables into
+     long-path handling. This lifts MAX_PATH for Win32 APIs only when the
+     system LongPathsEnabled policy is also on; the verbatim-prefix path
+     in paths_util.h (LongPathForWin32) covers the high-risk surfaces
+     unconditionally. Merged into the generated manifest by the linker
+     (/MANIFESTINPUT in CMakeLists.txt) — do not add supportedOS/trustInfo
+     here without checking the defaults CMake/MSVC already generate. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMB/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

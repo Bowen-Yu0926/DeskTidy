@@ -12,9 +12,13 @@
 #include "hotkey_store.h"
 #include "i18n.h"
 #include "icon_actions.h"
+#include "lifecycle_guard.h"
 #include "log.h"
+#include "rule_match_guard.h"
+#include "rule_migration_guard.h"
 #include "organize.h"
 #include "organize_suppress.h"
+#include "save_failure_notice.h"
 #include "screen_record.h"
 #include "toast.h"
 #include "totp_add_dialog.h"
@@ -169,6 +173,10 @@ constexpr UINT kMsgTotpEnableFlow = WM_APP + 166;
 // 关闭 SSH 终端开关的异步确认（有活跃会话时先确认断开；脱离
 // WebView2 WebMessageReceived 重入上下文弹 Mist 确认框）。
 constexpr UINT kMsgSshDisableFlow = WM_APP + 167;
+// Authenticated CLI actions queue here (LPARAM = std::wstring*) instead
+// of executing inside WM_COPYDATA: sender timeout + retry used to
+// double-deliver, and a modal action froze the sender (AUDIT4 P1-2).
+constexpr UINT kMsgCliActionQueued = WM_APP + 168;
 constexpr WPARAM kAdminKindList = 1;
 constexpr WPARAM kAdminKindCreate = 2;
 constexpr WPARAM kAdminKindReset = 3;
@@ -567,6 +575,31 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
     const auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
     if (kb && kb->vkCode == VK_ESCAPE) {
       PostMessageW(g_app_for_hook->MessageHwnd(), kMsgTotpHide, 0, 0);
+    }
+  }
+  // Island keyboard mode (hotkey-pinned open): arrows/Tab/Enter/Esc drive
+  // the slot cursor, but only while the desktop shell is foreground —
+  // switching to an app hands its keys back untouched (the island stays
+  // pinned open visually until Esc on the desktop, mouse takeover, or
+  // the hotkey again). Posted, never handled inside the hook.
+  if ((wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN) &&
+      g_app_for_hook && g_app_for_hook->IslandKeyboardModeActive() &&
+      g_app_for_hook->IslandHwnd()) {
+    const auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
+    const bool island_key =
+        kb && (kb->vkCode == VK_UP || kb->vkCode == VK_DOWN ||
+               kb->vkCode == VK_LEFT || kb->vkCode == VK_RIGHT ||
+               kb->vkCode == VK_TAB || kb->vkCode == VK_RETURN ||
+               kb->vkCode == VK_SPACE || kb->vkCode == VK_ESCAPE ||
+               kb->vkCode == VK_HOME || kb->vkCode == VK_END);
+    const bool plain = (GetAsyncKeyState(VK_CONTROL) & 0x8000) == 0 &&
+                       (GetAsyncKeyState(VK_MENU) & 0x8000) == 0 &&
+                       (GetAsyncKeyState(VK_LWIN) & 0x8000) == 0 &&
+                       (GetAsyncKeyState(VK_RWIN) & 0x8000) == 0;
+    if (island_key && plain && ForegroundIsDesktopShell()) {
+      PostMessageW(g_app_for_hook->IslandHwnd(), WM_APP + 62, kb->vkCode,
+                   (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ? 1 : 0);
+      return 1;
     }
   }
   if (TryHandleFenceLlKey(wparam, lparam)) {
@@ -1187,6 +1220,12 @@ bool App::Init(HINSTANCE instance) {
   VaultHttpSetOnSessionCleared([hwnd = message_hwnd_]() {
     if (hwnd) {
       PostMessageW(hwnd, kMsgVaultSessionCleared, 0, 0);
+    }
+  });
+  // 401 证明会话已死（非手动登出）：wparam=1 引导重新登录，不静默断同步。
+  VaultHttpSetOnSessionExpired([hwnd = message_hwnd_]() {
+    if (hwnd) {
+      PostMessageW(hwnd, kMsgVaultSessionCleared, 1, 0);
     }
   });
   // Cut-ghost dimming tracks Explorer Preferred DropEffect changes.
@@ -2294,6 +2333,10 @@ void App::RunDeferredBootTasks() {
   }
   // 开机保存若被降级守卫拦截，一次性提示用户（不刷屏）。
   NotifyDegradedStoresOnce();
+  CheckDataDirWritableOnce();
+  DrainSaveFailureNotice();
+  VaultHttpMaybeRefreshSession();
+  MaybePromptLegacyRuleMigration();
   LogLine(L"[boot] deferred tail: %llu ms",
           static_cast<unsigned long long>(GetTickCount64() - t0));
 }
@@ -2620,6 +2663,12 @@ void App::DispatchHotkey(const std::string& id) {
       return;
     }
     OpenCalculator();
+  } else if (id == "island") {
+    if (!dynamic_island_.ToggleKeyboardExpand()) {
+      ShowToast(Tr("toast_island_unavailable"));
+    }
+  } else if (id == "totp") {
+    ToggleTotpWidget(true);
   } else if (id == "settings") {
     OpenSettings();
   } else if (id == "notes") {
@@ -2745,12 +2794,20 @@ void App::ReapFinishedWorkers() {
 
 void App::JoinWorkers() {
   ReapFinishedWorkers();
+  // One shared deadline for all workers (AUDIT4 P1-3): per-worker 2s
+  // waits used to stack serially behind persist. Persist already ran
+  // before this; a timed-out worker is detached and its late result
+  // post lands on a dying message window (dropped by the OS).
+  const uint64_t deadline =
+      GetTickCount64() + lifeguard::kWorkersJoinMs;
   for (auto& t : workers_) {
     if (!t.joinable()) {
       continue;
     }
     const HANDLE h = static_cast<HANDLE>(t.native_handle());
-    const DWORD r = h ? WaitForSingleObject(h, 2000) : WAIT_TIMEOUT;
+    const uint32_t wait_ms = lifeguard::AllocateWaitMs(
+        GetTickCount64(), deadline, lifeguard::kWorkerJoinCapMs);
+    const DWORD r = h ? WaitForSingleObject(h, wait_ms) : WAIT_TIMEOUT;
     if (r == WAIT_OBJECT_0) {
       t.join();
     } else {
@@ -2762,6 +2819,14 @@ void App::JoinWorkers() {
 }
 
 void App::Shutdown() {
+  // 幂等闩（AUDIT4 P0）：WM_ENDSESSION 内同步 Shutdown 销毁消息窗触发
+  // PostQuit，Run() 返回后 main 再调一次。第二次直接返回——否则它会
+  // 在 fences_ 已清空后 PersistLayouts，把空布局写盘并污染 .bak，
+  // 注销/关机后分区全丢。
+  if (!shutdown_once_.Claim()) {
+    LogLineA("[shutdown] duplicate Shutdown ignored");
+    return;
+  }
   // 管理员后台线程：先标记失效，之后它们即便跑完也不会再写状态。
   // 必须在销毁 message_hwnd_ 之前做——线程会在 IsWindow 检查后 PostMessage，
   // 窗口没了 PostMessage 本就无害，但标记提前能省掉无谓的写入。
@@ -2828,19 +2893,26 @@ void App::Shutdown() {
     StopNamespaceIconRebuildGuard();
   });
 
-  // 5) stop hotkey relay + join background workers.
-  RunShutdownStep("step 5 relay", [this]() {
-    hotkey_relay_.Stop();
-    JoinWorkers();
-  });
-
-  // 6) save state.
-  RunShutdownStep("step 6 persist", [this]() {
+  // 5) save state FIRST (AUDIT4 P1-3): persist used to sit behind the
+  // relay/worker joins, so a logoff kill window spent waiting on joins
+  // lost the layout/pins entirely. State is final here — timers and
+  // hooks are already stopped above.
+  RunShutdownStep("step 5 persist", [this]() {
     NotifyDegradedStoresOnce();
     PersistLayouts();
-    SavePins(pins_);
-    SaveRules(rules_);
+    if (!SavePins(pins_)) {
+      LogLineA("[shutdown] SavePins failed");
+    }
+    if (!SaveRules(rules_)) {
+      LogLineA("[shutdown] SaveRules failed");
+    }
     SavePrefsChecked();
+  });
+
+  // 6) stop hotkey relay + join background workers (bounded joins).
+  RunShutdownStep("step 6 relay", [this]() {
+    hotkey_relay_.Stop();
+    JoinWorkers();
   });
 
   // 7) restore desktop icons.
@@ -3058,11 +3130,16 @@ bool App::PinClipboardImage() {
   if (IsClipboardFormatAvailable(CF_HDROP)) {
     HDROP hdrop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
     if (hdrop) {
-      wchar_t buf[MAX_PATH]{};
       const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
       for (UINT i = 0; i < count; ++i) {
-        if (DragQueryFileW(hdrop, i, buf, MAX_PATH)) {
-          const std::wstring p = buf;
+        // Query the exact length first: a fixed MAX_PATH buffer silently
+        // truncated a deep dropped path into a nonexistent one.
+        const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+        if (len == 0) continue;
+        std::wstring p(len + 1, L'\0');
+        if (DragQueryFileW(hdrop, i, p.data(),
+                           static_cast<UINT>(p.size()))) {
+          p.resize(len);
           const size_t dot = p.find_last_of(L'.');
           if (dot != std::wstring::npos) {
             std::wstring ext = p.substr(dot);
@@ -4258,6 +4335,8 @@ void App::RebuildPublicItems(const std::vector<DesktopItem>* pre_scanned) {
   for (size_t i = 0; same && i < pub.size(); ++i) {
     same = last_public_items_[i].is_link == pub[i].is_link &&
            last_public_items_[i].name == pub[i].name &&
+           !iconfp::ProvesChange(last_public_items_[i].icon_fingerprint,
+                                 pub[i].icon_fingerprint) &&
            desktop_refresh::PathIdentityEqual(last_public_items_[i].path,
                                               pub[i].path);
   }
@@ -5262,16 +5341,164 @@ bool App::SavePrefsChecked() {
   if (SaveAppPrefs(prefs_)) {
     return true;
   }
-  // 保存失败如实报错（配置文件损坏守卫拒绝覆盖 / 磁盘不可写等）：
-  // 每次都记日志，toast 节流到至多一分钟一次，避免拖动类高频保存刷屏。
+  // 保存失败如实报错（配置文件损坏守卫拒绝覆盖 / 磁盘不可写等）。
+  // 走与原子写失败同一条通知队列/节流（AUDIT5 part1）：守卫拒绝时
+  // AtomicWrite 根本没跑、队列里没有记录，这里补记一条
+  // SettingsFailed（磁盘失败时与已有 WriteFailed 同路径合并、保留
+  // 更严重的文案）；立即 Drain 一次，节流窗内则留待 watch tick 补报，
+  // 不再被各自的节流窗吞掉或双报。
   LogLineA("[prefs] SaveAppPrefs failed; change may not survive restart");
-  static ULONGLONG last_toast_tick = 0;
-  const ULONGLONG now = GetTickCount64();
-  if (now - last_toast_tick >= 60000) {
-    last_toast_tick = now;
-    ShowToast(Tr("toast_settings_save_failed"));
-  }
+  RecordSaveFailureNotice(JoinPath(NativeDataDir(), L"app_prefs.json"),
+                          ERROR_WRITE_FAULT,
+                          lifeguard::SaveFailureKind::SettingsFailed);
+  DrainSaveFailureNotice();
   return false;
+}
+
+void App::CheckDataDirWritableOnce() {
+  static bool checked = false;
+  if (checked) {
+    return;
+  }
+  checked = true;
+  if (!NativeDataDirWritable()) {
+    // Read-only/full data dir: every save would silently vanish on
+    // restart (AUDIT4 P1-5). Say so once, up front.
+    ShowToastTimed(Tr("toast_data_dir_unwritable"), 10000);
+  }
+}
+
+void App::DrainSaveFailureNotice() {
+  // Shared queue drain (save_failure_notice.h): throttled notices stay
+  // pending and this watch-tick call re-reports them after the window.
+  DrainSaveFailureNoticeToast();
+}
+
+void App::MaybePromptLegacyRuleMigration() {
+  // One-time prompt (marker file): plain patterns like "setup" stopped
+  // matching setup64.exe when word boundaries landed (AUDIT4 R6).
+  // Never rewrite silently — the user confirms the *setup* migration.
+  // Marker semantics (AUDIT5 P1, rule_migration_guard.h): the marker
+  // means "the user decided", so it is written only after an explicit
+  // confirm-with-save or an explicit decline — never before the toast,
+  // never for an empty legacy set (a later import of old rules must
+  // still prompt), and never after a failed save (retry next startup).
+  const std::wstring marker =
+      JoinPath(NativeDataDir(), L"rule_boundary_migration_prompted.done");
+  if (!FileMissingOrTiny(marker, 1)) {
+    return;
+  }
+  std::vector<std::wstring> legacy;
+  for (const auto& kv : rules_) {
+    if (rule_match::IsLegacyBoundaryPattern(kv.first)) {
+      legacy.push_back(kv.first);
+    }
+  }
+  const FilenameRulesMap filename_rules = LoadFilenameRules();
+  for (const auto& kv : filename_rules) {
+    for (const auto& pat : kv.second) {
+      if (rule_match::IsLegacyBoundaryPattern(pat)) {
+        legacy.push_back(pat);
+      }
+    }
+  }
+  legacy = rulemig::DedupPatterns(legacy);
+  if (legacy.empty()) {
+    return;  // no marker: rules imported later may still need the prompt
+  }
+  LogLine(L"[rules] %zu legacy plain pattern(s) affected by word boundaries",
+          legacy.size());
+  ShowActionToast(
+      TrFmt("toast_rule_boundary_migration",
+            std::to_wstring(legacy.size()), legacy.front()),
+      [this, legacy, marker]() {
+        auto write_marker = [&marker](rulemig::PromptOutcome outcome) {
+          if (rulemig::ShouldWritePromptedMarker(outcome) &&
+              !AtomicWriteUtf8File(marker, "1\n", false)) {
+            // Migration/decline already took effect; a missing marker
+            // only means the prompt may reappear next startup.
+            LogLine(L"[rules] migration marker write failed");
+          }
+        };
+        std::wstring list;
+        for (size_t i = 0; i < legacy.size() && i < 8; ++i) {
+          list += L"\n  " + legacy[i] + L"  \u2192  " +
+                  rule_match::LegacySubstringGlob(legacy[i]);
+        }
+        if (legacy.size() > 8) {
+          list += L"\n  \u2026";
+        }
+        const std::wstring ask =
+            Tr("rule_boundary_migration_confirm") + list;
+        if (!MistConfirm(settings_.IsOpen() ? settings_.Hwnd()
+                                            : message_hwnd_,
+                         L"DeskTidy", ask.c_str(), MistMsgTone::Warn)) {
+          // Explicit decline: keep boundary semantics (settings hint
+          // explains *x*) and do not prompt again.
+          write_marker(rulemig::PromptOutcome::Declined);
+          return;
+        }
+        int migrated = 0;
+        int skipped = 0;
+        RuleMap next;
+        for (const auto& kv : rules_) {
+          if (!rule_match::IsLegacyBoundaryPattern(kv.first)) {
+            next[kv.first] = kv.second;
+            continue;
+          }
+          const std::wstring glob =
+              rule_match::LegacySubstringGlob(kv.first);
+          bool glob_exists = false;
+          for (const auto& existing : rules_) {
+            if (existing.first == glob) glob_exists = true;
+          }
+          if (glob_exists) {
+            next[kv.first] = kv.second;  // conflict: leave both, report
+            ++skipped;
+          } else {
+            next[glob] = kv.second;
+            ++migrated;
+          }
+        }
+        const rulemig::FilenameMigration fn_migration =
+            rulemig::MigrateFilenameRules(LoadFilenameRules());
+        migrated += fn_migration.migrated;
+        skipped += fn_migration.skipped;
+        // Persist first, commit memory only on success (AUDIT5 P1):
+        // a failed save must leave this session on the old rules too,
+        // matching what a restart would load.
+        const RuleMap previous = rules_;
+        const bool rules_saved = SaveRules(next);
+        const bool filename_saved =
+            rules_saved && fn_migration.changed
+                ? SaveFilenameRules(fn_migration.rules)
+                : false;
+        const rulemig::SavePlan plan = rulemig::PlanAfterSaves(
+            rules_saved, fn_migration.changed, filename_saved);
+        if (plan == rulemig::SavePlan::RollbackFirstFile) {
+          // Filename rules failed after the rules file landed: put the
+          // rules file back so disk matches the untouched memory.
+          if (!SaveRules(previous)) {
+            LogLine(L"[rules] migration rollback save also failed");
+          }
+        }
+        const bool saved =
+            plan == rulemig::SavePlan::CommitMemoryAndMarker;
+        if (saved) {
+          rules_ = next;
+          write_marker(rulemig::PromptOutcome::Migrated);
+        } else {
+          write_marker(rulemig::PromptOutcome::SaveFailed);
+        }
+        if (settings_.IsOpen()) {
+          PushOrganizePage(&settings_, pins_, rules_, fences_,
+                           current_page_);
+        }
+        ShowToast(saved ? TrFmt("toast_rule_boundary_migrated",
+                                std::to_wstring(migrated),
+                                std::to_wstring(skipped))
+                        : Tr("toast_settings_save_failed"));
+      });
 }
 
 namespace {
@@ -5859,7 +6086,12 @@ AppState App::BuildAppState() const {
 }
 
 void App::PersistLayouts() {
-  SaveAppState(BuildAppState());
+  if (!SaveAppState(BuildAppState())) {
+    // Disk failures are recorded by AtomicWriteUtf8File and surfaced
+    // by DrainSaveFailureNotice; guard refusals (degraded/empty) have
+    // their own one-time notice. Log here so no path is silent.
+    LogLineA("[layout] PersistLayouts failed");
+  }
 }
 
 void App::SchedulePersistLayouts() {
@@ -5963,15 +6195,14 @@ void App::MaybeStartupUpdateCheck() {
 void App::PromptAvailableUpdate(const std::wstring& latest,
                                 const std::wstring& current,
                                 const std::wstring& html_url) {
-  const std::wstring msg = L"发现新版本 " + latest + L"（当前 " + current +
-                           L"）。\n\n确定：下载并静默安装\n否：打开发布页\n取消：稍后";
+  const std::wstring msg = TrFmt("update_prompt_available", latest, current);
   HWND owner =
       (settings_.Hwnd() && IsWindowVisible(settings_.Hwnd()))
           ? settings_.Hwnd()
           : nullptr;
-  const MistMsgResult answer =
-      MistMessage(owner, L"检查更新", msg.c_str(), MistMsgKind::YesNoCancel,
-                  MistMsgTone::Info, /*topmost=*/true);
+  const MistMsgResult answer = MistMessage(
+      owner, Tr("update_prompt_title").c_str(), msg.c_str(),
+      MistMsgKind::YesNoCancel, MistMsgTone::Info, /*topmost=*/true);
   // Update progress lives beside the 检查更新 button in the settings window —
 // never as a toast/popup over the desktop fences.
 auto updateStatus = [this](const std::wstring& text) {
@@ -5987,8 +6218,11 @@ auto updateStatus = [this](const std::wstring& text) {
                   SW_SHOWNORMAL);
   } else if (answer == MistMsgResult::Yes) {
     update_progress_last_pct_ = -1;
-    updateStatus(L"正在下载更新…");
-    StartUpdateInstallAsync(message_hwnd_);
+    updateStatus(Tr("update_status_downloading"));
+    // Bind the download to the version confirmed here (AUDIT5 P1): if
+    // a newer release lands before the install thread re-reads latest,
+    // it refuses instead of silently installing a different version.
+    StartUpdateInstallAsync(message_hwnd_, latest);
   }
 }
 
@@ -6056,19 +6290,30 @@ void App::OnUpdateInstallDone(UpdateInstallResult* r) {
     ShowToast(msg);
     return;
   }
-  settings_.SetUpdateStatus(L"下载完成，准备安装…");
+  settings_.SetUpdateStatus(Tr("update_status_downloaded"));
   HWND owner =
       (settings_.Hwnd() && IsWindowVisible(settings_.Hwnd()))
           ? settings_.Hwnd()
           : nullptr;
-  if (!MistConfirm(
-          owner, L"下载完成",
-          L"安装包已下载并通过校验。\n\n点击「确定」将关闭 DeskTidy 并开始安装"
-          L"（安装过程中会显示进度窗口）。\n是否立即安装？",
-          MistMsgTone::Info, /*topmost=*/true)) {
+  // Second confirmation shows the actual version + size that passed
+  // verification (AUDIT5 P1), not just "download complete".
+  wchar_t size_buf[32] = {};
+  if (r->bytes >= 1024 * 1024) {
+    swprintf_s(size_buf, L"%.1f MB",
+               static_cast<double>(r->bytes) / (1024.0 * 1024.0));
+  } else if (r->bytes > 0) {
+    swprintf_s(size_buf, L"%.1f KB",
+               static_cast<double>(r->bytes) / 1024.0);
+  }
+  const std::wstring confirm_msg = TrFmt(
+      "update_downloaded_confirm",
+      r->version.empty() ? NativeProductVersion() : r->version, size_buf);
+  if (!MistConfirm(owner, Tr("update_downloaded_title").c_str(),
+                   confirm_msg.c_str(), MistMsgTone::Info,
+                   /*topmost=*/true)) {
     return;
   }
-  settings_.SetUpdateStatus(L"正在启动安装程序…");
+  settings_.SetUpdateStatus(Tr("update_status_launching"));
   // Launch + WaitForInputIdle run on a worker; completion lands back on
   // kMsgUpdateInstallLaunched (never block the UI thread for 12s+).
   StartInstallerLaunchAsync(message_hwnd_, r->path, r->expected_sha256);
@@ -6084,7 +6329,7 @@ void App::OnUpdateInstallLaunched(UpdateInstallResult* r) {
     ShowToast(msg + TrFmt("toast_installer_path", r->path));
     return;
   }
-  settings_.SetUpdateStatus(L"正在安装新版本，请稍候…");
+  settings_.SetUpdateStatus(Tr("update_status_installing"));
   LogLine(L"[update] installer launched, quitting");
   // Brief beat so the Inno progress UI can paint before we tear down.
   Sleep(400);
@@ -8172,6 +8417,16 @@ refresh_body:
     }
     DesktopItem extra;
     extra.path = path;
+    {
+      ULARGE_INTEGER mtime{};
+      mtime.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+      mtime.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+      ULARGE_INTEGER size{};
+      size.LowPart = fad.nFileSizeLow;
+      size.HighPart = fad.nFileSizeHigh;
+      extra.icon_fingerprint = DesktopIconFingerprintFromStat(
+          path, mtime.QuadPart, size.QuadPart, fad.dwFileAttributes);
+    }
     const size_t slash = path.find_last_of(L"\\/");
     extra.name = (slash != std::wstring::npos && slash + 1 < path.size())
                      ? path.substr(slash + 1)
@@ -8265,6 +8520,8 @@ refresh_body:
       for (size_t i = 0; same && i < next.size(); ++i) {
         same = e.items[i].is_link == next[i].is_link &&
                e.items[i].name == next[i].name &&
+               !iconfp::ProvesChange(e.items[i].icon_fingerprint,
+                                     next[i].icon_fingerprint) &&
                desktop_refresh::PathIdentityEqual(e.items[i].path,
                                                   next[i].path);
       }
@@ -8415,6 +8672,7 @@ void App::RebuildDockItems(const std::vector<DesktopItem>* pre_scanned) {
       DesktopItem it;
       it.path = path;
       it.name = path;
+      it.icon_fingerprint = DesktopIconFingerprintForPath(path);
       const size_t slash = path.find_last_of(L"\\/");
       if (slash != std::wstring::npos && slash + 1 < path.size()) {
         it.name = path.substr(slash + 1);
@@ -10160,6 +10418,16 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       while (PeekMessageW(&drain, hwnd, kMsgFgChanged, kMsgFgChanged,
                           PM_REMOVE)) {
       }
+      // Pet occlusion throttle (AUDIT5 P1): re-arm the pet timer at the
+      // new cadence right away, so returning to the desktop restores
+      // 33ms immediately instead of after the throttled 250/1000ms tick
+      // expires (and entering an app throttles without one last burst).
+      if (self->pet_timer_ && !self->session_locked_) {
+        const UINT want =
+            static_cast<UINT>((std::max)(16, self->pet_.WantedTickMs()));
+        self->pet_tick_ms_ = want;
+        self->pet_timer_ = SetTimer(hwnd, kTimerPet, want, nullptr);
+      }
       if (IsExplorerDesktopForeground()) {
         if (IsShowDesktopActive() || self->IsWinDRestoring()) {
           self->ScheduleDesktopBandRestore();
@@ -10313,6 +10581,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       // 会话 401 过期或被清理时仅隐藏面板并刷新本地视图，不关闭持久功能开关
       // prefs_.totp_widget_enabled，防止重启/切网后验证器开关被永久重置为关闭。
       LogLineA("[totp] vault session cleared; keeping totp_widget_enabled preference");
+      if (wparam != 0) {
+        ShowToastTimed(Tr("toast_vault_session_expired"), 8000);
+      }
       if (self->totp_export_in_progress_) return 0;
       if (self->totp_widget_.Hwnd()) {
         self->totp_widget_.Hide();
@@ -10363,7 +10634,12 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           return 0;  // 取消：开关保持开启，会话不动
         }
       }
-      RequestDeskTermQuit();
+      if (!lifeguard::IpcDelivered(RequestDeskTermQuitEx())) {
+        // 被拒/超时：终端可能仍在跑，不能假报已关闭并落盘开关。
+        ShowToast(Tr("toast_ssh_quit_failed"));
+        self->PushExtensionSettings();
+        return 0;
+      }
       self->prefs_.ssh_terminal_enabled = false;
       LogLineA("[ssh] enabled=0 reason=settings_toggle_confirmed");
       self->SavePrefsChecked();
@@ -10563,6 +10839,8 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             portals.push_back(browse);
           }
         }
+        self->DrainSaveFailureNotice();
+        VaultHttpMaybeRefreshSession();  // internally throttled
         self->desktop_watch_.SetExtraFolders(portals);
         // Sticky-prune dead pins (Python prune_missing_virtual_items): runs on
         // the same 2s tick, throttled to 30s, 45s grace for save-then-rewrite.
@@ -11114,13 +11392,27 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         if (ipcguard::DecodeAuthenticatedAction(
                 L"main", cds->lpData, cds->cbData,
                 secguard::IsAllowedMainCliAction, &action)) {
-          self->HandleCliAction(action);
-          return TRUE;
+          auto* queued = new std::wstring(std::move(action));
+          if (PostMessageW(hwnd, kMsgCliActionQueued, 0,
+                           reinterpret_cast<LPARAM>(queued))) {
+            return TRUE;  // authenticated, whitelisted and queued
+          }
+          delete queued;
+          LogLineA("[ipc] main CLI action queue post failed");
+          return FALSE;
         }
         LogLineA("[ipc] rejected unauthenticated/invalid main CLI payload");
         return FALSE;
       }
       break;
+    }
+    case kMsgCliActionQueued: {
+      auto* action = reinterpret_cast<std::wstring*>(lparam);
+      if (action) {
+        self->HandleCliAction(*action);
+        delete action;
+      }
+      return 0;
     }
     case kMsgRelayHotkey: {
       auto* action = reinterpret_cast<std::string*>(lparam);
@@ -11375,13 +11667,14 @@ void App::OpenSshTerminal() {
   }
   if (!LaunchOrFocusDeskTerm(prefs_.theme_id, prefs_.ui_theme)) {
     MistAlert(settings_.IsOpen() ? settings_.Hwnd() : nullptr, L"SSH 终端",
-              L"未找到 deskTerm.exe。\n请重新编译 native（会同时生成 "
-              L"deskTerm.exe），或重新安装 DeskTidy。",
+              (DeskTermExeExists() ? Tr("toast_ssh_open_no_response")
+                                   : Tr("toast_ssh_exe_missing"))
+                  .c_str(),
               MistMsgTone::Warn);
   }
 }
 
-void App::ToggleTotpWidget() {
+void App::ToggleTotpWidget(bool keyboard) {
   if (!totp_widget_.Hwnd()) {
     return;
   }
@@ -11430,6 +11723,9 @@ void App::ToggleTotpWidget() {
   prefs_.totp_panel_open = true;
   SavePrefsChecked();
   PushExtensionSettings();
+  if (keyboard) {
+    totp_widget_.FocusKeyboard();
+  }
 }
 
 void App::OpenTotpAddDialog() {
