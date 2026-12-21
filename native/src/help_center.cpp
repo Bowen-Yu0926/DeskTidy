@@ -50,9 +50,101 @@ std::string ReadWholeFile(const std::wstring& path) {
   return ss.str();
 }
 
-// Inject the operations handbook chapters into the manual template (Python
-// help_content.py parity: sections, anchors and search box). The chapters asset
-// is generated at build time and copied next to the exe.
+// file:// URL (with trailing slash) for a directory, UTF-8 percent-encoded
+// so install paths with spaces or non-ASCII characters still resolve.
+std::string FileUrlForDir(const std::wstring& dir) {
+  const int len = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0,
+                                      nullptr, nullptr);
+  if (len <= 1) {
+    return {};
+  }
+  std::string utf8(static_cast<size_t>(len - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, utf8.data(), len, nullptr,
+                      nullptr);
+  static const char kHex[] = "0123456789ABCDEF";
+  // Extended-length paths (\\?\C:\..., \\?\UNC\server\share\...) are
+  // not valid URL material; strip the prefix back to the plain form.
+  if (utf8.rfind("\\\\?\\UNC\\", 0) == 0) {
+    utf8 = "\\\\" + utf8.substr(8);
+  } else if (utf8.rfind("\\\\?\\", 0) == 0) {
+    utf8 = utf8.substr(4);
+  }
+  // UNC dirs (\\server\share\...) keep their leading // as the URL host.
+  const bool unc = utf8.size() >= 2 && utf8[0] == '\\' && utf8[1] == '\\';
+  std::string url = unc ? "file:" : "file:///";
+  for (const unsigned char ch : utf8) {
+    const bool keep = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                      (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' ||
+                      ch == '_' || ch == '~' || ch == '/' || ch == ':';
+    if (ch == '\\') {
+      url += '/';
+    } else if (keep) {
+      url += static_cast<char>(ch);
+    } else {
+      url += '%';
+      url += kHex[ch >> 4];
+      url += kHex[ch & 0x0F];
+    }
+  }
+  if (url.empty() || url.back() != '/') {
+    url += '/';
+  }
+  return url;
+}
+
+// The injected manual is written to the data directory, where the template's
+// relative references (images/*.jpg, desknote.html) do not exist. Point them
+// back at the docs directory the template came from. Anchors (#manual-*),
+// absolute URLs and data URIs are left untouched.
+void RewriteRelativeRefs(std::string& html, const std::string& base_url) {
+  if (base_url.empty()) {
+    return;
+  }
+  static const char* kAttrs[] = {"src=\"", "href=\"", "src='", "href='"};
+  static const char* kSkipPrefixes[] = {"#", "/", "?"};
+  for (const char* attr : kAttrs) {
+    const std::string needle = attr;
+    size_t pos = 0;
+    while ((pos = html.find(needle, pos)) != std::string::npos) {
+      const size_t value = pos + needle.size();
+      bool skip = value >= html.size() ||
+                  html[value] == '"' || html[value] == '\'';
+      // Any scheme (http:, HTTPS:, tel:, data:, ...) is already absolute;
+      // only scheme-less relative references get the base prepended.
+      if (!skip && ((html[value] >= 'A' && html[value] <= 'Z') ||
+                    (html[value] >= 'a' && html[value] <= 'z'))) {
+        size_t j = value + 1;
+        while (j < html.size() &&
+               ((html[j] >= 'A' && html[j] <= 'Z') ||
+                (html[j] >= 'a' && html[j] <= 'z') ||
+                (html[j] >= '0' && html[j] <= '9') || html[j] == '+' ||
+                html[j] == '-' || html[j] == '.')) {
+          ++j;
+        }
+        if (j < html.size() && html[j] == ':') {
+          skip = true;
+        }
+      }
+      for (const char* prefix : kSkipPrefixes) {
+        const std::string p = prefix;
+        if (html.compare(value, p.size(), p) == 0) {
+          skip = true;
+          break;
+        }
+      }
+      if (skip) {
+        pos = value;
+        continue;
+      }
+      html.insert(value, base_url);
+      pos = value + base_url.size();
+    }
+  }
+}
+
+// Inject the operations handbook chapters (sections, #manual-* anchors,
+// search box) into the manual template. The chapters asset is copied next
+// to the exe at build time.
 void OpenHelpDocs(HWND owner) {
   const std::wstring path = FindHelpDocHtml();
   if (path.empty()) {
@@ -75,6 +167,12 @@ void OpenHelpDocs(HWND owner) {
       html = html.substr(0, open_pos) + chapters +
              html.substr(close_pos + close_marker.size());
     }
+  }
+  // Template-relative images/links must resolve against docs/, not the
+  // data directory the injected file is written to.
+  const size_t slash = path.find_last_of(L"\\/");
+  if (slash != std::wstring::npos) {
+    RewriteRelativeRefs(html, FileUrlForDir(path.substr(0, slash)));
   }
   const std::wstring out = JoinPath(NativeDataDir(), L"DeskTidy_manual.html");
   {

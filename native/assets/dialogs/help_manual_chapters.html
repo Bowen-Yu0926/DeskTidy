@@ -1,157 +1,520 @@
 <!-- HELP_MANUAL -->
     <section class="block" id="manual">
+      <!-- 手册自带样式：全部收在 #manual 作用域内，不污染介绍页其它章节。
+           两种打开方式都要能跑：① help_center 把本片段注入 desktidy.html 后
+           写成本地文件打开（脚本正常执行）；② 介绍页外壳 index.html 用
+           innerHTML 注入片段（普通 script 不执行，但 style 会被外壳收集、
+           内联事件属性会生效）。因此搜索逻辑放在 text/plain 块里，由内联
+           oninput/onclick 首次触发时用 new Function 激活（见文末注释），
+           锚点 #manual-* 在两种环境下都可直接跳转。
+           注意：外壳会正则剥掉宿主的 html/body 规则，本样式不要出现
+           以 html/body 结尾的类名选择器。 -->
+      <style>
+        #manual {
+          --m-ink: var(--ink, #22303e);
+          --m-soft: var(--ink-soft, #46586e);
+          --m-muted: var(--muted, #5c7185);
+          --m-card: var(--card, #ffffff);
+          --m-line: var(--line, #dce3e9);
+          --m-sky: var(--sky, #4f7ec4);
+          --m-sky-deep: var(--sky-deep, #35619e);
+          --m-wash: var(--wash, #e7eef7);
+          font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC",
+            "Segoe UI", system-ui, sans-serif;
+        }
+        #manual .manual-search {
+          display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+          margin: 0 0 1.1rem;
+        }
+        #manual .manual-search-input {
+          flex: 1 1 16rem; min-width: 0; height: 2.75rem;
+          padding: 0 1.1rem; border: 1px solid var(--m-line);
+          border-radius: 999px; background: var(--m-card);
+          color: var(--m-ink); font: inherit; font-size: 0.95rem;
+          outline: none; transition: border-color 140ms ease, box-shadow 140ms ease;
+        }
+        #manual .manual-search-input::placeholder { color: var(--m-muted); }
+        #manual .manual-search-input:focus {
+          border-color: var(--m-sky);
+          box-shadow: 0 0 0 3px rgba(79, 126, 196, 0.18);
+        }
+        #manual .manual-search-clear {
+          height: 2.75rem; padding: 0 1rem; border: 1px solid var(--m-line);
+          border-radius: 999px; background: var(--m-card); color: var(--m-soft);
+          font: inherit; font-size: 0.9rem; font-weight: 600; cursor: pointer;
+        }
+        #manual .manual-search-clear:hover { color: var(--m-sky-deep); border-color: var(--m-sky); }
+        #manual .manual-search-status {
+          flex-basis: 100%; margin: 0; color: var(--m-muted); font-size: 0.88rem;
+        }
+        #manual .manual-search-status:empty { display: none; }
+        #manual .manual-layout {
+          display: grid; grid-template-columns: 11.5rem minmax(0, 1fr);
+          gap: 0 1.4rem; align-items: start;
+        }
+        #manual .manual-layout > * { min-width: 0; }
+        #manual .manual-toc {
+          position: sticky; top: 1rem; margin: 0; padding: 0.9rem 0.7rem;
+          background: var(--m-card); border: 1px solid var(--m-line);
+          border-radius: 16px;
+        }
+        #manual .manual-toc h3 { margin: 0 0.5rem 0.5rem; font-size: 0.95rem; color: var(--m-ink); }
+        #manual .manual-toc ol { margin: 0; padding: 0; list-style: none; columns: 1; }
+        #manual .manual-toc li { margin: 0.1rem 0; }
+        #manual .manual-toc a {
+          display: block; padding: 0.34rem 0.55rem; border-radius: 9px;
+          color: var(--m-soft); text-decoration: none; font-size: 0.92rem;
+          transition: background 120ms ease, color 120ms ease;
+        }
+        #manual .manual-toc a:hover { color: var(--m-sky-deep); background: var(--m-wash); }
+        #manual .manual-toc a.manual-toc-active {
+          color: var(--m-sky-deep); background: var(--m-wash); font-weight: 700;
+        }
+        #manual .manual-chapter {
+          background: var(--m-card); border: 1px solid var(--m-line);
+          border-radius: 16px; padding: 1.2rem 1.35rem 1.35rem;
+          margin-bottom: 1rem; scroll-margin-top: 1rem;
+        }
+        #manual .manual-chapter[hidden] { display: none; }
+        #manual .manual-chapter h2 {
+          font-family: inherit; font-size: 1.3rem; margin: 0 0 0.7rem;
+          color: var(--m-ink); letter-spacing: 0;
+          border-bottom: 1px solid var(--m-line); padding-bottom: 0.5rem;
+        }
+        #manual .manual-chapter h3 {
+          font-size: 1rem; margin: 1.15rem 0 0.45rem; color: var(--m-ink);
+          padding-left: 0.55rem; border-left: 3px solid var(--m-sky);
+        }
+        #manual .manual-chapter p { color: var(--m-soft); margin: 0.4rem 0 0.7rem; }
+        #manual .manual-chapter .purpose {
+          color: var(--m-soft); margin: 0 0 0.9rem; padding: 0.7rem 0.9rem;
+          background: var(--m-wash); border-left: 3px solid var(--m-sky);
+          border-radius: 0 10px 10px 0;
+        }
+        #manual .manual-chapter .tip { color: var(--m-muted); font-size: 0.9rem; margin: 0.8rem 0 0; }
+        #manual .manual-chapter .warn {
+          color: #5b4300; margin: 0.8rem 0 0; padding: 0.7rem 0.9rem; background: #fdf3e3; border-left: 3px solid #d97706;
+          border-radius: 0 10px 10px 0; font-size: 0.92rem;
+        }
+        #manual .manual-chapter ul { margin: 0 0 0.7rem; padding-left: 1.15rem; color: var(--m-soft); }
+        #manual .manual-chapter li { margin: 0.2rem 0; }
+        #manual .manual-chapter code {
+          font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+          font-size: 0.86em; background: var(--m-wash);
+          padding: 0.05em 0.32em; border-radius: 5px; color: var(--m-ink);
+        }
+        #manual kbd {
+          display: inline-block; min-width: 1.55em; text-align: center;
+          padding: 0.08em 0.42em; margin: 0 0.08em;
+          font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+          font-size: 0.82em; font-weight: 600; color: var(--m-ink);
+          background: var(--m-card); border: 1px solid var(--m-line);
+          border-bottom-width: 2.5px; border-radius: 6px;
+          box-shadow: 0 1px 0 rgba(34, 58, 92, 0.08); white-space: nowrap;
+        }
+        #manual .manual-table-scroll { overflow-x: auto; max-width: 100%; margin: 0.5rem 0 0.85rem; }
+        #manual table.op-table {
+          border-collapse: collapse; width: 100%; min-width: 26rem;
+          margin: 0; font-size: 0.92rem; line-height: 1.55;
+        }
+        #manual table.op-table th, #manual table.op-table td {
+          border-bottom: 1px solid var(--m-line); text-align: left;
+          padding: 0.42rem 0.55rem; vertical-align: top; color: var(--m-soft);
+        }
+        #manual table.op-table th {
+          color: var(--m-muted); font-weight: 600; width: 34%;
+          background: rgba(231, 238, 247, 0.45);
+        }
+        #manual table.op-table td:first-child { font-weight: 600; color: var(--m-ink); }
+        #manual table.op-table tr[hidden] { display: none; }
+        #manual mark.manual-hit {
+          background: #ffe08a; color: #4a3800; border-radius: 3px; padding: 0 0.08em;
+        }
+        @media (max-width: 860px) {
+          #manual .manual-layout { grid-template-columns: 1fr; }
+          #manual .manual-toc { position: static; margin-bottom: 1rem; padding: 0.7rem; }
+          #manual .manual-toc h3 { display: none; }
+          #manual .manual-toc ol {
+            display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 0.3rem;
+            padding-bottom: 0.2rem; -webkit-overflow-scrolling: touch;
+          }
+          #manual .manual-toc li { flex: 0 0 auto; margin: 0; }
+          #manual .manual-toc a {
+            border: 1px solid var(--m-line); border-radius: 999px;
+            padding: 0.3rem 0.75rem; white-space: nowrap;
+          }
+          #manual .manual-chapter { padding: 1rem 1.05rem 1.15rem; }
+          #manual table.op-table { min-width: 0; font-size: 0.88rem; }
+          #manual table.op-table th { width: 38%; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          #manual .manual-search-input, #manual .manual-toc a { transition: none; }
+        }
+      </style>
       <div class="block-head">
         <p class="comment">/* operations handbook */</p>
         <h2>DeskTidy 使用手册</h2>
-        <p>本页只讲 DeskTidy（分区、分页、截图等）。DeskNote 笔记有<strong>单独</strong>的介绍与手册。</p>
+        <p>本页只讲 DeskTidy（分区、分页、主题、宠物、验证器、截图等）。DeskNote 笔记有<strong>单独</strong>的介绍与手册，在 DeskNote 窗口按 <kbd>F1</kbd> 打开。</p>
       </div>
+      <div class="manual-search" role="search">
+        <input class="manual-search-input" type="search" autocomplete="off"
+               aria-label="搜索手册"
+               placeholder="搜索：导出二维码 / 换页 / 快捷键…"
+               onfocus="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}"
+               oninput="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSearch)window.__dtManualSearch()" />
+        <button class="manual-search-clear" type="button" hidden
+                onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualClear)window.__dtManualClear()">清除</button>
+        <p class="manual-search-status" aria-live="polite"></p>
+      </div>
+      <div class="manual-layout">
       <nav class="manual-toc" aria-label="手册目录">
         <h3>目录</h3>
         <ol>
-          <li><a href="#manual-overview">总览</a></li><li><a href="#manual-fences">桌面分区</a></li><li><a href="#manual-pages">分页</a></li><li><a href="#manual-public">公共区域</a></li><li><a href="#manual-snapshot">布局快照</a></li><li><a href="#manual-screenshot">区域截图</a></li><li><a href="#manual-record">桌面录屏</a></li><li><a href="#manual-file_search">文件搜索</a></li><li><a href="#manual-minutes">会议纪要</a></li><li><a href="#manual-calculator">计算器</a></li><li><a href="#manual-todos">桌面待办</a></li><li><a href="#manual-pet">桌面宠物</a></li><li><a href="#manual-folders">分页文件夹</a></li><li><a href="#manual-settings">设置与备份</a></li>
-          <li><a href="#manual-desknote-pointer">DeskNote（独立帮助）</a></li>
+          <li><a href="#manual-overview" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-overview')">总览</a></li>
+          <li><a href="#manual-fences" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-fences')">桌面分区</a></li>
+          <li><a href="#manual-pages" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-pages')">分页</a></li>
+          <li><a href="#manual-themes" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-themes')">主题</a></li>
+          <li><a href="#manual-public" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-public')">公共区域</a></li>
+          <li><a href="#manual-snapshot" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-snapshot')">布局快照</a></li>
+          <li><a href="#manual-screenshot" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-screenshot')">区域截图</a></li>
+          <li><a href="#manual-record" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-record')">桌面录屏</a></li>
+          <li><a href="#manual-file_search" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-file_search')">文件搜索</a></li>
+          <li><a href="#manual-minutes" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-minutes')">会议纪要</a></li>
+          <li><a href="#manual-calculator" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-calculator')">计算器</a></li>
+          <li><a href="#manual-todos" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-todos')">桌面待办</a></li>
+          <li><a href="#manual-pet" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-pet')">桌面宠物</a></li>
+          <li><a href="#manual-verifier" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-verifier')">验证器与保险箱</a></li>
+          <li><a href="#manual-folders" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-folders')">常用文件夹</a></li>
+          <li><a href="#manual-settings" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-settings')">设置与备份</a></li>
+          <li><a href="#manual-desknote-pointer" onclick="if(window.__dtManualRoot!==document.getElementById('manual')){var s=document.getElementById('dt-manual-src');if(s)new Function(s.textContent)()}if(window.__dtManualSetActive)window.__dtManualSetActive('manual-desknote-pointer')">DeskNote（独立帮助）</a></li>
         </ol>
       </nav>
+      <div class="manual-chapters">
       <article class="manual-chapter" id="manual-overview">
 <h2>DeskTidy 是什么</h2>
-<p class='purpose'>在桌面上用<strong>分区</strong>分类显示文件。文件仍留在系统桌面文件夹，
+<p class="purpose">在桌面上用<strong>分区</strong>分类显示文件。文件仍留在系统桌面文件夹，
 分区只做「虚拟钉选」——归类、查找，不改变真实路径。删除分区不会删文件。</p>
 
 <h3>核心概念（一句话）</h3>
 <ul>
-<li><strong>桌面分区</strong>：把图标分类「钉选」出来显示；文件仍留在系统桌面，删除分区不会删文件。——何时用：想给杂乱的桌面分类收纳、又不改变文件真实位置。</li>
-<li><strong>分页</strong>：DeskTidy 自己的多个「桌面页」；切换只改变 DeskTidy 的显示，不动 Windows 虚拟桌面。——何时用：工作 / 娱乐等不同场景各用一套布局。</li>
-<li><strong>公共区域</strong>：所有分页共享的一层「浮标」图标；回收站 / 此电脑等系统图标始终每页可见。——何时用：想让某些图标跨分页常驻。</li>
-<li><strong>布局快照</strong>：保存 / 恢复分区位置与样式的备份。——何时用：想备份或一键还原整套布局。</li>
+<li><strong>桌面分区</strong>：把图标分类「钉选」出来显示；文件仍留在系统桌面，删除分区不会删文件。适合给杂乱的桌面分类收纳、又不改变文件真实位置。</li>
+<li><strong>分页</strong>：DeskTidy 自己的多个「桌面页」；切换只改变 DeskTidy 的显示，不动 Windows 虚拟桌面。适合工作 / 娱乐等不同场景各用一套布局。</li>
+<li><strong>气泡簇 / 灵动岛</strong>：分页切换与工具入口的两种形态，二选一。气泡簇贴在宠物身侧，灵动岛在屏幕右侧。详见「分页」。</li>
+<li><strong>主题</strong>：六套成套预设 + 跟随壁纸，整套界面一起换装。详见「主题」。</li>
+<li><strong>公共区域</strong>：所有分页共享的一层图标；回收站 / 此电脑等系统图标始终每页可见。适合让某些图标跨分页常驻。</li>
+<li><strong>布局快照</strong>：保存 / 恢复分区位置与样式的备份，适合备份或一键还原整套布局。</li>
 </ul>
 
-<h3>怎么查说明</h3>
-<p>左侧按<strong>功能</strong>分章：每个功能把用途、桌面操作、浮标/托盘入口、快捷键和相关设置写在同一页，
-避免同一件事散落在多处。</p>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>桌面分区</td><td>分区、一键整理、文件夹门户、分区右键与相关热键。</td></tr><tr><td>分页</td><td>多套布局切换；右侧浮标栏怎么用。</td></tr><tr><td>公共区域</td><td>从分区拖出的图标如何显示。</td></tr><tr><td>布局快照</td><td>保存 / 预览 / 还原整套分区布局。</td></tr><tr><td>区域截图 / 录屏 / 文件搜索 …</td><td>各自成章，含快捷键与扩展开关说明。</td></tr><tr><td>桌面宠物</td><td>桌面小伴侣：贝贝；摸摸 / 等待 / 跌落；拖桌面/分区图标到身上会揉进回收站；可调大小。</td></tr><tr><td>设置与备份</td><td>主题、开机启动、导入导出、数据目录。</td></tr></table>
-
 <h3>功能入口速查表</h3>
-<table class='op-table' cellspacing='0' cellpadding='6'>
-<tr><th align='left'>功能</th><th align='left'>在哪打开</th></tr>
-<tr><td>一键整理</td><td>托盘「一键整理」/ 主窗口「整理」/ 热键 <code>Ctrl+Shift+O</code></td></tr>
-<tr><td>桌面分区（含分页）</td><td>主窗口「桌面分区」/ 桌面浮标 / 托盘「打开设置」</td></tr>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>功能</th><th>在哪打开</th></tr>
+<tr><td>一键整理</td><td>托盘「一键整理」/ 主窗口「整理」/ 热键 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td></tr>
+<tr><td>桌面分区 / 分页管理</td><td>主窗口「桌面分区」；桌面上点气泡簇或灵动岛的页名换页</td></tr>
+<tr><td>主题 / 换宠物</td><td>主窗口「设置」里切换（宠物右键菜单不换角色）</td></tr>
 <tr><td>布局快照</td><td>主窗口「布局快照」</td></tr>
-<tr><td>扩展功能（纪要 / 录屏目录 / 分页文件夹）</td><td>主窗口「扩展功能」</td></tr>
+<tr><td>验证器 / 待办 / 纪要 / 计算器 / 常用文件夹</td><td>气泡簇或灵动岛上的工具钮；开关在主窗口「扩展功能」</td></tr>
+<tr><td>区域截图</td><td>托盘「区域截图」/ 热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>，框选后用工具条复制 / 保存 / 贴图</td></tr>
+<tr><td>桌面录屏</td><td>托盘「录屏」/ 气泡簇或灵动岛「录屏」/ 热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>3</kbd></td></tr>
+<tr><td>文件搜索</td><td>热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>4</kbd>，<kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 打开</td></tr>
+<tr><td>设置 / 帮助</td><td>主窗口「设置」「帮助」；帮助也可从托盘「帮助 ▸ 使用说明」打开</td></tr>
+</table></div>
+<p class="tip">本手册的快捷键是默认绑定，可在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。第一次安装后桌面会依次出现小提示卡片，之后可在帮助页点「入门指引」再看一遍。</p>
+</article>
 
-<tr><td>桌面宠物</td><td>主窗口「桌面宠物」</td></tr>
-<tr><td>区域截图</td><td>托盘「区域截图」/ 热键 <code>Ctrl+Alt+1</code></td></tr>
-<tr><td>桌面录屏</td><td>托盘「录屏」/ 浮标「录屏」/ 热键 <code>Ctrl+Alt+3</code></td></tr>
-<tr><td>文件搜索</td><td>热键 <code>Ctrl+Alt+4</code></td></tr>
-<tr><td>设置 / 帮助</td><td>主窗口「设置」「帮助」；帮助也可从托盘「帮助 ▸ 使用说明」</td></tr>
-</table>
-
-<p class='tip'>第一次安装后，桌面会依次出现小提示卡片。之后可在帮助页点「入门指引」再看一遍。
-侧栏「帮助」、托盘「使用说明」打开的是 <strong>DeskTidy</strong> 介绍与手册；
-DeskNote 请在 DeskNote 窗口按 F1 打开<strong>另一份</strong>帮助。</p>
-</article><article class="manual-chapter" id="manual-fences">
+<article class="manual-chapter" id="manual-fences">
 <h2>桌面分区</h2>
-<p class='purpose'>分区是桌面上的分类容器：把图标<strong>钉选</strong>进去显示，文件仍在系统桌面。
-可拖动、缩放、折叠；也可用规则<strong>一键整理</strong>自动钉选。</p>
+<p class="purpose">分区是桌面上的分类容器：把图标<strong>钉选</strong>进去显示，文件仍在系统桌面。
+可拖动、缩放、折叠；也可用规则<strong>一键整理</strong>自动钉选。分区里的图标常态只显示图标本身，
+悬停或选中时底衬才轻轻浮起，不会一排全像被选中。</p>
 
 <h3>一键整理</h3>
 <p>按当前分页下各分区的匹配规则（软件 / 文档等），把桌面上符合条件的项钉进对应分区。
-白名单路径会被跳过。</p>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>主窗口「整理」· 一键整理</td><td>立即按规则钉选；不移动文件。</td></tr><tr><td>托盘 · 一键整理</td><td>后台整理，效果相同。</td></tr><tr><td>主窗口「整理」· 白名单</td><td>指定永不参与自动整理的路径。</td></tr><tr><td>设置 · 启动/监视自动整理</td><td>可选：启动时或桌面变化时自动整理（见设置页）。</td></tr></table>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>快捷键</th><th align='left'>当前绑定</th></tr><tr><td>一键整理</td><td><code>Ctrl+Shift+O</code></td></tr></table><p class='tip'>在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。勾选「分页栏 / 托盘显示」只控制入口显隐，快捷键始终可用。</p>
+白名单里的项会被跳过。DeskTidy 默认监视桌面变化，新文件出现时会自动刷新显示，归入哪个分区仍等你点一键整理（见「设置与备份」）。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>主窗口「整理」· 一键整理</td><td>立即按规则钉选；不移动文件。</td></tr>
+<tr><td>托盘 · 一键整理</td><td>后台整理，效果相同。</td></tr>
+<tr><td>主窗口「整理」· 白名单</td><td>指定永不参与自动整理的项。</td></tr>
+<tr><td>快捷键</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> 一键整理</td></tr>
+</table></div>
 
 <h3>分区上的操作</h3>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>拖入图标 / 文件</td><td>钉选到该分区；文件仍在桌面原位置。</td></tr><tr><td>拖出到桌面空白</td><td>取消钉选；图标变为浮标（是否全分页可见见「公共区域」）。</td></tr><tr><td>拖动标题栏 / 边缘</td><td>移动位置或调整大小。</td></tr><tr><td>折叠按钮</td><td>收起 / 展开分区内容。</td></tr><tr><td>图标 · 右键</td><td>系统菜单 + 移出分区 / 移动到分区 / 移动到分页 / 整理白名单 / 记事本打开等。</td></tr><tr><td>空白处 · 右键</td><td>系统资源管理器菜单（新建、粘贴、排序视图等）。</td></tr><tr><td>标题栏 · 右键</td><td>刷新列表；解散分区（图标变浮标，不删文件）。</td></tr><tr><td>系统桌面 · 右键 → DeskTidy</td><td>新建分区、刷新、一键整理、截图、搜索、Peek 等入口。</td></tr></table>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>快捷键</th><th align='left'>当前绑定</th></tr><tr><td>临时查看分区</td><td><code>Ctrl+Space</code></td></tr><tr><td>显示/隐藏桌面图标</td><td><code>Ctrl+Shift+H</code></td></tr></table><p class='tip'>在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。勾选「分页栏 / 托盘显示」只控制入口显隐，快捷键始终可用。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>拖入图标 / 文件</td><td>钉选到该分区；文件仍在桌面原位置。</td></tr>
+<tr><td>拖出到桌面空白</td><td>取消钉选；图标回到桌面（是否全分页可见见「公共区域」）。</td></tr>
+<tr><td>拖动标题栏 / 边缘</td><td>移动位置或调整大小。</td></tr>
+<tr><td>折叠按钮</td><td>收起 / 展开分区内容。</td></tr>
+<tr><td>图标 · 右键</td><td>系统菜单 + 移出分区 / 移动到分区 / 移动到分页 / 整理白名单 / 用记事本打开等。</td></tr>
+<tr><td>空白处 · 右键</td><td>系统资源管理器菜单（新建、粘贴、排序视图等）。</td></tr>
+<tr><td>标题栏 · 右键</td><td>刷新列表；解散分区（图标回到桌面，不删文件）。</td></tr>
+<tr><td>系统桌面 · 右键 → DeskTidy</td><td>新建分区、刷新、一键整理、截图、搜索、Peek 等入口。</td></tr>
+<tr><td>快捷键</td><td><kbd>Ctrl</kbd>+<kbd>Space</kbd> 临时查看分区 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> 显示 / 隐藏桌面图标</td></tr>
+</table></div>
 <p>分区窗口<strong>不抢系统焦点</strong>。复制 / 粘贴 / 删除：选中分区或公共区图标、或鼠标在其上时由 DeskTidy 接管；
 焦点在其它程序时不抢键。</p>
 
 <h3>文件夹门户</h3>
-<p class='purpose'>分区可绑定真实文件夹，内容镜像该文件夹。
+<p class="purpose">分区可绑定真实文件夹，内容镜像该文件夹。
 与虚拟钉选不同：拖入 / 粘贴会<strong>真正复制或移动</strong>磁盘文件。</p>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>分区设置 · 门户路径</td><td>指定要镜像的文件夹。</td></tr><tr><td>拖入 / 拖出</td><td>按系统拖放规则在门户文件夹与目标之间复制或移动。</td></tr></table>
-</article><article class="manual-chapter" id="manual-pages">
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>分区设置 · 门户路径</td><td>指定要镜像的文件夹。</td></tr>
+<tr><td>拖入 / 拖出</td><td>按系统拖放规则在门户文件夹与目标之间复制或移动。</td></tr>
+</table></div>
+</article>
+
+<article class="manual-chapter" id="manual-pages">
 <h2>分页</h2>
-<p class='purpose'>把桌面分成多套独立布局（如「工作」「娱乐」），每页有自己的分区和未归类浮标。
-切换分页只改变 DeskTidy <strong>显示哪一套</strong>，不会切换 Windows 虚拟桌面。</p>
+<p class="purpose">把桌面分成多套独立布局（如「工作」「娱乐」），每页有自己的分区和未归类图标。
+切换分页只改变 DeskTidy <strong>显示哪一套</strong>，不会切换 Windows 虚拟桌面；
+与「任务视图 / <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>←</kbd><kbd>→</kbd>」可同时用，互不影响。</p>
 
-<p><strong>与 Windows 虚拟桌面：</strong>本分页 ≠「任务视图 / Win+Ctrl+←→」。两边可同时用，互不影响。</p>
+<h3>气泡簇与灵动岛（二选一）</h3>
+<p>分页切换和工具入口有两种形态，在设置里二选一：</p>
+<ul>
+<li><strong>气泡簇</strong>：分页气泡沿宠物身侧垂下，工具钮在宠物脚边；默认在宠物<strong>右侧</strong>（宠物略向左让位），右侧放不下时<strong>整簇翻到左侧</strong>。落点在拖放宠物时决定，不随鼠标移动。</li>
+<li><strong>灵动岛</strong>：不用宠物时，分页与工具收进屏幕右侧的灵动岛。</li>
+</ul>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>气泡簇 / 灵动岛 · 单击页名</td><td>切换到该分页。</td></tr>
+<tr><td>气泡簇 / 灵动岛 · 右键页名</td><td>在该分页新建分区。</td></tr>
+<tr><td>工具钮（录屏 / 纪要 / 计算器 / 待办 / 验证器 / 文件夹）</td><td>单击打开对应工具；用法见各功能章，开关在「扩展功能」。</td></tr>
+<tr><td>主窗口 · 桌面分区</td><td>管理分页与分区（左栏分页卡片、右栏分区卡片）。</td></tr>
+<tr><td>未归入分区的新文件</td><td>出现在<strong>当前分页</strong>的桌面上。</td></tr>
+<tr><td>快捷键</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> 上一页 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>→</kbd> 下一页</td></tr>
+</table></div>
+</article>
 
-<h3>怎么切换</h3>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>右侧浮标 · 单击页名</td><td>切换到该分页。</td></tr><tr><td>右侧浮标 · 右键页名</td><td>在该分页新建分区。</td></tr><tr><td>主窗口 · 桌面分区</td><td>左栏分页卡片、右栏分区卡片（类似布局快照）；编辑分区可调透明度滑条。</td></tr><tr><td>未归入分区的新文件</td><td>以浮标形式出现在<strong>当前分页</strong>。</td></tr></table>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>快捷键</th><th align='left'>当前绑定</th></tr><tr><td>上一页</td><td><code>Ctrl+Shift+Left</code></td></tr><tr><td>下一页</td><td><code>Ctrl+Shift+Right</code></td></tr></table><p class='tip'>在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。勾选「分页栏 / 托盘显示」只控制入口显隐，快捷键始终可用。</p>
+<article class="manual-chapter" id="manual-themes">
+<h2>主题</h2>
+<p class="purpose">六套成套主题预设——<strong>云白、曜石、青瓷、暮金、深海、琉璃</strong>——外加<strong>跟随壁纸</strong>。
+选一套，整套界面一起换装：分区、气泡簇 / 灵动岛、菜单、待办、验证器等联动表面都从同一套预设取色，
+不会出现一半新一半旧。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>设置 · 主题</td><td>点选一套预设立即生效；每套的材质、饰纹与透明度都已调好。</td></tr>
+<tr><td>跟随壁纸</td><td>按当前桌面壁纸自动配色；换壁纸后界面跟着变。</td></tr>
+<tr><td>预设 only</td><td>主题只能整套选，不能逐项自调颜色 / 透明度——保证每个表面都协调。</td></tr>
+<tr><td>分区图标</td><td>任何主题下图标常态都去框显示，悬停 / 选中时底衬才浮起。</td></tr>
+</table></div>
+<p class="tip">自定义壁纸与主题互不覆盖：切换主题不会丢掉你选的壁纸。</p>
+</article>
 
-<h3>右侧浮标栏</h3>
-<p>分页名下方可显示扩展按钮（在「扩展功能」勾选「在分页栏显示」后出现）。
-各按钮的完整用法见对应功能章：录屏、纪要、计算器、待办、分页文件夹。记事本改为 DeskNote 快捷方式，见「记事本」章。
-
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>录屏 / note / 纪要 / 计算器 / 待办 / 文件夹</td><td>入口在浮标栏；说明分别见左侧同名章节。</td></tr></table>
-</article><article class="manual-chapter" id="manual-public">
+<article class="manual-chapter" id="manual-public">
 <h2>公共区域</h2>
-<p class='purpose'>存放「已从分区取出、但仍在桌面显示」的图标。
+<p class="purpose">存放「已从分区取出、但仍在桌面显示」的图标。
 是否全分页共享，由设置中的「启用公共区域」决定。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>启用公共区域</td><td>从分区拖出的图标在所有分页均可见。</td></tr>
+<tr><td>关闭公共区域</td><td>拖出后只在<strong>当前分页</strong>显示。</td></tr>
+<tr><td>拖出后落点</td><td>按屏幕左缘网格排列；会跳过被分区占用的格子。</td></tr>
+<tr><td>拖动图标</td><td>松手后吸附到最近空闲格。</td></tr>
+<tr><td>拖回分区</td><td>重新钉选。</td></tr>
+<tr><td>图标 · 右键</td><td>系统菜单；启用公共区域时不提供「移动到分区 / 移动到分页」（拖回分区仍可钉选）。</td></tr>
+</table></div>
+</article>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>启用公共区域</td><td>从分区拖出的图标在所有分页均可见。</td></tr><tr><td>关闭公共区域</td><td>拖出后只在<strong>当前分页</strong>显示。</td></tr><tr><td>拖出后落点</td><td>按屏幕左缘网格排列；会跳过被分区占用的格子。</td></tr><tr><td>拖动浮标</td><td>松手后吸附到最近空闲格。</td></tr><tr><td>拖回分区</td><td>重新钉选。</td></tr><tr><td>浮标 · 右键</td><td>系统菜单；启用公共区域时不提供「移动到分区 / 移动到分页」（拖回分区仍可钉选）。</td></tr></table>
-<p class='tip'>相关设置项在「设置与备份」；分区拖入拖出见「桌面分区」。</p>
-</article><article class="manual-chapter" id="manual-snapshot">
+<article class="manual-chapter" id="manual-snapshot">
 <h2>布局快照</h2>
-<p class='purpose'>把当前分区的位置、大小、样式等保存成快照，便于备份或一键还原。</p>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>主窗口 · 布局快照 · 保存</td><td>弹出命名框，默认当天时间戳，可改名后保存布局与外观。</td></tr><tr><td>卡片 · 分区/图标数量条</td><td>顶部显示该快照含多少分区与钉选图标。</td></tr><tr><td>卡片 · 预览</td><td>放大查看布局图。</td></tr><tr><td>卡片 · 应用 / 双击卡片</td><td>将桌面还原为该快照。</td></tr><tr><td>卡片 · 删除</td><td>删除该备份，不影响当前桌面。</td></tr></table>
-</article><article class="manual-chapter" id="manual-screenshot">
+<p class="purpose">把当前分区的位置、大小、样式等保存成快照，便于备份或一键还原。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>主窗口 · 布局快照 · 保存</td><td>弹出命名框，默认当天时间戳，可改名后保存布局与外观。</td></tr>
+<tr><td>卡片 · 分区 / 图标数量条</td><td>顶部显示该快照含多少分区与钉选图标。</td></tr>
+<tr><td>卡片 · 预览</td><td>放大查看布局图。</td></tr>
+<tr><td>卡片 · 应用 / 双击卡片</td><td>将桌面还原为该快照。</td></tr>
+<tr><td>卡片 · 删除</td><td>删除该备份，不影响当前桌面。</td></tr>
+</table></div>
+</article>
+
+<article class="manual-chapter" id="manual-screenshot">
 <h2>区域截图</h2>
-<p class='purpose'>冻结画面后框选区域，可复制、存文件或贴到桌面。快捷键始终可用；
-托盘始终有截图入口。贴图上限等在「扩展功能 · 区域截图」配置。</p>
+<p class="purpose">冻结画面后框选区域，框选完成后用<strong>工具条</strong>复制、保存、贴到桌面或取消。
+快捷键始终可用，托盘始终有截图入口。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> 区域截图</td><td>冻结画面后框选；工具条完成复制 / 保存 / 贴图。</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>2</kbd> 显示贴图</td><td>把最近一张截图贴到桌面；可叠多张。</td></tr>
+<tr><td>托盘 · 区域截图</td><td>等同 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>。</td></tr>
+<tr><td>贴图 · 右键</td><td>另存为图片或复制到剪贴板。</td></tr>
+<tr><td>扩展功能 · 自动贴图 / 同时张数</td><td>截图后是否自动贴图；最多同时 5 张。</td></tr>
+</table></div>
+<p class="tip">截图会先冻结画面（含右键菜单），再进入框选，避免误触 <kbd>Esc</kbd> 取消系统菜单。</p>
+</article>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>快捷键 · 区域截图（默认 Ctrl+Alt+1）</td><td>冻结画面后框选；可复制、保存或贴图。</td></tr><tr><td>快捷键 · 显示贴图（默认 Ctrl+Alt+2）</td><td>把最近一张截图贴到桌面；可叠多张。</td></tr><tr><td>托盘 · 区域截图</td><td>等同 Ctrl+Alt+1。</td></tr><tr><td>贴图 · 右键</td><td>另存为图片或复制到剪贴板。</td></tr><tr><td>扩展功能 · 自动贴图 / 同时张数</td><td>截图后是否自动贴图；最多同时 5 张。</td></tr></table>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>快捷键</th><th align='left'>当前绑定</th></tr><tr><td>区域截图</td><td><code>Ctrl+Alt+1</code></td></tr><tr><td>显示截图贴图</td><td><code>Ctrl+Alt+2</code></td></tr></table><p class='tip'>在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。勾选「分页栏 / 托盘显示」只控制入口显隐，快捷键始终可用。</p>
-<p>截图会先冻结画面（含右键菜单），再进入框选，避免误触 Escape 取消系统菜单。</p>
-</article><article class="manual-chapter" id="manual-record">
+<article class="manual-chapter" id="manual-record">
 <h2>桌面录屏</h2>
-<p class='purpose'>录制桌面画面为视频。需 FFmpeg（安装版已内置，也可 <code>winget install Gyan.FFmpeg</code>）。
+<p class="purpose">录制桌面画面为视频。需 FFmpeg（安装版已内置）。
 默认保存在安装目录下的「录屏」文件夹，可在扩展功能中改路径。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>3</kbd> 录屏</td><td>选屏后开始；再次操作结束。</td></tr>
+<tr><td>气泡簇 / 灵动岛「录屏」· 单击</td><td>开始 / 结束。</td></tr>
+<tr><td>气泡簇 / 灵动岛「录屏」· 右键</td><td>打开录屏保存目录。</td></tr>
+<tr><td>托盘 · 录屏</td><td>后台开始 / 结束。</td></tr>
+<tr><td>录制中 · 右上角 REC</td><td>点「结束录制」停止。</td></tr>
+<tr><td>结束对话框</td><td>可改文件名后「保留」；「取消」删除。关窗或 <kbd>Esc</kbd> 也会保留。</td></tr>
+<tr><td>扩展功能 · 保存目录</td><td>自定义录屏文件夹。</td></tr>
+</table></div>
+</article>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>快捷键 · 录屏（默认 Ctrl+Alt+3）</td><td>选屏后开始；再次操作结束。</td></tr><tr><td>浮标「录屏」· 单击</td><td>开始 / 结束（需在扩展功能勾选分页栏显示）。</td></tr><tr><td>浮标「录屏」· 右键</td><td>打开录屏保存目录。</td></tr><tr><td>托盘 · 录屏</td><td>后台开始 / 结束。</td></tr><tr><td>录制中 · 右上角 REC</td><td>点「结束录制」停止。</td></tr><tr><td>结束对话框</td><td>可改文件名后「保留」；「取消」删除。关窗或 Esc 也会保留。</td></tr><tr><td>扩展功能 · 保存目录</td><td>自定义录屏文件夹。</td></tr></table>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>快捷键</th><th align='left'>当前绑定</th></tr><tr><td>录屏（开始/结束）</td><td><code>Ctrl+Alt+3</code></td></tr></table><p class='tip'>在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。勾选「分页栏 / 托盘显示」只控制入口显隐，快捷键始终可用。</p>
-</article><article class="manual-chapter" id="manual-file_search">
+<article class="manual-chapter" id="manual-file_search">
 <h2>文件搜索</h2>
-<p class='purpose'>按文件名快速定位。使用开源工具 <code>fd</code>（安装版已内置）。</p>
+<p class="purpose">按文件名快速定位。使用开源工具 <code>fd</code>（安装版已内置）。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>4</kbd> 文件搜索</td><td>打开搜索框，输入文件名关键词。</td></tr>
+<tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>在结果列表中上下选择。</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>打开选中的文件。</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>打开选中文件所在的文件夹。</td></tr>
+<tr><td>本地搜索</td><td>默认搜桌面、文档、下载及当前已打开的资源管理器文件夹。</td></tr>
+<tr><td>全局搜索</td><td>本地结果不足时可扫本地磁盘（较慢）。</td></tr>
+<tr><td>扩展功能</td><td>配置快捷键与搜索范围相关选项。</td></tr>
+</table></div>
+</article>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>快捷键 · 文件搜索（默认 Ctrl+Alt+4）</td><td>打开搜索框。</td></tr><tr><td>本地搜索</td><td>默认搜桌面、文档、下载及当前已打开的资源管理器文件夹。</td></tr><tr><td>全局搜索</td><td>本地结果不足时可扫本地磁盘（较慢）。</td></tr><tr><td>扩展功能</td><td>配置快捷键与搜索范围相关选项。</td></tr></table>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>快捷键</th><th align='left'>当前绑定</th></tr><tr><td>文件搜索</td><td><code>Ctrl+Alt+4</code></td></tr></table><p class='tip'>在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。勾选「分页栏 / 托盘显示」只控制入口显隐，快捷键始终可用。</p>
-</article><article class="manual-chapter" id="manual-minutes">
+<article class="manual-chapter" id="manual-minutes">
 <h2>会议纪要</h2>
-<p class='purpose'>在指定文件夹生成 Word（.docx）格式纪要，便于会后整理。默认保存在安装目录下的「纪要」文件夹。</p>
+<p class="purpose">在指定文件夹生成 Word（.docx）格式纪要，便于会后整理。默认保存在安装目录下的「纪要」文件夹。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>气泡簇 / 灵动岛「纪要」· 单击</td><td>打开或新建纪要文档。</td></tr>
+<tr><td>气泡簇 / 灵动岛「纪要」· 右键</td><td>打开纪要所在文件夹。</td></tr>
+<tr><td>扩展功能 · 会议纪要</td><td>开关入口；留空保存目录则使用安装目录「纪要」，也可自定义。</td></tr>
+</table></div>
+</article>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>浮标「纪要」· 双击</td><td>打开或新建纪要文档（需勾选分页栏显示）。</td></tr><tr><td>浮标「纪要」· 右键</td><td>打开纪要所在文件夹。</td></tr><tr><td>扩展功能 · 会议纪要</td><td>开关入口；留空保存目录则使用安装目录「纪要」，也可自定义。</td></tr></table>
-</article><article class="manual-chapter" id="manual-calculator">
+<article class="manual-chapter" id="manual-calculator">
 <h2>计算器</h2>
-<p class='purpose'>调用系统计算器；再次操作可收起。快捷键始终可用。</p>
+<p class="purpose">调用系统计算器；再次操作可收起。快捷键始终可用。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd></td><td>打开或收起系统计算器。</td></tr>
+<tr><td>气泡簇 / 灵动岛「计算器」· 单击</td><td>同上。</td></tr>
+<tr><td>扩展功能 · 计算器</td><td>开关气泡簇 / 灵动岛上的入口。</td></tr>
+</table></div>
+</article>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>快捷键（默认 Ctrl+Alt+C）</td><td>打开或收起系统计算器。</td></tr><tr><td>浮标「计算器」· 双击</td><td>同上（需勾选分页栏显示）。</td></tr><tr><td>扩展功能 · 计算器</td><td>仅控制分页栏是否显示入口。</td></tr></table>
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>快捷键</th><th align='left'>当前绑定</th></tr><tr><td>计算器</td><td><code>Ctrl+Alt+C</code></td></tr></table><p class='tip'>在「设置 → 全局快捷键」或「扩展功能」对应卡片中修改；留空表示不绑定。勾选「分页栏 / 托盘显示」只控制入口显隐，快捷键始终可用。</p>
-</article><article class="manual-chapter" id="manual-todos">
+<article class="manual-chapter" id="manual-todos">
 <h2>桌面待办</h2>
-<p class='purpose'>桌面上的悬浮待办便签：添加、勾选完成、删除；可拖动标题栏移动。</p>
+<p class="purpose">桌面上的悬浮待办便签：添加、勾选完成、删除；可拖动标题栏移动。
+打开时会自动<strong>避开分区</strong>选位，不压住你的图标；<strong>钉住</strong>后固定在当前位置，不再自动避让。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>气泡簇 / 灵动岛「待办」· 单击</td><td>显示或置顶待办面板。</td></tr>
+<tr><td>面板内 · 添加 / 勾选 / 删除</td><td>维护待办列表。</td></tr>
+<tr><td>钉住开关</td><td>钉住 = 固定当前位置，下次打开不自动避让；解除后下次打开恢复避分区选位。亲手拖动过的位置会自动钉住。</td></tr>
+<tr><td>扩展功能 · 桌面待办</td><td>开关气泡簇 / 灵动岛上的入口。</td></tr>
+</table></div>
+</article>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>浮标「待办」· 单击</td><td>显示或置顶待办面板（需勾选分页栏显示）。</td></tr><tr><td>面板内 · 添加 / 勾选 / 删除</td><td>维护待办列表。</td></tr><tr><td>扩展功能 · 桌面待办</td><td>开关分页栏入口。</td></tr></table>
-<p class='tip'>数据保存在用户配置目录下的 <code>todos.json</code>。</p>
-</article><article class="manual-chapter" id="manual-pet">
+<article class="manual-chapter" id="manual-pet">
 <h2>桌面宠物</h2>
-<p class='purpose'>桌面上的小伴侣：互动为摸摸、玩手机/睡觉、跌落；贝贝休息时会在玩手机与睡觉之间轮流切换。</p>
+<p class="purpose">七只桌面小伙伴，每只都有自己的<strong>专属等待</strong>动作。换角色在「设置」里，
+不在宠物右键菜单里；分页气泡簇贴在宠物身侧（见「分页」）。</p>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>桌面宠物菜单 · 启用桌面宠物</td><td>启用后在桌面显示宠物；隐藏后可在本页点「显示到桌面」找回。</td></tr><tr><td>桌面宠物菜单 · 可互动动作</td><td>可勾选：摸摸、等待、跌落（默认全开）。未勾选的动作不会出现在「⋯」菜单；「隐藏」始终可用。</td></tr><tr><td>桌面宠物菜单 · 宠物大小</td><td>滑块调节桌面宠物显示比例（约 50%～160%，默认 100%）。在设置页调节时会即时预览，不会把分区抬到设置窗上面。</td></tr><tr><td>桌面宠物菜单 · 形象选择</td><td>贝贝：玩手机 / 睡觉为两个动作，等待时自动轮流；其他形象仍为单一等待姿态。</td></tr><tr><td>桌面宠物菜单 · 显示到桌面</td><td>设置页一键重新显示（隐藏后若找不到可用此入口）。</td></tr><tr><td>自主行为</td><td>靠近鼠标会转头理你；久不互动时贝贝会轮流「玩手机」与「睡觉」；不会自己走动（跌落需手动点「⋯」或甩出）。</td></tr><tr><td>宠物上的浮标栏</td><td>默认把右侧浮标栏整条放到宠物头上（分页、文件夹快捷方式、录屏、纪要、计算器、待办）。关闭该项后浮标栏回到屏幕右侧。分页左键切换、右键新建分区；录屏/纪要右键打开对应文件夹。记事本请用 DeskNote 快捷方式打开。</td></tr><tr><td>摸摸</td><td>单击宠物，或在「⋯」里点「♡」。会开心弹跳并冒爱心。</td></tr><tr><td>等待</td><td>贝贝：「⋯」里可点「玩手机」或「睡觉」，休息中会轮流切换；点「起」站起来。其他形象仍为「等 / 起」。</td></tr><tr><td>跌落</td><td>「⋯」里点「落」，或拖动后甩出：揪着衣领拖动，松开后抛物线跌落（Shimeji 式）。</td></tr><tr><td>拖文件到宠物</td><td>把桌面浮标或分区里的图标拖到宠物身上：揉成纸团丢进垃圾桶，文件进系统回收站（可还原）。不要拖到头上的分页浮标。从资源管理器文件夹拖到桌面空白处 / 分区仍归 Explorer，不会被宠物抢走。</td></tr><tr><td>拖动宠物</td><td>按住拖动时显示被揪领姿态；甩出则抛物线落地，松手在空中也会落下。</td></tr><tr><td>右键 / 点「⋯」图标</td><td>展开已勾选的动作图标；「隐藏」始终可用。</td></tr></table>
-<p class='tip'>互动动作、大小与位置保存在用户配置中；关闭扩展后宠物不会显示。贝贝：玩手机与睡觉为两个菜单项，休息时自动轮流。</p>
-</article><article class="manual-chapter" id="manual-folders">
-<h2>分页文件夹</h2>
-<p class='purpose'>在右侧浮标栏添加常用文件夹快捷方式，双击打开。</p>
+<h3>七只宠物</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>宠物</th><th>专属等待</th></tr>
+<tr><td>贝贝</td><td>趴着打游戏</td></tr>
+<tr><td>小美</td><td>捉蝴蝶</td></tr>
+<tr><td>剑仙</td><td>树下小憩</td></tr>
+<tr><td>蕉蕉</td><td>抱香蕉</td></tr>
+<tr><td>墨墨</td><td>舔爪洗脸</td></tr>
+<tr><td>老哲</td><td>研读卷轴</td></tr>
+<tr><td>布里茨</td><td>蒸汽泄压</td></tr>
+</table></div>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>扩展功能 · 添加文件夹</td><td>写入分页栏快捷方式列表。</td></tr><tr><td>浮标 · 文件夹 · 双击</td><td>打开该文件夹。</td></tr><tr><td>浮标 · 文件夹 · 右键</td><td>在资源管理器中定位。</td></tr><tr><td>扩展功能 · 删除</td><td>移除该快捷方式（不删真实文件夹）。</td></tr></table>
-</article><article class="manual-chapter" id="manual-settings">
+<h3>五种交互（每只相同）</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>交互</th><th>作用</th></tr>
+<tr><td>点击摸摸</td><td>单击宠物，它会开心地回应你。</td></tr>
+<tr><td>拖拽</td><td>按住拖动，把宠物放到桌面任意位置；气泡簇在落点决定贴左还是贴右。</td></tr>
+<tr><td>松手抛落</td><td>拖动后甩出或在空中松手，宠物会抛物线落下。</td></tr>
+<tr><td>拖文件删除</td><td>把桌面或分区里的图标拖到宠物身上，文件进系统回收站（可还原）。从资源管理器文件夹拖到桌面空白 / 分区仍归 Explorer，不会被宠物抢走。</td></tr>
+<tr><td>专属等待</td><td>闲置时进入它自己的等待动作（见上表）。</td></tr>
+</table></div>
+
+<h3>右键菜单与设置</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>宠物 · 右键</td><td>三项：<strong>待机</strong>（站好待命）、<strong>专属等待</strong>（立即进入等待动作）、<strong>关闭</strong>（隐藏宠物）。</td></tr>
+<tr><td>设置 · 桌面宠物</td><td>启用 / 关闭宠物、换角色、调大小；隐藏后可在这里重新显示到桌面。</td></tr>
+</table></div>
+</article>
+
+<article class="manual-chapter" id="manual-verifier">
+<h2>验证器与保险箱</h2>
+<p class="purpose">两步验证码与账号条目放一处：点气泡簇 / 灵动岛「验证器」打开面板，
+验证码离线也能看（例如示例条目 user@example.com 的验证码 <code>123 456</code>）。</p>
+
+<h3>解锁与导入</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>导入账号</td><td>导入前先<strong>登录 / 解锁</strong>，确认是本人操作后才写入。</td></tr>
+<tr><td>锁定态</td><td>面板锁定时只显示锁定提示，<strong>点击即可解锁</strong>；解锁后才显示验证码。</td></tr>
+<tr><td>本机模式</td><td>不登录也能在本机使用：条目只保存在这台电脑上。</td></tr>
+</table></div>
+
+<h3>面板日常操作</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>点击任意一行</td><td>复制该条目的验证码。</td></tr>
+<tr><td>悬停一行</td><td>出现复制 / 删除按钮。</td></tr>
+<tr><td>面板顶部搜索</td><td>按账号或应用名过滤条目。</td></tr>
+<tr><td>账号保险箱</td><td>账号条目掩码显示，本地加密保存；查看明文需先解锁。</td></tr>
+</table></div>
+
+<h3>导出二维码图片（备份 / 迁移）</h3>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>面板头部「导出二维码」</td><td>先解锁，再选择保存位置，导出为二维码图片（PNG），可用其它验证器 App 扫码导入。</td></tr>
+<tr><td>后续新增账号</td><td>每次导出都会实时拉取最新条目，之后新增的账号在下一次导出时自动包含，无需手动补选。</td></tr>
+</table></div>
+<p class="warn"><strong>安全警告：</strong>导出的二维码图片等同于你的验证码密钥——任何人拿到图片都能生成你的验证码。
+请只保存在自己可控的位置（如加密的备份盘），不要发给他人、不要存进公共网盘或聊天记录。</p>
+</article>
+
+<article class="manual-chapter" id="manual-folders">
+<h2>常用文件夹</h2>
+<p class="purpose">在气泡簇 / 灵动岛上添加常用文件夹快捷方式，单击打开。</p>
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>扩展功能 · 添加文件夹</td><td>写入气泡簇 / 灵动岛快捷方式列表。</td></tr>
+<tr><td>工具钮 · 文件夹 · 单击</td><td>打开该文件夹。</td></tr>
+<tr><td>工具钮 · 文件夹 · 右键</td><td>在资源管理器中定位。</td></tr>
+<tr><td>扩展功能 · 删除</td><td>移除该快捷方式（不删真实文件夹）。</td></tr>
+</table></div>
+</article>
+
+<article class="manual-chapter" id="manual-settings">
 <h2>设置与备份</h2>
-<p class='purpose'>应用外观、启动行为，以及配置的导出与迁移。
+<p class="purpose">应用外观、启动行为，以及配置的导出与迁移。
 各扩展功能自己的开关、路径、热键，优先在「扩展功能」对应卡片里改；
 全局热键也可在本页「全局快捷键」统一改。</p>
 
-<table class='op-table' cellspacing='0' cellpadding='6'><tr><th align='left'>操作 / 入口</th><th align='left'>作用</th></tr><tr><td>主题</td><td>切换界面配色。</td></tr><tr><td>开机启动</td><td>登录 Windows 后自动运行。</td></tr><tr><td>关闭到托盘</td><td>关主窗口时进托盘继续运行。</td></tr><tr><td>启用公共区域</td><td>拖出分区的图标是否全分页共享（详见「公共区域」）。</td></tr><tr><td>全局快捷键</td><td>整理、分区、分页、截图、录屏、搜索、计算器等。</td></tr><tr><td>整理白名单 / 自动整理相关</td><td>与「桌面分区 · 一键整理」配合。</td></tr><tr><td>导出 / 导入配置</td><td>备份或迁移应用偏好设置（不含分区布局与快照）。</td></tr><tr><td>托盘 · 显示主窗口 / 帮助 / 关于</td><td>不打开侧栏也能进管理与说明。</td></tr></table>
+<h3>默认行为（无需开关）</h3>
+<p>下面三件事是 DeskTidy 的默认行为，不设开关、不用操心：</p>
+<ul>
+<li><strong>启动时检查更新</strong>：有新版本会提示，不会静默替换正在运行的程序。</li>
+<li><strong>关窗驻留托盘</strong>：关主窗口后进系统托盘继续运行；从托盘菜单可重新打开或退出。</li>
+<li><strong>监视桌面变化</strong>：桌面新增 / 删除文件时自动同步分区与分页显示。</li>
+</ul>
+
+<div class="manual-table-scroll"><table class="op-table">
+<tr><th>操作 / 入口</th><th>作用</th></tr>
+<tr><td>主题</td><td>六套预设 + 跟随壁纸，整套联动（见「主题」）。</td></tr>
+<tr><td>桌面宠物</td><td>启用 / 关闭、换角色、调大小（见「桌面宠物」）。</td></tr>
+<tr><td>开机启动</td><td>登录 Windows 后自动运行。</td></tr>
+<tr><td>启用公共区域</td><td>拖出分区的图标是否全分页共享（见「公共区域」）。</td></tr>
+<tr><td>全局快捷键</td><td>整理、分区、分页、截图、录屏、搜索、计算器等。</td></tr>
+<tr><td>整理白名单</td><td>与「桌面分区 · 一键整理」配合。</td></tr>
+<tr><td>导出 / 导入配置</td><td>备份或迁移应用偏好设置（不含分区布局与快照）。</td></tr>
+<tr><td>托盘 · 显示主窗口 / 帮助 / 关于</td><td>不打开侧栏也能进管理与说明。</td></tr>
+</table></div>
 
 <h3>文件位置</h3>
 <ul>
@@ -159,13 +522,178 @@ DeskNote 请在 DeskNote 窗口按 F1 打开<strong>另一份</strong>帮助。<
 <li>默认安装目录：<code>%LOCALAPPDATA%\Programs\DeskTidy</code></li>
 <li>笔记 / 录屏默认子文件夹：安装目录下「笔记」「录屏」</li>
 </ul>
-<p class='tip'>卸载时可选择是否清除本地数据。确认后将删除配置目录、分区存储、布局快照，
+<p class="tip">卸载时可选择是否清除本地数据。确认后将删除配置目录、分区存储、布局快照，
 以及安装目录下默认的「笔记」「录屏」；自定义路径不会自动删，卸载后会提示供手动清理。</p>
-</article><article class="manual-chapter" id="manual-desknote-pointer">
+</article>
+
+<article class="manual-chapter" id="manual-desknote-pointer">
 <h2>DeskNote（独立帮助）</h2>
 <p class="purpose">DeskNote 是独立记事本，使用说明不放在本页。</p>
-<p>请打开 DeskNote 后按 <strong>F1</strong>，或打开
-<a href="file:///E:/Desktidy/docs/desknote.html">DeskNote 介绍与使用手册</a>（另开一份网页）。</p>
+<p>请打开 DeskNote 后按 <kbd>F1</kbd> 查看它的帮助，或在介绍站切换到 DeskNote 页看介绍与手册。</p>
 </article>
+      </div>
+      </div>
+      <!-- 搜索 / 当前章高亮逻辑。放在 text/plain 块里而不是普通 script：
+           介绍页外壳用 innerHTML 注入本片段时普通 script 不执行，但块的
+           textContent 可读，内联 oninput/onclick 首次触发时用 new Function
+           激活；本地文件打开时文末的普通 script 会立即激活同一份代码。
+           单一来源，两种环境同一行为。代码里不要出现 script 结束标签字样。 -->
+      <script type="text/plain" id="dt-manual-src">
+(function () {
+  var root = document.getElementById('manual');
+  if (!root) return;
+  // 外壳切产品会换新 DOM 重注入：旧闭包绑的是已脱离文档的节点，
+  // 同一 root 才跳过，否则重绑（旧 IntersectionObserver 先断开）。
+  if (window.__dtManualRoot === root && window.__dtManualSearch) return;
+  if (window.__dtManualIo) { window.__dtManualIo.disconnect(); window.__dtManualIo = null; }
+  window.__dtManualRoot = root;
+  var input = root.querySelector('.manual-search-input');
+  var clearBtn = root.querySelector('.manual-search-clear');
+  var status = root.querySelector('.manual-search-status');
+  var chapters = Array.prototype.slice.call(root.querySelectorAll('.manual-chapter'));
+  var tocLinks = Array.prototype.slice.call(root.querySelectorAll('.manual-toc a'));
+  if (!input || !chapters.length) return;
+
+  function clearMarks() {
+    var marks = root.querySelectorAll('mark.manual-hit');
+    Array.prototype.forEach.call(marks, function (m) {
+      var p = m.parentNode;
+      if (!p) return;
+      p.replaceChild(document.createTextNode(m.textContent), m);
+      p.normalize();
+    });
+  }
+
+  function highlight(chapter, terms) {
+    var walker = document.createTreeWalker(chapter, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        var tag = node.parentNode && node.parentNode.nodeName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'MARK') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    var nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(function (node) {
+      var text = node.nodeValue;
+      var lower = text.toLowerCase();
+      var ranges = [];
+      terms.forEach(function (term) {
+        var at = lower.indexOf(term);
+        while (at !== -1) {
+          ranges.push([at, at + term.length]);
+          at = lower.indexOf(term, at + term.length);
+        }
+      });
+      if (!ranges.length) return;
+      ranges.sort(function (a, b) { return a[0] - b[0]; });
+      var frag = document.createDocumentFragment();
+      var pos = 0;
+      ranges.forEach(function (r) {
+        if (r[0] < pos) return;
+        frag.appendChild(document.createTextNode(text.slice(pos, r[0])));
+        var mark = document.createElement('mark');
+        mark.className = 'manual-hit';
+        mark.textContent = text.slice(r[0], r[1]);
+        frag.appendChild(mark);
+        pos = r[1];
+      });
+      frag.appendChild(document.createTextNode(text.slice(pos)));
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+
+  function showAll() {
+    chapters.forEach(function (ch) {
+      ch.hidden = false;
+      Array.prototype.forEach.call(ch.querySelectorAll('tr[hidden]'), function (r) {
+        r.hidden = false;
+      });
+    });
+  }
+
+  function search() {
+    var q = input.value.trim().toLowerCase();
+    clearMarks();
+    if (!q) {
+      showAll();
+      root.classList.remove('manual-searching');
+      if (status) status.textContent = '';
+      if (clearBtn) clearBtn.hidden = true;
+      return;
+    }
+    var terms = q.split(/\s+/);
+    var hitChapters = 0;
+    chapters.forEach(function (ch) {
+      var text = ch.textContent.toLowerCase();
+      var ok = terms.every(function (t) { return text.indexOf(t) !== -1; });
+      ch.hidden = !ok;
+      if (!ok) return;
+      hitChapters += 1;
+      Array.prototype.forEach.call(ch.querySelectorAll('table.op-table'), function (tb) {
+        var rows = Array.prototype.slice.call(tb.querySelectorAll('tr')).slice(1);
+        function rowHit(r) {
+          var rt = r.textContent.toLowerCase();
+          return terms.every(function (t) { return rt.indexOf(t) !== -1; });
+        }
+        var any = rows.some(rowHit);
+        rows.forEach(function (r) { r.hidden = any && !rowHit(r); });
+      });
+      highlight(ch, terms);
+    });
+    root.classList.add('manual-searching');
+    if (status) {
+      status.textContent = hitChapters
+        ? '找到 ' + hitChapters + ' 章相关内容，命中词已高亮。'
+        : '没有找到相关内容，换个关键词试试。';
+    }
+    if (clearBtn) clearBtn.hidden = false;
+  }
+
+  function setActive(id) {
+    tocLinks.forEach(function (a) {
+      var on = a.getAttribute('href') === '#' + id;
+      a.classList.toggle('manual-toc-active', on);
+      if (on) a.setAttribute('aria-current', 'true');
+      else a.removeAttribute('aria-current');
+    });
+  }
+
+  window.__dtManualSearch = search;
+  window.__dtManualClear = function () {
+    input.value = '';
+    search();
+    input.focus();
+  };
+  // TOC 点击后平滑滚动途中会路过其它章，短暂锁定高亮，避免被滚动侦测覆盖。
+  var spyLockUntil = 0;
+  window.__dtManualSetActive = function (id) {
+    spyLockUntil = Date.now() + 1200;
+    setActive(id);
+  };
+
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      if (root.classList.contains('manual-searching')) return;
+      if (Date.now() < spyLockUntil) return;
+      entries.forEach(function (e) {
+        if (e.isIntersecting) setActive(e.target.id);
+      });
+    }, { rootMargin: '-15% 0px -75% 0px' });
+    chapters.forEach(function (ch) { io.observe(ch); });
+    window.__dtManualIo = io;
+  }
+})();
+      </script>
+      <script>
+        // 本地文件打开（help_center 注入）时立即激活搜索与滚动高亮；
+        // 介绍页外壳 innerHTML 注入时本 script 不执行，改由内联事件激活。
+        try {
+          var dtSrc = document.getElementById('dt-manual-src');
+          if (dtSrc && window.__dtManualRoot !== document.getElementById('manual')) new Function(dtSrc.textContent)();
+        } catch (e) {}
+      </script>
     </section>
     <!-- /HELP_MANUAL -->

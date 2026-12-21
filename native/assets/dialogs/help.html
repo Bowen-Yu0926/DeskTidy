@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -12,7 +12,7 @@
   * { box-sizing: border-box; }
   html, body {
     margin: 0; height: 100%;
-    font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "Segoe UI", sans-serif;
     background: var(--bg); color: var(--text); font-size: 13px;
   }
   #wrap { height: 100%; display: flex; flex-direction: column; padding: 16px 18px 14px; gap: 12px; }
@@ -21,24 +21,44 @@
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .btn {
     border: 1px solid var(--border); background: var(--card, #fff); border-radius: 8px; height: 34px;
-    padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer;
+    padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer; color: var(--text);
     transition: all 140ms ease;
   }
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); color: var(--text); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn.primary:hover { background: var(--primary-hover, #3D68AC); border-color: var(--primary-hover, #3D68AC); color: #fff; }
+  .toc { display: flex; flex-wrap: wrap; gap: 6px; }
+  .toc a {
+    color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--border); border-radius: 999px; padding: 3px 11px;
+    background: var(--card); transition: all 140ms ease;
+  }
+  .toc a:hover { color: var(--accent-hover, #3D68AC); background: var(--accent-soft, #E7EEF7); border-color: var(--accent-border, #A9C3E8); }
   .card {
-    flex: 1; min-height: 0; overflow: auto;
+    flex: 1; min-height: 0; overflow: auto; scroll-behavior: smooth;
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     padding: 14px 18px;
     animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
-  h2 { font-size: 14px; margin: 16px 0 8px; color: var(--accent-hover, #3D68AC); }
-  h2:first-child { margin-top: 0; }
+  h2 {
+    font-size: 14px; margin: 16px 0 8px; color: var(--accent-hover, #3D68AC);
+    scroll-margin-top: 10px;
+  }
+  h2:first-of-type { margin-top: 4px; }
   p, li { color: var(--text); line-height: 1.55; }
   ul { padding-left: 1.2em; margin: 0 0 8px; }
+  li { margin: 2px 0; }
   code {
     background: var(--bg, #F3F6F8); padding: 1px 6px; border-radius: 4px; font-size: 12px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+  }
+  kbd {
+    display: inline-block; min-width: 1.5em; text-align: center;
+    padding: 0 5px; margin: 0 1px;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; font-weight: 600;
+    color: var(--text); background: var(--card);
+    border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px;
+    white-space: nowrap;
   }
   .muted { color: var(--muted); font-size: 12px; }
   .foot { display: flex; justify-content: flex-end; }
@@ -83,37 +103,60 @@
 <body>
 <div id="wrap">
   <h1 class="title">DeskTidy 使用手册</h1>
-  <p class="hint">本页可打开介绍与使用手册（系统浏览器）。DeskNote 笔记帮助请在 DeskNote 窗口按 F1 单独打开。</p>
+  <p class="hint">本页可打开介绍与使用手册（系统浏览器）。DeskNote 笔记帮助请在 DeskNote 窗口按 <kbd>F1</kbd> 单独打开。</p>
   <div class="actions">
     <button class="btn primary" id="open-docs">在浏览器中打开</button>
     <button class="btn" id="guide" title="在桌面上再次查看分步小提示">入门指引</button>
     <button class="btn" id="updates" title="联网查询是否发布了新版本">检查更新</button>
   </div>
+  <nav class="toc" aria-label="本页目录">
+    <a href="#help-fences">分区</a>
+    <a href="#help-pages">分页与主题</a>
+    <a href="#help-pet">宠物</a>
+    <a href="#help-tools">工具</a>
+    <a href="#help-defaults">默认行为</a>
+    <a href="#help-shortcuts">默认快捷键</a>
+  </nav>
   <div class="card">
     <p class="muted">数据目录：<code>%LocalAppData%\DeskTidyNative\</code></p>
-    <h2>分区</h2>
+    <h2 id="help-fences">分区</h2>
     <ul>
-      <li>拖动边角缩放；把桌面图标拖入即可钉选</li>
+      <li>拖动边角缩放；把桌面图标拖入即可钉选（文件仍留在桌面）</li>
       <li>设置 → 桌面分区 →「新建分区」框选区域，或桌面右键 DeskTidy → 新建分区</li>
-      <li>右键：重命名、换页、样式；图标右键：打开 / 复制剪切 / 取消钉选</li>
-      <li>Ctrl+V 或右键「粘贴文件」从资源管理器剪贴板钉入</li>
+      <li>图标常态去框显示，悬停 / 选中时底衬才浮起</li>
+      <li><kbd>Ctrl</kbd>+<kbd>V</kbd> 或右键「粘贴文件」从资源管理器剪贴板钉入</li>
+      <li>一键整理：按规则写入钉选；白名单跳过指定项</li>
     </ul>
-    <h2>整理</h2>
+    <h2 id="help-pages">分页与主题</h2>
     <ul>
-      <li>一键整理：按规则写入钉选（文件仍留在桌面）</li>
-      <li>规则：扩展名（.pdf）、类型（kind:image）、通配（Invoice*）→ 分区</li>
-      <li>白名单跳过指定文件名；可开启动自动整理与监视新文件</li>
+      <li>换页二选一：宠物身侧的<strong>气泡簇</strong>（默认右侧，放不下整簇翻左），或屏幕右侧的<strong>灵动岛</strong></li>
+      <li>点页名换页，右键页名在该页新建分区；工具钮也在气泡簇 / 灵动岛上</li>
+      <li>六套主题预设（云白 / 曜石 / 青瓷 / 暮金 / 深海 / 琉璃）+ 跟随壁纸，设置里整套切换，不可逐项自调；分区、气泡簇 / 灵动岛、菜单、待办、验证器一起联动</li>
     </ul>
-    <h2>工具</h2>
+    <h2 id="help-pet">宠物</h2>
     <ul>
-      <li>区域截图、贴图、录屏、搜索、待办、笔记、账号保险库</li>
-      <li>Dock / 宠物 / 页条：快捷入口与翻页</li>
+      <li>七只：贝贝 / 小美 / 剑仙 / 蕉蕉 / 墨墨 / 老哲 / 布里茨，各有专属等待动作；换角色在设置里</li>
+      <li>五种交互：点击摸摸、拖拽、松手抛落、拖文件到身上删除（进回收站）、专属等待</li>
+      <li>右键菜单三项：待机 / 专属等待 / 关闭</li>
     </ul>
-    <h2>默认快捷键</h2>
+    <h2 id="help-tools">工具</h2>
     <ul>
-      <li>Ctrl+Shift+O 整理 · F 分区显隐 · H 桌面图标</li>
-      <li>Ctrl+Space Peek · Ctrl+Shift+←/→ 换页</li>
-      <li>Ctrl+Alt+1 区域截图 · 2 贴图 · 3 录屏 · 4 搜索 · C 计算器</li>
+      <li>区域截图：框选后用工具条复制 / 保存 / 贴图；还有录屏、纪要、计算器、常用文件夹</li>
+      <li>文件搜索：<kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 打开、<kbd>Ctrl</kbd>+<kbd>Enter</kbd> 打开所在文件夹</li>
+      <li>桌面待办：打开自动避开分区，钉住后固定位置</li>
+      <li>验证器：导入先登录 / 解锁，锁定态点击解锁；点一行复制验证码，悬停可复制 / 删除，顶部可搜索；面板头部可导出二维码图片备份（先解锁，二维码等同密钥，勿外传）</li>
+    </ul>
+    <h2 id="help-defaults">默认行为（无需开关）</h2>
+    <ul>
+      <li>启动时检查更新</li>
+      <li>关主窗口驻留托盘，托盘菜单可重新打开或退出</li>
+      <li>监视桌面变化，新文件自动刷新显示；归入分区仍等你点一键整理</li>
+    </ul>
+    <h2 id="help-shortcuts">默认快捷键</h2>
+    <ul>
+      <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> 整理 · <kbd>Ctrl</kbd>+<kbd>Space</kbd> Peek · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> 桌面图标</li>
+      <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> 换页</li>
+      <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> 区域截图 · <kbd>2</kbd> 贴图 · <kbd>3</kbd> 录屏 · <kbd>4</kbd> 搜索 · <kbd>C</kbd> 计算器</li>
       <li>设置 → 快捷键 可改绑</li>
     </ul>
   </div>

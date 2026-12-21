@@ -1,26 +1,32 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskNote Help</title>
 <style>
-:root{--bg:#F3F6F8;--card:#FFFFFF;--border:#DCE3E9;--text:#22303E;--muted:#5C7185;--accent:#4F7EC4;--accent-border:#A9C3E8;--hover:#EDF1F4;}
-body{font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;font-size:13px;line-height:1.55;color:var(--text);background:var(--bg);margin:8px 12px 16px;}
+:root{--bg:#F3F6F8;--card:#FFFFFF;--border:#DCE3E9;--text:#22303E;--muted:#5C7185;--accent:#4F7EC4;--accent-soft:#E7EEF7;--accent-border:#A9C3E8;--hover:#EDF1F4;}
+*{box-sizing:border-box;}
+body{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:13px;line-height:1.55;color:var(--text);background:var(--bg);margin:14px 16px 20px;}
 h1{font-size:18px;margin:0 0 6px;}
-h2{font-size:1.3em;margin:0.9em 0 0.4em;padding-bottom:4px;border-bottom:1px solid var(--border);}
-h3{font-size:1.05em;margin:0.9em 0 0.3em;}
+h2{font-size:15px;margin:0 0 8px;padding-bottom:6px;border-bottom:1px solid var(--border);scroll-margin-top:10px;}
+h3{font-size:13px;margin:0.9em 0 0.3em;}
+p{margin:0.4em 0;}
 p.purpose{color:var(--muted);margin-top:0;}
-p.tip{background:var(--bg);border-left:3px solid var(--accent-border);padding:8px 10px;color:var(--text);}
-code{font-family:Consolas,'Cascadia Mono',monospace;background:var(--hover);padding:0.05em 0.3em;border-radius:3px;}
-table.op-table{width:100%;border-collapse:collapse;margin:0.5em 0 0.8em;}
-table.op-table th,table.op-table td{border:1px solid var(--border);text-align:left;vertical-align:top;padding:6px 8px;}
-table.op-table th{background:var(--hover);}
-nav.toc{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 14px;margin:10px 0;}
-nav.toc ol{margin:4px 0;padding-left:1.4em;}
-nav.toc a{color:var(--accent-hover,#3D68AC);text-decoration:none;}
+article.manual-chapter{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin:0 0 12px;}
+article.manual-chapter p.purpose{background:var(--accent-soft);border-left:3px solid var(--accent);border-radius:0 8px 8px 0;padding:8px 10px;color:var(--text);}
+p.tip{background:var(--bg);border-left:3px solid var(--accent-border);border-radius:0 8px 8px 0;padding:8px 10px;color:var(--text);}
+code{font-family:Consolas,"Cascadia Mono",monospace;background:var(--hover);padding:0.05em 0.3em;border-radius:4px;}
+kbd{display:inline-block;min-width:1.5em;text-align:center;padding:0 5px;margin:0 1px;font-family:Consolas,"Cascadia Mono",monospace;font-size:11px;font-weight:600;color:var(--text);background:var(--card);border:1px solid var(--border);border-bottom-width:2px;border-radius:5px;white-space:nowrap;}
+table.op-table{width:100%;border-collapse:collapse;margin:0.5em 0 0.8em;font-size:13px;}
+table.op-table th,table.op-table td{border-bottom:1px solid var(--border);text-align:left;vertical-align:top;padding:6px 8px;}
+table.op-table th{background:var(--hover);color:var(--muted);font-weight:600;width:34%;}
+table.op-table td:first-child{font-weight:600;}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 14px;}
+nav.toc a{color:var(--muted);text-decoration:none;font-size:12px;font-weight:600;border:1px solid var(--border);border-radius:999px;padding:3px 11px;background:var(--card);}
+nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);border-color:var(--accent-border);}
 .table-scroll{overflow-x:auto;margin:0.5em 0 0.8em;}
 .table-scroll table.op-table{min-width:480px;margin:0;}
-nav.toc a:hover{text-decoration:underline;}
 
   /* Batch-3 component spec: one focus ring for every interactive element. */
   button:focus-visible, input:focus-visible, select:focus-visible,
@@ -53,43 +59,46 @@ nav.toc a:hover{text-decoration:underline;}
 <body>
 <h1>DeskNote Help</h1>
 <p class="purpose">DeskNote is a standalone notepad installed alongside DeskTidy.
-This help covers only DeskNote. For DeskTidy desktop fences etc., see DeskTidy main window → Help.</p>
-<nav class="toc"><ol>
-<li><a href="#manual-overview">Overview</a></li>
-<li><a href="#manual-tabs_files">Tabs &amp; Files</a></li>
-<li><a href="#manual-library">Note Library Sidebar</a></li>
-<li><a href="#manual-edit_find">Edit &amp; Find</a></li>
-<li><a href="#manual-markdown">Markdown Preview &amp; Editing</a></li>
-<li><a href="#manual-edit_modes">Editing Modes</a></li>
-<li><a href="#manual-headings">Headings &amp; Outline</a></li>
-<li><a href="#manual-shortcuts">Keyboard Shortcuts</a></li>
-<li><a href="#manual-desktidy">DeskTidy Integration</a></li>
-</ol></nav>
+This help covers only DeskNote. For DeskTidy desktop sections etc., see DeskTidy main window → Help.</p>
+<nav class="toc" aria-label="Contents">
+<a href="#manual-overview">Overview</a>
+<a href="#manual-tabs_files">Tabs &amp; Files</a>
+<a href="#manual-library">Note Library Sidebar</a>
+<a href="#manual-edit_find">Edit &amp; Find</a>
+<a href="#manual-markdown">Markdown Editing &amp; Export</a>
+<a href="#manual-edit_modes">Editing Modes</a>
+<a href="#manual-headings">Headings &amp; Outline</a>
+<a href="#manual-shortcuts">Keyboard Shortcuts</a>
+<a href="#manual-desktidy">DeskTidy Integration</a>
+</nav>
 
 <article class="manual-chapter" id="manual-overview">
 <h2>Overview</h2>
-<p class="purpose">DeskNote is an optional standalone notepad installed with DeskTidy: multi-tab editing of common text/code,
-with a note-library sidebar, preview/edit toggle, WYSIWYG, focus/typewriter modes and smart paste for <code>.md</code>.</p>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Action</th><th align="left">Notes</th></tr>
+<p class="purpose">DeskNote is a standalone notepad installed with DeskTidy: multi-tab editing of common text/code,
+with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes and smart paste for <code>.md</code>.</p>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Action</th><th>Notes</th></tr>
 <tr><td>How to open</td><td>DeskNote shortcut on desktop / Start menu; or enable the shortcut in DeskTidy → Extensions.</td></tr>
-<tr><td>Default save location</td><td>The 「笔记」(Notes) folder under the install directory (changeable in DeskTidy → Extensions).</td></tr>
+<tr><td>Default save location</td><td>The Notes folder under the install directory (changeable in DeskTidy → Extensions).</td></tr>
 <tr><td>Window close</td><td>Closing the window keeps tab contents for next launch; closing a tab cleans up its draft/note file per rules.</td></tr>
 </table></div>
-<p class="tip">This help covers DeskNote only. DeskTidy desktop-fence features are in the DeskTidy main-window Help.</p>
+<p class="tip">This help covers DeskNote only. DeskTidy desktop-section features are in the DeskTidy main-window Help.</p>
 </article>
 
 <article class="manual-chapter" id="manual-tabs_files">
 <h2>Tabs &amp; Files</h2>
 <p class="purpose">One window can hold several tabs, like Notepad++.</p>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Action</th><th align="left">Notes</th></tr>
-<tr><td>File · New / Ctrl+N</td><td>Create and open a new Markdown file in the notes folder (e.g. 未命名.md).</td></tr>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Action</th><th>Notes</th></tr>
+<tr><td>File · New / <kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>Create and open a new Markdown file in the notes folder (e.g. Untitled.md).</td></tr>
 <tr><td>Double-click empty tab bar</td><td>Same — create a new file in the notes folder.</td></tr>
-<tr><td>File · Open / Ctrl+O</td><td>Open text, Markdown, and common code/config files.</td></tr>
+<tr><td>File · Open / <kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open text, Markdown, and common code/config files.</td></tr>
 <tr><td>Drop files</td><td>Drag text / Markdown / code files into the window to open them as tabs.</td></tr>
-<tr><td>File · Save / Ctrl+S</td><td>Save the current tab.</td></tr>
+<tr><td>File · Save / <kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the current tab.</td></tr>
 <tr><td>File · Save As</td><td>Save to a new path or extension (e.g. convert to .md).</td></tr>
 <tr><td>Open Notes Folder</td><td>Open the default notes directory in Explorer.</td></tr>
-<tr><td>Close tab / Ctrl+W</td><td>Close the current tab; asks whether to save when there are unsaved changes. Middle-click a tab also closes it.</td></tr>
+<tr><td>Close tab / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close the current tab; asks whether to save when there are unsaved changes. Click the × on the tab or middle-click it to close.</td></tr>
+<tr><td>Tab · double-click / right-click rename</td><td>Double-click the tab title to rename; only the filename stem changes, the extension is kept. <strong>Click blank space</strong> (or press <kbd>Enter</kbd>) to commit.</td></tr>
 <tr><td>Tab pin / right-click pin</td><td>Click the pin on the left of a tab to fix it to the far left; click again to unpin. Pin state persists across sessions.</td></tr>
 <tr><td>Tab / library file right-click</td><td>Open, rename, pin/unpin, close, delete (same menu in both places). Close only closes the tab; delete removes the file from disk.</td></tr>
 <tr><td>Close window</td><td>Ends this window; opened content is kept for the next launch as much as possible.</td></tr>
@@ -99,14 +108,20 @@ with a note-library sidebar, preview/edit toggle, WYSIWYG, focus/typewriter mode
 <article class="manual-chapter" id="manual-library">
 <h2>Note Library Sidebar</h2>
 <p class="purpose">A left file tree browsing the default notes folder (path changeable in DeskTidy → Extensions).</p>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Action</th><th align="left">Notes</th></tr>
-<tr><td>View · File tree / Ctrl+Shift+E</td><td>Show or hide the sidebar.</td></tr>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Action</th><th>Notes</th></tr>
+<tr><td>View · File tree / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Show or hide the sidebar.</td></tr>
+<tr><td>Folder · collapse / expand</td><td>Click the arrow before a folder to collapse or expand its children; the state is remembered next launch.</td></tr>
 <tr><td>Double-click a file</td><td>Open it; if already open, switch to that tab.</td></tr>
+<tr><td>Row-end icon · ✕ close</td><td>Hover a file row and a ✕ appears at the row end: click to close that file's tab (the file is kept).</td></tr>
+<tr><td>Row-end icon · 🗑 delete</td><td>The 🗑 at the row end on hover: click to delete the file; if open, its tab closes too.</td></tr>
 <tr><td>+ / right-click blank · New Markdown</td><td>Same as File · New: create a <code>.md</code> in the notes root and open it.</td></tr>
 <tr><td>File right-click</td><td>Same as tab right-click: open, rename, pin, close (if open), delete.</td></tr>
-<tr><td>Right-click · Rename / F2</td><td>Renames only the filename stem; the extension (.md etc.) is kept; open tabs follow the new path.</td></tr>
-<tr><td>Right-click · Delete / Delete</td><td>Deletes the file; if open, closes the corresponding tab.</td></tr>
-<tr><td>Search box / Ctrl+Shift+F</td><td>Searches the note library by filename and content (large files are skipped).</td></tr>
+<tr><td>Right-click · Rename / <kbd>F2</kbd></td><td>Renames only the filename stem; the extension (.md etc.) is kept. <strong>Click blank space</strong> (or press <kbd>Enter</kbd>) to commit; open tabs follow the new path.</td></tr>
+<tr><td>Right-click · Delete / <kbd>Delete</kbd></td><td>Deletes the file; if open, closes the corresponding tab.</td></tr>
+<tr><td>Search box / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>Searches the note library by filename and content (large files are skipped).</td></tr>
+<tr><td>Search results</td><td>Right-click menu matches the file tree (open / rename / pin / close / delete).</td></tr>
+<tr><td>Header + / Refresh</td><td>“+” creates a Markdown file; Refresh reloads the folder.</td></tr>
 <tr><td>Blank-area right-click</td><td>New Markdown, refresh, or open the notes folder in Explorer.</td></tr>
 </table></div>
 <p class="tip">In focus mode the sidebar auto-hides; exiting focus restores it per your File-tree toggle.</p>
@@ -114,39 +129,42 @@ with a note-library sidebar, preview/edit toggle, WYSIWYG, focus/typewriter mode
 
 <article class="manual-chapter" id="manual-edit_find">
 <h2>Edit &amp; Find</h2>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Action</th><th align="left">Notes</th></tr>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Action</th><th>Notes</th></tr>
 <tr><td>Undo / cut / copy / paste / select all</td><td>Edit menu or standard system shortcuts.</td></tr>
 <tr><td>Paste (Markdown)</td><td>When the clipboard holds HTML (browser/Word), it is converted to Markdown before pasting; plain text pastes as-is.</td></tr>
 <tr><td>Format · Word wrap</td><td>Wraps to window width; turn off to view long lines.</td></tr>
-<tr><td>Find / Ctrl+F</td><td>Find in the current tab.</td></tr>
-<tr><td>Replace / Ctrl+H</td><td>Find and replace; can act on the current tab or all tabs (see find dialog options).</td></tr>
-<tr><td>F3 / Shift+F3</td><td>Find next / previous.</td></tr>
+<tr><td>Find / <kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find in the current tab.</td></tr>
+<tr><td>Replace / <kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Find and replace; can act on the current tab or all tabs (see find dialog options).</td></tr>
+<tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Find next / previous.</td></tr>
 <tr><td>Status bar</td><td>Shows path, modified state, and current line, column and word count (selection counted when present).</td></tr>
 </table></div>
 </article>
 
 <article class="manual-chapter" id="manual-markdown">
-<h2>Markdown Preview &amp; Editing</h2>
-<p class="purpose">Opening <code>.md</code> / <code>.markdown</code> defaults to full-width preview; click the right-side Edit bar to edit, then Preview to return.</p>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Action</th><th align="left">Notes</th></tr>
-<tr><td>Open .md</td><td>Defaults to full-width preview (code highlight, formulas, Mermaid, footnotes, <code>[TOC]</code>).</td></tr>
-<tr><td>View · Preview / Ctrl+Shift+V</td><td>Switch to preview.</td></tr>
-<tr><td>View · Edit / Ctrl+E</td><td>Switch to edit (source or WYSIWYG).</td></tr>
-<tr><td>Edit · Outline</td><td>Optional left outline in source-edit mode (Ctrl+Shift+O).</td></tr>
-<tr><td>File · Export HTML / PDF</td><td>Export current Markdown; PDF needs the enhanced preview engine.</td></tr>
-<tr><td>File · Export Word</td><td>Convert to .docx via local Pandoc; install hint shown when missing.</td></tr>
+<h2>Markdown Editing &amp; Export</h2>
+<p class="purpose">Opening <code>.md</code> / <code>.markdown</code> goes straight to editing (source or WYSIWYG).
+Use File · Markdown Preview Window to open a separate preview.</p>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Action</th><th>Notes</th></tr>
+<tr><td>Open .md</td><td>Enters source or WYSIWYG editing.</td></tr>
+<tr><td>View · Edit / <kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Switch to editing (source or WYSIWYG).</td></tr>
+<tr><td>File · Export HTML / PDF</td><td>Export the current Markdown; PDF needs the enhanced preview engine.</td></tr>
+<tr><td>File · Export Word</td><td>Convert to .docx via local Pandoc; an install hint is shown when missing.</td></tr>
 <tr><td>Paste / drop image</td><td>In edit mode, paste screenshots or drop images — saved beside the note under <code>assets/</code> with a relative path inserted.</td></tr>
 </table></div>
-<p class="tip">Plain <code>.txt</code> etc. files have only an edit area, no Markdown preview.</p>
+<p class="tip">Plain <code>.txt</code> etc. files have only an edit area, no Markdown preview. Preview supports lists, task lists, quotes, code highlight, tables, links, images, formulas, Mermaid, <code>[TOC]</code> and footnotes; leading YAML front matter is not shown as body.</p>
 </article>
 
 <article class="manual-chapter" id="manual-edit_modes">
 <h2>Editing Modes</h2>
 <p class="purpose">Enter the Edit view first, then choose source or WYSIWYG from the View menu (requires a saved <code>.md</code>).</p>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Action</th><th align="left">Notes</th></tr>
-<tr><td>View · Source editing</td><td>Optional left outline + source editor.</td></tr>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Action</th><th>Notes</th></tr>
+<tr><td>View · Source view</td><td>Edit the Markdown source directly; WYSIWYG changes sync back to the source when switching back or saving — nothing is lost.</td></tr>
+<tr><td>Source view · Outline / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Toggle the heading outline beside the source editor; click an outline item to jump to that line.</td></tr>
 <tr><td>View · WYSIWYG</td><td>Toast UI visual editing; Markdown is synced back before switching/saving. Requires WebEngine.</td></tr>
-<tr><td>View · Focus mode / F11</td><td>Hides sidebar and status bar, full-width source editing; exit restores layout.</td></tr>
+<tr><td>View · Focus mode / <kbd>F11</kbd></td><td>Hides sidebar and status bar, full-width source editing; exit restores layout.</td></tr>
 <tr><td>View · Typewriter mode</td><td>Keeps the caret line vertically centered for long-form writing.</td></tr>
 </table></div>
 <p class="tip">Focus mode forces source editing. Typewriter mode applies only to the source editor.</p>
@@ -154,49 +172,51 @@ with a note-library sidebar, preview/edit toggle, WYSIWYG, focus/typewriter mode
 
 <article class="manual-chapter" id="manual-headings">
 <h2>Headings &amp; Outline</h2>
-<p class="purpose">The outline levels ATX headings. Canonical form is「hash + space + title」.</p>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Level</th><th align="left">Markup</th></tr>
+<p class="purpose">The outline levels ATX headings. Canonical form is “hash + space + title”.</p>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Level</th><th>Markup</th></tr>
 <tr><td>Level 1</td><td><code># Title</code></td></tr>
 <tr><td>Level 2</td><td><code>## Title</code></td></tr>
 <tr><td>Level 3</td><td><code>### Title</code> (up to six <code>######</code>)</td></tr>
 <tr><td>Missing space</td><td><code>###Title</code> is still recognized when possible; prefer the space.</td></tr>
-<tr><td>Click outline item</td><td>Moves the caret to that source line, centered when possible.</td></tr>
+<tr><td>Click outline item</td><td>Moves the caret to that heading line, centered when possible.</td></tr>
 </table></div>
-<p class="tip">Preview supports lists, task lists, quotes, code highlight, tables, links, images, formulas, Mermaid, <code>[TOC]</code> and footnotes; leading YAML front matter is not shown as body.</p>
 </article>
 
 <article class="manual-chapter" id="manual-shortcuts">
 <h2>Keyboard Shortcuts</h2>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Keys</th><th align="left">Action</th></tr>
-<tr><td>Ctrl+N</td><td>New tab</td></tr>
-<tr><td>Ctrl+O</td><td>Open</td></tr>
-<tr><td>Ctrl+S</td><td>Save</td></tr>
-<tr><td>Ctrl+Shift+S</td><td>Save As</td></tr>
-<tr><td>Ctrl+W</td><td>Close tab</td></tr>
-<tr><td>Ctrl+F</td><td>Find</td></tr>
-<tr><td>Ctrl+H</td><td>Replace</td></tr>
-<tr><td>F3 / Shift+F3</td><td>Find next / previous</td></tr>
-<tr><td>Ctrl+Shift+V</td><td>Markdown preview</td></tr>
-<tr><td>Ctrl+E</td><td>Markdown edit</td></tr>
-<tr><td>Ctrl+Shift+O</td><td>Toggle outline (edit mode)</td></tr>
-<tr><td>Ctrl+Shift+E</td><td>Toggle file-tree sidebar</td></tr>
-<tr><td>Ctrl+Shift+F</td><td>Search note library</td></tr>
-<tr><td>F11</td><td>Focus mode</td></tr>
-<tr><td>F1</td><td>Open this help</td></tr>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Keys</th><th>Action</th></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>New tab</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save As (system standard)</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
+<tr><td><kbd>F2</kbd></td><td>Rename (file tree / tab)</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Replace</td></tr>
+<tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Find next / previous</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Markdown edit</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Toggle source outline</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Toggle file-tree sidebar</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>Search note library</td></tr>
+<tr><td><kbd>F11</kbd></td><td>Focus mode</td></tr>
+<tr><td><kbd>F1</kbd></td><td>Open this help</td></tr>
 </table></div>
 </article>
 
 <article class="manual-chapter" id="manual-desktidy">
 <h2>DeskTidy Integration</h2>
 <p class="purpose">DeskNote is a standalone process installed with DeskTidy, sharing settings and the notes folder.</p>
-<div class="table-scroll"><table class="op-table" cellspacing="0" cellpadding="6"><tr><th align="left">Action</th><th align="left">Notes</th></tr>
+<div class="table-scroll"><table class="op-table">
+<tr><th>Action</th><th>Notes</th></tr>
 <tr><td>Install</td><td>DeskNote installs together with DeskTidy; no separate component checkbox.</td></tr>
 <tr><td>Enable</td><td>Toggle the shortcut in DeskTidy → Extensions → DeskNote (does not uninstall the program).</td></tr>
 <tr><td>Explorer · Open with</td><td>The Open-with list for text / Markdown / code files offers DeskNote (no longer DeskTidy).</td></tr>
-<tr><td>Fence「Open in Notepad」</td><td>Open text files with DeskNote.</td></tr>
+<tr><td>Section “Open in Notepad”</td><td>Open text files with DeskNote.</td></tr>
 <tr><td>Single instance</td><td>Launching DeskNote again activates the existing window instead of opening a new one.</td></tr>
 <tr><td>Theme</td><td>Follows the current DeskTidy theme setting.</td></tr>
-<tr><td>Account vault</td><td>When DeskTidy account management is enabled, DeskNote shows an Accounts web view: search, double-click copy, reveal, add/edit. Saves locally and uploads when signed in.</td></tr>
+<tr><td>Account vault</td><td>When DeskTidy account management is enabled, DeskNote shows an Accounts view: search, double-click copy, reveal, add/edit. Saves locally and uploads when signed in.</td></tr>
 </table></div>
 </article>
 
