@@ -6,7 +6,7 @@
 
 DeskTidy 是一个 Windows 桌面整理工具：用半透明分区框把图标分组归置，配合多页桌面、布局快照和自动整理规则，让桌面长期保持有序；同时内置桌面宠物、DeskNote 便签、账号库与两步验证器、截图/录屏等日常小工具，一个程序管好桌面上的事。
 
-<!-- 发版改版本：本徽章与文末版本、docs/desktidy.html（眉题/下载卡/下载链接与文件名/页脚）、docs/desknote.html（徽章/页脚）与根 VERSION 同步 -->
+<!-- 发版改版本：跑 scripts/bump_version.py 自动同步本徽章/文末、docs 两介绍页与根 VERSION，勿手改 -->
 ![Version](https://img.shields.io/badge/version-5.0.9-blue) ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
 公开仓库与安装包：[github.com/Bowen-Yu0926/DeskTidy](https://github.com/Bowen-Yu0926/DeskTidy) · [Releases](https://github.com/Bowen-Yu0926/DeskTidy/releases)
@@ -69,6 +69,8 @@ DeskTidy 是一个 Windows 桌面整理工具：用半透明分区框把图标�
 2. 运行安装包完成安装，启动 DeskTidy
 3. 首次运行有分步引导；在桌面上拖拽框选即可创建第一个分区，把图标拖进去
 
+系统要求：Windows 10 1809+ / 11 x64。VC++ 运行时已静态链接、无需另装；设置/帮助/DeskNote 编辑/SSH 终端需要 WebView2 Runtime（Win11 与多数 Win10 已自带，缺失时安装器会提示官方下载）；SSH 终端使用系统 OpenSSH 客户端；录屏的 FFmpeg 不随包分发，首次录屏时按提示下载（约 80MB）或使用系统已装的 FFmpeg。卸载时会询问是否删除全部本地数据；无论选哪种，SSH/会话/验证器等敏感数据都会清除，安装目录旁的「笔记」「录屏」文件夹都会保留。
+
 ## 构建 / 运行
 
 ```bat
@@ -89,10 +91,9 @@ build.bat
 
 | 路径 | 内容 |
 |------|------|
-| `native/` | C++ 主程序（DeskTidy + DeskNote） |
-| `assets/` | 共享资源（宠物帧、对话框 HTML 等） |
-| `installer/DeskTidyNative.iss` | 原生安装包脚本 |
-| `server/` | 账号库 PHP API |
+| `native/` | C++ 主程序（DeskTidy + DeskNote + deskTerm） |
+| `assets/` | 共享资源（图标、fd 等；宠物帧与对话框在 `native/assets/`） |
+| `installer/DeskTidy.iss` | 唯一安装包脚本（Inno Setup） |
 | `scripts/` | 原生构建/自测、资源生成、站点上传 |
 | `docs/` | 产品与迁移文档 |
 

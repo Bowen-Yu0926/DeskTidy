@@ -98,6 +98,6 @@ DeskTidy bundles third-party open-source components. Their licenses and copyrigh
 
 ## Notes / 说明
 
-- Most of the above licenses require that the copyright notice and permission notice be included with distributed copies. This file is installed alongside the application (`THIRD_PARTY_NOTICES.md` in the install directory, see `installer/DeskTidy.iss` / `installer/DeskTidyNative.iss`) and, together with the per-directory NOTICE files and upstream license texts, satisfies that requirement.
+- Most of the above licenses require that the copyright notice and permission notice be included with distributed copies. This file is installed alongside the application (`THIRD_PARTY_NOTICES.md` in the install directory, see `installer/DeskTidy.iss`) and, together with the per-directory NOTICE files and upstream license texts, satisfies that requirement.
 - Where a bundled minified file carries no license banner, the entry above says so explicitly and gives the upstream license instead of inventing a header.
 - If you redistribute modified bundles, regenerate `desknote-editor.{js,css}` from `native/tools/` and keep this notice in sync with `native/tools/package-lock.json`.

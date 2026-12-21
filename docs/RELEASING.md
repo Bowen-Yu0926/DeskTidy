@@ -13,7 +13,8 @@
 ## 发版步骤
 
 ```bash
-# 1. 更新版本号（同步 VERSION / installer/*.iss / native/src/version.rc）
+# 1. 更新版本号（同步 VERSION / installer/DeskTidy.iss / 三个 exe 的 .rc /
+#    README 徽章与文末 / docs 两介绍页眉题·徽章·下载链接·页脚）
 python scripts/bump_version.py --bump
 
 # 2. 确认版本和变更日志无误，提交改动
