@@ -21,6 +21,7 @@ on:
       - 'scripts/check_webview_csp.py'
       - 'scripts/check_i18n_hardcoded.py'
       - 'scripts/i18n_hardcoded_baseline.txt'
+      - 'scripts/check_theme_contrast.py'
       - '.clang-tidy'
       - '.github/workflows/linux-pure-logic.yml'
   pull_request:
@@ -33,6 +34,7 @@ on:
       - 'scripts/check_webview_csp.py'
       - 'scripts/check_i18n_hardcoded.py'
       - 'scripts/i18n_hardcoded_baseline.txt'
+      - 'scripts/check_theme_contrast.py'
       - '.clang-tidy'
       - '.github/workflows/linux-pure-logic.yml'
   workflow_dispatch:
@@ -53,6 +55,9 @@ jobs:
 
       - name: Verify WebView CSP hashes
         run: python3 scripts/check_webview_csp.py
+
+      - name: Verify theme contrast gates
+        run: python3 scripts/check_theme_contrast.py
 
       # AUDIT5: no new hardcoded Chinese string literals in native/src
       # beyond the frozen exemption baseline (new UI text goes through

@@ -815,7 +815,7 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       json += MistJsonEscape(VaultHttpGetApiBase());
       json += L"\",\"allow_local\":";
       json += (local_only != nullptr) ? L"true" : L"false";
-      json += L"\",\"lang\":\"";
+      json += L",\"lang\":\"";
       json += MistJsonEscape(WidenUtf8(CurrentLang()));
       json += L"\"}";
       return json;

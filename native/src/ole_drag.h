@@ -39,6 +39,7 @@ struct PinDragHint {
   bool over_target = false;   // cursor over a pin-capable fence
   bool invalid = false;       // over a target that rejected the transfer
   bool over_desktop = false;  // real desktop / public float → unpin on release
+};
 using PinDragMoveFn = std::function<void(POINT cursor, const PinDragHint&)>;
 // Install a per-move callback invoked from IDropSource::QueryContinueDrag.
 void SetPinDragMoveFn(PinDragMoveFn fn);

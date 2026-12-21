@@ -2,6 +2,7 @@
 
 #include "lifecycle_guard.h"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -242,12 +243,15 @@ enum class StoreLoadState { Unknown, Ok, Degraded };
 
 class StoreLoadedGuard {
  public:
-  StoreLoadState state() const { return state_; }
-  bool loaded_ok() const { return state_ == StoreLoadState::Ok; }
-  void MarkLoaded(bool complete) {
-    state_ = complete ? StoreLoadState::Ok : StoreLoadState::Degraded;
+  StoreLoadState state() const {
+    return state_.load(std::memory_order_acquire);
   }
-  void MarkSaved() { state_ = StoreLoadState::Ok; }
+  bool loaded_ok() const { return state() == StoreLoadState::Ok; }
+  void MarkLoaded(bool complete) {
+    state_.store(complete ? StoreLoadState::Ok : StoreLoadState::Degraded,
+                 std::memory_order_release);
+  }
+  void MarkSaved() { state_.store(StoreLoadState::Ok, std::memory_order_release); }
   // saving_empty/disk_nonempty/allow_empty：空表覆盖拦截（验证器口径）。
   // 仅白名单等「变空即丢保护」store 传入 saving_empty；allow_empty
   // 只在用户显式删到空（对话框保存）时传 true。
@@ -256,7 +260,7 @@ class StoreLoadedGuard {
     if (force) {
       return true;
     }
-    if (state_ == StoreLoadState::Degraded) {
+    if (state() == StoreLoadState::Degraded) {
       return false;
     }
     if (saving_empty && disk_nonempty && !allow_empty) {
@@ -266,7 +270,7 @@ class StoreLoadedGuard {
   }
 
  private:
-  StoreLoadState state_ = StoreLoadState::Unknown;
+  std::atomic<StoreLoadState> state_{StoreLoadState::Unknown};
 };
 
 // 结构完整性校验（纯逻辑，可移植测试）：BOM/空白后须为 { 或 [ 起头，

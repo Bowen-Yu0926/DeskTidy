@@ -156,7 +156,8 @@ bool LaunchOrFocusDeskTerm(const std::string& theme_id,
   }
 
   const std::wstring exe = DeskTermExePath();
-  if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+  if (GetFileAttributesW(LongPathForWin32(exe).c_str()) ==
+      INVALID_FILE_ATTRIBUTES) {
     return false;
   }
   // 参数只含主题 id（内部枚举值），仍走标准引号算法拼命令行。

@@ -125,7 +125,12 @@ bool CycleFenceKeyTarget(bool reverse) {
   }
   const int next = cur < 0 ? (reverse ? n - 1 : 0)
                            : (cur + (reverse ? n - 1 : 1)) % n;
+  HWND prev = g_key_target;
   g_key_target = entries[static_cast<size_t>(next)].hwnd;
+  if (prev && prev != g_key_target && IsWindow(prev)) {
+    // 仅清除前一个目标的选中态，不误清其筛选框或拖拽态（lparam bit 3）
+    PostMessageW(prev, WM_APP + 60, 0, 8);
+  }
   PostMessageW(g_key_target, WM_APP + 60, VK_TAB, 0);
   return true;
 }

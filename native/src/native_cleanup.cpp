@@ -640,13 +640,8 @@ void CleanRetiredFeatureData() {
       DeleteDirBestEffort(webview_todo);
       ++removed;
     }
-    // Minutes: config-pointed folder first (pattern files only), then
-    // the config itself.
+    // Minutes: 仅清理旧配置文件本身，绝不静默永久删除用户自定义目录下的个人文档。
     const std::wstring cfg = JoinPath(base, L"minutes.json");
-    const std::wstring cfg_folder = ReadMinutesFolderCfg(cfg);
-    if (!cfg_folder.empty()) {
-      removed += DeleteMinutesPatternFiles(cfg_folder);
-    }
     if (DeleteKnownFile(cfg)) ++removed;
     if (DeleteKnownFile(cfg + L".bak")) ++removed;
   }

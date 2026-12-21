@@ -3598,6 +3598,10 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     return 0;
   }
   if (msg == WM_APP + 60) {
+    if ((lparam & 8) != 0) {
+      ClearSelection();
+      return 0;
+    }
     const int vk = static_cast<int>(wparam);
     const bool ctrl = (lparam & 1) != 0;
     const bool shift = (lparam & 2) != 0;

@@ -1546,20 +1546,16 @@ bool NotesWindow::Create(HINSTANCE instance) {
       const size_t comma = data_url.find(L',');
       const std::wstring b64 =
           comma == std::wstring::npos ? data_url : data_url.substr(comma + 1);
-      // The server caps note assets at 2 MB (worker.js). Uploading anything
-      // larger is rejected with 413; do not fire a doomed request and — more
-      // importantly — do not let the failure vanish. Log it so a dead
-      // `assets/<name>` reference on other devices is diagnosable.
-      constexpr size_t kServerAssetCapB64 = (2u * 1024u * 1024u / 3u + 1u) * 4u;
+      // 对齐服务端 worker.js 配额：单图上限 1,400,000 字节（1,900,000 base64 字符）
+      constexpr size_t kServerAssetCapB64 = 1900000u;
       if (b64.size() > kServerAssetCapB64) {
         LogLineA("[notes] asset '%ls' too large for cloud (%d b64 bytes) — "
                  "kept locally only",
                  leaf.c_str(), static_cast<int>(b64.size()));
         if (status_) {
-          SetWindowTextW(status_,
-                         L"图片超过 2 MB：已保存在本地，未同步到云端");
+          SetWindowTextW(status_, Tr("notes_asset_cap_status").c_str());
         }
-        ShowToast(L"图片超过 2 MB，未同步到云端（本地已保存）");
+        ShowToast(Tr("notes_asset_cap_toast"));
       } else {
         // note_id 归属校验在 UI 线程做、上传在后台线程：捕获期望会话
         // 传进请求，线程执行前换号则中止，不把图片传到新账号同 id 笔记。
@@ -1692,18 +1688,24 @@ bool NotesWindow::Create(HINSTANCE instance) {
     if (loading_ || !wysiwyg_) {
       return;
     }
-    if (NativeTitleText() == title) {
+    const int target_level =
+        title.find_first_not_of(L" \t\r\n") == std::wstring::npos ? 1 : level;
+    EnsureTabStates();
+    const bool same_title = (NativeTitleText() == title);
+    const bool same_level =
+        tab_index_ < 0 || tab_index_ >= static_cast<int>(tab_states_.size()) ||
+        tab_states_[static_cast<size_t>(tab_index_)].title_level == target_level;
+    if (same_title && same_level) {
       return;
     }
-    SetNativeTitleText(title);
+    if (!same_title) {
+      SetNativeTitleText(title);
+    }
     MarkDirty();
-    EnsureTabStates();
     if (tab_index_ >= 0 && tab_index_ < static_cast<int>(tab_states_.size())) {
       auto& st = tab_states_[static_cast<size_t>(tab_index_)];
       st.title_hint = title;
-      st.title_level =
-          title.find_first_not_of(L" \t\r\n") == std::wstring::npos ? 1
-                                                                     : level;
+      st.title_level = target_level;
     }
     RefreshCurrentTabLabel();
     RefreshTitle();
@@ -2317,7 +2319,7 @@ void NotesWindow::SaveForEndSession() {
     return;
   }
   if (!in_elevated_save_ && dirty_) {
-    Save(true);
+    Save(true, true, /*silent=*/true);
   }
   PersistTabs();
   PersistViewSettings();
@@ -2874,14 +2876,13 @@ bool NotesWindow::InsertImageFile(const std::wstring& src_path) {
       const ULONGLONG sz2 =
           (static_cast<ULONGLONG>(fad2.nFileSizeHigh) << 32) |
           fad2.nFileSizeLow;
-      if (sz2 > 2ull * 1024ull * 1024ull) {
-        MistAlert(hwnd_, L"插入图片",
-                  L"图片超过 2 MB：会保存在本地，但不会同步到云端，"
-                  L"其他设备上将看不到这张图。",
+      if (sz2 > 1400000ull) {
+        MistAlert(hwnd_, L"插入图片", Tr("notes_asset_cap_alert").c_str(),
                   MistMsgTone::Warn);
       }
     }
     std::wstring mime = L"image/png";
+    bool cloud_mime_ok = true;
     if (lower == L".jpg" || lower == L".jpeg") {
       mime = L"image/jpeg";
     } else if (lower == L".gif") {
@@ -2890,26 +2891,32 @@ bool NotesWindow::InsertImageFile(const std::wstring& src_path) {
       mime = L"image/webp";
     } else if (lower == L".bmp") {
       mime = L"image/bmp";
+      cloud_mime_ok = false;
     } else if (lower == L".svg") {
       mime = L"image/svg+xml";
+      cloud_mime_ok = false;
     }
-    const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
-    std::thread([asset_note_id, name, mime, dest, expected]() {
-      std::ifstream in(dest, std::ios::binary);
-      if (!in) return;
-      std::string raw((std::istreambuf_iterator<char>(in)),
-                      std::istreambuf_iterator<char>());
-      constexpr size_t kServerAssetCapBytes = 2u * 1024u * 1024u;
-      if (raw.empty() || raw.size() > kServerAssetCapBytes) {
-        return;
-      }
-      const std::string b64 = NarrowUtf8(EncodeBase64(raw));
-      if (!VaultHttpPutNoteAsset(asset_note_id, name, mime, b64, expected,
-                                 nullptr)) {
-        LogLineA("[notes] dropped asset upload failed for '%ls' (note %d)",
-                 name.c_str(), asset_note_id);
-      }
-    }).detach();
+    if (!cloud_mime_ok) {
+      ShowToast(Tr("notes_asset_mime_toast"));
+    } else {
+      const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+      std::thread([asset_note_id, name, mime, dest, expected]() {
+        std::ifstream in(dest, std::ios::binary);
+        if (!in) return;
+        std::string raw((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+        constexpr size_t kServerAssetCapBytes = 1400000u;
+        if (raw.empty() || raw.size() > kServerAssetCapBytes) {
+          return;
+        }
+        const std::string b64 = NarrowUtf8(EncodeBase64(raw));
+        if (!VaultHttpPutNoteAsset(asset_note_id, name, mime, b64, expected,
+                                   nullptr)) {
+          LogLineA("[notes] dropped asset upload failed for '%ls' (note %d)",
+                   name.c_str(), asset_note_id);
+        }
+      }).detach();
+    }
   }
   // WYSIWYG stage is the visible editor — RichEdit is only the staging buffer,
   // so the node has to be inserted in Toast (the markdown stays relative).
@@ -3384,6 +3391,10 @@ void NotesWindow::OpenPaths(const std::vector<std::wstring>& paths) {
   // foreground app again; re-raise after the document is in place.
   Present();
 }
+
+namespace {
+bool IsOfficeDocPath(const std::wstring& path);
+}  // namespace
 
 void NotesWindow::HandleDroppedPaths(const std::vector<std::wstring>& paths) {
   std::vector<std::wstring> notes;
@@ -7644,7 +7655,7 @@ void NotesWindow::ReportPullSaveFailure() {
   RefreshCurrentTabLabel();
 }
 
-void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
+void NotesWindow::Save(bool authoritative_pull, bool push_cloud, bool silent) {
   if (in_elevated_save_) {
     return;
   }
@@ -7722,7 +7733,7 @@ void NotesWindow::Save(bool authoritative_pull, bool push_cloud) {
   } else {
     SyncFromWysiwyg();
   }
-  SaveWithToastBody(authoritative_pull, push_cloud, intentional_empty);
+  SaveWithToastBody(authoritative_pull, push_cloud, intentional_empty, silent);
 }
 
 void NotesWindow::SaveAsync(bool authoritative_pull, bool push_cloud) {
@@ -7819,12 +7830,14 @@ void NotesWindow::SaveAsync(bool authoritative_pull, bool push_cloud) {
 }
 
 void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud,
-                                    bool intentional_empty) {
+                                    bool intentional_empty, bool silent) {
   if (!edit_) {
     return;
   }
   if (path_.empty()) {
-    SaveAs();
+    if (!silent) {
+      SaveAs();
+    }
     return;
   }
   HealRetargetPath(&path_);
@@ -7843,24 +7856,30 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud,
   if (IsOnlineNotePath(path_)) {
     const int id = OnlineNoteIdFromPath(path_);
     if (id <= 0) {
-      MistAlert(hwnd_, L"保存", L"无效的在线笔记。", MistMsgTone::Warn);
+      if (!silent) {
+        MistAlert(hwnd_, L"保存", L"无效的在线笔记。", MistMsgTone::Warn);
+      }
       return;
     }
     // 正文还在后台拉取时：用户还没看到真实内容，不能把占位符 "# \n\n"
     // 当成编辑上传，也不能把占位符写进缓存挡住随后到达的真实正文。
     if (pending_online_load_ids_.count(id) != 0) {
-      MistAlert(hwnd_, L"保存", L"云端正文仍在加载，请稍候再保存。",
-                MistMsgTone::Info);
+      if (!silent) {
+        MistAlert(hwnd_, L"保存", L"云端正文仍在加载，请稍候再保存。",
+                  MistMsgTone::Info);
+      }
       return;
     }
     if (online_load_failed_ids_.count(id) != 0) {
       // Refuse: the editor only has the placeholder. Uploading now would
       // replace the real note with '# '. The guard lifts after a reload
       // succeeds (reopen the note once the network is back).
-      MistAlert(hwnd_, L"保存",
-                L"云端正文未能加载，已阻止保存以免覆盖云端内容。\n"
-                L"请检查网络或登录状态后重新打开该笔记。",
-                MistMsgTone::Danger);
+      if (!silent) {
+        MistAlert(hwnd_, L"保存",
+                  L"云端正文未能加载，已阻止保存以免覆盖云端内容。\n"
+                  L"请检查网络或登录状态后重新打开该笔记。",
+                  MistMsgTone::Danger);
+      }
       return;
     }
     std::wstring title = NativeTitleText();
@@ -7950,8 +7969,10 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud,
       } else {
         // 确有修改时按无 BOM UTF-8 写回。
         if (!EncodeTextFileBytes(desired, TextFileEncoding::Utf8, &bytes)) {
-          MistAlert(hwnd_, L"保存失败", L"无法按 UTF-8 编码写回 hosts 文件。",
-                    MistMsgTone::Warn);
+          if (!silent) {
+            MistAlert(hwnd_, L"保存失败", L"无法按 UTF-8 编码写回 hosts 文件。",
+                      MistMsgTone::Warn);
+          }
           return;
         }
       }
@@ -7961,11 +7982,13 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud,
       // Encode now fails instead of substituting '?' (AUDIT2/3 ACP 变 ?):
       // the file is untouched and dirty_ stays set. Tell the user the way
       // out — switch the save encoding to UTF-8 or Save As.
-      MistAlert(hwnd_, L"保存失败",
-                L"当前内容含有原编码（ANSI/GBK）无法表示的字符，已拒绝保存，"
-                L"文件未被修改。\n请通过菜单切换保存编码为 UTF-8 后再保存，"
-                L"或使用「另存为」。",
-                MistMsgTone::Warn);
+      if (!silent) {
+        MistAlert(hwnd_, L"保存失败",
+                  L"当前内容含有原编码（ANSI/GBK）无法表示的字符，已拒绝保存，"
+                  L"文件未被修改。\n请通过菜单切换保存编码为 UTF-8 后再保存，"
+                  L"或使用「另存为」。",
+                  MistMsgTone::Warn);
+      }
       return;
     }
     if (content_changed && !writing_hosts &&
@@ -8010,22 +8033,26 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud,
       dirty_ = false;
       dirty_since_ = 0;
       Load();
-      MistAlert(hwnd_, L"外部修改",
-                copy_ok ? (L"文件已被其他程序修改，已保留外部版本；\n"
-                           L"你的修改另存为：\n" +
-                           FileBaseName(copy_path))
-                        : L"文件已被其他程序修改，已重新加载外部版本；"
-                          L"你的修改未能另存。",
-                MistMsgTone::Warn);
+      const std::wstring conflict_msg =
+          copy_ok ? (L"文件已被其他程序修改，已保留外部版本；\n"
+                     L"你的修改另存为：\n" +
+                     FileBaseName(copy_path))
+                  : std::wstring(L"文件已被其他程序修改，已重新加载外部版本；"
+                                 L"你的修改未能另存。");
+      if (!silent) {
+        MistAlert(hwnd_, L"外部修改", conflict_msg.c_str(), MistMsgTone::Warn);
+      }
       return;
     }
     if (content_changed) {
       MaybeSnapshotNote(path_);
       if (!WriteFileBytes(path_, bytes.data(), bytes.size())) {
-        if (LastWriteWasAccessDenied() && OfferElevatedSave(path_, plain)) {
-          return;
+        if (!silent) {
+          if (LastWriteWasAccessDenied() && OfferElevatedSave(path_, plain)) {
+            return;
+          }
+          MistAlert(hwnd_, L"笔记", L"保存失败。", MistMsgTone::Warn);
         }
-        MistAlert(hwnd_, L"笔记", L"保存失败。", MistMsgTone::Warn);
         return;
       }
     }
@@ -8077,20 +8104,25 @@ void NotesWindow::SaveWithToastBody(bool authoritative_pull, bool push_cloud,
     // conversion failed outright (lone surrogates). Writing the zero-length
     // buffer would truncate the note to nothing — refuse and keep the file.
     if (payload.empty() && !plain.empty()) {
-      MistAlert(hwnd_, L"笔记",
-                L"内容包含无法编码的字符，已取消保存（原文件未改动）。",
-                MistMsgTone::Danger);
+      if (!silent) {
+        MistAlert(hwnd_, L"笔记",
+                  L"内容包含无法编码的字符，已取消保存（原文件未改动）。",
+                  MistMsgTone::Danger);
+      }
       return;
     }
   }
   MaybeSnapshotNote(path_);
   if (!WriteFileBytes(path_, payload.data(), payload.size())) {
-    const std::wstring elevated_text =
-        (streamed && !cookie.data.empty()) ? WidenUtf8(payload) : plain;
-    if (LastWriteWasAccessDenied() && OfferElevatedSave(path_, elevated_text)) {
-      return;
+    if (!silent) {
+      const std::wstring elevated_text =
+          (streamed && !cookie.data.empty()) ? WidenUtf8(payload) : plain;
+      if (LastWriteWasAccessDenied() &&
+          OfferElevatedSave(path_, elevated_text)) {
+        return;
+      }
+      MistAlert(hwnd_, L"笔记", L"保存失败。", MistMsgTone::Warn);
     }
-    MistAlert(hwnd_, L"笔记", L"保存失败。", MistMsgTone::Warn);
     return;
   }
   dirty_ = false;
@@ -13584,17 +13616,17 @@ void NotesWindow::ReconcileCloudLinksWithRemote(
     for (auto& L : cloud_sync_.links) {
       // A link owned by another account with a colliding note_id is a
       // different cloud note — never merge it into this account.
-      if (L.note_id == n.id && file_exists(L.path) &&
+      // Legacy 无主链接必须同时满足 client_uid 兼容，且不把用户主动「转本地」
+      // （L.sync == false）的条目静默拉回云同步。
+      const bool uid_compat =
+          L.client_uid.empty() || n.client_uid.empty() ||
+          _wcsicmp(L.client_uid.c_str(), n.client_uid.c_str()) == 0;
+      if (L.note_id == n.id && L.sync && file_exists(L.path) && uid_compat &&
           (L.account.empty() ||
            L.account == NoteCloudCurrentAccount())) {
         matched_by_id = true;
-        if (!n.client_uid.empty() &&
-            _wcsicmp(L.client_uid.c_str(), n.client_uid.c_str()) != 0) {
+        if (L.client_uid.empty() && !n.client_uid.empty()) {
           L.client_uid = n.client_uid;
-          changed = true;
-        }
-        if (!L.sync) {
-          L.sync = true;
           changed = true;
         }
         if (L.account.empty()) {
@@ -13783,8 +13815,18 @@ void NotesWindow::EnsureCloudPushWorker() {
         VaultRequestError get_err = VaultRequestError::None;
         if (!kv.second.base_hash.empty()) {
           VaultHttpNote remote;
-          if (VaultHttpGetNote(kv.first, &remote, expected, &get_err) &&
-              remote.id == kv.first) {
+          if (!VaultHttpGetNote(kv.first, &remote, expected, &get_err) ||
+              remote.id != kv.first) {
+            // 冲突预检失败绝不穿透 PUT 覆写远端：按会话异常隔离回队，其余进失败退避重试
+            if (get_err == VaultRequestError::SessionMismatch ||
+                get_err == VaultRequestError::NotLoggedIn) {
+              deferred_batch.emplace(kv.first, kv.second);
+            } else {
+              failed_batch.emplace(kv.first, kv.second);
+            }
+            continue;
+          }
+          if (remote.id == kv.first) {
             const std::wstring remote_fp =
                 NoteCloudBodyFingerprint(remote.body);
             const std::wstring ours_fp =
@@ -13820,11 +13862,6 @@ void NotesWindow::EnsureCloudPushWorker() {
             }
           }
         }
-        if (get_err == VaultRequestError::SessionMismatch ||
-            get_err == VaultRequestError::NotLoggedIn) {
-          deferred_batch.emplace(kv.first, kv.second);
-          continue;
-        }
         VaultHttpNote updated;
         int status = 0;
         VaultRequestError upd_err = VaultRequestError::None;
@@ -13853,15 +13890,12 @@ void NotesWindow::EnsureCloudPushWorker() {
       }
       if (auth_expired) {
         // VaultClient::Request 遇到 401 已通过 ClearSessionIfTokenMatches 按旧 token
-        // 原子清理了过期会话，绝不可无条件调 VaultHttpLogout() 误杀用户刚重登的新会话。
-        // 同时必须清除过期会话的 inflight 批次，防止残留 g_push_inflight 或重启后跨账号串写。
-        if (!VaultHttpLoggedIn()) {
-          ClearAllOnlineDiskCache();
-          NoteCloudPushClearAll();
-        } else if (!failed_batch.empty()) {
-          NoteCloudPushCommitBatch(failed_batch);
+        // 原子清理了过期会话。待推队列已按账号隔离（account 字段），保留失败批次
+        // 供用户重新登录原账号后自动续传，不再销毁未上传的纯在线笔记编辑。
+        if (!failed_batch.empty()) {
+          NoteCloudPushRequeue(failed_batch);
+          failed_batch.clear();
         }
-        failed_batch.clear();
       }
       if (!ok_batch.empty()) {
         // Drop the committed bodies from the on-disk pending mirror so a later
@@ -14007,7 +14041,8 @@ void NotesWindow::EnsureLibraryListFetch() {
     }
     auto* res =
         new std::pair<bool, std::vector<VaultHttpNote>>(ok, std::move(remote));
-    if (!PostMessageW(hwnd, WM_APP + 85, 0,
+    if (!PostMessageW(hwnd, WM_APP + 85,
+                      static_cast<WPARAM>(list_session_gen),
                       reinterpret_cast<LPARAM>(res))) {
       delete res;
       return;
@@ -17631,6 +17666,17 @@ LRESULT CALLBACK NotesWindow::TabsProc(HWND hwnd, UINT msg, WPARAM wparam,
     case WM_KILLFOCUS:
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
+    case WM_GETDLGCODE: {
+      // 放行 Tab 维持对话框切焦，截留方向键/Home/End/回车给标签栏键盘导航
+      if (wparam == VK_TAB) {
+        return 0;
+      }
+      if (wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_HOME ||
+          wparam == VK_END || wparam == VK_RETURN) {
+        return DLGC_WANTARROWS | DLGC_WANTALLKEYS;
+      }
+      return DLGC_WANTARROWS;
+    }
     case WM_KEYDOWN: {
       // Tab bar keyboard path (AUDIT5 A4): Left/Right/Home/End switch
       // tabs (Ctrl+Tab already existed), Enter drops into the editor.
@@ -18148,23 +18194,54 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   const UINT shared_session_msg = VaultHttpSharedSessionMessage();
   if (shared_session_msg != 0 && msg == shared_session_msg) {
     if (static_cast<DWORD>(wparam) != GetCurrentProcessId()) {
-      // 来自 DeskTidy 等同源程序的登录/登出广播：实时同步在线笔记状态。
+      // 来自 DeskTidy 等同源程序的登录/登出/刷新广播：
+      // 区分「同账号 token 轮换/写主密钥」与「登出/换号」，
+      // 同账号刷新绝不关闭或丢弃正在编辑的在线笔记！
+      const bool now_logged_in = VaultHttpLoggedIn();
+      const std::wstring now_login =
+          now_logged_in ? VaultHttpSessionLogin() : std::wstring();
+      const bool account_changed =
+          !now_logged_in ||
+          (last_session_init_ &&
+           (!last_session_logged_in_ ||
+            _wcsicmp(now_login.c_str(), last_session_login_.c_str()) != 0));
+      last_session_init_ = true;
+      last_session_logged_in_ = now_logged_in;
+      last_session_login_ = now_login;
+
       VaultHttpClearMasterKey();
-      if (VaultHttpLoggedIn()) {
-        // 可能是换号登录：旧账号的在线列表/正文内存缓存一律丢弃，
-        // 不得在新账号下继续可见。推送队列按账号绑定，唤醒 worker
-        // 只会上传新账号自己的条目，旧账号条目保持隔离。
-        library_online_cache_.clear();
-        online_body_cache_.clear();
-        pending_online_load_ids_.clear();
-        online_load_failed_ids_.clear();
-        library_list_loaded_once_ = false;
-        library_online_stale_ = true;
-        NoteCloudNotifyPushWorker();
-        if (sidebar_account_) {
-          InvalidateRect(sidebar_account_, nullptr, TRUE);
+      if (account_changed) {
+        // 真正登出或换号：关闭全部旧账号的 online:// 标签页（含后台标签页），
+        // 防止私密正文滞留屏幕或换号后自动保存串号上传。
+        for (int i = static_cast<int>(tab_paths_.size()) - 1; i >= 0; --i) {
+          if (IsOnlineNotePath(tab_paths_[static_cast<size_t>(i)])) {
+            if (i == tab_index_) {
+              dirty_ = false;
+              dirty_since_ = 0;
+            }
+            CloseTabOnlyAt(i);
+          }
         }
-        PushLibraryRailState(true);
+        if (IsOnlineNotePath(path_)) {
+          dirty_ = false;
+          dirty_since_ = 0;
+          CloseTabOnly();
+        }
+      }
+      if (now_logged_in) {
+        if (account_changed) {
+          library_online_cache_.clear();
+          online_body_cache_.clear();
+          pending_online_load_ids_.clear();
+          online_load_failed_ids_.clear();
+          library_list_loaded_once_ = false;
+          library_online_stale_ = true;
+          if (sidebar_account_) {
+            InvalidateRect(sidebar_account_, nullptr, TRUE);
+          }
+          PushLibraryRailState(true);
+        }
+        NoteCloudNotifyPushWorker();
       } else {
         NoteCloudPushClearAll();
         ClearAllOnlineDiskCache();
@@ -19117,6 +19194,16 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       library_list_busy_ = false;
       bool refreshed = false;
       if (res) {
+        const bool session_stale =
+            !VaultHttpLoggedIn() ||
+            (wparam != 0 &&
+             wparam != static_cast<WPARAM>(VaultHttpSessionGeneration()));
+        if (session_stale) {
+          delete res;
+          res = nullptr;
+        }
+      }
+      if (res) {
         if (res->first) {
           library_online_cache_.clear();
           library_online_cache_.reserve(res->second.size());
@@ -19461,6 +19548,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       ShowToast(L"检测到云端冲突：已保留云端版本，你的修改另存为冲突副本");
       library_online_stale_ = true;
       PushLibraryRailState(true);
+      if (VaultHttpLoggedIn()) {
+        // 拉取云端最新正文刷新本地缓存与 base_hash，避免后续每次保存重复制造冲突副本。
+        SyncRefreshFromCloud();
+      }
       return 0;
     }
     case kMsgCloudDeleteFailed: {

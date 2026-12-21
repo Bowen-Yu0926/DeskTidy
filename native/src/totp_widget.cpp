@@ -553,9 +553,11 @@ void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
     auto state = async_state_;
     HWND target = hwnd_;
     std::vector<BYTE> key_copy = master_key;
-    std::thread([state, target, req_gen, key = std::move(key_copy)]() mutable {
+    const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+    std::thread([state, target, req_gen, expected,
+                 key = std::move(key_copy)]() mutable {
       std::vector<VaultHttpTotp> remote;
-      const bool ok = VaultHttpTotpList(&remote, key);
+      const bool ok = VaultHttpTotpList(&remote, key, nullptr, expected);
       if (!key.empty()) {
         SecureZeroMemory(key.data(), key.size());
       }
@@ -732,11 +734,13 @@ bool TotpWidget::FetchExportSnapshot(const std::vector<BYTE>& master_key,
   auto state = export_state_;
   HWND target = hwnd_;
   std::vector<BYTE> key_copy = master_key;
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
   try {
-  std::thread([state, target, req_gen, key = std::move(key_copy)]() mutable {
+  std::thread([state, target, req_gen, expected,
+               key = std::move(key_copy)]() mutable {
     std::vector<VaultHttpTotp> remote;
     bool complete = false;
-    const bool ok = VaultHttpTotpList(&remote, key, &complete);
+    const bool ok = VaultHttpTotpList(&remote, key, &complete, expected);
     if (!key.empty()) {
       SecureZeroMemory(key.data(), key.size());
     }
@@ -1204,15 +1208,21 @@ void TotpWidget::ConfirmAndRemoveAt(size_t index) {
     ShowToast(L"正在导入验证器，稍后再删除");
     return;
   }
-  // 模态弹窗期间后台刷新/导入可能重建 entries_，提前快照稳定标识，确认后重新定位。
+  // 模态弹窗期间后台刷新/导入/换号可能变化，提前快照稳定标识与当前账号。
   const int target_id = entries_[index].id;
   const std::string target_secret = entries_[index].secret;
   const std::wstring target_title = entries_[index].title;
   const std::wstring target_issuer = entries_[index].issuer;
+  const std::wstring login_before =
+      target_id > 0 ? VaultHttpSessionLogin() : std::wstring();
   const std::wstring name = target_title.empty() ? L"该验证器" : target_title;
   const std::wstring msg =
       L"确定要删除“" + name + L"”吗？\n删除后将无法恢复，请确保已备份密钥。";
   if (!MistConfirm(hwnd_, L"删除验证器", msg.c_str(), MistMsgTone::Danger)) {
+    return;
+  }
+  if (target_id > 0 && VaultHttpSessionLogin() != login_before) {
+    ShowToast(Tr("totp_delete_account_changed"));
     return;
   }
   size_t resolved = entries_.size();
@@ -2654,6 +2664,23 @@ void TotpWidget::CopyCodeAt(size_t index) {
         if (SetClipboardData(CF_UNICODETEXT, mem)) {
           copied = true;
           mem = nullptr;  // 剪贴板已接管所有权
+          // 写入 Windows 隐私剪贴板标记，禁止 Win+V 剪贴板历史、云同步及监听器记录验证码
+          auto put_dword_fmt = [](const wchar_t* fmt_name, DWORD val) {
+            const UINT fmt = RegisterClipboardFormatW(fmt_name);
+            if (!fmt) return;
+            HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+            if (!h) return;
+            if (void* p = GlobalLock(h)) {
+              *static_cast<DWORD*>(p) = val;
+              GlobalUnlock(h);
+              if (!SetClipboardData(fmt, h)) GlobalFree(h);
+            } else {
+              GlobalFree(h);
+            }
+          };
+          put_dword_fmt(L"ExcludeClipboardContentFromMonitorProcessing", 0);
+          put_dword_fmt(L"CanIncludeInClipboardHistory", 0);
+          put_dword_fmt(L"CanUploadToCloudClipboard", 0);
         }
       }
       if (mem) {
@@ -2933,6 +2960,7 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           caret_visible_ = true;
           scroll_offset_ = 0;
           hover_row_ = -1;
+          MoveKeyboardSelection(0);
           UpdateSizeForContent();
           Present();
         }

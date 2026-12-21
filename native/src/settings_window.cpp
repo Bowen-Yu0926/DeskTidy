@@ -355,9 +355,10 @@ bool SettingsWindow::Create(HINSTANCE instance) {
     s_class_registered = true;
   }
 
-  // 现代桌面软件后台标准尺寸（1120x740），并自适应当前工作区居中展示
-  int default_w = 1120;
-  int default_h = 740;
+  // 现代桌面软件后台标准尺寸（1120x740 @96 DPI），按系统 DPI 缩放并自适应当前工作区居中展示
+  const UINT sys_dpi = GetDpiForSystem();
+  int default_w = MulDiv(1120, sys_dpi ? sys_dpi : 96, 96);
+  int default_h = MulDiv(740, sys_dpi ? sys_dpi : 96, 96);
   RECT work{};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
   const int work_w = work.right - work.left;
@@ -1946,6 +1947,17 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (max_min_h > 0 && min_h > max_min_h) min_h = max_min_h;
       mmi->ptMinTrackSize.x = min_w;
       mmi->ptMinTrackSize.y = min_h;
+      return 0;
+    }
+    case WM_DPICHANGED: {
+      const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+      if (suggested) {
+        SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left,
+                     suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        ResizeWebView();
+      }
       return 0;
     }
     case WM_ERASEBKGND:

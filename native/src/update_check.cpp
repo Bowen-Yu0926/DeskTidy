@@ -702,12 +702,25 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
     WinHttpCloseHandle(session);
     return false;
   }
-  DWORD content_len = 0;
-  DWORD cl_sz = sizeof(content_len);
-  WinHttpQueryHeaders(req,
-                      WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-                      WINHTTP_HEADER_NAME_BY_INDEX, &content_len, &cl_sz,
-                      WINHTTP_NO_HEADER_INDEX);
+  long long content_len = 0;
+  {
+    wchar_t cl_buf[64] = {};
+    DWORD cl_sz = sizeof(cl_buf);
+    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH,
+                            WINHTTP_HEADER_NAME_BY_INDEX, cl_buf, &cl_sz,
+                            WINHTTP_NO_HEADER_INDEX)) {
+      content_len = _wcstoi64(cl_buf, nullptr, 10);
+      if (content_len < 0) content_len = 0;
+    }
+  }
+  constexpr long long kMaxInstallerDownloadBytes = 512LL * 1024LL * 1024LL;
+  if (content_len > kMaxInstallerDownloadBytes) {
+    *err = Tr("update_installer_too_large");
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    return false;
+  }
   std::ofstream out(tmp_path, std::ios::binary);
   if (!out) {
     *err = L"无法写入安装包";
@@ -726,6 +739,10 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
       break;
     }
     if (avail == 0) {
+      break;
+    }
+    if (done + static_cast<long long>(avail) > kMaxInstallerDownloadBytes) {
+      ok = false;
       break;
     }
     std::string chunk(avail, '\0');
@@ -751,7 +768,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
     }
   }
   out.close();
-  if (!out.good()) {
+  if (!out.good() || done <= 0 || (content_len > 0 && done != content_len)) {
     ok = false;
   }
   WinHttpCloseHandle(req);

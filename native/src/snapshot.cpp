@@ -193,14 +193,29 @@ std::wstring BaseName(const std::wstring& path) {
 std::wstring SanitizeName(const std::wstring& name) {
   std::wstring safe = name;
   for (auto& ch : safe) {
-    if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' ||
-        ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') {
+    if (ch < 0x20 || ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' ||
+        ch == L'?' || ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') {
       ch = L'_';
     }
   }
   // Trim trailing dots/spaces that Windows rejects as filenames.
   while (!safe.empty() && (safe.back() == L'.' || safe.back() == L' ')) {
     safe.pop_back();
+  }
+  // 拦截 Windows 保留设备名（CON/PRN/AUX/NUL/COM1..9/LPT1..9）
+  std::wstring upper;
+  upper.reserve(safe.size());
+  for (wchar_t c : safe) {
+    if (c == L'.') break;
+    upper.push_back((c >= L'a' && c <= L'z') ? static_cast<wchar_t>(c - L'a' + L'A') : c);
+  }
+  const bool reserved =
+      upper == L"CON" || upper == L"PRN" || upper == L"AUX" || upper == L"NUL" ||
+      (upper.size() == 4 &&
+       ((upper.rfind(L"COM", 0) == 0) || (upper.rfind(L"LPT", 0) == 0)) &&
+       upper[3] >= L'1' && upper[3] <= L'9');
+  if (reserved) {
+    safe = L"_" + safe;
   }
   return safe;
 }
@@ -1022,11 +1037,33 @@ bool SaveSnapshotWithIcons(const AppState& state, const std::wstring& name,
   if (!CopyFileW(LayoutFilePath().c_str(), path.c_str(), FALSE)) {
     return false;
   }
-  SavePinsToPath(PinsSidecarPath(path), LoadPins());
-  CopyFileW(FloatPlacementsPath().c_str(), FloatsSidecarPath(path).c_str(),
-            FALSE);
-  const auto icons = CaptureShellIconPositions();
-  SaveShellIconsSidecar(path, icons);
+  bool ok = true;
+  const std::wstring pins_dst = PinsSidecarPath(path);
+  const std::wstring floats_dst = FloatsSidecarPath(path);
+  const std::wstring icons_dst = IconsSidecarPath(path);
+  if (FileExists(PinFilePath())) {
+    ok = CopyFileW(PinFilePath().c_str(), pins_dst.c_str(), FALSE) != FALSE;
+  } else {
+    DeleteFileW(pins_dst.c_str());
+  }
+  if (ok) {
+    if (FileExists(FloatPlacementsPath())) {
+      ok = CopyFileW(FloatPlacementsPath().c_str(), floats_dst.c_str(), FALSE) != FALSE;
+    } else {
+      DeleteFileW(floats_dst.c_str());
+    }
+  }
+  if (ok) {
+    const auto icons = CaptureShellIconPositions();
+    ok = SaveShellIconsSidecar(path, icons);
+  }
+  if (!ok) {
+    DeleteFileW(path.c_str());
+    DeleteFileW(pins_dst.c_str());
+    DeleteFileW(floats_dst.c_str());
+    DeleteFileW(icons_dst.c_str());
+    return false;
+  }
   return true;
 }
 
@@ -1079,12 +1116,35 @@ bool RenameSnapshot(const std::wstring& path, const std::wstring& new_name) {
   if (!MoveFileW(path.c_str(), target.c_str())) {
     return false;
   }
-  MoveFileExW(IconsSidecarPath(path).c_str(), IconsSidecarPath(target).c_str(),
-              MOVEFILE_REPLACE_EXISTING);
-  MoveFileExW(PinsSidecarPath(path).c_str(), PinsSidecarPath(target).c_str(),
-              MOVEFILE_REPLACE_EXISTING);
-  MoveFileExW(FloatsSidecarPath(path).c_str(),
-              FloatsSidecarPath(target).c_str(), MOVEFILE_REPLACE_EXISTING);
+  struct SidecarMove {
+    std::wstring src;
+    std::wstring dst;
+    bool moved = false;
+  };
+  SidecarMove moves[3] = {
+      {IconsSidecarPath(path), IconsSidecarPath(target), false},
+      {PinsSidecarPath(path), PinsSidecarPath(target), false},
+      {FloatsSidecarPath(path), FloatsSidecarPath(target), false},
+  };
+  bool all_ok = true;
+  for (auto& m : moves) {
+    if (!FileExists(m.src)) continue;
+    if (MoveFileExW(m.src.c_str(), m.dst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+      m.moved = true;
+    } else {
+      all_ok = false;
+      break;
+    }
+  }
+  if (!all_ok) {
+    for (auto& m : moves) {
+      if (m.moved) {
+        MoveFileExW(m.dst.c_str(), m.src.c_str(), MOVEFILE_REPLACE_EXISTING);
+      }
+    }
+    MoveFileExW(target.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    return false;
+  }
   {
     std::lock_guard<std::mutex> lock(g_snapshot_card_mutex);
     g_snapshot_card_cache.erase(path);

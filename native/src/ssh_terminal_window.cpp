@@ -524,6 +524,7 @@ struct SshTerminalWindow::Impl {
   bool sync_busy = false;   // sync_mu 保护（后台操作执行中）
   bool sync_verified = false;  // 本次解锁后已成功与云端核对（UI 线程）
   std::string sync_last_pushed_state;  // 避免 Tick 每秒重复推页面
+  std::string sync_last_revision;      // 记录已推送的云端版本，防 Tick 重复读盘
   // token 账号绑定：同步进行中主程序换号/登出时，传输层取不到
   // token 而安全失败，绝不把旧账号数据传进新账号。期望账号只在
   // 空闲时更新（RefreshLoginState），与 provider 共享所有权。
@@ -726,15 +727,8 @@ struct SshTerminalWindow::Impl {
         return sshsync::SshSyncUiPullNow(now);
       case Kind::Resolve:
         return sshsync::SshSyncUiResolveConflict(op->strategy, now);
-      case Kind::ChangePassphrase: {
-        const sshsync::SyncError unlock =
-            sshsync::SshSyncUiUnlock(op->passphrase);
-        if (unlock != sshsync::SyncError::Ok) return unlock;
-        // 标 dirty 强制重加密上传（无变更时 SyncNow 不会传新包，
-        // 新口令就不会生效）。上传成功前旧口令仍可解密云端。
-        sshsync::SshSyncNotifyLocalChanged(now);
-        return sshsync::SshSyncUiSyncNow(now);
-      }
+      case Kind::ChangePassphrase:
+        return sshsync::SshSyncUiChangePassphrase(op->passphrase, now);
       case Kind::Lock:
         sshsync::SshSyncUiLock();
         return sshsync::SyncError::Ok;
@@ -893,14 +887,18 @@ struct SshTerminalWindow::Impl {
       PushSyncStatus();
       return;
     }
+    const std::string cur_ui_state = SyncUiStateName(snap, SyncBusy());
+    const bool rev_changed = snap.base_revision != sync_last_revision;
     if (done->kind == Kind::Tick && ok &&
-        SyncUiStateName(snap, SyncBusy()) == sync_last_pushed_state) {
-      return;  // 防抖/退避未到期且状态未变，不每秒推页面
+        cur_ui_state == sync_last_pushed_state && !rev_changed) {
+      return;  // 防抖/退避未到期且状态与云端版本未变，不每秒重读磁盘或推页面
     }
+    sync_last_revision = snap.base_revision;
     const bool may_have_applied =
         done->kind == Kind::PullNow || done->kind == Kind::Resolve ||
         done->kind == Kind::SyncNow || done->kind == Kind::Enable ||
-        (done->kind == Kind::Unlock && done->pull_after);
+        done->kind == Kind::Unlock || done->kind == Kind::ChangePassphrase ||
+        (done->kind == Kind::Tick && rev_changed);
     if (may_have_applied &&
         (ok || done->error == sshsync::SyncError::Conflict)) {
       store.Load();
@@ -1076,8 +1074,10 @@ struct SshTerminalWindow::Impl {
     std::vector<BYTE> attr_buf(attr_size);
     si.lpAttributeList =
         reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
-    bool attr_ok = InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0,
-                                                     &attr_size) != FALSE;
+    const bool attr_init_ok =
+        InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0,
+                                          &attr_size) != FALSE;
+    bool attr_ok = attr_init_ok;
     if (attr_ok) {
       attr_ok = UpdateProcThreadAttribute(
                     si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
@@ -1092,7 +1092,9 @@ struct SshTerminalWindow::Impl {
               CREATE_SUSPENDED,
           env.data(), nullptr, &si.StartupInfo, &pi);
     }
-    if (si.lpAttributeList) DeleteProcThreadAttributeList(si.lpAttributeList);
+    if (attr_init_ok && si.lpAttributeList) {
+      DeleteProcThreadAttributeList(si.lpAttributeList);
+    }
     if (!created) {
       *error = L"启动 ssh 进程失败（错误码 " +
                std::to_wstring(GetLastError()) + L"）。";
@@ -1629,7 +1631,12 @@ bool SshTerminalWindow::Impl::CreateWebView() {
                       if (SUCCEEDED(web->get_Settings(&settings)) && settings) {
                         settings->put_AreDefaultContextMenusEnabled(FALSE);
                         settings->put_IsStatusBarEnabled(FALSE);
-                        settings->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+                        ComPtr<ICoreWebView2Settings3> settings3;
+                        if (SUCCEEDED(settings->QueryInterface(
+                                IID_PPV_ARGS(&settings3))) &&
+                            settings3) {
+                          settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+                        }
                       }
                       webguard::HardenSettings(web);
                       webguard::InstallNavigationGuards(
@@ -2488,6 +2495,7 @@ void SshTerminalWindow::ForceQuit() {
   impl_->store.Load();
   impl_->SaveWindowPlacement();
   impl_->TeardownAll();
+  impl_->DestroyWebView();
   if (hwnd_) DestroyWindow(hwnd_);
 }
 
@@ -2573,10 +2581,12 @@ LRESULT SshTerminalWindow::HandleMessage(UINT msg, WPARAM wparam,
       impl_->store.Load();
       impl_->SaveWindowPlacement();
       impl_->TeardownAll();
+      impl_->DestroyWebView();
       DestroyWindow(hwnd_);
       return 0;
     }
     case WM_DESTROY:
+      if (impl_) impl_->StopSync();
       hwnd_ = nullptr;
       if (on_closed_) on_closed_();
       return 0;

@@ -5858,8 +5858,8 @@ void App::ImportPrefs() {
   }
   std::wstring error;
   if (!ValidateImportedPrefsJson(json, &error)) {
-    MistAlert(settings_.Hwnd(), L"导入失败",
-              error + L"\n当前设置未改变。", MistMsgTone::Warn);
+    const std::wstring msg = error + L"\n当前设置未改变。";
+    MistAlert(settings_.Hwnd(), L"导入失败", msg.c_str(), MistMsgTone::Warn);
     return;
   }
   if (!MistConfirm(settings_.Hwnd(), L"确认导入",
@@ -10052,9 +10052,11 @@ void App::EditRules() {
   // Always reload from disk: the rules editor can hand the file to Notepad,
   // and a stale in-memory map would otherwise overwrite those external edits
   // at shutdown. LoadRules has a .bak fallback for a torn file.
-  EditRulesDialog(settings_.Hwnd(), &rules_, hints);
+  const bool saved = EditRulesDialog(settings_.Hwnd(), &rules_, hints);
   rules_ = LoadRules();
-  ShowToast(Tr("toast_rules_saved"));
+  if (saved) {
+    ShowToast(Tr("toast_rules_saved"));
+  }
 }
 
 void App::AddFence() {
@@ -10425,8 +10427,12 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (self->pet_timer_ && !self->session_locked_) {
         const UINT want =
             static_cast<UINT>((std::max)(16, self->pet_.WantedTickMs()));
-        self->pet_tick_ms_ = want;
-        self->pet_timer_ = SetTimer(hwnd, kTimerPet, want, nullptr);
+        if (want != self->pet_tick_ms_) {
+          if (UINT_PTR tid = SetTimer(hwnd, kTimerPet, want, nullptr)) {
+            self->pet_timer_ = tid;
+            self->pet_tick_ms_ = want;
+          }
+        }
       }
       if (IsExplorerDesktopForeground()) {
         if (IsShowDesktopActive() || self->IsWinDRestoring()) {

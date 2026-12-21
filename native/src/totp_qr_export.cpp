@@ -1,8 +1,10 @@
 #include "totp_qr_export.h"
-#include "gdiplus_encoder.h"
 
+#include <Windows.h>
 #include <objidl.h>
 #include <gdiplus.h>
+
+#include "gdiplus_encoder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +14,7 @@
 #include <utility>
 
 #include "../third_party/qrcodegen/qrcodegen.hpp"
+#include "paths_util.h"
 #include "totp.h"
 
 #pragma comment(lib, "gdiplus.lib")
@@ -172,10 +175,8 @@ bool ExportTotpQrPng(const std::vector<VaultHttpTotp>& entries,
 
   Gdiplus::FontFamily yahei(L"Microsoft YaHei");
   const Gdiplus::FontFamily* family = &yahei;
-  std::unique_ptr<Gdiplus::FontFamily> fallback;
   if (yahei.GetLastStatus() != Gdiplus::Ok) {
-    fallback.reset(Gdiplus::FontFamily::GenericSansSerif());
-    family = fallback.get();
+    family = Gdiplus::FontFamily::GenericSansSerif();
   }
   Gdiplus::Font font_title(family, 30.0f, Gdiplus::FontStyleBold,
                            Gdiplus::UnitPixel);
@@ -293,6 +294,8 @@ bool ExportTotpQrPng(const std::vector<VaultHttpTotp>& entries,
       result->exported = begin;
       return false;
     }
+    // 导出图片包含全部明文 otpauth:// 密钥，写盘后收紧为仅当前用户可读
+    RestrictFileToCurrentUser(targets[static_cast<size_t>(page)]);
     result->files.push_back(targets[static_cast<size_t>(page)]);
   }
 

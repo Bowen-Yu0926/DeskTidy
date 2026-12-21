@@ -343,7 +343,7 @@ bool BaseUrlAllowed(const std::string& base) {
 
 SyncError MapHttpStatus(DWORD status) {
   if (status == 401 || status == 403) return SyncError::Unauthorized;
-  if (status == 409) return SyncError::Conflict;
+  if (status == 409 || status == 412) return SyncError::Conflict;
   if (status == 413) return SyncError::TooLarge;
   if (status == 429 || status >= 500) return SyncError::ServerError;
   return SyncError::ServerError;
@@ -399,8 +399,15 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
                                  WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
   }
   if (request) {
-    std::wstring headers = L"Authorization: Bearer " + WidenUtf8(bearer) +
+    // 禁止自动跟随重定向，防止 Authorization: Bearer 透传至非预期主机
+    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY,
+                     &redirect_policy, sizeof(redirect_policy));
+    std::wstring wide_bearer = WidenUtf8(bearer);
+    std::wstring headers = L"Authorization: Bearer " + wide_bearer +
                            L"\r\nContent-Type: application/json\r\n";
+    SecureWipe(wide_bearer.data(), wide_bearer.size() * sizeof(wchar_t));
+    wide_bearer.clear();
     if (!if_match.empty()) {
       headers += L"If-Match: \"" + WidenUtf8(if_match) + L"\"\r\n";
     }
@@ -436,9 +443,13 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
       }
       std::string resp;
       bool too_large = false;
+      bool read_error = false;
       while (true) {
         DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(request, &avail)) break;
+        if (!WinHttpQueryDataAvailable(request, &avail)) {
+          read_error = true;
+          break;
+        }
         if (avail == 0) break;
         if (resp.size() + avail > kMaxEnvelopeBytes + 64 * 1024) {
           too_large = true;
@@ -448,6 +459,7 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
         resp.resize(old + avail);
         DWORD read = 0;
         if (!WinHttpReadData(request, resp.data() + old, avail, &read)) {
+          read_error = true;
           break;
         }
         resp.resize(old + read);
@@ -456,6 +468,9 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
       if (too_large) {
         SecureWipe(&resp);
         result.error = SyncError::TooLarge;
+      } else if (read_error) {
+        SecureWipe(&resp);
+        result.error = SyncError::Network;
       } else {
         result.body = std::move(resp);
         result.error = (status >= 200 && status < 300)
@@ -474,10 +489,11 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
 
 SyncError HttpTransport::ListMeta(RemoteMeta* meta_out) {
   if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
-  const std::string token = token_provider_ ? token_provider_() : "";
+  std::string token = token_provider_ ? token_provider_() : "";
   if (token.empty()) return SyncError::Unauthorized;
   HttpResult r = HttpRequest(base_url_, L"GET", "/ssh-sync/meta", "", token,
                              "", false);
+  SecureWipe(&token);
   if (r.status == 404) {
     if (meta_out) *meta_out = RemoteMeta{};
     return SyncError::Ok;
@@ -492,10 +508,11 @@ SyncError HttpTransport::ListMeta(RemoteMeta* meta_out) {
 SyncError HttpTransport::Download(std::string* envelope_json_out,
                                   RemoteMeta* meta_out) {
   if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
-  const std::string token = token_provider_ ? token_provider_() : "";
+  std::string token = token_provider_ ? token_provider_() : "";
   if (token.empty()) return SyncError::Unauthorized;
   HttpResult r = HttpRequest(base_url_, L"GET", "/ssh-sync/blob", "", token,
                              "", false);
+  SecureWipe(&token);
   if (r.error != SyncError::Ok) {
     SecureWipe(&r.body);
     return r.error;
@@ -522,11 +539,12 @@ SyncError HttpTransport::Upload(const std::string& envelope_json,
                                 const std::string& base_revision,
                                 RemoteMeta* meta_out) {
   if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
-  const std::string token = token_provider_ ? token_provider_() : "";
+  std::string token = token_provider_ ? token_provider_() : "";
   if (token.empty()) return SyncError::Unauthorized;
   HttpResult r = HttpRequest(base_url_, L"PUT", "/ssh-sync/blob",
                              envelope_json, token, base_revision,
                              base_revision.empty());
+  SecureWipe(&token);
   if (r.error != SyncError::Ok) return r.error;
   RemoteMeta meta;
   if (!r.body.empty() && ParseRemoteMeta(r.body, &meta)) {
@@ -540,10 +558,11 @@ SyncError HttpTransport::Upload(const std::string& envelope_json,
 
 SyncError HttpTransport::Delete(const std::string& base_revision) {
   if (!BaseUrlAllowed(base_url_)) return SyncError::NotConfigured;
-  const std::string token = token_provider_ ? token_provider_() : "";
+  std::string token = token_provider_ ? token_provider_() : "";
   if (token.empty()) return SyncError::Unauthorized;
   HttpResult r = HttpRequest(base_url_, L"DELETE", "/ssh-sync/blob", "",
                              token, base_revision, false);
+  SecureWipe(&token);
   if (r.status == 404) return SyncError::Ok;  // 本就不存在 = 已删
   return r.error;
 }
@@ -593,11 +612,13 @@ bool ReadKeyFileBytes(const std::wstring& path, std::string* out) {
     content.append(buf, n);
     if (content.size() > kMaxKeyFileBytes) {
       fclose(f);
+      SecureWipe(buf, sizeof(buf));
       SecureWipe(&content);
       return false;
     }
   }
   fclose(f);
+  SecureWipe(buf, sizeof(buf));
   if (content.empty()) return false;
   *out = std::move(content);
   return true;
@@ -753,6 +774,7 @@ struct GlobalSync {
     snap.dirty = engine->persisted().dirty ||
                  pending_notify_ms.load() != 0;
     snap.needs_reconfirm = engine->needs_reconfirm();
+    snap.base_revision = engine->persisted().base_revision;
     std::lock_guard<std::mutex> lock(snap_mutex);
     snap.busy = snapshot.busy;
     snapshot = std::move(snap);
@@ -972,6 +994,17 @@ SyncError SshSyncUiSyncNow(long long now_ms) {
   return e;
 }
 
+SyncError SshSyncUiChangePassphrase(const std::string& new_passphrase,
+                                    long long now_ms) {
+  const SyncError e = RunEngineOp(
+      [&new_passphrase, now_ms](SyncEngine* engine) {
+        return engine->ChangePassphrase(new_passphrase, now_ms);
+      });
+  LogLineA("[ssh-sync] change_passphrase result=%s state=%s", SyncErrorName(e),
+           SyncStateNameZh(SshSyncUiSnapshot().state));
+  return e;
+}
+
 SyncError SshSyncUiPullNow(long long now_ms) {
   const SyncError e = RunEngineOp(
       [now_ms](SyncEngine* engine) { return engine->PullNow(now_ms); });
@@ -1010,6 +1043,9 @@ SyncError SshSyncUiVerifyPassphrase(const std::string&, bool* remote_exists) {
 }
 void SshSyncUiLock() {}
 SyncError SshSyncUiSyncNow(long long) { return SyncError::NotConfigured; }
+SyncError SshSyncUiChangePassphrase(const std::string&, long long) {
+  return SyncError::NotConfigured;
+}
 SyncError SshSyncUiPullNow(long long) { return SyncError::NotConfigured; }
 SyncError SshSyncUiResolveConflict(ConflictStrategy, long long) {
   return SyncError::NotConfigured;

@@ -380,6 +380,41 @@ bool ReadPendingFileEx(const std::wstring& path, std::string* json) {
   return ReadFileUtf8(path, json);
 }
 
+bool WriteAllBytes(HANDLE h, const void* data, size_t size, DWORD* out_err) {
+  const auto* p = static_cast<const unsigned char*>(data);
+  size_t off = 0;
+  while (off < size) {
+    const size_t rem = size - off;
+    const DWORD chunk =
+        rem > (16u * 1024u * 1024u) ? (16u * 1024u * 1024u) : static_cast<DWORD>(rem);
+    DWORD written = 0;
+    if (!WriteFile(h, p + off, chunk, &written, nullptr) || written == 0) {
+      if (out_err) *out_err = GetLastError();
+      return false;
+    }
+    off += written;
+  }
+  if (out_err) *out_err = 0;
+  return true;
+}
+
+bool HasReparsePointInPathChain(const std::wstring& path) {
+  std::wstring cur = path;
+  for (;;) {
+    const DWORD attrs = GetFileAttributesW(cur.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+      return true;
+    }
+    const size_t sep = cur.find_last_of(L"\\/");
+    if (sep == std::wstring::npos || sep <= 2) {
+      break;
+    }
+    cur.resize(sep);
+  }
+  return false;
+}
+
 // In-place direct write fallback for system-protected paths (like hosts)
 // or read-only files where MoveFileExW(REPLACE_EXISTING) is blocked by security filter drivers.
 bool DirectWriteFileBytes(const std::wstring& path, const void* data, size_t size) {
@@ -392,12 +427,14 @@ bool DirectWriteFileBytes(const std::wstring& path, const void* data, size_t siz
 
   HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
                          FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH |
+                             FILE_FLAG_OPEN_REPARSE_POINT,
                          nullptr);
   if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND) {
     h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
-                    nullptr, CREATE_ALWAYS,
-                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+                    nullptr, CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH |
+                        FILE_FLAG_OPEN_REPARSE_POINT,
                     nullptr);
   }
 
@@ -445,23 +482,21 @@ bool DirectWriteFileBytes(const std::wstring& path, const void* data, size_t siz
     return false;
   }
 
-  SetFilePointer(h, 0, nullptr, FILE_BEGIN);
-  DWORD written = 0;
-  const BOOL ok =
-      WriteFile(h, data, static_cast<DWORD>(size), &written, nullptr);
-  const DWORD write_err = ok ? 0 : GetLastError();
-  if (ok && written == size) {
+  LARGE_INTEGER zero_pos{};
+  SetFilePointerEx(h, zero_pos, nullptr, FILE_BEGIN);
+  DWORD write_err = 0;
+  const bool ok = WriteAllBytes(h, data, size, &write_err);
+  if (ok) {
     SetEndOfFile(h);
     FlushFileBuffers(h);
   } else {
     // Roll back to the pre-write contents so a failed direct write cannot
     // leave hosts (or any protected file) truncated or half-updated.
-    SetFilePointer(h, 0, nullptr, FILE_BEGIN);
-    DWORD restored = 0;
-    WriteFile(h, backup.data(), static_cast<DWORD>(backup.size()), &restored,
-              nullptr);
-    SetEndOfFile(h);
-    FlushFileBuffers(h);
+    SetFilePointerEx(h, zero_pos, nullptr, FILE_BEGIN);
+    if (WriteAllBytes(h, backup.data(), backup.size(), nullptr)) {
+      SetEndOfFile(h);
+      FlushFileBuffers(h);
+    }
   }
   CloseHandle(h);
 
@@ -469,7 +504,7 @@ bool DirectWriteFileBytes(const std::wstring& path, const void* data, size_t siz
     SetFileAttributesW(path.c_str(), orig_attrs);
   }
 
-  if (!ok || written != size) {
+  if (!ok) {
     g_last_write_err = write_err ? write_err : ERROR_WRITE_FAULT;
     return false;
   }
@@ -567,17 +602,16 @@ bool WriteFileBytes(const std::wstring& path, const void* data, size_t size) {
   // truncated the user's note first, so a crash or power loss mid-write left a
   // partial file with the previous content already gone.
   const std::wstring tmp = AtomicTempPathFor(path);
-  HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+  HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH |
+                             FILE_FLAG_OPEN_REPARSE_POINT,
                          nullptr);
   if (h != INVALID_HANDLE_VALUE) {
-    DWORD written = 0;
-    const BOOL ok =
-        WriteFile(h, data, static_cast<DWORD>(size), &written, nullptr);
-    const DWORD err = ok ? 0 : GetLastError();
+    DWORD err = 0;
+    const bool ok = WriteAllBytes(h, data, size, &err);
     FlushFileBuffers(h);
     CloseHandle(h);
-    if (ok && written == size) {
+    if (ok) {
       if (MoveFileExW(tmp.c_str(), path.c_str(),
                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         g_last_write_err = 0;
@@ -828,11 +862,11 @@ bool ConsumeElevatedPending(const std::wstring& target,
     return false;
   }
   const DWORD dest_attrs = GetFileAttributesW(dest.c_str());
-  if (dest_attrs != INVALID_FILE_ATTRIBUTES &&
-      ((dest_attrs & FILE_ATTRIBUTE_DIRECTORY) ||
-       (dest_attrs & FILE_ATTRIBUTE_REPARSE_POINT))) {
-    // 目录不是可保存文件；reparse point（symlink/junction）会把提权
-    // 写入重定向到用户在编辑器里没看到的位置。
+  if ((dest_attrs != INVALID_FILE_ATTRIBUTES &&
+       (dest_attrs & FILE_ATTRIBUTE_DIRECTORY)) ||
+      HasReparsePointInPathChain(dest)) {
+    // 目录不是可保存文件；目标或其任意父目录的 reparse point（symlink/junction）
+    // 会把提权写入重定向到用户在编辑器里没看到的位置。
     LogLine(L"[elevated] refuse directory/reparse target=%s", dest.c_str());
     return false;
   }

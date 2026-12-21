@@ -451,22 +451,7 @@ bool IsStartupApprovedDisabled() {
 }
 }  // namespace
 
-std::wstring NativeExePath() {
-  DWORD cap = MAX_PATH;
-  for (int attempt = 0; attempt < 6; ++attempt) {
-    std::wstring buf(cap, L'\0');
-    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), cap);
-    if (n == 0) {
-      return L"";
-    }
-    if (n < cap - 1) {
-      buf.resize(n);
-      return buf;
-    }
-    cap *= 2;
-  }
-  return L"";
-}
+// NativeExePath() 已由 paths_util.cpp 统一提供（支持长路径与缓存）。
 
 bool IsNativeAutostartEnabled() {
   if (AutostartTaskEnabled()) {

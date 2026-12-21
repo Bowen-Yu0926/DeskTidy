@@ -630,7 +630,8 @@ void PaintBadge(HWND hwnd, HDC hdc) {
     GradientFill(hdc, verts, 2, &grad, 1, GRADIENT_FILL_RECT_V);
   }
   const int chip_pad = sx(3);
-  const int chip_rad = (std::max)(sx(6), (rc.bottom - chip_pad * 2) / 2);
+  const int chip_rad =
+      (std::max)(sx(6), static_cast<int>((rc.bottom - chip_pad * 2) / 2));
   auto fill_chip = [&](const RECT& seg, COLORREF fill, COLORREF edge) {
     RECT chip{seg.left + chip_pad, seg.top + chip_pad,
               seg.right - chip_pad, seg.bottom - chip_pad};

@@ -45,6 +45,8 @@ PURE_TESTS = [
     "test_desktop_icon_fingerprint",
     "test_display_geom_core",
     "test_audit5_small_fixes",
+    "test_pet_pack_guard",
+    "test_lifecycle_guard",
 ]
 
 # Extracted model headers with a per-header line-coverage floor (%).

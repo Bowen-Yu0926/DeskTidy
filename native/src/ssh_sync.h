@@ -566,7 +566,11 @@ inline std::string MakeBundleKeyName(const std::string& source_path,
     const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                     (c >= '0' && c <= '9') || c == '.' || c == '_' ||
                     c == '-';
-    clean += ok ? static_cast<char>(c) : '_';
+    char ch = ok ? static_cast<char>(c) : '_';
+    if (ch == '.' && !clean.empty() && clean.back() == '.') {
+      ch = '_';  // 禁止出现 ".."，与 IsValidKeyName 校验一致
+    }
+    clean += ch;
   }
   while (!clean.empty() && (clean.front() == '.' || clean.front() == '-')) {
     clean.erase(clean.begin());
@@ -653,13 +657,14 @@ inline bool ParseBundle(const std::string& json, Bundle* out,
   if (!sshcore::ParseStore(store_json, &b.store)) {
     return fail("主机配置解析失败");
   }
+  const size_t store_json_len = store_json.size();
   SecureWipe(&store_json);
   std::vector<std::string> key_objs;
   const size_t store_value_at = detail::FindFieldValue(json, "store");
   const size_t keys_search_from =
       store_value_at == std::string::npos
           ? 0
-          : store_value_at + store_json.size();
+          : store_value_at + store_json_len;
   if (!detail::ExtractArrayObjects(json, "keys", &key_objs,
                                    keys_search_from)) {
     return fail("同步包缺少私钥清单");
@@ -710,12 +715,22 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote,
     } else if (out.keys[it->second].content == rk.content) {
       remote_rename[rk.name] = rk.name;  // 同一把钥
     } else {
-      std::string renamed = rk.name + "-conflict-" +
-                            remote_device_id.substr(0, 8);
+      const std::string tag = "-conflict-" + remote_device_id.substr(0, 8);
+      auto make_name = [&](const std::string& extra) {
+        const size_t max_base =
+            (96 > tag.size() + extra.size()) ? (96 - tag.size() - extra.size())
+                                             : 1;
+        std::string stem = rk.name.substr(0, max_base);
+        while (!stem.empty() && (stem.back() == '.' || stem.back() == '-')) {
+          stem.pop_back();
+        }
+        if (stem.empty()) stem = "key";
+        return stem + tag + extra;
+      };
       int suffix = 2;
-      std::string candidate = renamed;
+      std::string candidate = make_name("");
       while (key_index.count(candidate)) {
-        candidate = renamed + "-" + std::to_string(suffix++);
+        candidate = make_name("-" + std::to_string(suffix++));
       }
       KeyFile copy = rk;
       copy.name = candidate;
@@ -1470,6 +1485,56 @@ class SyncEngine {
     return PullRemote(remote, now_ms);
   }
 
+  // 原子修改同步口令：若远端有并发更新则先用旧口令拉取/冲突，绝不用新口令解旧包；
+  // 若新口令加密上传失败，立即回滚内存旧口令与 dirty 状态，避免失败后静默覆盖云端。
+  SyncError ChangePassphrase(const std::string& new_passphrase,
+                             long long now_ms) {
+    if (new_passphrase.size() < kMinPassphraseChars) {
+      return Fail(SyncError::Locked, "同步口令至少 12 个字符");  // i18n-exempt: pure header engine status
+    }
+    if (!unlocked()) return Fail(SyncError::Locked, "请先输入当前同步口令");  // i18n-exempt: pure header engine status
+    std::string gate_message;
+    const SyncError gate = CheckAccountGate(false, &gate_message);
+    if (gate != SyncError::Ok) return Fail(gate, gate_message);
+    if (!transport_ || !crypto_) {
+      return Fail(SyncError::NotConfigured, "同步未配置");  // i18n-exempt: pure header engine status
+    }
+    sync_state_ = SyncState::Syncing;
+    RemoteMeta remote;
+    const SyncError meta_err = transport_->ListMeta(&remote);
+    if (meta_err != SyncError::Ok) return HandleTransportError(meta_err, now_ms);
+    if (remote.exists) {
+      const VvRelation rel = CompareVersionVectors(state_.vv, remote.vv);
+      if (rel == VvRelation::Concurrent ||
+          (rel == VvRelation::Dominated && state_.dirty)) {
+        return EnterConflict(remote, now_ms);
+      }
+      if (rel == VvRelation::Dominated) {
+        const SyncError pull_err = PullRemote(remote, now_ms);
+        if (pull_err != SyncError::Ok) return pull_err;
+      }
+    }
+    std::string old_passphrase = passphrase_;
+    const PersistedState old_state = state_;
+    SecureWipe(&passphrase_);
+    passphrase_ = new_passphrase;
+    state_.dirty = true;
+    const SyncError up_err =
+        UploadLocal(remote.exists ? remote.revision : std::string(), now_ms);
+    if (up_err != SyncError::Ok) {
+      SecureWipe(&passphrase_);
+      passphrase_ = old_passphrase;
+      state_.dirty = old_state.dirty;
+      state_.queued_at_ms = old_state.queued_at_ms;
+      state_.attempts = old_state.attempts;
+      state_.next_retry_ms = old_state.next_retry_ms;
+      Persist();
+      RefreshState();
+    }
+    SecureWipe(&old_passphrase);
+    return up_err;
+  }
+
   // 解锁前校验候选口令：云端已有数据时下载信封试解密（只校验、
   // 不应用、不改状态机），防「记错口令解锁后上传把云端好数据用
   // 错口令重加密覆盖」。云端无数据时 *remote_exists=false 且返回
@@ -1941,6 +2006,7 @@ struct UiSnapshot {
   // 换号/老文件待重新确认：enabled 恒 false、不自动上传，UI
   // 须引导用户确认当前账号后重新开启自动同步或拉取恢复。
   bool needs_reconfirm = false;
+  std::string base_revision;
 };
 
 // UI 配置入口（进程启动时调用一次；重建引擎会清驻内存口令，
@@ -1967,6 +2033,8 @@ SyncError SshSyncUiVerifyPassphrase(const std::string& candidate,
                                     bool* remote_exists);
 void SshSyncUiLock();
 SyncError SshSyncUiSyncNow(long long now_ms);
+SyncError SshSyncUiChangePassphrase(const std::string& new_passphrase,
+                                    long long now_ms);
 SyncError SshSyncUiPullNow(long long now_ms);
 SyncError SshSyncUiResolveConflict(ConflictStrategy strategy, long long now_ms);
 std::string SshSyncUiLastMessage();

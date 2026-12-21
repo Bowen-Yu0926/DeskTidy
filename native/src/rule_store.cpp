@@ -372,6 +372,19 @@ bool ParseRangeBody(const std::wstring& body, bool is_age, AttrRule* rule) {
   return true;
 }
 
+bool StartsWithIgnoreCaseAscii(const std::wstring& s, const wchar_t* prefix) {
+  size_t i = 0;
+  for (; prefix[i] != L'\0'; ++i) {
+    if (i >= s.size()) return false;
+    wchar_t a = s[i];
+    wchar_t b = prefix[i];
+    if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a - L'A' + L'a');
+    if (b >= L'A' && b <= L'Z') b = static_cast<wchar_t>(b - L'A' + L'a');
+    if (a != b) return false;
+  }
+  return true;
+}
+
 // Classify a rule key. Returns false for plain name/extension rules so the
 // hot path can skip attribute handling entirely.
 bool ParseAttrRule(const std::wstring& key, AttrRule* rule) {
@@ -379,15 +392,15 @@ bool ParseAttrRule(const std::wstring& key, AttrRule* rule) {
     return false;
   }
   *rule = AttrRule{};
-  if (key.rfind(L"size:", 0) == 0) {
+  if (StartsWithIgnoreCaseAscii(key, L"size:")) {
     rule->valid = ParseRangeBody(key.substr(5), /*is_age=*/false, rule);
     return true;
   }
-  if (key.rfind(L"age:", 0) == 0) {
+  if (StartsWithIgnoreCaseAscii(key, L"age:")) {
     rule->valid = ParseRangeBody(key.substr(4), /*is_age=*/true, rule);
     return true;
   }
-  if (key.rfind(L"dir:", 0) == 0) {
+  if (StartsWithIgnoreCaseAscii(key, L"dir:")) {
     rule->text = FoldLower(key.substr(4));
     rule->valid = !rule->text.empty();
     return true;
@@ -801,7 +814,7 @@ std::string ResolveFenceId(const std::wstring& path, bool is_link,
       hit = get_parent_dir().find(ar.text) != std::wstring::npos;
     } else {
       load_attrs();
-      const bool is_age_rule = (kv.first.rfind(L"age:", 0) == 0);
+      const bool is_age_rule = StartsWithIgnoreCaseAscii(kv.first, L"age:");
       if (attrs_ok && (is_age_rule || (!attrs_is_dir && !is_link))) {
         const long long v = is_age_rule ? age_seconds : file_size;
         switch (ar.op) {
@@ -875,19 +888,10 @@ std::wstring CategoryFilePath() {
 
 // Extract the `{...}` object that follows a top-level `"key":` in `json`.
 bool ExtractObject(const std::string& json, const char* key, std::string* out) {
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t pos = json.find(needle);
-  if (pos == std::string::npos) {
-    return false;
-  }
-  pos = json.find('{', pos);
-  if (pos == std::string::npos) {
-    return false;
-  }
+  const std::string target_key(key);
   int depth = 0;
   bool in_str = false;
-  size_t i = pos;
-  for (; i < json.size(); ++i) {
+  for (size_t i = 0; i < json.size(); ++i) {
     const char c = json[i];
     if (in_str) {
       if (c == '\\' && i + 1 < json.size()) {
@@ -897,23 +901,84 @@ bool ExtractObject(const std::string& json, const char* key, std::string* out) {
       }
       continue;
     }
-    if (c == '"') {
-      in_str = true;
-    } else if (c == '{') {
+    if (c == '{') {
       ++depth;
-    } else if (c == '}') {
+      continue;
+    }
+    if (c == '}') {
       --depth;
-      if (depth == 0) {
+      continue;
+    }
+    if (c == '"') {
+      const size_t str_start = i + 1;
+      ++i;
+      while (i < json.size()) {
+        if (json[i] == '\\' && i + 1 < json.size()) {
+          i += 2;
+          continue;
+        }
+        if (json[i] == '"') {
+          break;
+        }
         ++i;
-        break;
+      }
+      if (i >= json.size()) {
+        return false;
+      }
+      if (depth == 1 && (i - str_start) == target_key.size() &&
+          json.compare(str_start, target_key.size(), target_key) == 0) {
+        size_t p = i + 1;
+        while (p < json.size() &&
+               (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' ||
+                json[p] == '\n')) {
+          ++p;
+        }
+        if (p >= json.size() || json[p] != ':') {
+          continue;
+        }
+        ++p;
+        while (p < json.size() &&
+               (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' ||
+                json[p] == '\n')) {
+          ++p;
+        }
+        if (p >= json.size() || json[p] != '{') {
+          return false;
+        }
+        int obj_depth = 0;
+        bool obj_str = false;
+        size_t j = p;
+        for (; j < json.size(); ++j) {
+          const char ch = json[j];
+          if (obj_str) {
+            if (ch == '\\' && j + 1 < json.size()) {
+              ++j;
+            } else if (ch == '"') {
+              obj_str = false;
+            }
+            continue;
+          }
+          if (ch == '"') {
+            obj_str = true;
+          } else if (ch == '{') {
+            ++obj_depth;
+          } else if (ch == '}') {
+            --obj_depth;
+            if (obj_depth == 0) {
+              ++j;
+              break;
+            }
+          }
+        }
+        if (obj_depth != 0) {
+          return false;
+        }
+        out->assign(json, p, j - p);
+        return true;
       }
     }
   }
-  if (depth != 0) {
-    return false;
-  }
-  out->assign(json, pos, i - pos);
-  return true;
+  return false;
 }
 
 CategoryFenceMap ParseStrStrObject(const std::string& obj,

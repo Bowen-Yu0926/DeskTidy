@@ -405,7 +405,29 @@ std::wstring ResolveCachedLinkDisplayName(const std::wstring& path,
 
 namespace {
 
+bool IsRemoteOrUncPath(const std::wstring& path) {
+  if (path.size() >= 2 &&
+      ((path[0] == L'\\' && path[1] == L'\\') ||
+       (path[0] == L'/' && path[1] == L'/'))) {
+    // 放行 \\?\C:\ 本地长路径前缀；拦截 \\server\share 与 \\?\UNC\...
+    if (path.size() >= 6 && (path[2] == L'?' || path[2] == L'.') &&
+        path[3] == L'\\' && path[5] == L':') {
+      wchar_t root[4] = {path[4], L':', L'\\', L'\0'};
+      return GetDriveTypeW(root) == DRIVE_REMOTE;
+    }
+    return true;
+  }
+  if (path.size() >= 2 && path[1] == L':') {
+    wchar_t root[4] = {path[0], L':', L'\\', L'\0'};
+    return GetDriveTypeW(root) == DRIVE_REMOTE;
+  }
+  return false;
+}
+
 uint64_t StatFingerprint(const std::wstring& path) {
+  if (path.empty() || IsRemoteOrUncPath(path)) {
+    return 0;
+  }
   WIN32_FILE_ATTRIBUTE_DATA fad{};
   if (!GetFileAttributesExW(LongPathForWin32(path).c_str(),
                             GetFileExInfoStandard, &fad)) {

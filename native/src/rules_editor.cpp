@@ -1,5 +1,7 @@
 #include "rules_editor.h"
 
+#include "i18n.h"
+
 #include "mist_msg.h"
 #include "mist_webview.h"
 #include "paths_util.h"
@@ -262,18 +264,21 @@ bool EditRulesDialog(
     if (id == L"notepad") {
       CommitRows(&ctx);
       SaveRules(*ctx.rules);
+      const std::wstring quoted_path = L"\"" + RuleFilePath() + L"\"";
       ShellExecuteW(dlg.hwnd ? dlg.hwnd : owner, L"open", L"notepad.exe",
-                    RuleFilePath().c_str(), nullptr, SW_SHOWNORMAL);
-      // Return "saved" so App::EditRules reloads rules_ from disk after the
-      // dialog closes. Otherwise Notepad's edits are overwritten at shutdown
-      // by the stale in-memory map.
-      ctx.saved = true;
+                    quoted_path.c_str(), nullptr, SW_SHOWNORMAL);
       ctx.dirty = false;
       return true;
     }
     if (id == L"save") {
       CommitRows(&ctx);
-      SaveRules(*ctx.rules);
+      if (!SaveRules(*ctx.rules)) {
+        MistAlert(dlg.hwnd ? dlg.hwnd : owner,
+                  Tr("rules_save_failed_title").c_str(),
+                  Tr("rules_save_failed_body").c_str(),
+                  MistMsgTone::Warn);
+        return false;
+      }
       ctx.saved = true;
       ctx.dirty = false;
       return true;

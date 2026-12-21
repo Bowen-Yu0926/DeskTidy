@@ -29,7 +29,8 @@
 
 #include <algorithm>
 #include <climits>
-#include <cwstdio>
+#include <cstdio>
+#include <cwchar>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -4812,7 +4813,7 @@ void FenceWindow::HandleFenceHotkey(int vk, bool ctrl, bool shift) {
     // a collapsed fence expands so the selection is visible, then the
     // landing selects the first item exactly like Home.
     if (collapsed_) {
-      SetCollapsed(false, /*persist=*/true);
+      SetCollapsed(false, /*persist=*/false);
     }
     vk = VK_HOME;
     shift = false;
@@ -7613,6 +7614,10 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     RepositionRenameEdit();
   }
   if (msg == WM_APP + 60) {
+    if ((lparam & 8) != 0) {
+      ClearSelection();
+      return 0;
+    }
     const int vk = static_cast<int>(wparam);
     const bool ctrl = (lparam & 1) != 0;
     const bool shift = (lparam & 2) != 0;
@@ -9555,7 +9560,8 @@ void FenceWindow::Paint(HDC hdc) {
       Gdiplus::RectF hint_box(
           static_cast<Gdiplus::REAL>(pad),
           static_cast<Gdiplus::REAL>(header),
-          static_cast<Gdiplus::REAL>((std::max)(0, rc.right - rc.left - pad * 2)),
+          static_cast<Gdiplus::REAL>(
+              (std::max)(0, static_cast<int>(rc.right - rc.left) - pad * 2)),
           static_cast<Gdiplus::REAL>(body_h));
       g.DrawString(hint, -1, footer_font_, hint_box, paint_fmt_cc_,
                    &hint_brush);

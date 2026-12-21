@@ -2699,35 +2699,42 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
             r.bottom += dy;
           }
           // Clamp inside the virtual screen, keep the minimum size.
-          if (r.right - r.left < kMinSel) {
-            if (alt && dx != 0) {
-              r.left = r.right - kMinSel;
-            } else {
-              r.right = r.left + kMinSel;
+          if (shift || alt) {
+            r.left = (std::max)(client.left, (std::min)(r.left, client.right - kMinSel));
+            r.top = (std::max)(client.top, (std::min)(r.top, client.bottom - kMinSel));
+            r.right = (std::min)(client.right, (std::max)(r.right, client.left + kMinSel));
+            r.bottom = (std::min)(client.bottom, (std::max)(r.bottom, client.top + kMinSel));
+            if (r.right - r.left < kMinSel) {
+              if (!shift && alt && dx != 0) {
+                r.left = r.right - kMinSel;
+              } else {
+                r.right = r.left + kMinSel;
+              }
             }
-          }
-          if (r.bottom - r.top < kMinSel) {
-            if (alt && dy != 0) {
-              r.top = r.bottom - kMinSel;
-            } else {
-              r.bottom = r.top + kMinSel;
+            if (r.bottom - r.top < kMinSel) {
+              if (!shift && alt && dy != 0) {
+                r.top = r.bottom - kMinSel;
+              } else {
+                r.bottom = r.top + kMinSel;
+              }
             }
-          }
-          if (r.left < client.left) {
-            r.right += client.left - r.left;
-            r.left = client.left;
-          }
-          if (r.top < client.top) {
-            r.bottom += client.top - r.top;
-            r.top = client.top;
-          }
-          if (r.right > client.right) {
-            r.left -= r.right - client.right;
-            r.right = client.right;
-          }
-          if (r.bottom > client.bottom) {
-            r.top -= r.bottom - client.bottom;
-            r.bottom = client.bottom;
+          } else {
+            if (r.left < client.left) {
+              r.right += client.left - r.left;
+              r.left = client.left;
+            }
+            if (r.top < client.top) {
+              r.bottom += client.top - r.top;
+              r.top = client.top;
+            }
+            if (r.right > client.right) {
+              r.left -= r.right - client.right;
+              r.right = client.right;
+            }
+            if (r.bottom > client.bottom) {
+              r.top -= r.bottom - client.bottom;
+              r.bottom = client.bottom;
+            }
           }
           r.left = (std::max)(static_cast<int>(client.left),
                               (std::min)(static_cast<int>(r.left),

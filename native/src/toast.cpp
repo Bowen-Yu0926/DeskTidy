@@ -4,6 +4,7 @@
 #include "display_geom.h"
 #include "theme_surface.h"
 
+#include <ole2.h>
 #include <UIAutomation.h>
 #include <oleauto.h>
 
@@ -387,6 +388,8 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     case WM_DESTROY:
       if (hwnd == g_hwnd) {
+        ToastUiaProvider::Instance()->SetHwnd(nullptr);
+        UiaReturnRawElementProvider(hwnd, 0, 0, nullptr);
         g_hwnd = nullptr;
         g_follow = nullptr;
         g_clear_above = nullptr;

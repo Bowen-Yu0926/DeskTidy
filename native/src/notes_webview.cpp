@@ -312,7 +312,8 @@ bool SaveImageBytesWithDialog(HWND host, const std::vector<BYTE>& raw,
   if (!GetSaveFileNameW(&ofn)) {
     return false;
   }
-  std::ofstream ofs(file_buf.data(), std::ios::binary | std::ios::trunc);
+  std::ofstream ofs(LongPathForWin32(file_buf.data()),
+                    std::ios::binary | std::ios::trunc);
   if (!ofs.is_open()) return false;
   ofs.write(reinterpret_cast<const char*>(raw.data()),
             static_cast<std::streamsize>(raw.size()));

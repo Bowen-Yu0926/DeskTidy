@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-yPNr46nuQKOVl+wrCtLD/B/6rZxPNwsokbXxHqYDQDA='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-VaiYqBTuVj64PJ7vfwc/GY9Ay2tqtYgq/FGxFfLViOM='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -1587,7 +1587,7 @@ function saveHostFromForm() {
     startup_commands: $('f-startup').value.replace(/\r\n/g, '\n'),
     startup_enabled: $('f-startup-enabled').checked,
   };
-  post({ type: 'save_host', host });
+  post(Object.assign({ type: 'save_host' }, host));
 }
 
 /* ---------------- 终端会话 ---------------- */

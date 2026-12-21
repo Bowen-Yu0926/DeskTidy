@@ -658,6 +658,9 @@ bool AtomicWriteUtf8File(const std::wstring& path, const std::string& utf8,
           bak_error = GetLastError();
         }
         if (bak_ok) {
+          // 剥离可能从源文件继承的只读属性，确保后续 GENERIC_WRITE 刷盘与失败清理 DeleteFileW 可用
+          SetFileAttributesW(LongPathForWin32(bak_tmp).c_str(),
+                             FILE_ATTRIBUTE_NORMAL);
           // CopyFile does not flush: without FlushFileBuffers the
           // renamed .bak can be torn by a crash/power loss even though
           // the main file's temp was flushed (AUDIT5 P1-3). Reopen for

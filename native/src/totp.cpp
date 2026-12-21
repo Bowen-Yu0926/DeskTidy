@@ -337,8 +337,20 @@ std::string BuildOtpauthUri(const OtpauthEntry& e) {
   }
   label += WideToUtf8(e.title);
 
+  // 清洗空白、换行与 '=' 填充并统一大写，防止导出的二维码或本地行式存储损坏。
+  std::string clean_secret;
+  clean_secret.reserve(e.secret.size());
+  for (unsigned char c : e.secret) {
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '=') {
+      continue;
+    }
+    if (c >= 'a' && c <= 'z') {
+      c = static_cast<unsigned char>(c - 'a' + 'A');
+    }
+    clean_secret.push_back(static_cast<char>(c));
+  }
   std::string uri = "otpauth://totp/" + UrlEncode(label);
-  uri += "?secret=" + e.secret;
+  uri += "?secret=" + clean_secret;
   if (!e.issuer.empty()) {
     uri += "&issuer=" + UrlEncode(WideToUtf8(e.issuer));
   }

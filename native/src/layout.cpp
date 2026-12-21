@@ -828,10 +828,35 @@ AppState LoadAppStateFromPath(const std::wstring& path, bool inject_defaults) {
   FindString(json, "last_display_fingerprint", &last_fp);
   state.last_display_fingerprint = last_fp;
   const std::string current = DisplayFingerprint();
+  auto strip_work_suffix = [](const std::string& fp) -> std::string {
+    std::string out;
+    out.reserve(fp.size());
+    size_t pos = 0;
+    while (pos < fp.size()) {
+      size_t bar = fp.find('|', pos);
+      size_t end = (bar == std::string::npos) ? fp.size() : bar;
+      size_t tilde = fp.find('~', pos);
+      size_t seg_end = (tilde != std::string::npos && tilde < end) ? tilde : end;
+      if (!out.empty()) out.push_back('|');
+      out.append(fp, pos, seg_end - pos);
+      if (bar == std::string::npos) break;
+      pos = bar + 1;
+    }
+    return out;
+  };
   auto find_row = [&](const std::string& fp, const std::string& id) -> const ProfileRow* {
     for (const auto& r : profiles) {
       if (r.fp == fp && r.id == id) {
         return &r;
+      }
+    }
+    // 仅兼容旧版未带 ~workarea 后缀的历史多屏 profile 指纹（绝不误命中其他新版 profile）
+    const std::string legacy_fp = strip_work_suffix(fp);
+    if (!legacy_fp.empty() && legacy_fp != fp) {
+      for (const auto& r : profiles) {
+        if (r.id == id && r.fp == legacy_fp) {
+          return &r;
+        }
       }
     }
     return nullptr;
@@ -1534,16 +1559,16 @@ int HealFenceLayouts(std::vector<FenceLayout>* fences) {
     // unplugged taller monitor is not corruption, and capping it here
     // would persist the smaller height over the original.
     for (auto& kv : f.page_geometries) {
-      if (kv.second.h > f.h &&
-          (kv.second.h > wh || kv.second.h * 100 >= wh * 95 ||
-           kv.second.h >= 2000)) {
-        bool rescue_needed = false;
-        ClampRectToExistingWorkAreas(
-            RECT{kv.second.x, kv.second.y, kv.second.x + kv.second.w,
-                 kv.second.y + kv.second.h},
-            &rescue_needed);
-        if (!rescue_needed) {
-          kv.second.h = f.h;
+      const RECT pg_rc{kv.second.x, kv.second.y, kv.second.x + kv.second.w,
+                       kv.second.y + kv.second.h};
+      // 仅修复仍连接在当前物理显示器上且高度超出该显示器工作区的异常页几何；
+      // 已拔掉的更高副屏上的合法高分区保留不动。
+      if (MonitorFromRect(&pg_rc, MONITOR_DEFAULTTONULL) != nullptr) {
+        const RECT pg_work = WorkAreaForRect(pg_rc);
+        const int pg_wh =
+            (std::max)(1, static_cast<int>(pg_work.bottom - pg_work.top));
+        if (kv.second.h > pg_wh) {
+          kv.second.h = pg_wh;
         }
       }
     }

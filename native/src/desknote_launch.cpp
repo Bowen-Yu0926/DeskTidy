@@ -222,7 +222,8 @@ bool LaunchOrFocusDeskNote(const std::vector<std::wstring>& paths) {
   }
 
   const std::wstring exe = DeskNoteExePath();
-  if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+  if (GetFileAttributesW(LongPathForWin32(exe).c_str()) ==
+      INVALID_FILE_ATTRIBUTES) {
     MistAlert(nullptr, L"DeskNote",
               L"未找到 deskNote.exe。\n请重新编译 native（会同时生成 "
               L"deskNote.exe）。",
@@ -329,7 +330,8 @@ void SyncDeskNoteShortcuts(bool enabled) {
   }
 
   const std::wstring target = DeskNoteExePath();
-  if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
+  if (GetFileAttributesW(LongPathForWin32(target).c_str()) ==
+      INVALID_FILE_ATTRIBUTES) {
     // Fall back to host exe --notes only if deskNote.exe not built yet.
     const std::wstring host = NativeExePath();
     const std::wstring work = ModuleDir();

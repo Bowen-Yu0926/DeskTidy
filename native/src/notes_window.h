@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+struct VaultHttpNote;
+
 class NotesWindow {
  public:
   ~NotesWindow();
@@ -112,7 +114,8 @@ class NotesWindow {
   // authoritative_pull: Toast getMarkdown before write (close / Ctrl+S).
   // push_cloud: also VaultHttpUpdateNote for sync-attributed files.
   // Tab switches pass false so switching never blocks on the network.
-  void Save(bool authoritative_pull = false, bool push_cloud = true);
+  void Save(bool authoritative_pull = false, bool push_cloud = true,
+            bool silent = false);
   // Non-blocking Save for interactive Ctrl+S / menu Save: when the WYSIWYG
   // editor must be queried first, the write happens asynchronously when
   // Toast answers (no Sleep-poll wait on the UI thread). Falls back to the
@@ -226,7 +229,8 @@ class NotesWindow {
   // (content-ready, token-checked pull, dirty) — write the empty document
   // instead of letting the empty-seed guard refuse the clear.
   void SaveWithToastBody(bool authoritative_pull, bool push_cloud,
-                         bool intentional_empty = false);
+                         bool intentional_empty = false,
+                         bool silent = false);
   // Notepad++-style focus forwarding: restore keyboard focus and caret to the
   // active editor (WebView2 ProseMirror or RichEdit) on window activation,
   // tab switch, or initial content ready.
@@ -529,6 +533,9 @@ class NotesWindow {
   std::vector<NoteSearchHit> sidebar_hits_;
   std::vector<TabState> tab_states_;
   int tab_index_ = 0;
+  std::wstring last_session_login_;
+  bool last_session_logged_in_ = false;
+  bool last_session_init_ = false;
   // Sized to findguard::kMaxFindChars + NUL. Longer dialog input is
   // rejected with a status message, never silently truncated (AUDIT2/3:
   // a truncated needle widens replace-all's blast radius).

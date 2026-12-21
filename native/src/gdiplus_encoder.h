@@ -6,6 +6,7 @@
 // Header-only: every consumer already links gdiplus.
 
 #include <Windows.h>
+#include <objidl.h>
 #include <gdiplus.h>
 
 #include <cstdlib>

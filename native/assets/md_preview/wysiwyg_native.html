@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-yRFDgUmRT6+1oBJRBo6Iz1Ca3o37NnoTjdPg7dUaomc='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https: http:; font-src 'self' file: data:; media-src 'self' file: data: blob: https: http:; connect-src 'self' https://note.assets; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-fH5dwA+7pk0rV3h47uVNNqajvV4wY31YNKq46l72mSE='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https: http:; font-src 'self' file: data:; media-src 'self' file: data: blob: https: http:; connect-src 'self' https://note.assets; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>deskNote WYSIWYG</title>
   <!-- Milkdown Crepe, pre-bundled to a single file pair (tools/build_crepe.js).
@@ -2330,6 +2330,7 @@
   var sourceEntryText = null;
   var sourceEditStart = null;
   var lastPostedSourceTitle = null;
+  var lastPostedSourceLevel = 1;
   var changePostDeadline = 0;
   var lastDirtyPostAt = 0;
   var lastDirtyPostReal = false;
@@ -3032,12 +3033,15 @@
     if (trimStr(hostTitle) !== head.title) {
       hostTitle = head.title;
     }
-    if (lastPostedSourceTitle !== head.title) {
+    var curLevel = head.hasTitle ? head.hashes.length : 1;
+    if (lastPostedSourceTitle !== head.title ||
+        lastPostedSourceLevel !== curLevel) {
       lastPostedSourceTitle = head.title;
+      lastPostedSourceLevel = curLevel;
       post({
         type: "titleFromSource",
         title: head.title,
-        level: head.hasTitle ? head.hashes.length : 1,
+        level: curLevel,
         token: latestSetToken
       });
     }
@@ -3065,7 +3069,12 @@
       mdDirty = true;
       // Only edits touching the head can change the title/frontmatter;
       // body typing in a large note skips the head parse entirely.
-      if (sourceEditStart == null || sourceEditStart <= docBodyStart) {
+      // 若文档从空/无 frontmatter 状态起头输入 "---"，闭合前 docBodyStart 仍为 0，
+      // 需放行一次头解析，避免补全 frontmatter + 标题后漏发 titleFromSource。
+      const maybeFrontmatter =
+          docBodyStart === 0 && ta.value && ta.value.slice(0, 3) === "---";
+      if (sourceEditStart == null || sourceEditStart <= docBodyStart ||
+          maybeFrontmatter) {
         syncTitleFromSource(ta);
       }
       sourceEditStart = null;

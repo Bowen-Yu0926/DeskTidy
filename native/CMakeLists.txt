@@ -506,6 +506,9 @@ add_executable(test_json_unescape
 )
 target_include_directories(test_json_unescape PRIVATE src)
 target_compile_definitions(test_json_unescape PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_json_unescape PRIVATE /utf-8)
+endif()
 target_link_libraries(test_json_unescape PRIVATE user32 shell32 ole32 advapi32)
 
 add_executable(test_elevated_write

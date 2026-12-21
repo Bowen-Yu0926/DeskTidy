@@ -54,6 +54,9 @@ class BoundedOutputQueue {
     size_t off = 0;
     while (off < len) {
       std::unique_lock<std::mutex> lk(mu_);
+      if (stopped_) {
+        return false;
+      }
       if (queue_.size() >= cap_) {
         notice_pending_ = true;
         cv_space_.wait(lk, [&] { return stopped_ || queue_.size() < cap_; });
