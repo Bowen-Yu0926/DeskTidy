@@ -328,14 +328,15 @@ std::vector<FenceLayout> DefaultLayouts() {
   const int common_cols = (std::max)(3, (total_cols * 56 + 50) / 100);
   const int side_cols = (std::max)(3, total_cols - common_cols);
 
-  int left_w = pad * 2 + common_cols * cell_w;
-  int right_w = usable_w - left_w;
-  if (right_w < pad * 2 + side_cols * cell_w) {
-    right_w = pad * 2 + side_cols * cell_w;
+  int right_w = pad * 2 + side_cols * cell_w;
+  int left_w = usable_w - right_w;
+  if (left_w < right_w) {
+    left_w = (usable_w + 1) / 2;
+    right_w = usable_w - left_w;
   }
-  // 保持两分区+间隙严格横向铺满主工作区全宽
+  // 保持两分区+间隙严格横向铺满主工作区全宽，且主分区「常用」不窄于「其他」
   if (left_w + gap + right_w != aw) {
-    right_w = aw - left_w - gap;
+    left_w = aw - right_w - gap;
   }
 
   // 高度：自适应容纳完整图标行数 + header + pad + footer，绝不切断半个图标
