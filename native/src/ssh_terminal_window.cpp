@@ -2223,7 +2223,7 @@ struct SshTerminalWindow::Impl {
                      st.wMonth, st.wDay, st.wHour, st.wMinute);
           json += L"{\"name\":" + JsonStrW(name) + L",\"is_dir\":";
           json += is_dir ? L"true" : L"false";
-          json += L",\"size\":" + std::to_string(is_dir ? 0 : size);
+          json += L",\"size\":" + std::to_wstring(is_dir ? 0 : size);
           json += L",\"mtime\":" + JsonStrW(mtime) + L"}";
         } while (FindNextFileW(find, &fd));
         FindClose(find);
@@ -2266,7 +2266,7 @@ struct SshTerminalWindow::Impl {
       json += L",\"is_link\":";
       json += e.is_link ? L"true" : L"false";
       json += L",\"link_target\":" + JsonStr(e.link_target);
-      json += L",\"size\":" + std::to_string(e.size);
+      json += L",\"size\":" + std::to_wstring(e.size);
       json += L",\"mtime\":" + JsonStr(e.mtime);
       json += L",\"perms\":" + JsonStr(e.perms) + L"}";
     }
@@ -2281,9 +2281,9 @@ struct SshTerminalWindow::Impl {
   void OnSftpProgress(SftpProgress* raw) {
     std::unique_ptr<SftpProgress> p(raw);
     PushJson(L"{\"type\":\"sftp_progress\",\"id\":" + std::to_wstring(p->id) +
-             L",\"done_bytes\":" + std::to_string(p->done_bytes) +
-             L",\"total_bytes\":" + std::to_string(p->total_bytes) +
-             L",\"elapsed_ms\":" + std::to_string(p->elapsed_ms) + L"}");
+             L",\"done_bytes\":" + std::to_wstring(p->done_bytes) +
+             L",\"total_bytes\":" + std::to_wstring(p->total_bytes) +
+             L",\"elapsed_ms\":" + std::to_wstring(p->elapsed_ms) + L"}");
   }
 
   // Explorer 拖放文件到窗口：面板打开时上传到当前远端目录，
