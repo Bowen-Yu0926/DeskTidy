@@ -21,7 +21,7 @@ if not exist build (
 )
 
 if "%~1"=="--release-only" (
-  cmake --build build --config Release --target desktidy_native deskNote
+  cmake --build build --config Release --target desktidy_native deskNote deskTerm
 ) else (
   cmake --build build --config Release
 )
@@ -33,6 +33,10 @@ if not exist "build\Release\desktidy_native.exe" (
 )
 if not exist "build\Release\deskNote.exe" (
   echo [!] deskNote.exe missing after build
+  exit /b 1
+)
+if not exist "build\Release\deskTerm.exe" (
+  echo [!] deskTerm.exe missing after build
   exit /b 1
 )
 

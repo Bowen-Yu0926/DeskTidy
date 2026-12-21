@@ -76,16 +76,89 @@ jobs:
             Get-Content build-desknote.log | Add-Content -Path build.log
             exit 1
           }
+          # deskTerm (SSH terminal) likewise has its own source/link list.
+          cmake --build native/build --config Release --target deskTerm 2>&1 |
+            Tee-Object -FilePath build-deskterm.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build-deskterm.log | Add-Content -Path build.log
+            exit 1
+          }
 
-      - name: Run update-signature test
+      - name: Build and run all native tests
         shell: pwsh
         run: |
-          cmake --build native/build --config Release --target test_update_verify
-          if ($LASTEXITCODE -ne 0) { throw 'test_update_verify build failed' }
-          $exe = Get-ChildItem -Recurse -Filter test_update_verify.exe native/build | Select-Object -First 1
-          if (-not $exe) { throw 'test_update_verify.exe not found' }
-          & $exe.FullName
-          if ($LASTEXITCODE -ne 0) { throw 'test_update_verify FAILED' }
+          # All 13 headless test targets from native/CMakeLists.txt. Previously
+          # only test_update_verify ran here; the others were compile-only in
+          # local build.bat runs, so a logic regression could sit undetected.
+          # Every test returns non-zero on failure. Run them all (don't stop
+          # at the first failure) and fail the job if any build/run fails.
+          $ErrorActionPreference = 'Continue'
+          $tests = @(
+            'test_layout_geom',
+            'test_desktop_item_identity',
+            'test_update_asset',
+            'test_json_unescape',
+            'test_elevated_write',
+            'test_docx_export',
+            'test_update_verify',
+            'test_store_guard',
+            'test_snapshot_sidecar',
+            'test_totp',
+            'test_theme_derivation',
+            'test_ssh_core',
+            'test_ssh_sync',
+            'test_vault_session_guard',
+            'test_screen_record_name'
+          )
+          $failed = @()
+          foreach ($t in $tests) {
+            Write-Host "=== $t ==="
+            cmake --build native/build --config Release --target $t
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::$t build FAILED"
+              $failed += "$t (build)"
+              continue
+            }
+            $exePath = Join-Path 'native/build/Release' "$t.exe"
+            if (-not (Test-Path $exePath)) {
+              $found = Get-ChildItem -Recurse -Filter "$t.exe" native/build |
+                Select-Object -First 1
+              if ($found) { $exePath = $found.FullName }
+            }
+            if (-not (Test-Path $exePath)) {
+              Write-Host "::error::$t.exe not found"
+              $failed += "$t (missing exe)"
+              continue
+            }
+            # Per-test timeout so a hung test fails fast instead of eating
+            # the whole job budget.
+            $outLog = "$t.out.log"
+            $errLog = "$t.err.log"
+            $proc = Start-Process -FilePath $exePath -NoNewWindow -PassThru `
+              -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            $null = $proc.Handle  # cache the handle so ExitCode is readable
+            if (-not $proc.WaitForExit(120000)) {
+              $proc.Kill()
+              $proc.WaitForExit()
+              Get-Content $outLog, $errLog -ErrorAction SilentlyContinue |
+                ForEach-Object { Write-Host $_ }
+              Write-Host "::error::$t TIMED OUT after 120s"
+              $failed += "$t (timeout)"
+              continue
+            }
+            Get-Content $outLog, $errLog -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host $_ }
+            if ($proc.ExitCode -ne 0) {
+              Write-Host "::error::$t FAILED (exit $($proc.ExitCode))"
+              $failed += "$t (exit $($proc.ExitCode))"
+            } else {
+              Write-Host "$t PASSED"
+            }
+          }
+          if ($failed.Count -gt 0) {
+            throw "Native tests failed: $($failed -join ', ')"
+          }
+          Write-Host "All $($tests.Count) native tests passed."
 
       - name: Publish build log
         if: always() && github.event_name == 'push'

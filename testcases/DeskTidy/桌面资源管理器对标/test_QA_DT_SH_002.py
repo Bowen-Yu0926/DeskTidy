@@ -38,7 +38,7 @@ def test_public_float_has_explorer_ops():
     needed = [
         "WM_LBUTTONDBLCLK",
         "DeleteSelection",
-        "RenameSelection",
+        "BeginInlineRename",
         "OpenSelection",
         "PasteClipboardFiles",
         "CopySelection",

@@ -40,10 +40,10 @@ add_executable(desktidy_native WIN32
   src/ole_drag.cpp
   src/organize.cpp
   src/dock_window.cpp
-  src/clock_widget.cpp
   src/dynamic_island.cpp
   src/pet_window.cpp
   src/desknote_launch.cpp
+  src/deskterm_launch.cpp
   src/mist_msg.cpp
   src/desktop_watch.cpp
   src/prompt_text.cpp
@@ -54,7 +54,6 @@ add_executable(desktidy_native WIN32
   src/shell_verbs.cpp
   src/public_host.cpp
   src/float_placements.cpp
-  src/todo_window.cpp
   src/search_window.cpp
   src/tools_misc.cpp
   src/tool_paths.cpp
@@ -70,7 +69,6 @@ add_executable(desktidy_native WIN32
   src/snapshot_ui.cpp
   src/mist_webview.cpp
   src/display_geom.cpp
-  src/minutes.cpp
   src/i18n.cpp
   src/shell_icons.cpp
   src/page_folders.cpp
@@ -135,7 +133,6 @@ add_executable(deskNote WIN32
   src/display_geom.cpp
   src/vault_http.cpp
   src/vault_crypto.cpp
-  src/online_notes_window.cpp
   src/notes_cloud_sync.cpp
   ${ARGON2_SOURCES}
   src/log.cpp
@@ -174,15 +171,6 @@ add_custom_command(TARGET deskNote POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/wysiwyg_native.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/wysiwyg_native.html
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/toastui-editor.min.js
-          $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor/toastui-editor.min.js
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/toastui-editor-all.min.js
-          $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor/toastui-editor-all.min.js
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/toastui-editor.min.css
-          $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor/toastui-editor.min.css
   # DeskNote WYSIWYG editor (Milkdown Crepe) — built by native/tools/build_crepe.js.
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/desknote-editor.js
@@ -192,9 +180,6 @@ add_custom_command(TARGET deskNote POST_BUILD
           $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor/desknote-editor.css
   COMMAND ${CMAKE_COMMAND} -E make_directory
           $<TARGET_FILE_DIR:desktidy_native>/assets/online_notes
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/online_notes/online_notes.html
-          $<TARGET_FILE_DIR:desktidy_native>/assets/online_notes/online_notes.html
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/online_notes/notes_library.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/online_notes/notes_library.html
@@ -215,7 +200,88 @@ add_custom_command(TARGET deskNote POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/jsQR.js
           $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/jsQR.js
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/desknote_templates.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/desknote_templates.html
   COMMENT "Copy deskNote.exe + mist dialog assets next to desktidy_native"
+)
+
+# Standalone DeskTerm (SSH terminal, sibling of desktidy_native.exe).
+# 独立进程隔离：xterm.js/ConPTY/ssh.exe/主机存储全在此进程内，
+# 主程序只留设置开关 + 入口 + 拉起聚焦（deskterm_launch.cpp），
+# 终端未启动时主程序零线程、零 WebView、零轮询。
+add_executable(deskTerm WIN32
+  src/deskterm_main.cpp
+  src/deskterm_launch.cpp
+  src/desknote_launch.cpp
+  src/ssh_terminal_window.cpp
+  src/ssh_store.cpp
+  src/ssh_sync.cpp
+  # 私钥同步复用 star-nav 登录态：共享会话文件 + Bearer token 现取
+  # （与 DeskNote 同口径链接 vault_http/vault_crypto，不另造登录）。
+  src/vault_http.cpp
+  src/vault_crypto.cpp
+  ${ARGON2_SOURCES}
+  src/mist_msg.cpp
+  src/mist_webview.cpp
+  src/prompt_text.cpp
+  src/display_geom.cpp
+  src/paths_util.cpp
+  src/i18n.cpp
+  src/app_prefs.cpp
+  src/ui_theme.cpp
+  src/fence_style.cpp
+  src/brand_mark.cpp
+  src/log.cpp
+  src/deskterm_version.rc
+  src/deskterm_icon.rc
+)
+
+target_include_directories(deskTerm PRIVATE
+  src
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2-include
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/argon2/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/argon2/src
+)
+target_compile_definitions(deskTerm PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX ARGON2_NO_THREADS)
+target_link_libraries(deskTerm PRIVATE
+  user32 gdi32 shell32 ole32 oleaut32 uuid comctl32 advapi32 crypt32
+  gdiplus comdlg32 uxtheme version propsys bcrypt dwmapi winhttp ws2_32
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2-x64/WebView2LoaderStatic.lib
+)
+set_target_properties(deskTerm PROPERTIES OUTPUT_NAME "deskTerm")
+if(MSVC)
+  target_compile_options(deskTerm PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Ensure deskTerm.exe + ssh assets land next to desktidy_native.exe.
+add_custom_command(TARGET deskTerm POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory
+          $<TARGET_FILE_DIR:desktidy_native>/assets/ssh/vendor
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          $<TARGET_FILE:deskTerm>
+          $<TARGET_FILE_DIR:desktidy_native>/deskTerm.exe
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/ssh/terminal.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/ssh/terminal.html
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/ssh/vendor
+          $<TARGET_FILE_DIR:desktidy_native>/assets/ssh/vendor
+  # Mist 确认框（关窗确认）与 DeskNote 共用 dialogs 资产；与 deskNote/
+  # desktidy 的 POST_BUILD 复制同一批文件，靠 add_dependencies 串行化。
+  COMMAND ${CMAKE_COMMAND} -E make_directory
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/confirm.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/confirm.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/prompt.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/prompt.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/account_login.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/account_login.html
+  COMMENT "Copy deskTerm.exe + ssh assets next to desktidy_native"
 )
 
 target_include_directories(desktidy_native PRIVATE
@@ -233,7 +299,7 @@ target_link_libraries(desktidy_native PRIVATE
 )
 
 # 避免 desktidy_native 与 deskNote 的 POST_BUILD 并发复制相同资产文件引发共享冲突
-add_dependencies(desktidy_native deskNote)
+add_dependencies(desktidy_native deskNote deskTerm)
 
 add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -258,15 +324,6 @@ add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/wysiwyg_native.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/wysiwyg_native.html
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/toastui-editor.min.js
-          $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor/toastui-editor.min.js
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/toastui-editor-all.min.js
-          $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor/toastui-editor-all.min.js
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/toastui-editor.min.css
-          $<TARGET_FILE_DIR:desktidy_native>/assets/md_preview/vendor/toastui-editor.min.css
   # DeskNote WYSIWYG editor (Milkdown Crepe) — built by native/tools/build_crepe.js.
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/md_preview/vendor/desknote-editor.js
@@ -344,6 +401,9 @@ add_custom_command(TARGET desktidy_native POST_BUILD
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/jsQR.js
           $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/jsQR.js
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/assets/dialogs/desknote_templates.html
+          $<TARGET_FILE_DIR:desktidy_native>/assets/dialogs/desknote_templates.html
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/../docs/desktidy.html
           $<TARGET_FILE_DIR:desktidy_native>/docs/desktidy.html
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -356,8 +416,6 @@ add_custom_command(TARGET desktidy_native POST_BUILD
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/overlays/search.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/overlays/search.html
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/assets/overlays/todo.html
-          $<TARGET_FILE_DIR:desktidy_native>/assets/overlays/todo.html
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/pets
           $<TARGET_FILE_DIR:desktidy_native>/assets/pets
@@ -404,11 +462,13 @@ target_compile_definitions(test_desktop_item_identity PRIVATE
 add_executable(test_update_asset
   tests/test_update_asset.cpp
   src/update_json.cpp
+  src/paths_util.cpp
+  src/log.cpp
 )
 target_include_directories(test_update_asset PRIVATE src)
 target_compile_definitions(test_update_asset PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(test_update_asset PRIVATE user32)
+target_link_libraries(test_update_asset PRIVATE user32 shell32 ole32 advapi32)
 if(MSVC)
   target_compile_options(test_update_asset PRIVATE /W4 /permissive- /utf-8)
 endif()
@@ -446,7 +506,7 @@ add_executable(test_docx_export
 )
 target_include_directories(test_docx_export PRIVATE src)
 target_compile_definitions(test_docx_export PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(test_docx_export PRIVATE user32 shell32 ole32 advapi32 gdiplus oleaut32)
+target_link_libraries(test_docx_export PRIVATE user32 shell32 ole32 advapi32 gdiplus oleaut32 bcrypt)
 if(MSVC)
   target_compile_options(test_docx_export PRIVATE /W4 /permissive- /utf-8)
 endif()
@@ -462,4 +522,117 @@ target_include_directories(test_update_verify PRIVATE src)
 target_compile_definitions(test_update_verify PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
   target_compile_options(test_update_verify PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Store loaded_ok guard (audit #2): JsonTextLooksComplete + StoreLoadedGuard
+# are header-only pure logic in paths_util.h, so this runs headless in CI.
+add_executable(test_store_guard
+  tests/test_store_guard.cpp
+)
+target_include_directories(test_store_guard PRIVATE src)
+target_compile_definitions(test_store_guard PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_store_guard PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Snapshot sidecar validation (audit P2-2): snapshot_sidecar.h is
+# header-only pure logic, so this runs headless in CI.
+add_executable(test_snapshot_sidecar
+  tests/test_snapshot_sidecar.cpp
+)
+target_include_directories(test_snapshot_sidecar PRIVATE src)
+target_compile_definitions(test_snapshot_sidecar PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_snapshot_sidecar PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# TOTP (audit #35): RFC 6238 vectors / Base32 / otpauth round-trips against
+# the real src/totp.cpp (CNG HMAC via bcrypt, linked explicitly here since
+# the test target does not inherit desktidy_native's link libraries).
+add_executable(test_totp
+  tests/test_totp.cpp
+  src/totp.cpp
+)
+target_include_directories(test_totp PRIVATE src)
+target_compile_definitions(test_totp PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_totp PRIVATE bcrypt)
+if(MSVC)
+  target_compile_options(test_totp PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Vault session guard (P1-2 校验-请求 TOCTOU): header-only pure logic in
+# vault_session_guard.h, no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_vault_session_guard.cpp
+add_executable(test_vault_session_guard
+  tests/test_vault_session_guard.cpp
+)
+target_include_directories(test_vault_session_guard PRIVATE src)
+target_compile_definitions(test_vault_session_guard PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_vault_session_guard PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Theme derivation (audit #35): six-preset completeness, contrast floors,
+# plate hierarchy and chameleon borrowing against src/fence_style.cpp +
+# header-only theme_surface.h. fence_style.cpp samples the wallpaper via
+# GDI+ for chameleon, hence gdiplus; the test asserts branch coherence so
+# the CI runner's wallpaper lightness does not matter.
+add_executable(test_theme_derivation
+  tests/test_theme_derivation.cpp
+  src/fence_style.cpp
+)
+target_include_directories(test_theme_derivation PRIVATE src)
+target_compile_definitions(test_theme_derivation PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_theme_derivation PRIVATE user32 gdi32 gdiplus)
+if(MSVC)
+  target_compile_options(test_theme_derivation PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# SSH core (ssh_core.h): host validation / argv anti-injection / store
+# JSON / base64 / Win32 quoting. Header-only pure logic, no Win32 —
+# also runs on Linux: g++ -std=c++17 -I native/src native/tests/test_ssh_core.cpp
+add_executable(test_ssh_core
+  tests/test_ssh_core.cpp
+)
+target_include_directories(test_ssh_core PRIVATE src)
+target_compile_definitions(test_ssh_core PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_ssh_core PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# SSH sync (ssh_sync.h/.cpp): E2E-encrypted private-key sync — Argon2id +
+# AES-256-GCM envelope, version-vector conflicts, offline queue. Real
+# platform crypto (BCrypt here, OpenSSL on Linux) + fake transport.
+add_executable(test_ssh_sync
+  tests/test_ssh_sync.cpp
+  src/ssh_sync.cpp
+  src/ssh_store.cpp
+  src/paths_util.cpp
+  src/log.cpp
+  ${ARGON2_SOURCES}
+)
+target_include_directories(test_ssh_sync PRIVATE
+  src
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/argon2/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/argon2/src
+)
+target_compile_definitions(test_ssh_sync PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX ARGON2_NO_THREADS)
+target_link_libraries(test_ssh_sync PRIVATE bcrypt crypt32 winhttp advapi32 shell32 ole32)
+if(MSVC)
+  target_compile_options(test_ssh_sync PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Screen-record naming (AUDIT2 同秒覆盖): millisecond stem + existence
+# uniquification. Header-only pure logic in screen_record_name.h, no
+# Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_screen_record_name.cpp
+add_executable(test_screen_record_name
+  tests/test_screen_record_name.cpp
+)
+target_include_directories(test_screen_record_name PRIVATE src)
+target_compile_definitions(test_screen_record_name PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_screen_record_name PRIVATE /W4 /permissive- /utf-8)
 endif()

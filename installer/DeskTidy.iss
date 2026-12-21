@@ -47,7 +47,7 @@ VersionInfoDescription=DeskTidy
 VersionInfoProductName=DeskTidy
 VersionInfoProductVersion={#MyAppVersion}
 CloseApplications=yes
-CloseApplicationsFilter=desktidy_native.exe,deskNote.exe,DeskTidy.exe
+CloseApplicationsFilter=desktidy_native.exe,deskNote.exe,deskTerm.exe,DeskTidy.exe
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
@@ -65,12 +65,16 @@ Type: files; Name: "{app}\desktidy_dev.marker"
 ; Native binaries + runtime assets (exclude per-user folders recreated at runtime).
 Source: "{#SourceDir}\native\build\Release\desktidy_native.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\native\build\Release\deskNote.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\native\build\Release\deskTerm.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\native\build\Release\assets\*"; DestDir: "{app}\assets"; Excludes: "笔记\*,录屏\*,纪要\*,邮件\*,logs\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\assets\fd\fd.exe"; DestDir: "{app}\assets\fd"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 Source: "{#SourceDir}\config\default_settings.json"; DestDir: "{app}\config"; Flags: ignoreversion onlyifdoesntexist
 Source: "{#SourceDir}\docs\desktidy.html"; DestDir: "{app}\docs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\docs\desknote.html"; DestDir: "{app}\docs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\docs\images\*"; DestDir: "{app}\docs\images"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; Third-party license notices must ship with the bundled components
+; (audit #19) — no skipifsourcedoesntexist: a missing notice fails the build.
+Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
