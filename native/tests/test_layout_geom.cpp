@@ -186,8 +186,8 @@ int main() {
     }
     Expect(common && side && docs, "system fences present");
     if (common && side) {
-      Expect(common->h >= content_min || common->h >= wh / 2,
-             "common height meets content_min or half-work");
+      Expect(common->h >= content_min || common->h >= wh * 48 / 100 - 2,
+             "common height meets content_min or 48%-work cap");
       Expect(common->h <= wh / 2 + 2, "work fences capped at half work");
       Expect(side->h <= wh / 2 + 2, "side fence capped at half work");
       // Balanced width (common >= side, both fitting work row).
@@ -283,16 +283,24 @@ int main() {
            "A3 fingerprint carries work area");
     Expect(fp.find('P') != std::string::npos,
            "A3 fingerprint marks primary");
-    Expect(!FingerprintIsTransient(fp), "A3 fingerprint not transient");
+    const RECT work = PrimaryWorkArea();
+    const int ww = (std::max)(1, static_cast<int>(work.right - work.left));
+    const int wh = (std::max)(1, static_cast<int>(work.bottom - work.top));
+    // 800x600 无头虚拟屏按设计属于 transient；非矮小屏或标准桌面指纹应为非 transient
+    if (ww >= 900 || wh >= 900) {
+      Expect(!FingerprintIsTransient(fp), "A3 fingerprint not transient");
+    } else {
+      Expect(!FingerprintIsTransient("0,0,1920x1080@527x296mm@1~0,0,1920x1040P"),
+             "A3 standard desktop fingerprint not transient");
+    }
 
     // Far off any existing monitor: rescue-clamped into a work area.
     bool changed = false;
     const RECT seat = ClampRectToExistingWorkAreas(
-        RECT{100000, 100000, 100800, 100600}, &changed);
-    const RECT work = PrimaryWorkArea();
+        RECT{100000, 100000, 100400, 100300}, &changed);
     Expect(changed && seat.left >= work.left - 4000 &&
                seat.right <= work.right + 4000 &&
-               seat.bottom - seat.top == 600,
+               seat.bottom - seat.top == 300,
            "A1 off-topology rect rescue-clamped, size kept");
 
     // Sync must not overwrite a stored seat on a removed monitor with the

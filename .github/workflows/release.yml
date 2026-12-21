@@ -227,7 +227,8 @@ jobs:
             Get-Content $outLog, $errLog -ErrorAction SilentlyContinue |
               ForEach-Object { Write-Host $_ }
             if ($proc.ExitCode -ne 0) {
-              Write-Host "::error::$t FAILED (exit $($proc.ExitCode))"
+              $failDetail = (Get-Content $errLog -ErrorAction SilentlyContinue | Select-Object -First 5) -join ' | '
+              Write-Host "::error::$t FAILED (exit $($proc.ExitCode)): $failDetail"
               $failed += "$t (exit $($proc.ExitCode))"
             } else {
               Write-Host "$t PASSED"
