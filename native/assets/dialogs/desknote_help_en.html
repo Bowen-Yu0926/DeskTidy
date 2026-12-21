@@ -90,14 +90,14 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <p class="purpose">One window can hold several tabs, like Notepad++.</p>
 <div class="table-scroll"><table class="op-table">
 <tr><th>Action</th><th>Notes</th></tr>
-<tr><td>File · New / <kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>Create and open a new Markdown file in the notes folder (e.g. Untitled.md).</td></tr>
+<tr><td>File · New / <kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>Opens a file-type picker first (searchable, recent types pinned): Blank .md, Word .docx, Excel .xlsx, PowerPoint .pptx, Markdown .md, Plain text .txt, CSV .csv, Rich text .rtf, To-do list, Journal. All are real files of that format; md/txt/csv/rtf open in DeskNote, docx/xlsx/pptx open with the system association. Arrow keys + Enter to create, Esc cancels without creating a file; names are type + date, auto-numbered on collision.</td></tr>
 <tr><td>Double-click empty tab bar</td><td>Same — create a new file in the notes folder.</td></tr>
 <tr><td>File · Open / <kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open text, Markdown, and common code/config files.</td></tr>
 <tr><td>Drop files</td><td>Drag text / Markdown / code files into the window to open them as tabs.</td></tr>
 <tr><td>File · Save / <kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the current tab.</td></tr>
 <tr><td>File · Save As</td><td>Save to a new path or extension (e.g. convert to .md).</td></tr>
 <tr><td>Open Notes Folder</td><td>Open the default notes directory in Explorer.</td></tr>
-<tr><td>Close tab / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close the current tab; asks whether to save when there are unsaved changes. Click the × on the tab or middle-click it to close.</td></tr>
+<tr><td>Close tab / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Closes the tab only, never deletes the file. Deleting is a separate confirmed action; local files go to the Recycle Bin and a deleted cloud note can be restored from the File menu during the same run.</td></tr>
 <tr><td>Tab · double-click / right-click rename</td><td>Double-click the tab title to rename; only the filename stem changes, the extension is kept. <strong>Click blank space</strong> (or press <kbd>Enter</kbd>) to commit.</td></tr>
 <tr><td>Tab pin / right-click pin</td><td>Click the pin on the left of a tab to fix it to the far left; click again to unpin. Pin state persists across sessions.</td></tr>
 <tr><td>Tab / library file right-click</td><td>Open, rename, pin/unpin, close, delete (same menu in both places). Close only closes the tab; delete removes the file from disk.</td></tr>
@@ -162,7 +162,7 @@ Use File · Markdown Preview Window to open a separate preview.</p>
 <div class="table-scroll"><table class="op-table">
 <tr><th>Action</th><th>Notes</th></tr>
 <tr><td>View · Source view</td><td>Edit the Markdown source directly; WYSIWYG changes sync back to the source when switching back or saving — nothing is lost.</td></tr>
-<tr><td>Source view · Outline / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Toggle the heading outline beside the source editor; click an outline item to jump to that line.</td></tr>
+<tr><td>Outline overlay / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Floating heading outline at the top-right of the editor; click or <kbd>Enter</kbd> to jump, <kbd>Esc</kbd> to close.</td></tr>
 <tr><td>View · WYSIWYG</td><td>Toast UI visual editing; Markdown is synced back before switching/saving. Requires WebEngine.</td></tr>
 <tr><td>View · Focus mode / <kbd>F11</kbd></td><td>Hides sidebar and status bar, full-width source editing; exit restores layout.</td></tr>
 <tr><td>View · Typewriter mode</td><td>Keeps the caret line vertically centered for long-form writing.</td></tr>
@@ -197,7 +197,8 @@ Use File · Markdown Preview Window to open a separate preview.</p>
 <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Replace</td></tr>
 <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Find next / previous</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Markdown edit</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Toggle source outline</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Outline overlay</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></td><td>Typewriter mode</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Toggle file-tree sidebar</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>Search note library</td></tr>
 <tr><td><kbd>F11</kbd></td><td>Focus mode</td></tr>

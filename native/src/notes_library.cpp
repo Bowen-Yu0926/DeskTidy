@@ -246,7 +246,11 @@ void WalkOpenable(const std::wstring& dir, int depth, int max_files,
     if (!name.empty() && (name[0] == L'.' || name.rfind(L"_sess_", 0) == 0)) {
       continue;
     }
-    if (IsOpenableSuffix(LowerSuffix(name))) {
+    // Office documents live in the library too (created from the template
+    // picker); they list in the rail but open externally, never as text.
+    const std::wstring sfx = LowerSuffix(name);
+    if (IsOpenableSuffix(sfx) || sfx == L".docx" || sfx == L".xlsx" ||
+        sfx == L".pptx") {
       out->push_back(full);
     }
   } while (FindNextFileW(h, &fd));

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <set>
 
 static ULONG_PTR g_gdi_token = 0;
 
@@ -64,6 +65,34 @@ int main() {
   std::wstring docx_out = work_dir + L"\\output_note.docx";
   DeleteFileW(docx_out.c_str());
 
+  // AUDIT2 P0-3: a pre-planted directory at a predictable staging name
+  // (old scheme: desktidy_docx_<pid>_<tick>) must never be adopted or
+  // recursively deleted, and no staging tree may be left behind.
+  auto list_staging_dirs = [&]() {
+    std::set<std::wstring> names;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(
+        (std::wstring(tmp_dir) + L"desktidy_docx_*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+          names.insert(fd.cFileName);
+        }
+      } while (FindNextFileW(h, &fd));
+      FindClose(h);
+    }
+    return names;
+  };
+  const std::wstring sentinel_dir = std::wstring(tmp_dir) +
+      L"desktidy_docx_" + std::to_wstring(GetCurrentProcessId()) + L"_0";
+  const std::wstring sentinel_file = sentinel_dir + L"\\keep.txt";
+  CreateDirectoryW(sentinel_dir.c_str(), nullptr);
+  {
+    std::ofstream keep(sentinel_file, std::ios::binary);
+    keep << "do not delete";
+  }
+  const std::set<std::wstring> staging_before = list_staging_dirs();
+
   std::wstring err;
   bool ok = ExportMarkdownToDocx(md, L"测试笔记标题.md", work_dir, docx_out, &err);
   if (!ok) {
@@ -88,7 +117,28 @@ int main() {
     printf("FAIL: DOCX file size too small: %llu\n", sz);
     return 1;
   }
-  printf("OK: ExportMarkdownToDocx generated valid .docx file (size=%llu bytes)\n", sz);
+  printf("OK: ExportMarkdownToDocx generated valid .docx file (size=%llu bytes)\\n", sz);
+
+  // Sentinel untouched, no new staging tree left in %TEMP%.
+  if (GetFileAttributesW(sentinel_file.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    printf("FAIL: pre-planted staging-name directory was deleted/adopted\n");
+    return 1;
+  }
+  for (const auto& name : list_staging_dirs()) {
+    if (staging_before.count(name) == 0) {
+      printf("FAIL: leftover DOCX staging directory: %ls\n", name.c_str());
+      return 1;
+    }
+  }
+  // Second export over the same destination also succeeds (atomic replace).
+  err.clear();
+  if (!ExportMarkdownToDocx(md, L"测试笔记标题.md", work_dir, docx_out, &err)) {
+    printf("FAIL: second ExportMarkdownToDocx failed: %ls\n", err.c_str());
+    return 1;
+  }
+  DeleteFileW(sentinel_file.c_str());
+  RemoveDirectoryW(sentinel_dir.c_str());
+  printf("OK: staging dir unpredictable/exclusive, sentinel intact, no leftovers\n");
 
   // 清理临时文件
   DeleteFileW(img_path.c_str());

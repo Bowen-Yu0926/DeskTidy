@@ -4,12 +4,14 @@
 #include "paths_util.h"
 
 #include <Windows.h>
+#include <bcrypt.h>
 #include <objidl.h>
 #include <gdiplus.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -340,25 +342,160 @@ std::string ExtOfPath(const std::wstring& p) {
   return "png";
 }
 
-void RemoveDirectoryRecursive(const std::wstring& dir) {
-  std::wstring pattern = dir + L"\\*";
-  WIN32_FIND_DATAW fd{};
-  HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
-  if (h != INVALID_HANDLE_VALUE) {
-    do {
-      if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
-        continue;
-      }
-      std::wstring sub = dir + L"\\" + fd.cFileName;
-      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-        RemoveDirectoryRecursive(sub);
-      } else {
-        DeleteFileW(sub.c_str());
-      }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+// AUDIT2 P0-3: the DOCX staging directory used to be
+// %TEMP%\desktidy_docx_<pid>_<tick> and was recursively deleted before use,
+// so a pre-planted junction at the predictable name turned the cleanup
+// (and the staging writes) into writes/deletes inside the junction target.
+// Now: 128-bit random name, exclusive creation (CreateDirectoryW fails if
+// anything already sits there), and a delete that validates the root is
+// the directory we created under %TEMP% and never follows a reparse point.
+
+// Cryptographic random hex token; empty on RNG failure (fail closed, never
+// fall back to a predictable PID/tick name).
+std::wstring RandomHexToken(size_t num_bytes) {
+  std::vector<unsigned char> buf(num_bytes);
+  if (BCryptGenRandom(nullptr, buf.data(), static_cast<ULONG>(buf.size()),
+                      BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    return {};
   }
-  RemoveDirectoryW(dir.c_str());
+  static constexpr wchar_t kHex[] = L"0123456789abcdef";
+  std::wstring out;
+  out.reserve(num_bytes * 2);
+  for (unsigned char c : buf) {
+    out.push_back(kHex[c >> 4]);
+    out.push_back(kHex[c & 0xF]);
+  }
+  return out;
+}
+
+// Absolute long-path form without trailing slash, for prefix comparisons
+// (%TEMP% often arrives as an 8.3 short path).
+std::wstring CanonicalDirPath(const std::wstring& path) {
+  wchar_t buf[MAX_PATH * 4] = {};
+  constexpr DWORD kBuf = static_cast<DWORD>(MAX_PATH * 4);
+  std::wstring out = path;
+  DWORD n = GetFullPathNameW(path.c_str(), kBuf, buf, nullptr);
+  if (n != 0 && n < kBuf) {
+    out = buf;
+  }
+  n = GetLongPathNameW(out.c_str(), buf, kBuf);
+  if (n != 0 && n < kBuf) {
+    out = buf;
+  }
+  if (out.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+    out = L"\\\\" + out.substr(8);
+  } else if (out.rfind(L"\\\\?\\", 0) == 0) {
+    out = out.substr(4);
+  }
+  while (out.size() > 3 && out.back() == L'\\') {
+    out.pop_back();
+  }
+  return out;
+}
+
+bool PathWithinDir(const std::wstring& path, const std::wstring& dir) {
+  const std::wstring p = CanonicalDirPath(path);
+  const std::wstring d = CanonicalDirPath(dir);
+  if (p.size() <= d.size() ||
+      _wcsnicmp(p.c_str(), d.c_str(), d.size()) != 0) {
+    return false;
+  }
+  return p[d.size()] == L'\\';
+}
+
+// Create parent\desktidy_docx_<random> exclusively; retry on collision.
+bool CreateExclusiveTempDir(const std::wstring& parent, std::wstring* out) {
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    const std::wstring token = RandomHexToken(16);
+    if (token.empty()) {
+      return false;
+    }
+    const std::wstring dir = parent + L"desktidy_docx_" + token;
+    if (CreateDirectoryW(dir.c_str(), nullptr)) {
+      const DWORD attr = GetFileAttributesW(dir.c_str());
+      if (attr != INVALID_FILE_ATTRIBUTES &&
+          (attr & FILE_ATTRIBUTE_DIRECTORY) &&
+          !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        *out = dir;
+        return true;
+      }
+      // Swapped for a link between create and check: remove the link
+      // itself (RemoveDirectoryW never follows it) and fail closed.
+      RemoveDirectoryW(dir.c_str());
+      return false;
+    }
+    if (GetLastError() != ERROR_ALREADY_EXISTS) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// Recursively delete a staging tree we created. Refuses unless root is a
+// non-reparse directory directly under expected_parent with our prefix;
+// every child must stay inside root, and reparse points (junction/symlink)
+// are unlinked themselves, never followed into their target.
+bool RemoveTempTree(const std::wstring& root,
+                    const std::wstring& expected_parent) {
+  const std::wstring canon_root = CanonicalDirPath(root);
+  const std::wstring canon_parent = CanonicalDirPath(expected_parent);
+  const size_t slash = canon_root.find_last_of(L'\\');
+  if (slash == std::wstring::npos ||
+      _wcsicmp(canon_root.substr(0, slash).c_str(), canon_parent.c_str()) !=
+          0 ||
+      canon_root.compare(slash + 1, 14, L"desktidy_docx_") != 0) {
+    return false;
+  }
+  const DWORD root_attr = GetFileAttributesW(root.c_str());
+  if (root_attr == INVALID_FILE_ATTRIBUTES) {
+    return true;  // already gone
+  }
+  if (!(root_attr & FILE_ATTRIBUTE_DIRECTORY) ||
+      (root_attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    return false;  // not the directory we created: touch nothing
+  }
+  std::function<bool(const std::wstring&, int)> wipe =
+      [&](const std::wstring& dir, int depth) -> bool {
+    if (depth > 16) {
+      return false;
+    }
+    bool ok = true;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        if (wcscmp(fd.cFileName, L".") == 0 ||
+            wcscmp(fd.cFileName, L"..") == 0) {
+          continue;
+        }
+        const std::wstring sub = dir + L"\\" + fd.cFileName;
+        if (!PathWithinDir(sub, root)) {
+          ok = false;
+          continue;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+          // Unlink the junction/symlink itself only.
+          const bool removed =
+              (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                  ? RemoveDirectoryW(sub.c_str()) != FALSE
+                  : DeleteFileW(sub.c_str()) != FALSE;
+          ok = removed && ok;
+        } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+          ok = wipe(sub, depth + 1) && ok;
+        } else {
+          if (!DeleteFileW(sub.c_str())) {
+            // Copied media can inherit read-only from the source image.
+            SetFileAttributesW(sub.c_str(), FILE_ATTRIBUTE_NORMAL);
+            ok = DeleteFileW(sub.c_str()) != FALSE && ok;
+          }
+        }
+      } while (FindNextFileW(h, &fd));
+      FindClose(h);
+    }
+    ok = RemoveDirectoryW(dir.c_str()) != FALSE && ok;
+    return ok;
+  };
+  return wipe(root, 0);
 }
 
 struct RunToken {
@@ -485,23 +622,46 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
   while (!clean_title.empty() && (clean_title.front() == L' ' || clean_title.front() == L'\t')) clean_title.erase(clean_title.begin());
   while (!clean_title.empty() && (clean_title.back() == L' ' || clean_title.back() == L'\t')) clean_title.pop_back();
 
-  // 1. Prepare temp directory
-  wchar_t sys_tmp[MAX_PATH] = {};
-  GetTempPathW(MAX_PATH, sys_tmp);
-  const std::wstring tmp_root = std::wstring(sys_tmp) + L"desktidy_docx_" +
-                                std::to_wstring(GetCurrentProcessId()) + L"_" +
-                                std::to_wstring(GetTickCount64());
-  RemoveDirectoryRecursive(tmp_root);
-  CreateDirectoryW(tmp_root.c_str(), nullptr);
+  // 1. Prepare temp directory: unpredictable name, exclusive creation.
+  // Never delete-or-adopt a pre-existing directory at a guessed name
+  // (AUDIT2 P0-3: pre-planted junction -> recursive delete of its target).
+  wchar_t sys_tmp_buf[MAX_PATH] = {};
+  if (!GetTempPathW(MAX_PATH, sys_tmp_buf) || !sys_tmp_buf[0]) {
+    if (err) *err = L"无法定位临时目录。";
+    return false;
+  }
+  std::wstring sys_tmp = sys_tmp_buf;
+  if (sys_tmp.back() != L'\\') {
+    sys_tmp.push_back(L'\\');
+  }
+  std::wstring tmp_root;
+  if (!CreateExclusiveTempDir(sys_tmp, &tmp_root)) {
+    if (err) *err = L"无法创建 DOCX 临时目录。";
+    return false;
+  }
+  auto cleanup_tmp = [&]() { RemoveTempTree(tmp_root, sys_tmp); };
+  if (PathWithinDir(dst_docx_path, tmp_root) ||
+      _wcsicmp(CanonicalDirPath(dst_docx_path).c_str(),
+               CanonicalDirPath(tmp_root).c_str()) == 0) {
+    cleanup_tmp();
+    if (err) *err = L"目标路径位于临时目录内，已取消导出。";
+    return false;
+  }
 
   const std::wstring rels_dir = tmp_root + L"\\_rels";
   const std::wstring word_dir = tmp_root + L"\\word";
   const std::wstring word_rels_dir = word_dir + L"\\_rels";
   const std::wstring word_media_dir = word_dir + L"\\media";
-  CreateDirectoryW(rels_dir.c_str(), nullptr);
-  CreateDirectoryW(word_dir.c_str(), nullptr);
-  CreateDirectoryW(word_rels_dir.c_str(), nullptr);
-  CreateDirectoryW(word_media_dir.c_str(), nullptr);
+  // Fresh exclusive root: every subdir must be newly created by us. A
+  // failure (incl. already-exists) means the tree is not solely ours.
+  if (!CreateDirectoryW(rels_dir.c_str(), nullptr) ||
+      !CreateDirectoryW(word_dir.c_str(), nullptr) ||
+      !CreateDirectoryW(word_rels_dir.c_str(), nullptr) ||
+      !CreateDirectoryW(word_media_dir.c_str(), nullptr)) {
+    cleanup_tmp();
+    if (err) *err = L"无法创建 DOCX 临时子目录。";
+    return false;
+  }
 
   // 2. Discover and copy images
   std::vector<ImgItem> images;
@@ -525,7 +685,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     ReadImageSizeGdiplus(disk_p, &item.width_px, &item.height_px);
 
     std::wstring target_media = word_media_dir + L"\\" + item.media_filename;
-    if (!CopyFileW(disk_p.c_str(), target_media.c_str(), FALSE)) {
+    if (!CopyFileW(disk_p.c_str(), target_media.c_str(), TRUE)) {
       return static_cast<size_t>(-1);
     }
 
@@ -587,7 +747,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     ct << "  <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n";
     ct << "</Types>\n";
     if (!ct.good()) {
-      RemoveDirectoryRecursive(tmp_root);
+      cleanup_tmp();
       if (err) *err = L"写入 DOCX 临时文件 [Content_Types].xml 失败。";
       return false;
     }
@@ -601,7 +761,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     rels << "  <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\n";
     rels << "</Relationships>\n";
     if (!rels.good()) {
-      RemoveDirectoryRecursive(tmp_root);
+      cleanup_tmp();
       if (err) *err = L"写入 DOCX 临时文件 _rels/.rels 失败。";
       return false;
     }
@@ -619,7 +779,7 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     }
     wrels << "</Relationships>\n";
     if (!wrels.good()) {
-      RemoveDirectoryRecursive(tmp_root);
+      cleanup_tmp();
       if (err) *err = L"写入 DOCX 临时文件 document.xml.rels 失败。";
       return false;
     }
@@ -874,15 +1034,17 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     doc << "  </w:body>\n";
     doc << "</w:document>\n";
     if (!doc.good()) {
-      RemoveDirectoryRecursive(tmp_root);
+      cleanup_tmp();
       if (err) *err = L"写入 DOCX 临时文件 word/document.xml 失败。";
       return false;
     }
   }
 
   // 7. Repack directory into target .docx（不提前删除旧目标，靠最后 MoveFileExW 原子替换）
-  std::wstring temp_zip = tmp_root + L".zip";
-  DeleteFileW(temp_zip.c_str());
+  // The packed zip lives inside the exclusive staging tree, not at a
+  // predictable sibling path; tar archives explicit entries only and the
+  // PowerShell fallback excludes this name.
+  const std::wstring temp_zip = tmp_root + L"\\.pkg.zip";
 
   bool packed = false;
 
@@ -957,7 +1119,8 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
         L"$root=(Get-Item -LiteralPath '" + ps_src + L"').FullName.TrimEnd('\\'); "
         L"$dst='" + ps_dst + L"'; "
         L"$z=[IO.Compression.ZipFile]::Open($dst,[IO.Compression.ZipArchiveMode]::Create); "
-        L"try { Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object { "
+        L"try { Get-ChildItem -LiteralPath $root -Recurse -File | "
+        L"Where-Object { $_.Name -ne '.pkg.zip' } | ForEach-Object { "
         L"$rel=$_.FullName.Substring($root.Length+1).Replace('\\','/'); "
         L"[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,$_.FullName,$rel,[IO.Compression.CompressionLevel]::Optimal) | Out-Null "
         L"} } finally { $z.Dispose() }";
@@ -1027,23 +1190,22 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
     }
   }
 
-  RemoveDirectoryRecursive(tmp_root);
-
   if (!packed || GetFileAttributesW(temp_zip.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    DeleteFileW(temp_zip.c_str());
+    cleanup_tmp();
     if (err) *err = L"无法完成 DOCX 压缩打包。";
     return false;
   }
 
-  // Move or copy temp_zip to dst_docx_path
+  // Move or copy temp_zip to dst_docx_path, then clean the staging tree
+  // (which contains temp_zip until the move).
   if (!MoveFileExW(temp_zip.c_str(), dst_docx_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
     if (!CopyFileW(temp_zip.c_str(), dst_docx_path.c_str(), FALSE)) {
-      DeleteFileW(temp_zip.c_str());
+      cleanup_tmp();
       if (err) *err = L"无法将打包文件写入目标 DOCX 路径。";
       return false;
     }
-    DeleteFileW(temp_zip.c_str());
   }
+  cleanup_tmp();
 
   // Validate output file
   const DWORD attr = GetFileAttributesW(dst_docx_path.c_str());

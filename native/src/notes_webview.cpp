@@ -1472,6 +1472,11 @@ void NotesWebView::OnWebMessage(const std::wstring& json) {
         on_changed();
       }
     }
+  } else if (type == L"caret") {
+    if (on_caret) {
+      on_caret(static_cast<int>(JsonDoubleField(json, L"line", 0.0)),
+               static_cast<int>(JsonDoubleField(json, L"col", 0.0)));
+    }
   } else if (type == L"needContent") {
     if (kind_ == Kind::kLibrary) {
       PushLibraryData();

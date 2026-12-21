@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>新建</title>
+<style>
+  :root {
+    --bg: #F3F6F8; --card: #FFFFFF; --border: #DCE3E9; --text: #22303E;
+    --muted: #5C7185; --accent: #4F7EC4; --accent-soft: #E7EEF7;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    font-family: "Microsoft YaHei", "微软雅黑", "Segoe UI", sans-serif;
+    background: transparent; color: var(--text); font-size: 13px;
+  }
+  #wrap {
+    height: 100%; display: flex; flex-direction: column; padding: 18px 20px 14px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    box-shadow: 0 8px 24px rgba(31, 46, 61, 0.12);
+  }
+  h1 { font-size: 17px; font-weight: 650; margin: 0 0 4px; }
+  .hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+  #tools { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  #search {
+    flex: 1; height: 34px; padding: 0 12px; font: inherit; color: var(--text);
+    border: 1px solid var(--border); border-radius: 9px; background: var(--bg);
+    outline: none;
+  }
+  #search:focus { border-color: var(--accent); background: var(--card); }
+  .chip {
+    border: 1px solid var(--border); background: var(--card); color: var(--muted);
+    border-radius: 999px; height: 30px; padding: 0 13px; font: inherit;
+    font-size: 12.5px; cursor: pointer; white-space: nowrap;
+  }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent);
+             color: var(--accent); font-weight: 600; }
+  #scroll { flex: 1; min-height: 0; overflow: auto; padding: 2px; }
+  .sec { font-size: 11.5px; font-weight: 700; color: var(--muted);
+         letter-spacing: .04em; margin: 10px 0 8px; }
+  .sec:first-child { margin-top: 0; }
+  .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .tpl {
+    text-align: left; font: inherit; cursor: pointer;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+    padding: 13px 12px 11px; color: var(--text);
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+  .tpl:hover { border-color: #A9C3E8; }
+  .tpl.sel { background: var(--accent-soft); border-color: var(--accent);
+             box-shadow: inset 0 0 0 1px var(--accent); }
+  .tpl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tpl .icon { display: block; margin-bottom: 8px; }
+  .tpl .icon svg { width: 30px; height: 30px; display: block; }
+  .tpl .name { font-weight: 650; font-size: 13.5px; display: block; }
+  .tpl .ext { color: var(--muted); font-size: 11px; font-weight: 600; }
+  .tpl .desc { color: var(--muted); font-size: 11.5px; line-height: 1.45;
+               display: block; margin-top: 3px; min-height: 33px; }
+  .tpl .open { color: var(--accent); font-size: 10.5px; font-weight: 600;
+               display: block; margin-top: 6px; }
+  #empty { color: var(--muted); text-align: center; padding: 36px 0; display: none; }
+  .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .btn {
+    border: 1px solid var(--border); background: var(--card); color: var(--text);
+    border-radius: 8px; height: 34px; padding: 0 18px; font: inherit;
+    font-weight: 500; cursor: pointer;
+  }
+  .btn:hover { background: var(--bg); }
+  .btn.primary { background: var(--accent); border-color: var(--accent);
+                 color: #fff; font-weight: 600; }
+  .btn.primary:hover { background: #3D68AC; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="wrap" role="dialog" aria-label="新建，选择文件类型">
+  <h1>新建</h1>
+  <p class="hint">选择文件类型开始；方向键移动，Enter 创建，Esc 取消。取消不会创建空文件。</p>
+  <div id="tools">
+    <input id="search" type="text" placeholder="搜索类型，如 Word、表格、md…" aria-label="搜索类型" />
+    <button class="chip on" type="button" data-cat="all">全部</button>
+    <button class="chip" type="button" data-cat="office">办公文档</button>
+    <button class="chip" type="button" data-cat="note">笔记</button>
+  </div>
+  <div id="scroll">
+    <div id="recent-sec" style="display:none">
+      <div class="sec">最近使用</div>
+      <div class="grid" id="recent-grid" role="listbox" aria-label="最近使用"></div>
+    </div>
+    <div class="sec" id="all-sec">全部类型</div>
+    <div class="grid" id="grid" role="listbox" aria-label="全部类型"></div>
+    <div id="empty">没有匹配的类型</div>
+  </div>
+  <div class="foot">
+    <button class="btn" id="cancel" type="button">取消</button>
+    <button class="btn primary" id="create" type="button">创建</button>
+  </div>
+</div>
+<script>
+  // Self-drawn letter badges (no vendor logos).
+  function badge(letter, color) {
+    return '<svg viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="3" fill="' +
+      color + '"/><text x="12" y="16.8" text-anchor="middle" font-size="11.5" ' +
+      'font-weight="700" fill="#fff" font-family="Segoe UI,sans-serif">' +
+      letter + '</text></svg>';
+  }
+  var TEMPLATES = [
+    { id: 'blank',    name: '空白笔记',   ext: '.md',   cat: 'note',
+      desc: '从一张白纸开始写', open: 'DeskNote 打开', icon: badge('M', '#4F7EC4') },
+    { id: 'word',     name: 'Word 文档',  ext: '.docx', cat: 'office',
+      desc: '标题、正文与要点结构', open: '系统关联程序打开', icon: badge('W', '#2B579A') },
+    { id: 'excel',    name: 'Excel 表格', ext: '.xlsx', cat: 'office',
+      desc: '表头、示例行与求和公式', open: '系统关联程序打开', icon: badge('X', '#217346') },
+    { id: 'ppt',      name: 'PowerPoint 演示', ext: '.pptx', cat: 'office',
+      desc: '标题页 + 内容页，16:9', open: '系统关联程序打开', icon: badge('P', '#D24726') },
+    { id: 'markdown', name: 'Markdown 文档', ext: '.md', cat: 'note',
+      desc: '带常用 Markdown 结构示例', open: 'DeskNote 打开', icon: badge('M', '#4F7EC4') },
+    { id: 'text',     name: '纯文本',     ext: '.txt',  cat: 'note',
+      desc: '无格式，哪里都能打开', open: 'DeskNote 打开', icon: badge('T', '#8494A3') },
+    { id: 'csv',      name: 'CSV 数据表', ext: '.csv',  cat: 'office',
+      desc: '逗号分隔，Excel 可直接打开', open: 'DeskNote 打开', icon: badge('C', '#5C8A4D') },
+    { id: 'rtf',      name: '富文本',     ext: '.rtf',  cat: 'office',
+      desc: '可加粗、改字号的文档', open: 'DeskNote 打开', icon: badge('R', '#7A5CA8') },
+    { id: 'todo',     name: '待办清单',   ext: '.md',   cat: 'note',
+      desc: '可勾选的任务清单', open: 'DeskNote 打开', icon: badge('✓', '#4F7EC4') },
+    { id: 'journal',  name: '日记 / 日志', ext: '.md',  cat: 'note',
+      desc: '自动填入今天日期', open: 'DeskNote 打开', icon: badge('日', '#4F7EC4') }
+  ];
+  var byId = {};
+  TEMPLATES.forEach(function (t) { byId[t.id] = t; });
+  var recent = [];
+  var cat = 'all';
+  var query = '';
+  var visible = [];   // template objects in display order (recent first)
+  var sel = 0;
+
+  function post(obj) {
+    try {
+      if (window.chrome && window.chrome.webview) {
+        chrome.webview.postMessage(JSON.stringify(obj));
+      }
+    } catch (e) {}
+  }
+  function matches(t) {
+    if (cat !== 'all' && t.cat !== cat) return false;
+    if (!query) return true;
+    var hay = (t.name + ' ' + t.ext + ' ' + t.desc).toLowerCase();
+    return hay.indexOf(query) >= 0;
+  }
+  function card(t, idx) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tpl' + (idx === sel ? ' sel' : '');
+    b.setAttribute('role', 'option');
+    b.setAttribute('aria-selected', idx === sel ? 'true' : 'false');
+    b.innerHTML = '<span class="icon">' + t.icon + '</span>' +
+      '<span class="name"></span><span class="ext"></span>' +
+      '<span class="desc"></span><span class="open"></span>';
+    b.querySelector('.name').textContent = t.name + ' ';
+    b.querySelector('.ext').textContent = t.ext;
+    b.querySelector('.desc').textContent = t.desc;
+    b.querySelector('.open').textContent = t.open;
+    b.onclick = function () { select(idx, false); };
+    b.ondblclick = function () { select(idx, false); confirm(); };
+    return b;
+  }
+  function render() {
+    var recentList = recent.map(function (id) { return byId[id]; })
+      .filter(function (t) { return t && matches(t); });
+    var rest = TEMPLATES.filter(function (t) {
+      return matches(t) && recentList.indexOf(t) < 0;
+    });
+    // When filtering/searching, one flat list reads better than two sections.
+    var flat = !!(query || cat !== 'all');
+    if (flat) { rest = recentList.concat(rest); recentList = []; }
+    visible = recentList.concat(rest);
+    if (sel >= visible.length) sel = Math.max(0, visible.length - 1);
+    var rg = document.getElementById('recent-grid');
+    var g = document.getElementById('grid');
+    rg.innerHTML = ''; g.innerHTML = '';
+    document.getElementById('recent-sec').style.display =
+      recentList.length ? '' : 'none';
+    document.getElementById('all-sec').style.display =
+      rest.length ? '' : 'none';
+    document.getElementById('empty').style.display =
+      visible.length ? 'none' : 'block';
+    recentList.forEach(function (t, i) { rg.appendChild(card(t, i)); });
+    rest.forEach(function (t, i) { g.appendChild(card(t, recentList.length + i)); });
+  }
+  function select(i, focus) {
+    if (!visible.length) return;
+    sel = Math.max(0, Math.min(visible.length - 1, i));
+    render();
+    if (focus) {
+      var cards = document.querySelectorAll('.tpl');
+      if (cards[sel]) cards[sel].focus();
+    }
+  }
+  function confirm() {
+    if (!visible.length) return;
+    post({ type: 'action', id: 'pick', template: visible[sel].id });
+  }
+  function cancel() { post({ type: 'action', id: 'cancel' }); }
+  document.getElementById('create').onclick = confirm;
+  document.getElementById('cancel').onclick = cancel;
+  document.getElementById('search').addEventListener('input', function (e) {
+    query = e.target.value.trim().toLowerCase();
+    sel = 0;
+    render();
+  });
+  document.querySelectorAll('.chip').forEach(function (chip) {
+    chip.onclick = function () {
+      cat = chip.getAttribute('data-cat');
+      document.querySelectorAll('.chip').forEach(function (c) {
+        c.classList.toggle('on', c === chip);
+      });
+      sel = 0;
+      render();
+    };
+  });
+  document.addEventListener('keydown', function (e) {
+    var cols = 5;
+    if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    else if (e.key === 'Enter') { e.preventDefault(); confirm(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); select(sel + 1, true); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); select(sel - 1, true); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); select(sel + cols, true); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); select(sel - cols, true); }
+    else if (e.key === 'Home' && document.activeElement.tagName !== 'INPUT') {
+      e.preventDefault(); select(0, true);
+    } else if (e.key === 'End' && document.activeElement.tagName !== 'INPUT') {
+      e.preventDefault(); select(visible.length - 1, true);
+    }
+  });
+  window.applyState = function (m) {
+    if (m && Array.isArray(m.recent)) {
+      recent = m.recent.filter(function (id) { return byId[id]; });
+    }
+    render();
+    if (m && m.last_template && byId[m.last_template]) {
+      for (var i = 0; i < visible.length; i++) {
+        if (visible[i].id === m.last_template) { sel = i; break; }
+      }
+      render();
+    }
+    var cards = document.querySelectorAll('.tpl');
+    if (cards[sel]) cards[sel].focus();
+  };
+  render();
+  post({ type: 'action', id: 'ready' });
+</script>
+</body>
+</html>

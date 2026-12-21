@@ -150,8 +150,8 @@
       background: rgba(255, 255, 255, 0.96);
       backdrop-filter: blur(8px);
       border-bottom: 1px solid #D9E1E8;
-      min-height: 46px;
-      height: 46px;
+      min-height: 40px;
+      height: 40px;
       flex-wrap: nowrap;
       overflow: visible;
       z-index: 25;
@@ -161,8 +161,10 @@
       align-items: center;
       flex-wrap: nowrap;
       gap: 4px;
-      height: 46px;
-      overflow: visible;
+      height: 40px;
+      overflow-x: auto;
+      overflow-y: visible;
+      scrollbar-width: none;
     }
     #editor .milkdown-top-bar .top-bar-divider {
       width: 1px;
@@ -262,6 +264,10 @@
     #editor .milkdown-top-bar .top-bar-heading-option:nth-child(7) { font-size: 13px; font-weight: 600; line-height: 18px; color: #5C7185; }
     #editor .milkdown-top-bar .top-bar-heading-option:nth-child(7).active { color: #4F7EC4; }
     /* 舒适大气的工具按钮 */
+    #editor .milkdown-top-bar .top-bar-inner::-webkit-scrollbar { display: none; }
+    #editor .milkdown-top-bar .top-bar-item,
+    #editor .milkdown-top-bar .top-bar-heading-selector,
+    #editor .milkdown-top-bar .top-bar-divider { flex: 0 0 auto; }
     #editor .milkdown-top-bar .top-bar-item {
       width: 34px;
       height: 34px;
@@ -418,6 +424,20 @@
     #editor .ProseMirror > * {
       margin-top: 0;
       margin-bottom: 10px;
+      max-width: 880px;
+    }
+    #editor .ProseMirror > h1:not(:first-child) { margin-top: 24px; }
+    #editor .ProseMirror > h2:not(:first-child) { margin-top: 20px; }
+    #editor .ProseMirror > h3:not(:first-child) { margin-top: 16px; }
+    #editor .ProseMirror > h4:not(:first-child),
+    #editor .ProseMirror > h5:not(:first-child),
+    #editor .ProseMirror > h6:not(:first-child) { margin-top: 13px; }
+    /* Empty-document hint (only while the sole block is empty). */
+    #editor .ProseMirror > p:only-child:empty::before,
+    #editor .ProseMirror > p:only-child:has(> br:only-child)::before {
+      content: "开始输入…（输入 / 插入块，Ctrl+N 新建，Ctrl+Shift+O 大纲）";
+      color: #9AA7B5;
+      pointer-events: none;
     }
 
     /* --- Headings: 相对正文比例缩放、层次分明、切换与框选 0px 跳动 ----- */
@@ -845,11 +865,11 @@
     }
     #editor .milkdown-image-block:not(:has(> .image-edit:not(.hidden))) {
       width: fit-content;
-      max-width: 240px;
+      max-width: 100%;
     }
     #editor .milkdown-image-block .image-wrapper {
       width: fit-content;
-      max-width: 240px;
+      max-width: 100%;
     }
     /* DingTalk inserts at the caret and keeps the image flush left; Crepe
        centres every block image. */
@@ -888,27 +908,21 @@
     }
     #editor .milkdown-image-block .image-wrapper img,
     #editor .milkdown-image-inline > img.image-inline {
-      /* Fixed placeholder thumbnail box regardless of original image dimensions. */
-      width: 240px !important;
-      height: 150px !important;
-      max-width: 240px !important;
-      max-height: 150px !important;
-      min-width: 240px !important;
-      min-height: 150px !important;
-      object-fit: contain !important;
+      /* Natural size capped by the column; no placeholder frame on real
+         images (audit #15). Dashed hint only for empty/broken src below. */
+      width: auto;
+      height: auto;
+      max-width: min(100%, 760px);
+      max-height: 560px;
+      object-fit: contain;
       box-sizing: border-box;
-      padding: 4px;
+      padding: 0;
       border-radius: 6px;
-      border: 1.5px dashed rgba(79, 126, 196, 0.55);
-      background: rgba(79, 126, 196, 0.04);
+      border: none;
+      background: transparent;
       cursor: pointer;
       display: inline-block;
       vertical-align: middle;
-    }
-    body.theme-dark #editor .milkdown-image-block .image-wrapper img,
-    body.theme-dark #editor .milkdown-image-inline > img.image-inline {
-      border-color: rgba(122, 162, 247, 0.55);
-      background: rgba(122, 162, 247, 0.08);
     }
     /* Broken / not-yet-loaded images: tinted background. */
     #editor .milkdown-image-block .image-wrapper img:not([src]),
@@ -916,6 +930,9 @@
     #editor .milkdown-image-inline > img.image-inline:not([src]),
     #editor .milkdown-image-inline > img.image-inline[src=""] {
       background: rgba(79, 126, 196, 0.08);
+      border: 1.5px dashed rgba(79, 126, 196, 0.55);
+      min-width: 160px;
+      min-height: 96px;
     }
     /* Lightbox overlay */
     #dsk-lightbox {
@@ -1831,7 +1848,9 @@
   function scheduleChangePost() {
     if (changePostTimer) return;
     var scheduledToken = latestSetToken;
-    var wait = Math.max(CHANGE_POST_MS, ignoreDirtyPostsUntil - Date.now() + 20);
+    var size = latestMd ? latestMd.length : 0;
+    var base = size > 200000 ? 800 : (size > 50000 ? 400 : CHANGE_POST_MS);
+    var wait = Math.max(base, ignoreDirtyPostsUntil - Date.now() + 20);
     changePostTimer = setTimeout(function () {
       changePostTimer = null;
       if (scheduledToken !== latestSetToken) return;
@@ -1848,6 +1867,57 @@
   function hasRecentUserInput() {
     return lastUserInputAt > 0 && (Date.now() - lastUserInputAt) < 1500;
   }
+  var caretTimer = null;
+  function postCaret() {
+    if (caretTimer) return;
+    caretTimer = setTimeout(function () {
+      caretTimer = null;
+      try {
+        var line = 1, col = 1;
+        if (sourceMode) {
+          var ta = sourceEl();
+          if (!ta) return;
+          var upto = ta.value.slice(0, ta.selectionStart || 0);
+          var parts = upto.split("\n");
+          line = parts.length;
+          col = parts[parts.length - 1].length + 1;
+        } else {
+          var sel = window.getSelection();
+          if (!sel || !sel.anchorNode) return;
+          var pm = document.querySelector("#editor .ProseMirror");
+          if (!pm || !pm.contains(sel.anchorNode)) return;
+          var range = document.createRange();
+          range.selectNodeContents(pm);
+          range.setEnd(sel.anchorNode, sel.anchorOffset);
+          var text = range.toString();
+          if (text.length > 200000) text = text.slice(-200000);
+          var segs = text.split("\n");
+          line = segs.length;
+          col = segs[segs.length - 1].length + 1;
+        }
+        post({ type: "caret", line: line, col: col });
+      } catch (e) {}
+    }, 200);
+  }
+  document.addEventListener("selectionchange", postCaret);
+  // Lazy-decode images so multi-image notes don't block first paint.
+  try {
+    var lazyObs = new MutationObserver(function (muts) {
+      muts.forEach(function (m) {
+        m.addedNodes.forEach(function (n) {
+          if (!n.querySelectorAll) return;
+          var imgs = n.tagName === "IMG" ? [n] : n.querySelectorAll("img");
+          imgs.forEach(function (im) {
+            if (!im.getAttribute("loading")) im.setAttribute("loading", "lazy");
+            if (!im.getAttribute("decoding")) im.setAttribute("decoding", "async");
+          });
+        });
+      });
+    });
+    lazyObs.observe(document.getElementById("editor"),
+                    { childList: true, subtree: true });
+  } catch (e) {}
+
   function signalDirty(realInput) {
     var real = !!realInput || hasRecentUserInput();
     if (!real && Date.now() < ignoreDirtyPostsUntil) return;

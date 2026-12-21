@@ -172,6 +172,9 @@ class NotesWebView {
       on_upload_image;
   // WYSIWYG 图片插件点击“选择本地图片”时由宿主弹出原生文件选择框。
   std::function<void()> on_pick_image;
+  // Real caret position (1-based line/col) from the page, for the status
+  // bar — the WYSIWYG surface previously reported a constant 行1列1.
+  std::function<void(int line, int col)> on_caret;
   // Unified library rail actions (JSON from notes_library.html).
   std::function<void(const std::wstring& json)> on_library_action;
 

@@ -1,6 +1,8 @@
 #include "notes_cloud_sync.h"
 
+#include "log.h"
 #include "paths_util.h"
+#include "vault_http.h"
 
 #include <Windows.h>
 #include <objbase.h>
@@ -24,6 +26,75 @@ std::wstring StorePath() {
 
 std::string Narrow(const std::wstring& w) { return NarrowUtf8(w); }
 std::wstring Widen(const std::string& u) { return WidenUtf8(u); }
+
+// loaded_ok guards (audit #5): one per JSON store in this file. A degraded
+// load (main corrupt, .bak cannot restore) refuses the next full overwrite
+// so the corrupt-but-recoverable file is never replaced by a partial view.
+StoreLoadedGuard g_cloud_sync_guard;
+StoreLoadedGuard g_push_pending_guard;
+std::map<std::wstring, StoreLoadedGuard> g_library_index_guards;
+
+// Read a JSON store with .bak recovery, classifying the load for `guard`:
+// missing = legal empty (Ok); main complete = Ok; main bad + .bak complete
+// = Ok (restored, next save repairs main); otherwise Degraded and the best
+// partial text (main if readable, else .bak) is returned for display only.
+bool ReadJsonStoreGuarded(const std::wstring& path, StoreLoadedGuard* guard,
+                          std::string* out, const char* tag) {
+  out->clear();
+  std::string json;
+  bool exists = false;
+  const bool read = ReadUtf8FileStrict(path, &json, &exists);
+  if (!exists) {
+    std::string bak;
+    if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+        JsonTextLooksComplete(bak)) {
+      guard->MarkLoaded(true);
+      LogLineA("[notes] %s main missing, restored from .bak", tag);
+      *out = std::move(bak);
+      return true;
+    }
+    guard->MarkLoaded(true);  // 不存在 = 合法空
+    return false;
+  }
+  if (read && !json.empty() && JsonTextLooksComplete(json)) {
+    guard->MarkLoaded(true);
+    *out = std::move(json);
+    return true;
+  }
+  std::string bak;
+  if (ReadUtf8FileStrict(path + L".bak", &bak) && !bak.empty() &&
+      JsonTextLooksComplete(bak)) {
+    guard->MarkLoaded(true);
+    LogLineA("[notes] %s main corrupt, restored from .bak", tag);
+    *out = std::move(bak);
+    return true;
+  }
+  guard->MarkLoaded(false);
+  LogLineA("[notes] %s incomplete and .bak unusable; refusing overwrite", tag);
+  if (read && !json.empty()) {
+    *out = std::move(json);  // partial view only; Save is refused
+    return true;
+  }
+  if (!bak.empty()) {
+    *out = std::move(bak);
+    return true;
+  }
+  return false;
+}
+
+bool JsonStoreCanSave(const std::wstring& path, StoreLoadedGuard* guard,
+                      const char* tag) {
+  if (!guard->CanSave(false)) {
+    LogLineA("[notes] skip save %s: load was degraded", tag);
+    return false;
+  }
+  if (guard->state() == StoreLoadState::Unknown &&
+      StoreDiskMainLooksCorrupt(path)) {
+    LogLineA("[notes] skip save %s: disk corrupt, never loaded", tag);
+    return false;
+  }
+  return true;
+}
 
 std::string Esc(const std::string& s) {
   std::string o;
@@ -311,7 +382,9 @@ long long NoteCloudUnixAfterHours(int hours) {
 NoteCloudSyncStore LoadNoteCloudSync() {
   NoteCloudSyncStore store;
   std::string json;
-  if (!ReadUtf8FileWithBak(StorePath(), &json) || json.empty()) {
+  if (!ReadJsonStoreGuarded(StorePath(), &g_cloud_sync_guard, &json,
+                            "notes_cloud_sync.json") ||
+      json.empty()) {
     return store;
   }
   auto find_unquoted = [&](char target, size_t start, size_t limit) -> size_t {
@@ -364,6 +437,8 @@ NoteCloudSyncStore LoadNoteCloudSync() {
         link.note_id = JsonIntAfter(json, obj, end, "note_id");
         link.sync = JsonBoolAfter(json, obj, end, "sync");
         link.client_uid = NormUid(JsonStringAfter(json, obj, end, "client_uid"));
+        link.account = NoteCloudNormalizeAccount(
+            JsonStringAfter(json, obj, end, "account"));
         if (!link.path.empty() && (link.note_id > 0 || !link.client_uid.empty())) {
           // Dedupe on load: each local path must own at most one link, and each
           // note_id / client_uid must be bound to exactly one local file.
@@ -377,7 +452,10 @@ NoteCloudSyncStore LoadNoteCloudSync() {
           bool dup_id = false;
           if (link.note_id > 0) {
             for (const auto& prev : store.links) {
-              if (prev.note_id == link.note_id) {
+              // Same note_id under a different owner is a different cloud
+              // note; only same-account duplicates are cross-write risks.
+              if (prev.note_id == link.note_id &&
+                  prev.account == link.account) {
                 dup_id = true;
                 break;
               }
@@ -401,6 +479,8 @@ NoteCloudSyncStore LoadNoteCloudSync() {
         NoteCloudPendingDelete pd;
         pd.note_id = JsonIntAfter(json, obj, end, "note_id");
         pd.delete_after = JsonLongAfter(json, obj, end, "delete_after");
+        pd.account = NoteCloudNormalizeAccount(
+            JsonStringAfter(json, obj, end, "account"));
         if (pd.note_id > 0 && pd.delete_after > 0) {
           store.pending_deletes.push_back(pd);
         }
@@ -414,6 +494,10 @@ NoteCloudSyncStore LoadNoteCloudSync() {
 }
 
 bool SaveNoteCloudSync(const NoteCloudSyncStore& store) {
+  if (!JsonStoreCanSave(StorePath(), &g_cloud_sync_guard,
+                        "notes_cloud_sync.json")) {
+    return false;
+  }
   std::ostringstream out;
   out << "{\n  \"links\": [\n";
   for (size_t i = 0; i < store.links.size(); ++i) {
@@ -422,6 +506,9 @@ bool SaveNoteCloudSync(const NoteCloudSyncStore& store) {
         << L.note_id << ",\"sync\":" << (L.sync ? "true" : "false");
     if (!L.client_uid.empty()) {
       out << ",\"client_uid\":\"" << Esc(Narrow(L.client_uid)) << "\"";
+    }
+    if (!L.account.empty()) {
+      out << ",\"account\":\"" << Esc(Narrow(L.account)) << "\"";
     }
     out << "}";
     if (i + 1 < store.links.size()) {
@@ -433,14 +520,23 @@ bool SaveNoteCloudSync(const NoteCloudSyncStore& store) {
   for (size_t i = 0; i < store.pending_deletes.size(); ++i) {
     const auto& d = store.pending_deletes[i];
     out << "    {\"note_id\":" << d.note_id << ",\"delete_after\":"
-        << d.delete_after << "}";
+        << d.delete_after;
+    if (!d.account.empty()) {
+      out << ",\"account\":\"" << Esc(Narrow(d.account)) << "\"";
+    }
+    out << "}";
     if (i + 1 < store.pending_deletes.size()) {
       out << ",";
     }
     out << "\n";
   }
   out << "  ]\n}\n";
-  return AtomicWriteUtf8File(StorePath(), out.str());
+  const bool ok = AtomicWriteUtf8File(StorePath(), out.str(), true, false,
+                                      /*bak_requires_valid_json=*/true);
+  if (ok) {
+    g_cloud_sync_guard.MarkSaved();
+  }
+  return ok;
 }
 
 const NoteCloudLink* FindNoteCloudLink(const NoteCloudSyncStore& store,
@@ -487,12 +583,58 @@ const NoteCloudLink* FindNoteCloudLinkByNoteId(const NoteCloudSyncStore& store,
   if (note_id <= 0) {
     return nullptr;
   }
+  const std::wstring current = NoteCloudCurrentAccount();
+  const NoteCloudLink* fallback = nullptr;
   for (const auto& L : store.links) {
-    if (L.note_id == note_id) {
+    if (L.note_id != note_id) {
+      continue;
+    }
+    if (!current.empty() && L.account == current) {
       return &L;
     }
+    if (!fallback) {
+      fallback = &L;
+    }
   }
-  return nullptr;
+  return fallback;
+}
+
+bool NoteCloudLinkUsableForCurrent(const NoteCloudLink& link) {
+  if (!link.sync || link.note_id <= 0 || link.account.empty()) {
+    return false;
+  }
+  const std::wstring current = NoteCloudCurrentAccount();
+  return !current.empty() && link.account == current;
+}
+
+bool NoteCloudPendingDeleteUsableForCurrent(const NoteCloudPendingDelete& d) {
+  if (d.note_id <= 0 || d.account.empty()) {
+    return false;
+  }
+  const std::wstring current = NoteCloudCurrentAccount();
+  return !current.empty() && d.account == current;
+}
+
+std::wstring NoteCloudBodyFingerprint(const std::wstring& body) {
+  // FNV-1a 64 over newline-normalised text; trailing blank lines ignored so
+  // a server-side trim does not read as a remote edit.
+  unsigned long long h = 1469598103934665603ull;
+  size_t end = body.size();
+  while (end > 0 && (body[end - 1] == L'\n' || body[end - 1] == L'\r' ||
+                     body[end - 1] == L' ' || body[end - 1] == L'\t')) {
+    --end;
+  }
+  for (size_t i = 0; i < end; ++i) {
+    const wchar_t ch = body[i];
+    if (ch == L'\r') {
+      continue;
+    }
+    h ^= static_cast<unsigned long long>(static_cast<unsigned short>(ch));
+    h *= 1099511628211ull;
+  }
+  wchar_t buf[32];
+  swprintf_s(buf, L"%016llx", h);
+  return buf;
 }
 
 std::wstring NoteCloudGenerateUid() {
@@ -533,9 +675,11 @@ void NoteCloudUpsertLink(NoteCloudSyncStore* store, const std::wstring& path,
   }
   // A note_id or client_uid must map to exactly one local file, otherwise sync
   // can push one file's body into the other's cloud note (content cross-write).
+  const std::wstring owner = NoteCloudCurrentAccount();
   for (auto it = store->links.begin(); it != store->links.end();) {
     const bool same_path = (_wcsicmp(it->path.c_str(), norm.c_str()) == 0);
-    const bool dup_id = (note_id > 0 && it->note_id == note_id && !same_path);
+    const bool dup_id = (note_id > 0 && it->note_id == note_id && !same_path &&
+                         it->account == owner);
     const bool dup_uid =
         (!uid.empty() && !it->client_uid.empty() &&
          _wcsicmp(it->client_uid.c_str(), uid.c_str()) == 0 && !same_path);
@@ -548,6 +692,12 @@ void NoteCloudUpsertLink(NoteCloudSyncStore* store, const std::wstring& path,
   if (auto* L = FindNoteCloudLinkMut(store, norm)) {
     if (note_id > 0) {
       L->note_id = note_id;
+      // Explicit upsert under a live session (convert / reconcile) stamps
+      // the owner; this is the one path that adopts a legacy link, and it
+      // only runs from a user-visible sync action for this account.
+      if (!owner.empty()) {
+        L->account = owner;
+      }
     }
     L->sync = sync;
     L->client_uid = uid;
@@ -558,6 +708,9 @@ void NoteCloudUpsertLink(NoteCloudSyncStore* store, const std::wstring& path,
   L.note_id = note_id;
   L.sync = sync;
   L.client_uid = uid;
+  if (note_id > 0) {
+    L.account = owner;
+  }
   store->links.push_back(std::move(L));
 }
 
@@ -569,7 +722,9 @@ std::map<std::wstring, std::wstring> LoadLibraryUidIndex(
     return out;
   }
   std::string json;
-  if (!ReadUtf8FileWithBak(idx_path, &json) || json.empty()) {
+  if (!ReadJsonStoreGuarded(idx_path, &g_library_index_guards[idx_path],
+                            &json, ".desknote_index.json") ||
+      json.empty()) {
     return out;
   }
   auto find_unquoted = [&](char target, size_t start, size_t limit) -> size_t {
@@ -662,7 +817,15 @@ bool SaveLibraryUidIndex(const std::wstring& library_root,
     out << "\n";
   }
   out << "  ]\n}\n";
-  const bool ok = AtomicWriteUtf8File(idx_path, out.str(), false);
+  if (!JsonStoreCanSave(idx_path, &g_library_index_guards[idx_path],
+                        ".desknote_index.json")) {
+    return false;
+  }
+  const bool ok = AtomicWriteUtf8File(idx_path, out.str(), true, false,
+                                      /*bak_requires_valid_json=*/true);
+  if (ok) {
+    g_library_index_guards[idx_path].MarkSaved();
+  }
   if (ok) {
     const DWORD attrs = GetFileAttributesW(idx_path.c_str());
     if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_HIDDEN)) {
@@ -750,14 +913,18 @@ void NoteCloudScheduleDelete(NoteCloudSyncStore* store, int note_id,
   if (!store || note_id <= 0 || delete_after_unix <= 0) {
     return;
   }
+  const std::wstring owner = NoteCloudCurrentAccount();
   for (auto& d : store->pending_deletes) {
-    if (d.note_id == note_id) {
+    if (d.note_id == note_id && d.account == owner) {
       d.delete_after = delete_after_unix;
       return;
     }
   }
-  store->pending_deletes.push_back(
-      NoteCloudPendingDelete{note_id, delete_after_unix});
+  NoteCloudPendingDelete pd;
+  pd.note_id = note_id;
+  pd.delete_after = delete_after_unix;
+  pd.account = owner;
+  store->pending_deletes.push_back(std::move(pd));
 }
 
 // --- DeskNote cloud-body upload queue -------------------------------------
@@ -773,11 +940,11 @@ void NoteCloudScheduleDelete(NoteCloudSyncStore* store, int note_id,
 namespace {
 std::mutex g_push_mutex;
 std::condition_variable g_push_cv;
-std::map<int, std::pair<std::wstring, std::wstring>> g_push_queue;
+NoteCloudPushBatch g_push_queue;
 // Bodies removed from the retry queue but still being uploaded. Keep these in
 // the persisted snapshot until the server confirms success; otherwise an edit
 // to another note during an upload would rewrite the file without this batch.
-std::map<int, std::pair<std::wstring, std::wstring>> g_push_inflight;
+NoteCloudPushBatch g_push_inflight;
 bool g_push_worker_started = false;
 // Set by NotifyPushWorker so a wakeup that lands between "queue drained" and
 // "start waiting" is not lost (a plain notify_one would be).
@@ -788,38 +955,76 @@ std::wstring PushPendingPath() {
 }
 
 void PersistPushPendingLocked() {
+  if (!g_push_pending_guard.CanSave(false)) {
+    LogLineA("[notes] skip persist push queue: load was degraded");
+    return;
+  }
   if (g_push_queue.empty() && g_push_inflight.empty()) {
     const std::wstring p = PushPendingPath();
     DeleteFileW(p.c_str());
     DeleteFileW((p + L".bak").c_str());
     return;
   }
-  std::map<int, std::pair<std::wstring, std::wstring>> snapshot = g_push_inflight;
+  NoteCloudPushBatch snapshot = g_push_inflight;
   for (const auto& kv : g_push_queue) {
     snapshot[kv.first] = kv.second;  // queued edits are newer than in-flight
   }
+  // v2 format binds every body to its owner account. The pre-v2 format had
+  // no account field; LoadPushPending discards it rather than guess an owner
+  // (guessing is exactly how A's body got uploaded under B's session).
   std::ostringstream out;
-  out << "{";
+  out << "{\"v\":2,\"items\":{";
   bool first = true;
   for (const auto& kv : snapshot) {
     if (!first) {
       out << ",";
     }
     first = false;
-    out << "\"" << kv.first << "\":{\"title\":\""
-        << Esc(Narrow(kv.second.first)) << "\",\"body\":\""
-        << Esc(Narrow(kv.second.second)) << "\"}";
+    out << "\"" << kv.first << "\":{\"account\":\""
+        << Esc(Narrow(kv.second.account)) << "\",\"base\":\""
+        << Esc(Narrow(kv.second.base_hash)) << "\",\"title\":\""
+        << Esc(Narrow(kv.second.title)) << "\",\"body\":\""
+        << Esc(Narrow(kv.second.body)) << "\"}";
   }
-  out << "}";
-  AtomicWriteUtf8File(PushPendingPath(), out.str(), false);
+  out << "}}";
+  if (AtomicWriteUtf8File(PushPendingPath(), out.str(), true, false,
+                          /*bak_requires_valid_json=*/true)) {
+    g_push_pending_guard.MarkSaved();
+  }
 }
 
 void LoadPushPending() {
   std::lock_guard<std::mutex> lock(g_push_mutex);
   std::string json;
-  if (!ReadFileUtf8(PushPendingPath(), &json) || json.empty()) {
+  if (!ReadJsonStoreGuarded(PushPendingPath(), &g_push_pending_guard, &json,
+                            "notes_push_pending.json") ||
+      json.empty()) {
     return;
   }
+  // Legacy (pre-account-binding) mirror: entries carry no owner, so there is
+  // no safe account to upload them under. Discard + log instead of letting
+  // the next login — whoever it is — inherit them. The bodies also exist in
+  // the cloud (older version) / local file, so this loses at most the last
+  // un-uploaded edit, never cross-writes it into another account.
+  // 精确前缀判定（正文里出现 "v":2 字样不能把旧格式误判为 v2）。
+  if (json.rfind("{\"v\":2,\"items\":{", 0) != 0) {
+    LogLineA("[notes] discarding legacy push queue without account binding "
+             "(%zu bytes); entries will not be uploaded",
+             json.size());
+    const std::wstring p = PushPendingPath();
+    DeleteFileW(p.c_str());
+    DeleteFileW((p + L".bak").c_str());
+    return;
+  }
+  const size_t items_at = json.find("\"items\"");
+  if (items_at == std::string::npos) {
+    return;
+  }
+  size_t pos = json.find('{', items_at);
+  if (pos == std::string::npos) {
+    return;
+  }
+  ++pos;
   auto skip_ws = [&](size_t* p) {
     while (*p < json.size() &&
            (json[*p] == ' ' || json[*p] == '\t' || json[*p] == '\r' ||
@@ -827,11 +1032,6 @@ void LoadPushPending() {
       ++*p;
     }
   };
-  size_t pos = json.find('{');
-  if (pos == std::string::npos) {
-    return;
-  }
-  ++pos;
   for (;;) {
     skip_ws(&pos);
     if (pos >= json.size() || json[pos] == '}') {
@@ -894,22 +1094,89 @@ void LoadPushPending() {
         token.find_first_not_of("0123456789") == std::string::npos;
     const int id = is_number ? std::atoi(token.c_str()) : 0;
     if (id > 0 && g_push_queue.count(id) == 0) {
-      std::wstring title = JsonStringAfter(json, obj_start, obj_end, "title");
-      std::wstring body_w = JsonStringAfter(json, obj_start, obj_end, "body");
-      g_push_queue.emplace(id, std::make_pair(title, body_w));
+      NoteCloudPushItem item;
+      item.account = NoteCloudNormalizeAccount(
+          JsonStringAfter(json, obj_start, obj_end, "account"));
+      item.base_hash = JsonStringAfter(json, obj_start, obj_end, "base");
+      item.title = JsonStringAfter(json, obj_start, obj_end, "title");
+      item.body = JsonStringAfter(json, obj_start, obj_end, "body");
+      // Ownerless entries (queued while logged out) stay quarantined: they
+      // are recovered so the isolation is visible in logs, but TakeAll will
+      // never hand them out. Foreign-account entries likewise wait for
+      // their own account (or an explicit logout, which clears all).
+      g_push_queue.emplace(id, std::move(item));
     }
   }
 }
 }  // namespace
 
+std::wstring NoteCloudNormalizeAccount(const std::wstring& login) {
+  std::wstring out;
+  out.reserve(login.size());
+  for (wchar_t c : login) {
+    if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') {
+      continue;
+    }
+    if (c >= L'A' && c <= L'Z') {
+      c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    out.push_back(c);
+  }
+  return out;
+}
+
+std::wstring NoteCloudCurrentAccount() {
+  if (!VaultHttpLoggedIn()) {
+    return {};
+  }
+  return NoteCloudNormalizeAccount(VaultHttpSessionLogin());
+}
+
 void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
-                          const std::wstring& body) {
+                          const std::wstring& body,
+                          const std::wstring& base_hash) {
   if (note_id <= 0) {
     return;
   }
+  NoteCloudPushItem item;
+  item.base_hash = base_hash;
+  // Bind to the account logged in right now. Queued while logged out the
+  // owner is unknown (empty): the entry is quarantined and TakeAll will
+  // never hand it to whoever logs in next.
+  item.account = NoteCloudCurrentAccount();
+  item.title = title;
+  item.body = body;
+  if (item.account.empty()) {
+    LogLineA("[notes] push queued while logged out (note %d): quarantined, "
+             "will not upload under a later login",
+             note_id);
+  }
   {
     std::lock_guard<std::mutex> lock(g_push_mutex);
-    g_push_queue[note_id] = std::make_pair(title, body);
+    // Latest-wins only within the same owner: a foreign account's pending
+    // body for the same note id must not be silently replaced (or adopted).
+    auto it = g_push_queue.find(note_id);
+    if (it != g_push_queue.end() && it->second.account != item.account &&
+        !it->second.account.empty()) {
+      LogLineA("[notes] push for note %d kept isolated: queued body belongs "
+               "to another account",
+               note_id);
+      return;
+    }
+    // Keep the original conflict base across an edit chain: the newest body
+    // is still based on the same cloud version the first edit saw. An
+    // in-flight entry's base wins for the same reason.
+    if (item.base_hash.empty() && it != g_push_queue.end()) {
+      item.base_hash = it->second.base_hash;
+    }
+    if (item.base_hash.empty()) {
+      auto it_i = g_push_inflight.find(note_id);
+      if (it_i != g_push_inflight.end() &&
+          it_i->second.account == item.account) {
+        item.base_hash = it_i->second.base_hash;
+      }
+    }
+    g_push_queue[note_id] = std::move(item);
     // A new edit must be able to wake an idle worker. The retry wait below
     // only wakes on g_push_wake (never on the queue), so a freshly-enqueued
     // batch would otherwise sit until the next notify or the 1h timeout.
@@ -919,11 +1186,21 @@ void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
   g_push_cv.notify_one();
 }
 
-std::map<int, std::pair<std::wstring, std::wstring>> NoteCloudPushTakeAll() {
-  std::map<int, std::pair<std::wstring, std::wstring>> batch;
+NoteCloudPushBatch NoteCloudPushTakeAll() {
+  NoteCloudPushBatch batch;
+  const std::wstring current = NoteCloudCurrentAccount();
   {
     std::lock_guard<std::mutex> lock(g_push_mutex);
-    batch.swap(g_push_queue);
+    if (!current.empty()) {
+      for (auto it = g_push_queue.begin(); it != g_push_queue.end();) {
+        if (it->second.account == current) {
+          batch.emplace(it->first, std::move(it->second));
+          it = g_push_queue.erase(it);
+        } else {
+          ++it;  // foreign / ownerless: stays queued, isolated
+        }
+      }
+    }
     // The batch is now "in flight": keep it in the persisted snapshot so an
     // edit to a different note while this upload runs cannot rewrite the file
     // without this pending body. Committed ones are dropped in CommitBatch;
@@ -931,13 +1208,14 @@ std::map<int, std::pair<std::wstring, std::wstring>> NoteCloudPushTakeAll() {
     for (const auto& kv : batch) {
       g_push_inflight[kv.first] = kv.second;
     }
-    PersistPushPendingLocked();
+    if (!batch.empty()) {
+      PersistPushPendingLocked();
+    }
   }
   return batch;
 }
 
-void NoteCloudPushRequeue(
-    const std::map<int, std::pair<std::wstring, std::wstring>>& batch) {
+void NoteCloudPushRequeue(const NoteCloudPushBatch& batch) {
   std::lock_guard<std::mutex> lock(g_push_mutex);
   for (const auto& kv : batch) {
     // 若上传期间该笔记已被删除（Drop）或账号已登出（ClearAll），g_push_inflight 中
@@ -964,8 +1242,7 @@ bool NoteCloudPushMarkWorkerStarted() {
 
 // Call after a batch uploaded successfully: drop the on-disk pending mirror so
 // a future crash recovery does not re-upload an already-committed body.
-void NoteCloudPushCommitBatch(const std::map<int, std::pair<std::wstring,
-                               std::wstring>>& uploaded) {
+void NoteCloudPushCommitBatch(const NoteCloudPushBatch& uploaded) {
   std::lock_guard<std::mutex> lock(g_push_mutex);
   for (const auto& kv : uploaded) {
     const auto it = g_push_inflight.find(kv.first);
@@ -977,16 +1254,31 @@ void NoteCloudPushCommitBatch(const std::map<int, std::pair<std::wstring,
 }
 
 // Reload any bodies that were queued but not yet uploaded when a previous run
-// exited. Returns true if anything was recovered (caller should start the
-// worker and wake it).
+// exited. Returns true only when an entry belongs to the current session
+// (caller should start the worker); foreign/ownerless entries are recovered
+// into isolation without waking an upload under the wrong account.
 bool NoteCloudPushRecoverPending() {
   LoadPushPending();
+  const std::wstring current = NoteCloudCurrentAccount();
   std::lock_guard<std::mutex> lock(g_push_mutex);
-  const bool recovered = !g_push_queue.empty();
-  if (recovered) {
+  bool eligible = false;
+  size_t isolated = 0;
+  for (const auto& kv : g_push_queue) {
+    if (!current.empty() && kv.second.account == current) {
+      eligible = true;
+    } else {
+      ++isolated;
+    }
+  }
+  if (isolated > 0) {
+    LogLineA("[notes] push queue: %zu entr%s isolated (other/no account), "
+             "not uploaded under current session",
+             isolated, isolated == 1 ? "y" : "ies");
+  }
+  if (eligible) {
     g_push_wake = true;
   }
-  return recovered;
+  return eligible;
 }
 
 void NoteCloudNotifyPushWorker() {
@@ -1021,6 +1313,23 @@ bool NoteCloudPushHasPending(int note_id) {
   return g_push_queue.count(note_id) > 0 || g_push_inflight.count(note_id) > 0;
 }
 
+bool NoteCloudPushHasPendingForCurrent(int note_id) {
+  if (note_id <= 0) {
+    return false;
+  }
+  const std::wstring current = NoteCloudCurrentAccount();
+  if (current.empty()) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(g_push_mutex);
+  auto q = g_push_queue.find(note_id);
+  if (q != g_push_queue.end() && q->second.account == current) {
+    return true;
+  }
+  auto i = g_push_inflight.find(note_id);
+  return i != g_push_inflight.end() && i->second.account == current;
+}
+
 bool NoteCloudPushUpdatePendingTitle(
     int note_id, const std::wstring& new_title,
     const std::function<std::wstring(const std::wstring&, const std::wstring&)>&
@@ -1028,24 +1337,30 @@ bool NoteCloudPushUpdatePendingTitle(
   if (note_id <= 0 || new_title.empty()) {
     return false;
   }
+  // A rename under account B must not rewrite (or adopt) A's queued body.
+  const std::wstring current = NoteCloudCurrentAccount();
   bool updated = false;
   {
     std::lock_guard<std::mutex> lock(g_push_mutex);
     auto it_q = g_push_queue.find(note_id);
-    if (it_q != g_push_queue.end()) {
-      it_q->second.first = new_title;
+    if (it_q != g_push_queue.end() && it_q->second.account == current &&
+        !current.empty()) {
+      it_q->second.title = new_title;
       if (body_rewriter) {
-        it_q->second.second = body_rewriter(it_q->second.second, new_title);
+        it_q->second.body = body_rewriter(it_q->second.body, new_title);
       }
       updated = true;
     } else {
       auto it_i = g_push_inflight.find(note_id);
-      if (it_i != g_push_inflight.end()) {
+      if (it_i != g_push_inflight.end() && it_i->second.account == current &&
+          !current.empty()) {
         // 正在上传旧标题批次：将新标题+最新正文再排入队列，确保新标题覆盖旧提交。
-        std::wstring next_body =
-            body_rewriter ? body_rewriter(it_i->second.second, new_title)
-                          : it_i->second.second;
-        g_push_queue[note_id] = {new_title, std::move(next_body)};
+        NoteCloudPushItem next = it_i->second;
+        next.title = new_title;
+        if (body_rewriter) {
+          next.body = body_rewriter(next.body, new_title);
+        }
+        g_push_queue[note_id] = std::move(next);
         updated = true;
       }
     }

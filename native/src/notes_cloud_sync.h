@@ -12,12 +12,19 @@ struct NoteCloudLink {
   int note_id = 0;
   bool sync = false;        // true → 出现在在线区并参与同步
   std::wstring client_uid;  // 稳定唯一标识（UUID），跨设备/重命名/重新登录后精准识别同一篇笔记
+  // Owner account (normalised login) that note_id belongs to. Empty = legacy
+  // link written before account binding: it must NOT sync under whoever logs
+  // in next — it only becomes usable when the user explicitly re-converts /
+  // reconciles it under the current account (which stamps the owner).
+  std::wstring account;
 };
 
 struct NoteCloudPendingDelete {
   int note_id = 0;
   // Unix seconds; DeskNote 下次启动扫描，到期则 VaultHttpDeleteNote。
   long long delete_after = 0;
+  // Owner account; empty = legacy entry, never executed under a later login.
+  std::wstring account;
 };
 
 struct NoteCloudSyncStore {
@@ -60,25 +67,66 @@ bool NoteCloudRetargetLink(NoteCloudSyncStore* store,
 void NoteCloudScheduleDelete(NoteCloudSyncStore* store, int note_id,
                              long long delete_after_unix);
 
+// True when this link may sync under the *current* session: logged in, sync
+// on, and the link's owner is exactly the current account. Legacy ownerless
+// links and foreign-account links are isolated (local file stays editable).
+bool NoteCloudLinkUsableForCurrent(const NoteCloudLink& link);
+// Same isolation for a scheduled cloud delete.
+bool NoteCloudPendingDeleteUsableForCurrent(const NoteCloudPendingDelete& d);
+// Stable content fingerprint (FNV-1a over newline-normalised body) used as
+// the conflict base: a push only overwrites the cloud copy when the remote
+// body still matches the fingerprint the edit was based on.
+std::wstring NoteCloudBodyFingerprint(const std::wstring& body);
+
 long long NoteCloudUnixNow();
 long long NoteCloudUnixAfterHours(int hours);
 
 // --- DeskNote cloud-body upload queue -------------------------------------
 // Process-scoped (the detached worker outlives any window), so it lives in
 // notes_cloud_sync.cpp rather than on NotesWindow. Latest-wins per note id.
+//
+// Every entry is bound to the account that was logged in when it was queued
+// (`account`, normalised login name; empty = queued while logged out, i.e.
+// owner unknown). An entry may only ever be uploaded under that same
+// account: TakeAll hands out only entries matching the *current* session,
+// foreign/ownerless entries stay queued (isolated, persisted) and are never
+// woken by another account's login. Explicit logout clears the whole queue
+// (NoteCloudPushClearAll + the on-disk mirror, see vault_http.cpp).
+struct NoteCloudPushItem {
+  std::wstring account;  // normalised owner login; empty = quarantined
+  std::wstring title;
+  std::wstring body;
+  // Fingerprint of the cloud body this edit chain is based on (empty =
+  // unknown base, e.g. legacy queue; conflict check is then skipped rather
+  // than guessed). Preserved across latest-wins re-enqueues so a second
+  // edit cannot move the base past a remote change.
+  std::wstring base_hash;
+  bool operator==(const NoteCloudPushItem& o) const {
+    return account == o.account && title == o.title && body == o.body &&
+           base_hash == o.base_hash;
+  }
+};
+using NoteCloudPushBatch = std::map<int, NoteCloudPushItem>;
+
+// Normalised account identity used for queue/cache binding (trimmed,
+// case-folded login). Empty when logged out / unknown.
+std::wstring NoteCloudNormalizeAccount(const std::wstring& login);
+// Account of the current vault session (empty when logged out).
+std::wstring NoteCloudCurrentAccount();
+
 void NoteCloudPushEnqueue(int note_id, const std::wstring& title,
-                          const std::wstring& body);
-// Take everything queued so far; the caller owns the batch.
-std::map<int, std::pair<std::wstring, std::wstring>> NoteCloudPushTakeAll();
+                          const std::wstring& body,
+                          const std::wstring& base_hash = {});
+// Take the queued entries that belong to the current session account.
+// Entries owned by another account (or ownerless) stay queued, isolated.
+NoteCloudPushBatch NoteCloudPushTakeAll();
 // Put a batch back without clobbering newer bodies queued meanwhile.
-void NoteCloudPushRequeue(
-    const std::map<int, std::pair<std::wstring, std::wstring>>& batch);
+void NoteCloudPushRequeue(const NoteCloudPushBatch& batch);
 // Returns true exactly once, when the worker should be started.
 bool NoteCloudPushMarkWorkerStarted();
 // Call after a batch uploaded successfully: drop those entries from the on-disk
 // pending mirror so a later crash recovery never re-uploads a committed body.
-void NoteCloudPushCommitBatch(
-    const std::map<int, std::pair<std::wstring, std::wstring>>& uploaded);
+void NoteCloudPushCommitBatch(const NoteCloudPushBatch& uploaded);
 // Reload any bodies queued but not yet uploaded when a previous run exited.
 // Returns true if anything was recovered (caller should start the worker).
 bool NoteCloudPushRecoverPending();
@@ -88,6 +136,9 @@ void NoteCloudNotifyPushWorker();
 void NoteCloudPushWaitForRetry(unsigned ms);
 // True when note_id has an un-uploaded body queued or in flight.
 bool NoteCloudPushHasPending(int note_id);
+// True only when that pending body belongs to the current session account
+// (drives the 待同步 status; a foreign entry must not label this account).
+bool NoteCloudPushHasPendingForCurrent(int note_id);
 // 若 note_id 已有待上传正文（排队或上传中），原地更新标题并重写正文 H1，
 // 避免重命名竞态用远端旧正文覆盖本地新编辑。
 bool NoteCloudPushUpdatePendingTitle(

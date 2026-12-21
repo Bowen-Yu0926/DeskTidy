@@ -4,7 +4,6 @@
 #include "notes_library.h"
 #include "notes_webview.h"
 #include "ole_drag.h"
-#include "online_notes_window.h"
 #include "paths_util.h"
 
 #include <Windows.h>
@@ -65,6 +64,20 @@ class NotesWindow {
     int first_visible_line = 0;  // Restore scroll on tab switch.
     // First ATX heading text when non-empty → tab chip label (Typora-like).
     std::wstring title_hint;
+    // Cross-tab replace-all baseline (AUDIT2 P0-4): fingerprint of the file
+    // as last opened / saved by us. Before replace-all writes a non-current
+    // tab straight to disk it re-hashes the file; a mismatch means the file
+    // changed outside DeskNote since we last saw it, so that tab is skipped
+    // instead of silently overwriting the external edit. attempted guards
+    // the one-time capture in EnsureTabStates (no repeated stat/read for
+    // tabs whose file is missing or not a note file).
+    std::wstring disk_baseline_tab_path;
+    std::wstring disk_baseline_path_key;
+    unsigned long long disk_baseline_size = 0;
+    unsigned long long disk_baseline_mtime = 0;
+    unsigned long long disk_baseline_hash = 0;
+    bool disk_baseline_valid = false;
+    bool disk_baseline_attempted = false;
   };
 
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -74,6 +87,7 @@ class NotesWindow {
   static LRESULT CALLBACK SidebarProc(HWND, UINT, WPARAM, LPARAM);
   static LRESULT CALLBACK StatusProc(HWND, UINT, WPARAM, LPARAM);
   static LRESULT CALLBACK GutterProc(HWND, UINT, WPARAM, LPARAM);
+  static LRESULT CALLBACK OutlineProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
   void Load();
   // Re-read current path from disk (prompts if dirty).
@@ -158,6 +172,10 @@ class NotesWindow {
   void ToggleOutline();
   void RebuildOutline();
   void JumpToOutline();
+  // Outline as a floating overlay panel (not a resident rail): headings of
+  // the current document, click/Enter jumps, Esc or re-toggle closes.
+  void ShowOutlineOverlay();
+  void HideOutlineOverlay();
   void ToggleFocus();
   void ToggleTypewriter();
   void CenterCaret();
@@ -256,9 +274,18 @@ class NotesWindow {
   void DuplicateCurrentLine();
   void MoveCurrentLine(int delta);
   void NewTab();
+  // Template picker (新建): every new-note entry opens it first; cancel
+  // creates nothing. Returns the chosen template id or "" on cancel.
+  std::wstring PickNewNoteTemplate();
+  // Create a local note from a template id (blank/word/excel/ppt/markdown/
+  // text/csv/rtf/todo/journal) as a real file of that type. Filename =
+  // 模板名-日期, auto-numbered; Office formats open externally.
+  bool NewTabFromTemplate(const std::wstring& template_id);
   void ShowNewNoteMenu(POINT screen_pt);
-  // Ctrl+W / 菜单「删除文件并关闭」：确认后删文件（回收站）并关页签。
+  // Ctrl+W / 菜单：仅关闭页签（与帮助一致），文件保留。删除走明确入口
+  // （页签右键 / 侧栏删除 / 菜单「删除文件并关闭」）且需确认。
   void CloseTab();
+  void DeleteCurrentTabFile();
   // 页签 × / 中键 / 双击：仅关页签，文件保留；未保存内容静默写入。
   void CloseTabAt(int index);
   void CloseTabOnly();
@@ -377,6 +404,8 @@ class NotesWindow {
   HWND gutter_ = nullptr;
   HWND outline_list_ = nullptr;
   HWND outline_strip_ = nullptr;  // Collapse handle (Python CollapsibleMdPane).
+  HWND outline_overlay_ = nullptr;  // floating outline panel (ListBox)
+  std::vector<int> outline_lines_;  // line index per overlay row
   HWND sidebar_ = nullptr;
   HWND sidebar_search_ = nullptr;
   HWND sidebar_new_ = nullptr;
@@ -406,7 +435,8 @@ class NotesWindow {
   void ConvertPathToCloud(const std::wstring& path);
   void ConvertPathToLocal(const std::wstring& path, int note_id);
   void RenameOnlineNote(int note_id, const std::wstring& fallback_title);
-  void DeleteOnlineNote(int note_id, const std::wstring& fallback_title);
+  void DeleteOnlineNote(int note_id, const std::wstring& fallback_title,
+                        bool confirm = true);
   void SyncRefreshFromCloud();
   bool PathIsCloudSynced(const std::wstring& path) const;
   void LoadAndSweepCloudSync();
@@ -502,6 +532,48 @@ class NotesWindow {
   bool sidebar_visible_ = true;  // Match Python library_sidebar default.
   bool dirty_ = false;
   bool loading_ = false;
+  // Autosave cap: tick of the first unsaved edit in this dirty stretch, so
+  // continuous typing still lands on disk at least every kAutoSaveMaxMs.
+  ULONGLONG dirty_since_ = 0;
+  // External-change fingerprint of the active local file as last loaded /
+  // saved by us (size + mtime). A mismatch at save time means another
+  // program edited the file; we keep a conflict copy instead of clobbering.
+  std::wstring disk_fp_path_;
+  unsigned long long disk_fp_size_ = 0;
+  unsigned long long disk_fp_mtime_ = 0;
+  bool disk_fp_valid_ = false;
+  void RememberDiskFingerprint(const std::wstring& path);
+  // Refresh the replace-all baseline of every tab pointing at path (after
+  // our own load/save/cloud-pull write). Never touches disk_fp_*.
+  void RefreshTabDiskBaseline(const std::wstring& path);
+  // AUDIT2 P0-2: true (and alert shown) when an export destination is the
+  // same file as the source note or any open tab, so the export must not
+  // overwrite a live note with docx/pdf/html/md output.
+  bool ExportDestinationBlocked(const std::wstring& dst,
+                                const std::wstring& note_path);
+  // Returns false when the file changed externally since our fingerprint
+  // (caller must not silently overwrite). Missing file = false too.
+  bool DiskUnchangedSinceLoad(const std::wstring& path) const;
+  // Last template chosen in the picker (persisted in notes_ui.json; a
+  // default behaviour, not a settings entry).
+  std::wstring last_template_id_ = L"blank";
+  // Recently used template ids, most recent first (picker pins them;
+  // local record only, no settings entry).
+  std::vector<std::wstring> template_recent_;
+  // Delete-undo: body/title of the most recently deleted cloud note, kept
+  // for one Ctrl+Z-style restore via the status-bar hint / menu. Local
+  // deletes already go to the Recycle Bin.
+  struct DeletedCloudNote {
+    int note_id = 0;
+    std::wstring title;
+    std::wstring body;
+    std::wstring account;
+  };
+  DeletedCloudNote last_deleted_cloud_;
+  void RestoreLastDeletedCloudNote();
+  // WYSIWYG caret (1-based) reported by the page; 0 = unknown yet.
+  int web_caret_line_ = 0;
+  int web_caret_col_ = 0;
   bool in_elevated_save_ = false;
   // Swallow Toast dirty/changed for a beat after Save (debounced posts).
   ULONGLONG ignore_dirty_until_ = 0;
@@ -567,6 +639,20 @@ class NotesWindow {
   // Custom paper tab strip (replaces SysTabControl native chrome).
   std::vector<RECT> tab_chip_rects_;
   RECT tab_new_btn_rect_{};
+  // Tab overflow: chips compress to a floor width, then the strip scrolls
+  // (wheel / ‹ › buttons) and a 全部页签 list button opens every tab.
+  RECT tab_scroll_left_rect_{};
+  RECT tab_scroll_right_rect_{};
+  RECT tab_all_rect_{};
+  int tab_scroll_x_ = 0;
+  int tab_strip_content_w_ = 0;
+  void ShowAllTabsMenu();
+  // Visible chrome toggles living on the tab strip (sidebar / source /
+  // outline) so they are reachable without the menu bar.
+  RECT chrome_sidebar_rect_{};
+  RECT chrome_source_rect_{};
+  RECT chrome_outline_rect_{};
+  int sidebar_w_ = 240;  // effective rail width (DPI + narrow-window)
   int tab_hover_index_ = -1;  // -1 none; -2 = new button
   int tab_hover_zone_ = 0;    // 0 body, 1 pin, 2 close, 3 new
   bool tab_chips_dirty_ = true;
@@ -585,6 +671,10 @@ class NotesWindow {
   // WYSIWYG stats cache key: revision of NotesWebView's markdown cache the
   // last CountTextStats() ran against (UINT_MAX = never).
   unsigned status_md_rev_ = 0xFFFFFFFFu;
+  // loaded_ok guards for this window's JSON stores (audit #5).
+  StoreLoadedGuard notes_ui_guard_;
+  StoreLoadedGuard notes_tabs_guard_;
+  StoreLoadedGuard sidebar_order_guard_;
   // Sidebar search prefs, loaded once (avoid app_prefs.json re-read per debounce).
   bool sidebar_search_prefs_loaded_ = false;
   bool notes_search_case_sensitive_ = false;
@@ -606,5 +696,6 @@ class NotesWindow {
   bool layout_looks_md_ = false;
   bool layout_searching_ = false;
   // Vault password copy auto-clear (matches DeskTidy vault clipboard seconds).
-  OnlineNotesWindow online_notes_;
+  // Independent online-notes window removed (dead code, audit): the
+  // library rail + online tabs are the only cloud surfaces.
 };
