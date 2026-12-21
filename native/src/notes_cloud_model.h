@@ -31,7 +31,7 @@ inline std::wstring NormPath(std::wstring p) {
   return p;
 }
 
-inline std::wstring NormUid(std::wstring u) {
+inline std::wstring NormUid(const std::wstring& u) {
   std::wstring out;
   out.reserve(u.size());
   for (wchar_t c : u) {
