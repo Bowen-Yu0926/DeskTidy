@@ -4,9 +4,14 @@
 #include "display_geom.h"
 #include "theme_surface.h"
 
+#include <UIAutomation.h>
+#include <oleauto.h>
+
 #include <algorithm>
 #include <functional>
 #include <string>
+
+#pragma comment(lib, "Uiautomationcore.lib")
 
 namespace {
 
@@ -29,6 +34,125 @@ int g_rgn_ww = 0;
 int g_rgn_hh = 0;
 int g_last_x = 0x7fffffff;
 int g_last_y = 0x7fffffff;
+
+// Minimal UIA provider for the toast window (AUDIT5 A1, first step):
+// name = toast text, control type = text, live setting = assertive, so
+// UiaRaiseNotificationEvent can announce operation results (copy done,
+// save failed, …) to screen readers. Static singleton: UIA may hold a
+// reference past the toast's destruction, and the next toast reuses the
+// same provider with fresh text. Full fragment/tree providers for the
+// other self-drawn surfaces remain a separate, larger project.
+class ToastUiaProvider : public IRawElementProviderSimple {
+ public:
+  static ToastUiaProvider* Instance() {
+    static ToastUiaProvider provider;
+    return &provider;
+  }
+  void SetHwnd(HWND hwnd) { hwnd_ = hwnd; }
+
+  // IUnknown (static lifetime: refcount is bookkeeping only)
+  ULONG STDMETHODCALLTYPE AddRef() override {
+    return static_cast<ULONG>(InterlockedIncrement(&refs_));
+  }
+  ULONG STDMETHODCALLTYPE Release() override {
+    return static_cast<ULONG>(InterlockedDecrement(&refs_));
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (!out) {
+      return E_POINTER;
+    }
+    if (riid == IID_IUnknown || riid == IID_IRawElementProviderSimple) {
+      *out = static_cast<IRawElementProviderSimple*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+
+  // IRawElementProviderSimple
+  HRESULT STDMETHODCALLTYPE get_ProviderOptions(
+      ProviderOptions* options) override {
+    if (!options) {
+      return E_POINTER;
+    }
+    *options = ProviderOptions_ServerSideProvider;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID, IUnknown** out)
+      override {
+    if (!out) {
+      return E_POINTER;
+    }
+    *out = nullptr;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID id,
+                                             VARIANT* out) override {
+    if (!out) {
+      return E_POINTER;
+    }
+    VariantInit(out);
+    if (id == UIA_NamePropertyId) {
+      out->vt = VT_BSTR;
+      out->bstrVal = SysAllocString(g_text.c_str());
+      return out->bstrVal ? S_OK : E_OUTOFMEMORY;
+    }
+    if (id == UIA_ControlTypePropertyId) {
+      out->vt = VT_I4;
+      out->lVal = UIA_TextControlTypeId;
+      return S_OK;
+    }
+    if (id == UIA_IsControlElementPropertyId ||
+        id == UIA_IsContentElementPropertyId) {
+      out->vt = VT_BOOL;
+      out->boolVal = VARIANT_TRUE;
+      return S_OK;
+    }
+    if (id == UIA_LiveSettingPropertyId) {
+      out->vt = VT_I4;
+      out->lVal = Assertive;  // LiveSetting enum: Off/Polite/Assertive
+      return S_OK;
+    }
+    return S_OK;  // VT_EMPTY: not supported, UIA falls back to host
+  }
+  HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(
+      IRawElementProviderSimple** out) override {
+    if (!out) {
+      return E_POINTER;
+    }
+    *out = nullptr;
+    if (hwnd_ && IsWindow(hwnd_)) {
+      return UiaHostProviderFromHwnd(hwnd_, out);
+    }
+    return S_OK;
+  }
+
+ private:
+  LONG refs_ = 1;
+  HWND hwnd_ = nullptr;
+};
+
+void RaiseToastUiaNotification(HWND hwnd, const std::wstring& text) {
+  if (!hwnd || text.empty() || !UiaClientsAreListening()) {
+    return;
+  }
+  ToastUiaProvider* provider = ToastUiaProvider::Instance();
+  provider->SetHwnd(hwnd);
+  BSTR display = SysAllocString(text.c_str());
+  BSTR activity = SysAllocString(L"desktidy.toast");
+  if (display && activity) {
+    UiaRaiseNotificationEvent(provider, NotificationKind_Other,
+                              NotificationProcessing_ImportantMostRecent,
+                              display, activity);
+  }
+  if (display) {
+    SysFreeString(display);
+  }
+  if (activity) {
+    SysFreeString(activity);
+  }
+}
 
 int ToastScale(int v) { return MulDiv(v, g_dpi, 96); }
 
@@ -128,6 +252,12 @@ void ArmDismissTimer(HWND hwnd, UINT ms) {
 }
 
 LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (msg == WM_GETOBJECT &&
+      static_cast<long>(lparam) == UiaRootObjectId) {
+    ToastUiaProvider* provider = ToastUiaProvider::Instance();
+    provider->SetHwnd(hwnd);
+    return UiaReturnRawElementProvider(hwnd, wparam, lparam, provider);
+  }
   if (msg == WM_WINDOWPOSCHANGING) {
     FilterDesktopChromeWindowPosChanging(reinterpret_cast<WINDOWPOS*>(lparam));
   }
@@ -323,9 +453,12 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   // Creating with the anchor as owner does NOT put the popup in the
   // desktop band — it still rises in the normal APPWINDOW Z-order and
   // covers the browser.
+  // Window title carries the toast text: it is the accessible name
+  // MSAA/UIA host fallbacks read (the window is never captioned).
   g_hwnd = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kClass, L"",
-      WS_POPUP, 0, 0, g_ww, g_hh, nullptr, nullptr, inst, nullptr);
+      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kClass,
+      g_text.c_str(), WS_POPUP, 0, 0, g_ww, g_hh, nullptr, nullptr, inst,
+      nullptr);
   if (!g_hwnd) {
     return;
   }
@@ -350,6 +483,7 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     RaiseOverlayInDesktopBand(g_hwnd);
   }
   InvalidateRect(g_hwnd, nullptr, TRUE);
+  RaiseToastUiaNotification(g_hwnd, g_text);
   ArmDismissTimer(g_hwnd, duration_ms ? duration_ms
                                       : (g_clickable ? kActionMs : kDefaultMs));
   if (g_follow) {

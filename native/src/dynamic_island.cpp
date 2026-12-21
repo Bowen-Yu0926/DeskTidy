@@ -520,6 +520,8 @@ void DynamicIsland::SetVisible(bool on) {
     dragging_ = false;
     drag_moved_ = false;
     hover_slot_ = -1;
+    keyboard_pinned_ = false;
+    keyboard_slot_ = -1;
     if (GetCapture() == hwnd_) {
       ReleaseCapture();
     }
@@ -650,8 +652,13 @@ void DynamicIsland::KickAnim(float target) {
   if (!hwnd_) return;
   if (expand_target_ > 0.5f) {
     KillTimer(hwnd_, kTimerIslandCollapse);
+  } else if (keyboard_pinned_) {
+    // Keyboard-pinned open: hover-leave / collapse-timer paths must not
+    // fold the island under the keyboard cursor. EndKeyboardMode clears
+    // the pin first, then collapses through here.
+    return;
   }
-  if (IsBalancedGameModeSuspended()) {
+  if (IsBalancedGameModeSuspended() || SystemReducedMotion()) {
     expand_t_ = expand_target_;
     KillTimer(hwnd_, kTimerIslandAnim);
     UpdateGeometry();
@@ -675,6 +682,94 @@ void DynamicIsland::TickAnim() {
     expand_t_ += d * 0.28f;
   }
   UpdateGeometry();
+  Present();
+}
+
+void DynamicIsland::ActivateSlot(int slot) {
+  if (slot < 0 || slot >= static_cast<int>(slots_.size())) {
+    return;
+  }
+  const HitSlot hs = slots_[static_cast<size_t>(slot)];
+  if (hs.kind == SlotKind::Page) {
+    if (on_select_page_) on_select_page_(hs.index);
+  } else if (hs.kind == SlotKind::Folder) {
+    if (hs.index >= 0 && hs.index < static_cast<int>(folders_.size()) &&
+        on_folder_) {
+      on_folder_(folders_[static_cast<size_t>(hs.index)].path);
+    }
+  } else if (hs.index >= 0 && hs.index < static_cast<int>(tools_.size()) &&
+             on_tool_) {
+    on_tool_(tools_[static_cast<size_t>(hs.index)].id);
+  }
+}
+
+void DynamicIsland::EndKeyboardMode(bool collapse) {
+  keyboard_pinned_ = false;
+  keyboard_slot_ = -1;
+  if (collapse) {
+    KickAnim(0.f);
+  } else if (hwnd_ && IsWindowVisible(hwnd_)) {
+    Present();
+  }
+}
+
+bool DynamicIsland::ToggleKeyboardExpand() {
+  if (keyboard_pinned_) {
+    EndKeyboardMode(true);
+    return true;
+  }
+  if (!hwnd_ || !want_visible_ || !IsWindowVisible(hwnd_)) {
+    return false;
+  }
+  keyboard_pinned_ = true;
+  UpdateGeometry();  // slots_ at the expanded width before picking one
+  keyboard_slot_ = slots_.empty() ? -1 : 0;
+  for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
+    const HitSlot& hs = slots_[static_cast<size_t>(i)];
+    if (hs.kind == SlotKind::Page && hs.index == current_page_) {
+      keyboard_slot_ = i;
+      break;
+    }
+  }
+  KickAnim(1.f);
+  Present();
+  return true;
+}
+
+void DynamicIsland::HandleKeyboardKey(UINT vk, bool shift) {
+  if (!keyboard_pinned_) {
+    return;
+  }
+  const int n = static_cast<int>(slots_.size());
+  if (vk == VK_ESCAPE) {
+    EndKeyboardMode(true);
+    return;
+  }
+  if (n == 0) {
+    return;
+  }
+  if (keyboard_slot_ < 0 || keyboard_slot_ >= n) {
+    keyboard_slot_ = 0;
+  }
+  if (vk == VK_RETURN || vk == VK_SPACE) {
+    const int slot = keyboard_slot_;
+    EndKeyboardMode(true);
+    ActivateSlot(slot);
+    return;
+  }
+  int next = keyboard_slot_;
+  if (vk == VK_DOWN || vk == VK_RIGHT || (vk == VK_TAB && !shift)) {
+    next = (keyboard_slot_ + 1) % n;
+  } else if (vk == VK_UP || vk == VK_LEFT || (vk == VK_TAB && shift)) {
+    next = (keyboard_slot_ + n - 1) % n;
+  } else if (vk == VK_HOME) {
+    next = 0;
+  } else if (vk == VK_END) {
+    next = n - 1;
+  } else {
+    return;
+  }
+  keyboard_slot_ = next;
   Present();
 }
 
@@ -724,6 +819,11 @@ LRESULT CALLBACK DynamicIsland::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
 }
 
 LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (msg == WM_APP + 62) {
+    // Keyboard-mode key posted by the App LL hook (vk + shift flag).
+    HandleKeyboardKey(static_cast<UINT>(wparam), lparam != 0);
+    return 0;
+  }
   if (msg == WM_SYSCOMMAND && FilterDesktopChromeSysCommand(wparam)) {
     return 0;
   }
@@ -804,6 +904,12 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           UpdateGeometry();
         }
         return 0;
+      }
+      // Mouse takes over from keyboard mode: drop the pin/cursor so
+      // hover owns the island again (collapse-on-leave resumes).
+      if (keyboard_pinned_) {
+        keyboard_pinned_ = false;
+        keyboard_slot_ = -1;
       }
       TRACKMOUSEEVENT tme{};
       tme.cbSize = sizeof(tme);
@@ -1332,6 +1438,15 @@ void DynamicIsland::Present() {
           g.DrawString(tools_[static_cast<size_t>(hs.index)].label.c_str(), -1,
                        &f_tool, Gdiplus::RectF(text_x, ry, text_w, rh), &fmt_l,
                        &ink_main);
+        }
+        if (keyboard_pinned_ && i == keyboard_slot_) {
+          // Keyboard cursor: solid accent ring inset 1px, distinct from
+          // hover wash and from the selected-page gradient fill.
+          Gdiplus::GraphicsPath ring;
+          AddRoundRectPath(&ring, rx + 1.f, ry + 1.f, rw - 2.f, rh - 2.f,
+                           (rh - 2.f) * 0.5f);
+          Gdiplus::Pen ring_pen(CrColor(st.accent, 255), 2.f * u);
+          g.DrawPath(&ring_pen, &ring);
         }
       }
 

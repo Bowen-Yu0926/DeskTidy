@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-hz2G2JwXvlBCFAYwx1E60isd+0qqtG8gV6lmRloJhic='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-yPNr46nuQKOVl+wrCtLD/B/6rZxPNwsokbXxHqYDQDA='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -1108,6 +1108,12 @@ let selectedHostId = null;
 let editingHostId = null;
 const sessions = new Map(); // id -> session record
 let activeSessionId = null;
+// Reduced motion (AUDIT5 A5): cursor blink follows the OS setting,
+// live — toggling Windows animation effects updates open terminals.
+const reducedMotionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+reducedMotionMq.addEventListener('change', () => {
+  sessions.forEach((s) => { s.term.options.cursorBlink = !reducedMotionMq.matches; });
+});
 let confirmCallback = null;
 let toastTimer = 0;
 
@@ -1648,7 +1654,12 @@ function createSession(msg) {
     fontFamily: fontStack(),
     fontSize: settings.font_size || 14,
     lineHeight: 1.15,
-    cursorBlink: true,
+    // Screen-reader mode on: xterm mirrors output into a live region
+    // so NVDA/JAWS can read the terminal (AUDIT5 A5). Always on —
+    // there is no reliable way to detect a running reader, and the
+    // cost is a DOM text mirror, not a render-path change.
+    screenReaderMode: true,
+    cursorBlink: !reducedMotionMq.matches,
     scrollback: 10000,
     allowProposedApi: true,
     theme: theme && theme.xterm ? theme.xterm : undefined,

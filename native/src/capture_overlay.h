@@ -132,6 +132,10 @@ class CaptureOverlay {
   HINSTANCE instance_ = nullptr;
   bool dragging_ = false;
   bool in_save_dialog_ = false;
+  // A4: lock/suspend/display-change arrived while the modal save dialog
+  // owned the thread — cancel (and drop the frozen frame) as soon as the
+  // dialog returns instead of restoring a stale overlay.
+  bool frozen_stale_ = false;
   POINT start_{};
   POINT end_{};
   RECT hover_{};

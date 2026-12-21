@@ -173,7 +173,7 @@ void TestContrastFloors() {
                Contrast(theme_surface::AccentForBase(p.accent, kDarkInk),
                         kDarkInk) >= 4.5,
            msg);
-    // Muted (title weakened 32% toward bg_mid) still readable: >= 4.
+    // Muted (title weakened 20% toward bg_mid) still readable: >= 4.
     std::snprintf(msg, sizeof(msg), "%s muted vs bg_mid >= 4", id);
     Expect(Contrast(pal.muted, p.bg_mid) >= 4.0, msg);
     // On-accent ink picks the better of white/dark, and the button fill
@@ -202,6 +202,42 @@ void TestContrastFloors() {
                                      p.bg_mid, p.bubble_alpha, kWallpaper)) >=
                    9.3,
            msg);
+    // Extreme wallpapers (AUDIT5 A7): island muted (the permanent date
+    // line) must hold 4.5 over pure black AND pure white. Before the
+    // fix the light trio measured 2.60-3.48 over black.
+    std::snprintf(msg, sizeof(msg), "%s island muted >= 4.5 on extremes",
+                  id);
+    Expect(Contrast(pal.muted, theme_surface::CompositeOver(
+                                   p.bg_mid, p.island_alpha,
+                                   RGB(0, 0, 0))) >= 4.5 &&
+               Contrast(pal.muted, theme_surface::CompositeOver(
+                                       p.bg_mid, p.island_alpha, kWhite)) >=
+                   4.5,
+           msg);
+    // Fence title over extreme wallpapers: panel-only >= 4.5 for five
+    // themes; liquid_glass keeps its settled extreme transparency and
+    // relies on the white halo ring (alpha 128 neighbourhood >= 4.5).
+    if (std::string(id) == "liquid_glass") {
+      std::snprintf(msg, sizeof(msg), "%s halo neighbourhood >= 4.5", id);
+      auto halo_over = [&](COLORREF wp) {
+        return theme_surface::CompositeOver(
+            kWhite, 128,
+            theme_surface::CompositeOver(p.bg_mid, p.alpha_mid, wp));
+      };
+      Expect(Contrast(p.title, halo_over(RGB(0, 0, 0))) >= 4.5 &&
+                 Contrast(p.title, halo_over(kWhite)) >= 4.5,
+             msg);
+    } else {
+      std::snprintf(msg, sizeof(msg), "%s fence title >= 4.5 on extremes",
+                    id);
+      Expect(Contrast(p.title, theme_surface::CompositeOver(
+                                   p.bg_mid, p.alpha_mid, RGB(0, 0, 0))) >=
+                     4.5 &&
+                 Contrast(p.title, theme_surface::CompositeOver(
+                                       p.bg_mid, p.alpha_mid, kWhite)) >=
+                     4.5,
+             msg);
+    }
   }
   // Derivation primitives.
   ExpectNear(Contrast(kWhite, RGB(0, 0, 0)), 21.0, 0.01,

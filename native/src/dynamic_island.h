@@ -56,6 +56,15 @@ class DynamicIsland {
   void SetAnchorY(int y);
   void AttachToDesktopLayer();
   void RefreshLayer();
+  // Keyboard entry (AUDIT5 A2): the island hotkey pins the island open
+  // with a keyboard slot cursor (arrows/Tab move, Enter activates, Esc
+  // collapses). Returns false when the island is not showing (pet page
+  // mode / desktop icons shown) so the caller can toast instead.
+  // HandleKeyboardKey runs on the island's own message queue (the App
+  // LL hook posts WM_APP+62; callbacks never run inside the hook).
+  bool ToggleKeyboardExpand();
+  bool KeyboardModeActive() const { return keyboard_pinned_; }
+  void HandleKeyboardKey(UINT vk, bool shift);
 
   void SetOnSelectPage(PageFn fn) { on_select_page_ = std::move(fn); }
   void SetOnFolder(FolderFn fn) { on_folder_ = std::move(fn); }
@@ -88,6 +97,8 @@ class DynamicIsland {
   int font_dpi_ = 0;
   void UpdateGeometry();
   void RebuildSlots(int w, int h);
+  void ActivateSlot(int slot);
+  void EndKeyboardMode(bool collapse);
   void KickAnim(float target);
   void TickAnim();
   int HitTestSlot(int x, int y) const;
@@ -109,6 +120,8 @@ class DynamicIsland {
   float expand_t_ = 0.f;
   float expand_target_ = 0.f;
   int hover_slot_ = -1;
+  bool keyboard_pinned_ = false;
+  int keyboard_slot_ = -1;
   int pressed_slot_ = -1;
   bool pressed_collapsed_ = false;
 

@@ -2,6 +2,7 @@
 #include "gdiplus_encoder.h"
 
 #include "display_geom.h"
+#include "i18n.h"
 #include "log.h"
 #include "mist_msg.h"
 #include "paths_util.h"
@@ -13,6 +14,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <windowsx.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <cmath>
@@ -494,34 +496,21 @@ Gdiplus::Color GpColor(COLORREF c, BYTE a = 255) {
   return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
 }
 
-const wchar_t* TbTipText(int id) {
+std::wstring TbTipText(int id) {
   switch (id) {
-    case TbRect:
-      return L"矩形";
-    case TbEllipse:
-      return L"椭圆";
-    case TbArrow:
-      return L"箭头";
-    case TbBrush:
-      return L"画笔";
-    case TbMosaic:
-      return L"马赛克";
-    case TbText:
-      return L"文字";
-    case TbUndo:
-      return L"撤销";
-    case TbColor:
-      return L"颜色";
-    case TbWidth:
-      return L"粗细";
-    case TbCopy:
-      return L"完成";
-    case TbSave:
-      return L"另存为";
-    case TbCancel:
-      return L"退出";
-    default:
-      return L"";
+    case TbRect: return Tr("cap_tip_rect");
+    case TbEllipse: return Tr("cap_tip_ellipse");
+    case TbArrow: return Tr("cap_tip_arrow");
+    case TbBrush: return Tr("cap_tip_brush");
+    case TbMosaic: return Tr("cap_tip_mosaic");
+    case TbText: return Tr("cap_tip_text");
+    case TbUndo: return Tr("cap_tip_undo");
+    case TbColor: return Tr("cap_tip_color");
+    case TbWidth: return Tr("cap_tip_width");
+    case TbCopy: return Tr("cap_tip_done");
+    case TbSave: return Tr("cap_tip_save_as");
+    case TbCancel: return Tr("cap_tip_exit");
+    default: return L"";
   }
 }
 
@@ -1058,6 +1047,7 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
   hover_ok_ = false;
   hover_hwnd_ = nullptr;
   in_save_dialog_ = false;
+  frozen_stale_ = false;
   DestroyInlineText();
   // 启动截图前先结束本进程可能残留的弹出菜单并释放鼠标捕获，避免菜单吞事件或锁焦。
   EndMenu();
@@ -1090,6 +1080,9 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
     return false;
   }
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+  // A4: session lock notifications land on HandleMessage so the frozen
+  // pre-lock frame is dropped instead of resurfacing after unlock.
+  WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
   // 强制置顶到 Z-Order 最顶层，压过一切现有弹出菜单/弹窗/贴图/浮层。
   SetWindowPos(hwnd_, HWND_TOPMOST, vs.left, vs.top, vs.right - vs.left,
                vs.bottom - vs.top, SWP_SHOWWINDOW);
@@ -1119,11 +1112,13 @@ void CaptureOverlay::Cancel() {
   if (in_save_dialog_) {
     return;
   }
+  frozen_stale_ = false;
   UninstallCaptureEscHook(this);
   DestroyInlineText();
   LeaveAnnotateMode();
   if (hwnd_) {
     ReleaseCapture();
+    WTSUnRegisterSessionNotification(hwnd_);
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
@@ -1186,8 +1181,9 @@ void CaptureOverlay::HideToolbarTip() {
 }
 
 void CaptureOverlay::ShowToolbarTip(int id) {
-  const wchar_t* text = TbTipText(id);
-  if (!text || !text[0] || !toolbar_) {
+  const std::wstring tip = TbTipText(id);
+  const wchar_t* text = tip.c_str();
+  if (!text[0] || !toolbar_) {
     HideToolbarTip();
     return;
   }
@@ -2092,6 +2088,12 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
     }
     auto restore_topmost = [&]() {
       in_save_dialog_ = false;
+      if (frozen_stale_) {
+        // A4: locked/slept/reconfigured under the save dialog — the frozen
+        // frame is stale; drop the overlay instead of restoring it.
+        Cancel();
+        return;
+      }
       if (hwnd_ && IsWindow(hwnd_)) {
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -2424,6 +2426,23 @@ LRESULT CALLBACK CaptureOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
 }
 
 LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
+  // A4: the frozen frame is a picture of a desktop that no longer exists
+  // after lock / suspend / topology change. Cancel outright (releasing
+  // the frame) instead of leaving a stale topmost overlay to resurface on
+  // unlock; during the modal save dialog, defer to its return path.
+  const bool frozen_stale_event =
+      (msg == WM_WTSSESSION_CHANGE && wparam == WTS_SESSION_LOCK) ||
+      (msg == WM_POWERBROADCAST && wparam == PBT_APMSUSPEND) ||
+      msg == WM_DISPLAYCHANGE;
+  if (frozen_stale_event) {
+    LogLineA("[shot] lock/suspend/display change — cancelling capture overlay");
+    if (in_save_dialog_) {
+      frozen_stale_ = true;
+    } else {
+      Cancel();
+    }
+    return msg == WM_POWERBROADCAST ? TRUE : 0;
+  }
   switch (msg) {
     case WM_ERASEBKGND:
       return 1;
@@ -2593,7 +2612,12 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         Cancel();
         return 0;
       }
-      if (msg == WM_SYSKEYDOWN) {
+      if (msg == WM_SYSKEYDOWN &&
+          !(wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_UP ||
+            wparam == VK_DOWN)) {
+        // Alt+arrow (resize top/left edges) arrives as SYSKEYDOWN and
+        // falls through to the arrow handling below; every other
+        // Alt chord keeps the old swallow-and-ignore behaviour.
         return 0;
       }
       if (wparam == 'Z' && (GetKeyState(VK_CONTROL) & 0x8000)) {
@@ -2621,6 +2645,130 @@ LRESULT CaptureOverlay::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           Cancel();
         }
         return 0;
+      }
+      // Keyboard selection + tools (AUDIT5 A3). Arrows nudge the
+      // selection 1px (Ctrl = 10px), Shift+arrow resizes the
+      // right/bottom edges, Alt+arrow the left/top edges. In
+      // Selecting mode the first arrow seeds a selection around the
+      // cursor so the whole flow works without a drag. Single letters
+      // switch annotation tools (tips carry the keys).
+      if (!text_edit_ && !drawing_ && !resizing_ && !in_save_dialog_) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_UP ||
+            wparam == VK_DOWN) {
+          const int step = ctrl ? 10 : 1;
+          const int dx = wparam == VK_LEFT ? -step
+                         : wparam == VK_RIGHT ? step
+                                              : 0;
+          const int dy = wparam == VK_UP ? -step
+                         : wparam == VK_DOWN ? step
+                                             : 0;
+          RECT client{};
+          GetClientRect(hwnd_, &client);
+          if (!sel_ok_) {
+            POINT cur{};
+            GetCursorPos(&cur);
+            ScreenToClient(hwnd_, &cur);
+            const int w0 = (std::min)(480, (std::max)(kMinSel,
+                                        static_cast<int>(client.right) / 2));
+            const int h0 = (std::min)(320, (std::max)(kMinSel,
+                                        static_cast<int>(client.bottom) / 2));
+            int x0 = (std::max)(0, (std::min)(static_cast<int>(cur.x) - w0 / 2,
+                                              static_cast<int>(client.right) - w0));
+            int y0 = (std::max)(0, (std::min)(static_cast<int>(cur.y) - h0 / 2,
+                                              static_cast<int>(client.bottom) - h0));
+            start_ = {x0, y0};
+            end_ = {x0 + w0, y0 + h0};
+            dragging_ = false;
+            CommitSelection();
+            return 0;
+          }
+          RECT r = sel_;
+          if (shift) {
+            r.right += dx;
+            r.bottom += dy;
+          } else if (alt) {
+            r.left += dx;
+            r.top += dy;
+          } else {
+            r.left += dx;
+            r.right += dx;
+            r.top += dy;
+            r.bottom += dy;
+          }
+          // Clamp inside the virtual screen, keep the minimum size.
+          if (r.right - r.left < kMinSel) {
+            if (alt && dx != 0) {
+              r.left = r.right - kMinSel;
+            } else {
+              r.right = r.left + kMinSel;
+            }
+          }
+          if (r.bottom - r.top < kMinSel) {
+            if (alt && dy != 0) {
+              r.top = r.bottom - kMinSel;
+            } else {
+              r.bottom = r.top + kMinSel;
+            }
+          }
+          if (r.left < client.left) {
+            r.right += client.left - r.left;
+            r.left = client.left;
+          }
+          if (r.top < client.top) {
+            r.bottom += client.top - r.top;
+            r.top = client.top;
+          }
+          if (r.right > client.right) {
+            r.left -= r.right - client.right;
+            r.right = client.right;
+          }
+          if (r.bottom > client.bottom) {
+            r.top -= r.bottom - client.bottom;
+            r.bottom = client.bottom;
+          }
+          r.left = (std::max)(static_cast<int>(client.left),
+                              (std::min)(static_cast<int>(r.left),
+                                         static_cast<int>(client.right) - kMinSel));
+          r.top = (std::max)(static_cast<int>(client.top),
+                             (std::min)(static_cast<int>(r.top),
+                                        static_cast<int>(client.bottom) - kMinSel));
+          if (!RectEqual(r, sel_)) {
+            const RECT old_sel = sel_;
+            sel_ = r;
+            start_ = {sel_.left, sel_.top};
+            end_ = {sel_.right, sel_.bottom};
+            PlaceToolbar();
+            RequestRepaintRects(&old_sel, &sel_);
+          }
+          return 0;
+        }
+        if (mode_ == Mode::Annotating && !ctrl && !alt) {
+          int cmd = 0;
+          switch (wparam) {
+            case 'R': cmd = TbRect; break;
+            case 'O': cmd = TbEllipse; break;
+            case 'A': cmd = TbArrow; break;
+            case 'B': cmd = TbBrush; break;
+            case 'M': cmd = TbMosaic; break;
+            case 'T': cmd = TbText; break;
+            case 'C': cmd = TbColor; break;
+            case 'W': cmd = TbWidth; break;
+            case 'V':
+              tool_ = Tool::None;
+              if (toolbar_) {
+                InvalidateRect(toolbar_, nullptr, FALSE);
+              }
+              return 0;
+            default: break;
+          }
+          if (cmd) {
+            OnToolbarCommand(cmd);
+            return 0;
+          }
+        }
       }
       return 0;
     case WM_CAPTURECHANGED:

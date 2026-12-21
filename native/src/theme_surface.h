@@ -13,7 +13,7 @@
 //   底   = 三停靠渐变 bg_top → bg_mid(mid_pos) → background，
 //          alpha 抬到该面的 island_alpha / dock_alpha / bubble_alpha
 //          （下止点 −14，岛口径；搜索面 alpha 下限 232 保可读）
-//   字   = title；次级字 = title 向 bg_mid 弱化 32%
+//   字   = title；次级字 = title 向 bg_mid 弱化 20%
 //   强调 = accent；accent 底上的字按相对亮度在白 / 深墨间取对比度高者
 //          （深色预设 accent 是高亮色，白字只有 ~2:1，必须深墨）
 //   槽位 = plate（选中/悬停行 alpha 下限 70 保可辨）+ plate_edge 发丝边
@@ -22,10 +22,10 @@
 //   母题 = decor / title_dot 呼应（青瓷印章位、暮金金线、深海波纹、
 //          云白/琉璃环点、曜石角刻度），饰品 PNG 微缩可选、不强求
 //
-// 对比度核算（title 墨 vs bg_mid 按该面 alpha 压中性壁纸 (122,110,140)
-// 合成；六套）：岛 9.48–15.31、Dock 9.32–15.17、气泡 9.75–15.36、
-// 搜索(α232) 9.56–14.11，主字全 ≥9.3；次级字（弱化 32%）浅色三套
-// ≈3.8–4.0、深色三套 6.7–7.6，只承载日期/路径等次级信息；accent
+// 对比度核算（scripts/check_theme_contrast.py 复算，六套）：岛面
+// muted 次级字压纯黑/纯白壁纸两极端最差 ≥4.5（AUDIT5 A7 修正：
+// 弱化 32%→20%，琉璃岛 alpha 176→196；修正前浅色三套岛面
+// 2.60–3.48）；accent
 // 压 bg_mid 3.97（云白）–8.18，作图形强调/下划线 ≥3:1 成立，作文字
 // 时走 AccentForBase() 调整到 ≥4.5（见下）。
 //
@@ -169,7 +169,7 @@ struct Palette {
   COLORREF bg_bottom = RGB(5, 7, 10);
   float mid_pos = 0.4f;  // 0..1
   COLORREF ink = RGB(238, 242, 247);     // title
-  COLORREF muted = RGB(154, 167, 181);   // title → bg_mid 弱化 32%
+  COLORREF muted = RGB(154, 167, 181);   // title → bg_mid 弱化 20%
   COLORREF accent = RGB(130, 172, 249);
   COLORREF on_accent = RGB(31, 46, 61);
   DWORD plate = 0x1A9AB8FF;
@@ -207,7 +207,7 @@ inline Palette Derive(const FenceStylePreset& p) {
   out.bg_bottom = p.background;
   out.mid_pos = (std::max)(0.05f, (std::min)(0.95f, p.mid_pos / 100.f));
   out.ink = p.title;
-  out.muted = Blend(p.title, p.bg_mid, 0.32f);
+  out.muted = Blend(p.title, p.bg_mid, 0.20f);
   out.accent = p.accent;
   out.on_accent = OnAccentInk(p.accent);
   out.plate = p.plate;

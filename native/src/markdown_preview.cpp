@@ -434,29 +434,14 @@ bool PreviewMarkdownFile(HWND owner, const std::wstring& path) {
   if (slash != std::wstring::npos) {
     base = path.substr(0, slash);
   }
-  // 兼容 UTF-8 BOM 与本地 GBK 编码的 Markdown 文件。
-  if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
-      static_cast<unsigned char>(raw[1]) == 0xBB &&
-      static_cast<unsigned char>(raw[2]) == 0xBF) {
-    raw.erase(0, 3);
-  }
+  // Same decoder as the editor / notes library (AUDIT5 part2 B7):
+  // UTF-8 BOM, UTF-16 (BOM or BOM-less), strict UTF-8, then ACP
+  // (GBK on zh-CN). The old UTF-8->ACP-only path previewed UTF-16
+  // markdown as mojibake while the editor read it fine. Undecodable
+  // bytes preview as empty rather than mojibake.
   std::wstring decoded;
-  if (!raw.empty()) {
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
-                                static_cast<int>(raw.size()), nullptr, 0);
-    if (n > 0) {
-      decoded.resize(static_cast<size_t>(n));
-      MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
-                          static_cast<int>(raw.size()), decoded.data(), n);
-    } else {
-      n = MultiByteToWideChar(CP_ACP, 0, raw.data(),
-                              static_cast<int>(raw.size()), nullptr, 0);
-      if (n > 0) {
-        decoded.resize(static_cast<size_t>(n));
-        MultiByteToWideChar(CP_ACP, 0, raw.data(), static_cast<int>(raw.size()),
-                            decoded.data(), n);
-      }
-    }
+  if (!raw.empty() && !DecodeTextFileBytes(raw, &decoded, nullptr)) {
+    decoded.clear();
   }
   return PreviewMarkdownText(owner, decoded, path, base);
 }

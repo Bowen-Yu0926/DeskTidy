@@ -1342,7 +1342,8 @@ bool NotesWindow::Create(HINSTANCE instance) {
     }
   }
   tabs_ = CreateWindowExW(
-      0, L"DeskNoteTabBar", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0,
+      0, L"DeskNoteTabBar", Tr("a11y_notes_tabs").c_str(),
+      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP, 0, 0,
       300, 40, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kTabsId)),
       instance, nullptr);
   tabs_proc_ = nullptr;
@@ -1377,27 +1378,31 @@ bool NotesWindow::Create(HINSTANCE instance) {
   EnsureGutter();
   // Right outline strip/list removed.
   sidebar_search_ = CreateWindowExW(
-      0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 6, 6, 120, 22, hwnd_,
+      0, L"EDIT", L"", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL, 6, 6, 120, 22,
+      hwnd_,
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSidebarSearchId)), instance,
       nullptr);
   // Owner-draw quiet chrome (no native 3D / system blue).
   sidebar_new_ = CreateWindowExW(
-      0, L"BUTTON", L"", WS_CHILD | BS_OWNERDRAW, 130, 6, 28, 28, hwnd_,
+      0, L"BUTTON", Tr("a11y_notes_new").c_str(), WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, 130, 6,
+      28, 28, hwnd_,
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSidebarNewId)), instance,
       nullptr);
   sidebar_refresh_ = CreateWindowExW(
-      0, L"BUTTON", L"", WS_CHILD | BS_OWNERDRAW, 186, 6, 28, 28, hwnd_,
+      0, L"BUTTON", Tr("a11y_notes_refresh").c_str(), WS_CHILD | WS_TABSTOP | BS_OWNERDRAW,
+      186, 6, 28, 28, hwnd_,
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSidebarRefreshId)), instance,
       nullptr);
   sidebar_account_ = CreateWindowExW(
-      0, L"BUTTON", L"", WS_CHILD | BS_OWNERDRAW, 0, 0, 240, 36, hwnd_,
+      0, L"BUTTON", Tr("a11y_notes_account").c_str(), WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 240,
+      36, hwnd_,
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSidebarAccountId)), instance,
       nullptr);
   sidebar_ = CreateWindowExW(
-      0, WC_TREEVIEWW, L"",
+      0, WC_TREEVIEWW, Tr("a11y_notes_list").c_str(),
       // Fallback rail (WebView unavailable): guide lines so hierarchy reads
       // as a tree, matching the WebView rail's folder guide lines.
-      WS_CHILD | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT |
+      WS_CHILD | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT |
           TVS_SHOWSELALWAYS | TVS_EDITLABELS | TVS_FULLROWSELECT |
           TVS_NOHSCROLL | TVS_TRACKSELECT,
       6, 30, 150, 200, hwnd_,
@@ -1435,7 +1440,10 @@ bool NotesWindow::Create(HINSTANCE instance) {
           TrackMouseEvent(&tme);
           InvalidateRect(hwnd, nullptr, FALSE);
         } else if (msg == WM_MOUSELEAVE || msg == WM_LBUTTONDOWN ||
-                   msg == WM_LBUTTONUP) {
+                   msg == WM_LBUTTONUP || msg == WM_SETFOCUS ||
+                   msg == WM_KILLFOCUS) {
+          // Focus changes repaint too: owner-draw draws the keyboard
+          // focus ring from ODS_FOCUS (AUDIT5 A4).
           InvalidateRect(hwnd, nullptr, FALSE);
         }
         return DefSubclassProc(hwnd, msg, wp, lp);
@@ -1445,9 +1453,11 @@ bool NotesWindow::Create(HINSTANCE instance) {
   };
   hook_btn(sidebar_new_);
   hook_btn(sidebar_refresh_);
+  hook_btn(sidebar_account_);
   sidebar_results_ = CreateWindowExW(
-      0, L"LISTBOX", L"",
-      WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 6, 30, 150, 200,
+      0, L"LISTBOX", Tr("a11y_notes_results").c_str(),
+      WS_CHILD | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+      6, 30, 150, 200,
       hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSidebarResultsId)),
       instance, nullptr);
   if (sidebar_results_) {
@@ -1883,8 +1893,8 @@ void NotesWindow::EnsureFontControls() {
   if (!font_face_combo_) {
     font_face_combo_ = CreateWindowExW(
         0, L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | CBS_DROPDOWNLIST |
-            CBS_HASSTRINGS | WS_VSCROLL,
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP |
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
         0, 0, 120, 200, hwnd_,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFontFaceId)), inst,
         nullptr);
@@ -1900,8 +1910,8 @@ void NotesWindow::EnsureFontControls() {
   if (!font_size_combo_) {
     font_size_combo_ = CreateWindowExW(
         0, L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | CBS_DROPDOWNLIST |
-            CBS_HASSTRINGS | WS_VSCROLL,
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP |
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
         0, 0, 64, 280, hwnd_,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFontSizeId)), inst,
         nullptr);
@@ -1919,7 +1929,8 @@ void NotesWindow::EnsureFontControls() {
   if (!font_smaller_btn_) {
     font_smaller_btn_ = CreateWindowExW(
         0, L"BUTTON", L"A-",
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_PUSHBUTTON | BS_CENTER,
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | BS_PUSHBUTTON |
+            BS_CENTER,
         0, 0, 28, 24, hwnd_,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kMenuSmaller)), inst,
         nullptr);
@@ -1927,7 +1938,8 @@ void NotesWindow::EnsureFontControls() {
   if (!font_bigger_btn_) {
     font_bigger_btn_ = CreateWindowExW(
         0, L"BUTTON", L"A+",
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | BS_PUSHBUTTON | BS_CENTER,
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | BS_PUSHBUTTON |
+            BS_CENTER,
         0, 0, 28, 24, hwnd_,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kMenuBigger)), inst,
         nullptr);
@@ -2300,6 +2312,17 @@ NotesWindow::~NotesWindow() {
   }
 }
 
+void NotesWindow::SaveForEndSession() {
+  if (!hwnd_) {
+    return;
+  }
+  if (!in_elevated_save_ && dirty_) {
+    Save(true);
+  }
+  PersistTabs();
+  PersistViewSettings();
+}
+
 void NotesWindow::Destroy() {
   ++save_async_gen_;
   if (hwnd_) {
@@ -2387,6 +2410,27 @@ void NotesWindow::Destroy() {
 bool NotesWindow::TranslateAccel(MSG* msg) const {
   return accel_ && hwnd_ && msg &&
          TranslateAcceleratorW(hwnd_, accel_, msg) != 0;
+}
+
+bool NotesWindow::HandleDialogKey(MSG* msg) {
+  if (!hwnd_ || !msg) {
+    return false;
+  }
+  if (msg->message == WM_KEYDOWN &&
+      (msg->wParam == VK_TAB || msg->wParam == VK_RETURN ||
+       msg->wParam == VK_ESCAPE || msg->wParam == VK_LEFT ||
+       msg->wParam == VK_RIGHT || msg->wParam == VK_UP ||
+       msg->wParam == VK_DOWN)) {
+    HWND focus = GetFocus();
+    auto in_surface = [focus](HWND root) {
+      return root && focus && (focus == root || IsChild(root, focus));
+    };
+    if ((edit_ && focus == edit_) || in_surface(web_.Host()) ||
+        in_surface(preview_web_.Host()) || in_surface(library_web_.Host())) {
+      return false;  // editor owns these keys (indent, caret, IME…)
+    }
+  }
+  return IsDialogMessageW(hwnd_, msg) != FALSE;
 }
 
 void NotesWindow::BuildAccelerators() {
@@ -6444,10 +6488,16 @@ std::string TemplateFileBytes(const std::wstring& id,
                       L"示例项目丙,3,8,24,\n");
   }
   if (id == L"rtf") {
-    std::string out =
-        "{\\rtf1\\ansi\\ansicpg936\\deff0"
-        "{\\fonttbl{\\f0 Microsoft YaHei;}}"
-        "\\f0\\fs22\n";
+    // All non-ASCII goes through \uNNNN (RtfEscape), so ansicpg only
+    // governs the single-byte '?' fallback — but declare the real ACP
+    // instead of hard-coded 936 so the header is truthful on
+    // non-Chinese systems (AUDIT5 part2 B7). \uc1 states the fallback
+    // length explicitly rather than relying on the reader default.
+    std::string out = "{\\rtf1\\ansi\\ansicpg" +
+                      std::to_string(GetACP()) +
+                      "\\deff0\\uc1"
+                      "{\\fonttbl{\\f0 Microsoft YaHei;}}"
+                      "\\f0\\fs22\n";
     out += "\\b\\fs36 " + RtfEscape(L"富文本标题") + "\\b0\\fs22\\par\n";
     out += RtfEscape(L"在这里写正文，可用工具栏加粗、改字号。") + "\\par\n";
     out += RtfEscape(L"日期：" + date) + "\\par\n}";
@@ -9265,8 +9315,11 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
     filter_index = 5;
   }
 
-  wchar_t file_buf[MAX_PATH * 2] = {};
-  wcsncpy_s(file_buf, (safe_name + L"." + def_ext).c_str(), _TRUNCATE);
+  // 32768: a deep export directory must not be silently truncated by
+  // the dialog buffer (AUDIT4 P1-6; same size as the open dialog).
+  std::vector<wchar_t> file_buf(32768, L'\0');
+  wcsncpy_s(file_buf.data(), file_buf.size(),
+            (safe_name + L"." + def_ext).c_str(), _TRUNCATE);
 
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
@@ -9278,8 +9331,8 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
       L"单文件网页 (含内嵌图片) (*.html)\0*.html\0"
       L"纯文本 (*.txt)\0*.txt\0"
       L"所有文件 (*.*)\0*.*\0";
-  ofn.lpstrFile = file_buf;
-  ofn.nMaxFile = static_cast<DWORD>(sizeof(file_buf) / sizeof(file_buf[0]));
+  ofn.lpstrFile = file_buf.data();
+  ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
   ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
   ofn.nFilterIndex = filter_index;
   ofn.lpstrDefExt = def_ext.c_str();
@@ -9287,7 +9340,7 @@ bool NotesWindow::ExportNoteWithAssets(const std::wstring& note_path,
     return false;
   }
 
-  const std::wstring dst_file = file_buf;
+  const std::wstring dst_file = file_buf.data();
   if (ExportDestinationBlocked(dst_file, note_path)) {
     return false;
   }
@@ -9791,28 +9844,35 @@ void NotesWindow::ExportMarkdown(const std::wstring& target_path) {
 
 void NotesWindow::ExportWithPandoc() {
   // Choose an output path first (M7: explicit path, verified result).
-  wchar_t file[MAX_PATH] = L"note.docx";
+  std::vector<wchar_t> file(32768, L'\0');
+  wcsncpy_s(file.data(), file.size(), L"note.docx", _TRUNCATE);
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = hwnd_;
   ofn.lpstrFilter = L"Word 文档\0*.docx\0Markdown\0*.md\0";
-  ofn.lpstrFile = file;
-  ofn.nMaxFile = MAX_PATH;
+  ofn.lpstrFile = file.data();
+  ofn.nMaxFile = static_cast<DWORD>(file.size());
   ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
   ofn.lpstrDefExt = L"docx";
   if (!GetSaveFileNameW(&ofn)) {
     return;
   }
-  const std::wstring dst = file;
+  const std::wstring dst = file.data();
   if (ExportDestinationBlocked(dst, path_)) {
     return;
   }
 
-  wchar_t temp[MAX_PATH] = {};
-  if (!GetTempPathW(MAX_PATH, temp) || !temp[0]) {
+  std::wstring temp(MAX_PATH, L'\0');
+  DWORD temp_len = GetTempPathW(static_cast<DWORD>(temp.size()), temp.data());
+  if (temp_len >= temp.size()) {
+    temp.resize(temp_len + 1);
+    temp_len = GetTempPathW(static_cast<DWORD>(temp.size()), temp.data());
+  }
+  if (temp_len == 0 || temp_len >= temp.size()) {
     MistAlert(hwnd_, L"导出", L"无法定位临时目录。", MistMsgTone::Danger);
     return;
   }
+  temp.resize(temp_len);
   if (wysiwyg_) {
     SyncFromWysiwyg();
   }
@@ -10358,7 +10418,8 @@ void NotesWindow::EnsureTitleEdit() {
   // CLIPSIBLINGS: WebView2 host must not paint over this strip.
   title_edit_ = CreateWindowExW(
       0, L"EDIT", L"",
-      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | ES_AUTOHSCROLL | ES_LEFT,
+      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | ES_AUTOHSCROLL |
+          ES_LEFT,
       0, 0, 100, 32, hwnd_,
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kTitleEditId)),
       GetModuleHandleW(nullptr), nullptr);
@@ -10722,21 +10783,22 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
     safe_name = L"未命名笔记";
   }
 
-  wchar_t file[MAX_PATH] = {};
-  wcsncpy_s(file, (safe_name + L".docx").c_str(), _TRUNCATE);
+  std::vector<wchar_t> file(32768, L'\0');
+  wcsncpy_s(file.data(), file.size(), (safe_name + L".docx").c_str(),
+            _TRUNCATE);
 
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = hwnd_;
   ofn.lpstrFilter = L"Word 文档 (*.docx)\0*.docx\0所有文件 (*.*)\0*.*\0";
-  ofn.lpstrFile = file;
-  ofn.nMaxFile = MAX_PATH;
+  ofn.lpstrFile = file.data();
+  ofn.nMaxFile = static_cast<DWORD>(file.size());
   ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
   ofn.lpstrDefExt = L"docx";
   if (!GetSaveFileNameW(&ofn)) {
     return;
   }
-  if (ExportDestinationBlocked(file, note_path)) {
+  if (ExportDestinationBlocked(file.data(), note_path)) {
     return;
   }
 
@@ -10795,7 +10857,7 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
   std::wstring err;
   int docx_embedded = 0;
   int docx_missing = 0;
-  if (!ExportMarkdownToDocx(md_text, title, base_dir, file, &err,
+  if (!ExportMarkdownToDocx(md_text, title, base_dir, file.data(), &err,
                             &docx_embedded, &docx_missing)) {
     MistAlert(hwnd_, L"导出 Word 失败",
               (L"导出 Word 文档失败：" + (err.empty() ? L"未知错误" : err)).c_str(),
@@ -10809,13 +10871,14 @@ void NotesWindow::ExportWord(const std::wstring& target_path) {
                L" 张图片；另有 " + std::to_wstring(docx_missing) +
                L" 张图片未能内嵌（文件缺失、远程图片或不在笔记目录内），"
                L"文档中保留为原文引用。\n\n保存位置：\n" +
-               std::wstring(file))
+               std::wstring(file.data()))
                   .c_str(),
               MistMsgTone::Warn);
   } else {
     ShowToast(L"导出成功");
   }
-  ShellExecuteW(nullptr, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
+  ShellExecuteW(nullptr, L"open", file.data(), nullptr, nullptr,
+                SW_SHOWNORMAL);
 }
 
 NotesWindow::PdfExportThemeGuard::PdfExportThemeGuard(NotesWindow& owner)
@@ -10861,21 +10924,22 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
     safe_name = L"未命名笔记";
   }
 
-  wchar_t file[MAX_PATH] = {};
-  wcsncpy_s(file, (safe_name + L".pdf").c_str(), _TRUNCATE);
+  std::vector<wchar_t> file(32768, L'\0');
+  wcsncpy_s(file.data(), file.size(), (safe_name + L".pdf").c_str(),
+            _TRUNCATE);
 
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = hwnd_;
   ofn.lpstrFilter = L"PDF 文档 (*.pdf)\0*.pdf\0所有文件 (*.*)\0*.*\0";
-  ofn.lpstrFile = file;
-  ofn.nMaxFile = MAX_PATH;
+  ofn.lpstrFile = file.data();
+  ofn.nMaxFile = static_cast<DWORD>(file.size());
   ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
   ofn.lpstrDefExt = L"pdf";
   if (!GetSaveFileNameW(&ofn)) {
     return;
   }
-  if (ExportDestinationBlocked(file, note_path)) {
+  if (ExportDestinationBlocked(file.data(), note_path)) {
     return;
   }
 
@@ -11002,7 +11066,7 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
   }
 
   std::wstring err;
-  const bool printed = preview_web_.PrintToPdf(file, &err);
+  const bool printed = preview_web_.PrintToPdf(file.data(), &err);
   hide_temp_preview();
   if (!printed) {
     MistAlert(hwnd_, L"导出 PDF",
@@ -11015,13 +11079,14 @@ void NotesWindow::ExportPdf(const std::wstring& target_path) {
     MistAlert(hwnd_, L"导出完成（请检查）",
               (L"已导出 PDF，但预览渲染超时，PDF 可能缺图或图表未渲染完成。\n\n"
                L"保存位置：\n" +
-               std::wstring(file))
+               std::wstring(file.data()))
                   .c_str(),
               MistMsgTone::Warn);
   } else {
     ShowToast(L"导出成功");
   }
-  ShellExecuteW(nullptr, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
+  ShellExecuteW(nullptr, L"open", file.data(), nullptr, nullptr,
+                SW_SHOWNORMAL);
 }
 
 bool NotesWindow::PasteImageToMarkdown() {
@@ -11148,21 +11213,27 @@ void NotesWindow::OpenLibrary() {
 }
 
 void NotesWindow::SaveAs() {
-  wchar_t file[MAX_PATH] = {};
+  std::vector<wchar_t> file(32768, L'\0');
   if (!IsOnlineNotePath(path_)) {
-    wcsncpy_s(file, path_.c_str(), _TRUNCATE);
+    if (path_.size() >= file.size()) {
+      MistAlert(hwnd_, Tr("notes_save_as_title").c_str(),
+                Tr("notes_save_as_path_too_long").c_str(),
+                MistMsgTone::Danger);
+      return;
+    }
+    wcsncpy_s(file.data(), file.size(), path_.c_str(), _TRUNCATE);
   }
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = hwnd_;
-  ofn.lpstrFile = file;
-  ofn.nMaxFile = MAX_PATH;
+  ofn.lpstrFile = file.data();
+  ofn.nMaxFile = static_cast<DWORD>(file.size());
   ofn.lpstrFilter = L"Text\0*.txt;*.md\0All\0*.*\0";
   ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetSaveFileNameW(&ofn)) {
     return;
   }
-  const std::wstring dest = NormalizePathKey(file);
+  const std::wstring dest = NormalizePathKey(file.data());
   if (dest.empty()) {
     return;
   }
@@ -17547,7 +17618,46 @@ LRESULT CALLBACK NotesWindow::TabsProc(HWND hwnd, UINT msg, WPARAM wparam,
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
       self->PaintTabBar(hdc);
+      if (GetFocus() == hwnd) {
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        InflateRect(&rc, -2, -2);
+        DrawFocusRect(hdc, &rc);
+      }
       EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    case WM_KEYDOWN: {
+      // Tab bar keyboard path (AUDIT5 A4): Left/Right/Home/End switch
+      // tabs (Ctrl+Tab already existed), Enter drops into the editor.
+      const int n = static_cast<int>(self->tab_paths_.size());
+      if (n == 0) {
+        return 0;
+      }
+      int next = self->tab_index_;
+      if (wparam == VK_LEFT) {
+        next = (self->tab_index_ + n - 1) % n;
+      } else if (wparam == VK_RIGHT) {
+        next = (self->tab_index_ + 1) % n;
+      } else if (wparam == VK_HOME) {
+        next = 0;
+      } else if (wparam == VK_END) {
+        next = n - 1;
+      } else if (wparam == VK_RETURN) {
+        self->FocusActiveEditor(true);
+        return 0;
+      } else {
+        break;
+      }
+      if (next != self->tab_index_) {
+        self->SwitchToTab(next, true);
+        SetFocus(hwnd);  // SwitchToTab focuses the editor; stay on tabs
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
       return 0;
     }
     case WM_SIZE:
@@ -18112,6 +18222,11 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         DrawTextW(hdc, label.c_str(), -1, &text_rc,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
                       DT_END_ELLIPSIS);
+        if (dis->itemState & ODS_FOCUS) {
+          RECT fr = rc;
+          InflateRect(&fr, -2, -2);
+          DrawFocusRect(hdc, &fr);
+        }
         return TRUE;
       }
       HDC hdc = dis->hDC;
@@ -18174,6 +18289,12 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       const UINT dt = chip ? (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX)
                            : (DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
       DrawTextW(hdc, label, -1, &rc, dt);
+      if (dis->itemState & ODS_FOCUS) {
+        // Keyboard focus ring (Tab navigation, AUDIT5 A4).
+        RECT fr = rc;
+        InflateRect(&fr, -2, -2);
+        DrawFocusRect(hdc, &fr);
+      }
       return TRUE;
     }
     case WM_NOTIFY: {

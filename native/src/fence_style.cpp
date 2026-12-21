@@ -25,12 +25,12 @@ namespace {
 // ornament+ARGB+size+资产stem, island/dock/bubble alpha,
 // shadow_blur/dy, tab_radius。
 constexpr FenceStylePreset kPresets[] = {
-    // 1. 云白（标杆；纯白玻璃高透轻盈：α158→142→128，极小色差靠折射
+    // 1. 云白（标杆；纯白玻璃高透轻盈：α158→156→140，极小色差靠折射
     //    双层亮边立形，细噪点+镜面带，环点+角折射弧，云朵饰品）
     {"cloud", L"云白", RGB(0xE4, 0xED, 0xF4), RGB(0xFF, 0xFF, 0xFF),
-     RGB(0x4A, 0x7C, 0xC2), RGB(0x22, 0x30, 0x3E), 142, 24, 115,
+     RGB(0x4A, 0x7C, 0xC2), RGB(0x22, 0x30, 0x3E), 156, 24, 115,
      0x42FFFFFF, 0x341F2E3D, true,
-     RGB(0xF4, 0xF8, 0xFB), 50, 158, 142, 128,
+     RGB(0xF4, 0xF8, 0xFB), 50, 158, 156, 140,
      FenceTexture::kNoise, 12,
      FenceSheen::kMirror, 0x42FFFFFF,
      FenceEdge::kRefract, 0xE1FFFFFF,
@@ -101,7 +101,7 @@ constexpr FenceStylePreset kPresets[] = {
      238, 234, 240, 17, 8, 13},
 
     // 6. 琉璃（液态玻璃极透折射：α58→45→32 近零色差，靠折射双层边+
-    //    角闪光+底衬立秩序，镜面带，棱镜水滴饰品；岛 α176 为可读下限。
+    //    角闪光+底衬立秩序，镜面带，棱镜水滴饰品；岛 α196 为可读下限（AUDIT5 A7：muted 次级字压黑壁纸岛面须 ≥4.5）。
     //    底衬 α41 冰蓝淡底（原 α128 白压极透面板过曝，整片像选中态；
     //    2026-12-11 实机校准，描边同步 α130→48）。
     //    id 保留 liquid_glass，饰品资产 stem 为 glass）
@@ -116,7 +116,7 @@ constexpr FenceStylePreset kPresets[] = {
      FenceTitleDot::kRing,
      FenceDecor::kCornerGlint, 0xFFFFFFFF,
      FenceOrnament::kDrop, 0xFF2E6B96, 30, "glass",
-     176, 168, 196, 19, 10, 15},
+     196, 168, 196, 19, 10, 15},
 };
 
 }  // namespace
@@ -392,7 +392,7 @@ void RefreshChameleonPalette() {
   FenceStylePreset& p = ChameleonPreset();
   // 成套主题口径：自适应不是第七套配色，而是借材质语言——深色壁纸借
   // 曜石（近实 α240/236/242、斜切刃光、冷发丝边、角刻度、宝石饰品、
-  // r14、紧影），浅色壁纸借云白（高透 α158/142/128、细噪点、镜面带、
+  // r14、紧影），浅色壁纸借云白（高透 α158/156/140、细噪点、镜面带、
   // 折射双层、角折射弧、云朵饰品、r24、柔影）；三停靠/accent/plate/
   // shadow/饰品主色一律由采样色相派生，明暗切换随 chrome 重建生效。
   auto argb = [](int a, COLORREF c) {
@@ -416,10 +416,10 @@ void RefreshChameleonPalette() {
     p.mid_pos = 50;
     p.accent = hsv(0.58, 0.70);
     p.title = hsv(0.42, 0.22);
-    p.alpha = 142;
+    p.alpha = 156;
     p.alpha_top = 158;
-    p.alpha_mid = 142;
-    p.alpha_bottom = 128;
+    p.alpha_mid = 156;
+    p.alpha_bottom = 140;
     p.radius = 24;
     p.specular = 115;
     p.plate = 0x42FFFFFF;  // white .26, cloud plate

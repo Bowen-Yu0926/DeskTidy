@@ -36,10 +36,19 @@ class NotesWindow {
   HWND Hwnd() const { return hwnd_; }
   // Global shortcuts (work even when focus is not on the editor).
   bool TranslateAccel(MSG* msg) const;
+  // IsDialogMessage with an editor guard (AUDIT5 A4): sidebar/font/tab
+  // controls carry WS_TABSTOP so Tab navigation works, but Tab/Enter/
+  // Esc/arrows typed into the editor surface (RichEdit or any WebView)
+  // must never be reinterpreted as dialog navigation.
+  bool HandleDialogKey(MSG* msg);
   bool IsOpen() const;
   // Prompt (save/discard/cancel) for any unsaved edits across tabs.
   // Returns false if the caller should abort the close/exit.
   bool ConfirmCloseAll();
+  // Logoff/shutdown (WM_ENDSESSION): synchronously save the dirty note
+  // (if any) + tab session + view settings, without prompts. The
+  // process may be killed right after, so nothing here may defer.
+  void SaveForEndSession();
 
  private:
   // RAII guard for PDF export: forces the preview WebView to the light

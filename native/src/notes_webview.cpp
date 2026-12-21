@@ -283,7 +283,7 @@ bool LoadImageBytesFromMessage(const std::wstring& data_url,
 bool SaveImageBytesWithDialog(HWND host, const std::vector<BYTE>& raw,
                               bool is_png, const std::wstring& suggested) {
   if (raw.empty()) return false;
-  wchar_t file_buf[MAX_PATH] = {};
+  std::vector<wchar_t> file_buf(32768, L'\0');
   std::wstring name = suggested.empty() ? L"image.png" : suggested;
   if (is_png) {
     const size_t dot = name.find_last_of(L'.');
@@ -296,7 +296,7 @@ bool SaveImageBytesWithDialog(HWND host, const std::vector<BYTE>& raw,
       }
     }
   }
-  wcsncpy_s(file_buf, name.c_str(), _TRUNCATE);
+  wcsncpy_s(file_buf.data(), file_buf.size(), name.c_str(), _TRUNCATE);
 
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
@@ -304,15 +304,15 @@ bool SaveImageBytesWithDialog(HWND host, const std::vector<BYTE>& raw,
   ofn.lpstrFilter =
       L"PNG 图片 (*.png)\0*.png\0JPEG 图片 (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0所有文件 (*.*)\0*.*\0";
   ofn.nFilterIndex = 1;
-  ofn.lpstrFile = file_buf;
-  ofn.nMaxFile = MAX_PATH;
+  ofn.lpstrFile = file_buf.data();
+  ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
   ofn.lpstrTitle = L"图片另存为";
   ofn.lpstrDefExt = L"png";
   ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetSaveFileNameW(&ofn)) {
     return false;
   }
-  std::ofstream ofs(file_buf, std::ios::binary | std::ios::trunc);
+  std::ofstream ofs(file_buf.data(), std::ios::binary | std::ios::trunc);
   if (!ofs.is_open()) return false;
   ofs.write(reinterpret_cast<const char*>(raw.data()),
             static_cast<std::streamsize>(raw.size()));
@@ -670,18 +670,12 @@ bool JsonBoolField(const std::wstring& json, const wchar_t* key, bool fallback) 
 }
 
 bool PathExists(const std::wstring& path) {
-  const DWORD attr = GetFileAttributesW(path.c_str());
+  const DWORD attr = GetFileAttributesW(LongPathForWin32(path).c_str());
   return attr != INVALID_FILE_ATTRIBUTES;
 }
 
 std::wstring FindAsset(const std::wstring& rel) {
-  wchar_t mod[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, mod, MAX_PATH);
-  std::wstring dir = mod;
-  const size_t slash = dir.find_last_of(L"\\/");
-  if (slash != std::wstring::npos) {
-    dir.resize(slash);
-  }
+  const std::wstring dir = NativeExeDir();
   const std::wstring candidates[] = {
       dir + L"\\assets\\" + rel,
       dir + L"\\..\\assets\\" + rel,
