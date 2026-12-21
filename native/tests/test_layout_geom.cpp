@@ -63,11 +63,34 @@ int main() {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   // 1) Automatic heal must NOT reset intentional narrow/wide user sizes.
   {
+    const RECT work = PrimaryWorkArea();
+    const int ww = (std::max)(1, static_cast<int>(work.right - work.left));
+    const int wh = (std::max)(1, static_cast<int>(work.bottom - work.top));
     auto fences = UserResizedSystemRow();
+    // 适配无头 CI runner（如 1024x768）：在窄屏上按工作区比例缩放自定义宽高，
+    // 避免触发正常的 ClampRectToWorkArea 越界裁切而误判。
+    int exp_cw = 1631;
+    int exp_sw = 275;
+    int exp_h = 573;
+    if (ww < 1920 || wh < 600) {
+      exp_h = (std::max)(kFenceMinH, (std::min)(exp_h, wh * 60 / 100));
+      exp_sw = (std::max)(kFenceMinW, ww * 20 / 100);
+      exp_cw = (std::max)(kFenceMinW, ww - exp_sw - 32);
+      fences[0].x = work.left + 8;
+      fences[0].y = work.top;
+      fences[0].w = exp_cw;
+      fences[0].h = exp_h;
+      fences[0].page_geometries[0] = {fences[0].x, fences[0].y, exp_cw, exp_h};
+      fences[1].x = fences[0].x + exp_cw + 8;
+      fences[1].y = work.top;
+      fences[1].w = exp_sw;
+      fences[1].h = exp_h;
+      fences[1].page_geometries[0] = {fences[1].x, fences[1].y, exp_sw, exp_h};
+    }
     HealFenceLayouts(&fences);
-    Expect(fences[0].w == 1631 && fences[0].h == 573,
+    Expect(fences[0].w == exp_cw && fences[0].h == exp_h,
            "heal keeps custom common size");
-    Expect(fences[1].w == 275 && fences[1].h == 573,
+    Expect(fences[1].w == exp_sw && fences[1].h == exp_h,
            "heal keeps custom side size");
   }
 

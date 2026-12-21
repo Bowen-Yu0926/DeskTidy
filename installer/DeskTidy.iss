@@ -340,8 +340,8 @@ begin
       if MsgBox('未检测到 Microsoft Edge WebView2 Runtime。' + #13#10 +
                 'DeskTidy 的设置、帮助、DeskNote 编辑与 SSH 终端需要它' +
                 '（Windows 11 与多数 Windows 10 已自带）。' + #13#10#13#10 +
-                '是 = 打开官方下载页，先装 Runtime 再重新运行本安装包' +
-                #13#10 + '否 = 继续安装（上述界面可能无法显示）',
+                '是 = 打开官方下载页，先装 Runtime 再重新运行本安装包' + #13#10 +
+                '否 = 继续安装（上述界面可能无法显示）',
                 mbConfirmation, MB_YESNO) = IDYES then
       begin
         ShellExec('open',
