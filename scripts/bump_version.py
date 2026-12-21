@@ -1,7 +1,18 @@
-"""Sync release version across VERSION / Inno / runtime (no auto-bump).
+"""Sync release version across every version surface (no auto-bump).
 
 Packaging keeps the current version. Pass --bump only when the user
 explicitly asks to raise the version number.
+
+Surfaces kept in sync (AUDIT3 P1-6 — deskterm_version.rc and the
+README/intro-page badges used to be manual and drifted):
+  VERSION, installer/DeskTidy.iss (the only installer),
+  native/src/{version,desknote_version,deskterm_version}.rc,
+  README.md (badge + footer), docs/desktidy.html (header comment,
+  eyebrow, download chip/link/filename, footer),
+  docs/desknote.html (header comment, badge, footer),
+  update_check.cpp compile-time fallbacks.
+A missing pattern is a hard error, not a silent skip: if a surface
+moves, this script must be updated in the same commit.
 """
 
 from __future__ import annotations
@@ -14,9 +25,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "VERSION"
 ISS_FILE = ROOT / "installer" / "DeskTidy.iss"
-ISS_NATIVE_FILE = ROOT / "installer" / "DeskTidyNative.iss"
-VERSION_RC = ROOT / "native" / "src" / "version.rc"
-DESKNOTE_VERSION_RC = ROOT / "native" / "src" / "desknote_version.rc"
+VERSION_RCS = [
+    ROOT / "native" / "src" / "version.rc",
+    ROOT / "native" / "src" / "desknote_version.rc",
+    ROOT / "native" / "src" / "deskterm_version.rc",
+]
+README_FILE = ROOT / "README.md"
+DESKTIDY_HTML = ROOT / "docs" / "desktidy.html"
+DESKNOTE_HTML = ROOT / "docs" / "desknote.html"
+
+VER = r"\d+\.\d+\.\d+"
 
 
 def parse_version(raw: str) -> tuple[int, int, int]:
@@ -44,50 +62,74 @@ def read_current() -> str:
     return "1.0.0"
 
 
-def sync_iss(path: Path, version: str) -> None:
+def sub_required(text: str, pattern: str, repl: str, where: str,
+                 count: int = 0) -> str:
+    updated, n = re.subn(pattern, repl, text, count=count)
+    if n == 0:
+        raise SystemExit(
+            f"bump_version: pattern not found in {where}: {pattern!r} "
+            "(version surface moved? update scripts/bump_version.py)")
+    return updated
+
+
+def sync_file(path: Path, subs: list[tuple[str, str]]) -> None:
     if not path.exists():
-        return
+        raise SystemExit(f"bump_version: missing version surface {path}")
     text = path.read_text(encoding="utf-8")
-    updated = re.sub(
-        r'#define MyAppVersion "[^"]+"',
-        f'#define MyAppVersion "{version}"',
-        text,
-        count=1,
-    )
-    path.write_text(updated, encoding="utf-8")
+    for pattern, repl in subs:
+        text = sub_required(text, pattern, repl, str(path.relative_to(ROOT)))
+    path.write_text(text, encoding="utf-8")
+
+
+def sync_iss(path: Path, version: str) -> None:
+    sync_file(path, [(r'#define MyAppVersion "[^"]+"',
+                      f'#define MyAppVersion "{version}"')])
 
 
 def sync_version_rc(path: Path, version: str) -> None:
-    if not path.exists():
-        return
     major, minor, patch = parse_version(version)
-    text = path.read_text(encoding="utf-8")
-    text = re.sub(
-        r"FILEVERSION\s+\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+",
-        f"FILEVERSION {major},{minor},{patch},0",
-        text,
-        count=1,
-    )
-    text = re.sub(
-        r"PRODUCTVERSION\s+\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+",
-        f"PRODUCTVERSION {major},{minor},{patch},0",
-        text,
-        count=1,
-    )
-    text = re.sub(
-        r'VALUE "FileVersion", "[^"]*"',
-        f'VALUE "FileVersion", "{version}"',
-        text,
-        count=1,
-    )
-    text = re.sub(
-        r'VALUE "ProductVersion", "[^"]*"',
-        f'VALUE "ProductVersion", "{version}"',
-        text,
-        count=1,
-    )
-    # Fallback strings in update_check.cpp stay as last-resort only; rc is truth.
-    path.write_text(text, encoding="utf-8")
+    sync_file(path, [
+        (r"FILEVERSION\s+\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+",
+         f"FILEVERSION {major},{minor},{patch},0"),
+        (r"PRODUCTVERSION\s+\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+",
+         f"PRODUCTVERSION {major},{minor},{patch},0"),
+        (r'VALUE "FileVersion", "[^"]*"',
+         f'VALUE "FileVersion", "{version}"'),
+        (r'VALUE "ProductVersion", "[^"]*"',
+         f'VALUE "ProductVersion", "{version}"'),
+    ])
+
+
+def sync_readme(version: str) -> None:
+    sync_file(README_FILE, [
+        (rf"badge/version-{VER}-blue", f"badge/version-{version}-blue"),
+        (rf"当前版本 \*\*{VER}\*\*", f"当前版本 **{version}**"),
+    ])
+
+
+def sync_desktidy_html(version: str) -> None:
+    sync_file(DESKTIDY_HTML, [
+        (rf"当前 {VER}。", f"当前 {version}。"),
+        (rf'(<p class="eyebrow">[^<]*· v){VER}(</p>)',
+         rf"\g<1>{version}\g<2>"),
+        (rf'(<span class="chip">v){VER}(</span>)',
+         rf"\g<1>{version}\g<2>"),
+        (rf"releases/download/v{VER}/DeskTidy_Setup_{VER}\.exe",
+         f"releases/download/v{version}/DeskTidy_Setup_{version}.exe"),
+        (rf"DeskTidy_Setup_{VER}\.exe", f"DeskTidy_Setup_{version}.exe"),
+        (rf"(Windows 桌面整理助手 · v){VER}(</div>)",
+         rf"\g<1>{version}\g<2>"),
+    ])
+
+
+def sync_desknote_html(version: str) -> None:
+    sync_file(DESKNOTE_HTML, [
+        (rf"当前 {VER}。", f"当前 {version}。"),
+        (rf'(<span class="version-badge">v){VER}(</span>)',
+         rf"\g<1>{version}\g<2>"),
+        (rf"(与 DeskTidy 手册分开）· v){VER}(</div>)",
+         rf"\g<1>{version}\g<2>"),
+    ])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,9 +159,11 @@ def main(argv: list[str] | None = None) -> int:
     version = format_version(major, minor, patch)
     VERSION_FILE.write_text(f"{version}\n", encoding="utf-8")
     sync_iss(ISS_FILE, version)
-    sync_iss(ISS_NATIVE_FILE, version)
-    for rc in (VERSION_RC, DESKNOTE_VERSION_RC):
+    for rc in VERSION_RCS:
         sync_version_rc(rc, version)
+    sync_readme(version)
+    sync_desktidy_html(version)
+    sync_desknote_html(version)
     # Keep update_check.cpp compile-time fallbacks aligned (not 0.0.0).
     uc = ROOT / "native" / "src" / "update_check.cpp"
     if uc.exists():

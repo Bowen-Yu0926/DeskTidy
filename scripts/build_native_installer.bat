@@ -8,7 +8,7 @@ echo.
 
 cd /d "%~dp0.."
 
-echo [1/3] Building desktidy_native.exe + deskNote.exe ...
+echo [1/3] Building desktidy_native.exe + deskNote.exe + deskTerm.exe ...
 call native\build.bat %*
 if errorlevel 1 (
   echo Native build failed.
@@ -19,7 +19,13 @@ set "APP_VERSION="
 if exist VERSION (
     set /p APP_VERSION=<VERSION
 )
-if "!APP_VERSION!"=="" set "APP_VERSION=4.0.31"
+rem No hardcoded fallback version: a missing/empty VERSION must fail
+rem loudly instead of stamping a stale version into the package name
+rem and AppVersion while the exes carry another (AUDIT3 P1-6).
+if "!APP_VERSION!"=="" (
+  echo ERROR: VERSION file missing or empty; cannot stamp installer.
+  exit /b 1
+)
 echo Version: !APP_VERSION!
 
 echo.

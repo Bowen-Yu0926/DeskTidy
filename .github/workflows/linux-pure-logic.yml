@@ -1,0 +1,69 @@
+name: Linux Pure-Logic Gate
+
+# The native app builds only on Windows (build-check.yml), but the
+# header-only pure-logic modules (guards/models) compile anywhere.
+# This job is the static-analysis / coverage / warning gate for that
+# surface: -Wall -Wextra -Werror + ASan/UBSan test runs, per-header
+# coverage floors (scripts/check_linux_pure_logic.py), cppcheck and
+# clang-tidy (.clang-tidy). Win32 TUs are out of scope here by design;
+# widen the analysed set as modules are extracted to pure headers.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'native/src/**'
+      - 'native/tests/**'
+      - 'scripts/check_linux_pure_logic.py'
+      - '.clang-tidy'
+      - '.github/workflows/linux-pure-logic.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'native/src/**'
+      - 'native/tests/**'
+      - 'scripts/check_linux_pure_logic.py'
+      - '.clang-tidy'
+      - '.github/workflows/linux-pure-logic.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-pure-logic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pure-logic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install static-analysis tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cppcheck clang-tidy
+
+      - name: Build+run pure-logic tests, enforce coverage floors
+        run: python3 scripts/check_linux_pure_logic.py
+
+      - name: cppcheck (extracted model headers via their test TUs)
+        run: |
+          cppcheck --enable=warning,performance,portability \
+            --error-exitcode=1 --std=c++17 --quiet \
+            --suppress=missingIncludeSystem \
+            -I native/src \
+            native/tests/test_notes_text_model.cpp \
+            native/tests/test_pin_store_model.cpp \
+            native/tests/test_app_prefs_parse.cpp \
+            native/tests/test_notes_cloud_model.cpp
+
+      - name: clang-tidy (checks/warnings-as-errors from .clang-tidy)
+        run: |
+          clang-tidy \
+            native/tests/test_notes_text_model.cpp \
+            native/tests/test_pin_store_model.cpp \
+            native/tests/test_app_prefs_parse.cpp \
+            native/tests/test_notes_cloud_model.cpp \
+            -- -std=c++17 -I native/src

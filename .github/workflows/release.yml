@@ -19,8 +19,17 @@ on:
 permissions:
   contents: write
 
+# Serialize releases per ref, but never cancel one in flight: a cancelled
+# release can leave a half-uploaded GitHub Release / unsigned assets.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-release:
+    # Installer build + tests + signing; fail a hung job instead of
+    # burning the 6h default.
+    timeout-minutes: 60
     # Use the Windows Server 2022 image: it ships with VS2022, which matches
     # the fixed "Visual Studio 17 2022" CMake generator in native/build.bat.
     # windows-latest currently maps to a VS2026-only image where CMake cannot
@@ -126,7 +135,7 @@ jobs:
       - name: Run all native tests
         shell: pwsh
         run: |
-          # All 13 headless test targets from native/CMakeLists.txt, including
+          # All 18 headless test targets from native/CMakeLists.txt, including
           # test_update_verify: Ed25519 verify is a security boundary — fail
           # the release, not the user's updater, if the vendored TweetNaCl or
           # glue is broken. The installer build uses --release-only (skips
@@ -143,6 +152,7 @@ jobs:
             'test_update_asset',
             'test_json_unescape',
             'test_elevated_write',
+            'test_elevated_pending_guard',
             'test_docx_export',
             'test_update_verify',
             'test_store_guard',
@@ -152,7 +162,10 @@ jobs:
             'test_ssh_core',
             'test_ssh_sync',
             'test_vault_session_guard',
-            'test_screen_record_name'
+            'test_screen_record_name',
+            'test_security_guards',
+            'test_pet_pack_guard',
+            'test_desktop_refresh_guard'
           )
           $failed = @()
           foreach ($t in $tests) {

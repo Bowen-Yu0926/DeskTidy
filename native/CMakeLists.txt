@@ -4,6 +4,16 @@ project(DeskTidyNative LANGUAGES C CXX RC)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Static CRT (/MT, AUDIT3 P1-2): the installer ships no VC++ redist
+# and a clean Win10 without one failed to start the /MD build with a
+# missing-DLL error. All prebuilt deps are either in-tree (argon2,
+# tweetnacl) or the WebView2 static loader, so nothing needs a
+# shared CRT heap across the three processes. Debug keeps /MTd.
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY
+      "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 # ARGON2_NO_THREADS: fill lanes sequentially; hash still matches Python
 # argon2-cffi (parallelism=2 defines lanes, not a wire-format change).
 set(ARGON2_SOURCES
@@ -415,7 +425,6 @@ add_custom_command(TARGET desktidy_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/overlays/search.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/overlays/search.html
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/pets
           $<TARGET_FILE_DIR:desktidy_native>/assets/pets
@@ -493,9 +502,22 @@ add_executable(test_elevated_write
 )
 target_include_directories(test_elevated_write PRIVATE src)
 target_compile_definitions(test_elevated_write PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(test_elevated_write PRIVATE user32 shell32 ole32 advapi32)
+target_link_libraries(test_elevated_write PRIVATE user32 shell32 ole32 advapi32 bcrypt)
 if(MSVC)
   target_compile_options(test_elevated_write PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Elevated pending binding (AUDIT3 P0-2): elevated_pending_guard.h is
+# header-only pure logic (SHA-256 commitment, freshness, dangerous
+# targets), no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_elevated_pending_guard.cpp
+add_executable(test_elevated_pending_guard
+  tests/test_elevated_pending_guard.cpp
+)
+target_include_directories(test_elevated_pending_guard PRIVATE src)
+target_compile_definitions(test_elevated_pending_guard PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_elevated_pending_guard PRIVATE /W4 /permissive- /utf-8)
 endif()
 
 add_executable(test_docx_export
@@ -635,4 +657,115 @@ target_compile_definitions(test_screen_record_name PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
   target_compile_options(test_screen_record_name PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Security guards (AUDIT3 security batch): security_guards.h is header-only
+# pure logic (WM_COPYDATA decoding, IPC token envelope + whitelists, path
+# containment, zip-entry validation, WebView URI allowlists), no Win32 —
+# also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_security_guards.cpp
+add_executable(test_security_guards
+  tests/test_security_guards.cpp
+)
+target_include_directories(test_security_guards PRIVATE src)
+target_compile_definitions(test_security_guards PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_security_guards PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# DeskNote title model (AUDIT2/3 标题强插/清空复活/## 降级/源码往返):
+# notes_title_model.h is header-only pure logic, no Win32 — also runs on
+# Linux: g++ -std=c++17 -I native/src native/tests/test_notes_title_model.cpp
+add_executable(test_notes_title_model
+  tests/test_notes_title_model.cpp
+)
+target_include_directories(test_notes_title_model PRIVATE src)
+target_compile_definitions(test_notes_title_model PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_notes_title_model PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# DeskNote text/path model (notes_window split step 1): notes_text_model.h
+# is header-only pure logic, no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_notes_text_model.cpp
+add_executable(test_notes_text_model
+  tests/test_notes_text_model.cpp
+)
+target_include_directories(test_notes_text_model PRIVATE src)
+target_compile_definitions(test_notes_text_model PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_notes_text_model PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Pin store model (zero-test data module): pin_store_model.h is header-only
+# pure logic (key normalisation, pins.json parse/serialise), no Win32 —
+# also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_pin_store_model.cpp
+add_executable(test_pin_store_model
+  tests/test_pin_store_model.cpp
+)
+target_include_directories(test_pin_store_model PRIVATE src)
+target_compile_definitions(test_pin_store_model PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_pin_store_model PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# App-prefs parsing (zero-test data module): app_prefs_parse.h is
+# header-only pure logic (field scan, hostile int tokens), no Win32 —
+# also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_app_prefs_parse.cpp
+add_executable(test_app_prefs_parse
+  tests/test_app_prefs_parse.cpp
+)
+target_include_directories(test_app_prefs_parse PRIVATE src)
+target_compile_definitions(test_app_prefs_parse PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_app_prefs_parse PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Notes cloud-sync model (zero-test data/security module):
+# notes_cloud_model.h is header-only pure logic (normalisation,
+# fingerprint, cross-account guards), no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_notes_cloud_model.cpp
+add_executable(test_notes_cloud_model
+  tests/test_notes_cloud_model.cpp
+)
+target_include_directories(test_notes_cloud_model PRIVATE src)
+target_compile_definitions(test_notes_cloud_model PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_notes_cloud_model PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Pet pack guard (AUDIT3 pet P1s): pet_pack_guard.h is header-only pure
+# logic (custom-pack limits, flat-name parsing, scaled tiers, memory
+# budget estimate), no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_pet_pack_guard.cpp
+add_executable(test_pet_pack_guard
+  tests/test_pet_pack_guard.cpp
+)
+target_include_directories(test_pet_pack_guard PRIVATE src)
+target_compile_definitions(test_pet_pack_guard PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_pet_pack_guard PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# Desktop refresh guard (perf batch): desktop_refresh_guard.h is
+# header-only pure logic (debounce max-wait, background-scan coalescing,
+# allocation-free path identity), no Win32 — also runs on Linux:
+#   g++ -std=c++17 -I native/src native/tests/test_desktop_refresh_guard.cpp
+add_executable(test_desktop_refresh_guard
+  tests/test_desktop_refresh_guard.cpp
+)
+target_include_directories(test_desktop_refresh_guard PRIVATE src)
+target_compile_definitions(test_desktop_refresh_guard PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+  target_compile_options(test_desktop_refresh_guard PRIVATE /W4 /permissive- /utf-8)
 endif()

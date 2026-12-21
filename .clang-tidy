@@ -1,0 +1,17 @@
+# Static-analysis gate for the header-only pure-logic modules.
+# The Win32 translation units cannot be parsed by clang-tidy on Linux,
+# so CI runs this only over the model/guard test TUs and filters
+# diagnostics to the extracted model headers (HeaderFilterRegex).
+# Widen the filter header-by-header as modules are extracted; do not
+# weaken the check set to make a change pass.
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  portability-*,
+  -bugprone-easily-swappable-parameters,
+  -performance-unnecessary-value-param
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'native/src/(notes_text_model|pin_store_model|app_prefs_parse|notes_cloud_model)\.h'
+FormatStyle: none
