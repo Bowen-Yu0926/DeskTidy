@@ -52,7 +52,8 @@ void KillOtherNativeInstances() {
         continue;
       }
       if (_wcsicmp(pe.szExeFile, L"desktidy_native.exe") != 0 &&
-          _wcsicmp(pe.szExeFile, L"deskNote.exe") != 0) {
+          _wcsicmp(pe.szExeFile, L"deskNote.exe") != 0 &&
+          _wcsicmp(pe.szExeFile, L"deskTerm.exe") != 0) {
         continue;
       }
       HANDLE proc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
@@ -175,6 +176,117 @@ void DeleteFileBestEffort(const std::wstring& path) {
   }
   SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
   DeleteFileW(path.c_str());
+}
+
+
+// ---- Retired feature data cleanup (todos + meeting minutes) -------------
+// Both features were removed 2026-12-21; on startup, delete their leftover
+// data files (user-confirmed). Idempotent: missing files are skipped, any
+// failure is logged and never blocks startup, no UI. Safety boundary: only
+// the program's own known paths / file names. For the minutes folder taken
+// from minutes.json, only files matching the generated name pattern
+// YYYYMMDD_NNN.(md|rtf|docx) are deleted — never a whole-directory wipe of
+// a user-pointed folder.
+
+bool IsMinutesFileName(const std::wstring& name) {
+  // YYYYMMDD_NNN.md / .rtf / .docx (serial from old NextSerial, %03d —
+  // the shortest name, .md, is 15 chars; serials past 999 grow a digit).
+  if (name.size() < 15) return false;
+  for (int i = 0; i < 8; ++i) {
+    if (name[i] < L'0' || name[i] > L'9') return false;
+  }
+  if (name[8] != L'_') return false;
+  size_t i = 9;
+  while (i < name.size() && name[i] >= L'0' && name[i] <= L'9') ++i;
+  if (i - 9 < 3 || i >= name.size() || name[i] != L'.') return false;
+  const std::wstring ext = name.substr(i + 1);
+  return _wcsicmp(ext.c_str(), L"md") == 0 ||
+         _wcsicmp(ext.c_str(), L"rtf") == 0 ||
+         _wcsicmp(ext.c_str(), L"docx") == 0;
+}
+
+int DeleteMinutesPatternFiles(const std::wstring& dir) {
+  if (dir.empty()) return 0;
+  const DWORD attr = GetFileAttributesW(dir.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES ||
+      !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
+      (attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    return 0;
+  }
+  int removed = 0;
+  WIN32_FIND_DATAW fd{};
+  const HANDLE h = FindFirstFileW(JoinPath(dir, L"*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    if (!IsMinutesFileName(fd.cFileName)) continue;
+    const std::wstring path = JoinPath(dir, fd.cFileName);
+    SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (DeleteFileW(path.c_str())) {
+      ++removed;
+    } else {
+      LogLine(L"[cleanup] retired minutes file delete failed: %s",
+              path.c_str());
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  return removed;
+}
+
+// Read "folder" out of minutes.json (UTF-8, minimal parse + unescape).
+std::wstring ReadMinutesFolderCfg(const std::wstring& cfg_path) {
+  HANDLE f = CreateFileW(cfg_path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                         nullptr);
+  if (f == INVALID_HANDLE_VALUE) return {};
+  std::string raw;
+  char buf[4096];
+  DWORD got = 0;
+  while (ReadFile(f, buf, sizeof(buf), &got, nullptr) && got > 0) {
+    raw.append(buf, got);
+    if (raw.size() > 65536) break;
+  }
+  CloseHandle(f);
+  const size_t key = raw.find("\"folder\"");
+  if (key == std::string::npos) return {};
+  size_t colon = raw.find(':', key);
+  if (colon == std::string::npos) return {};
+  size_t open = raw.find('"', colon);
+  if (open == std::string::npos) return {};
+  std::string value;
+  for (size_t i = open + 1; i < raw.size(); ++i) {
+    if (raw[i] == '\\' && i + 1 < raw.size()) {
+      value.push_back(raw[i + 1]);
+      ++i;
+    } else if (raw[i] == '"') {
+      break;
+    } else {
+      value.push_back(raw[i]);
+    }
+  }
+  std::wstring folder = WidenUtf8(value);
+  while (!folder.empty() &&
+         (folder.front() == L'"' || folder.front() == L' ' ||
+          folder.front() == L'\t')) {
+    folder.erase(folder.begin());
+  }
+  while (!folder.empty() &&
+         (folder.back() == L'"' || folder.back() == L' ' ||
+          folder.back() == L'\t')) {
+    folder.pop_back();
+  }
+  if (folder == L"." || folder == L"\\\"\\\"") folder.clear();
+  return folder;
+}
+
+bool DeleteKnownFile(const std::wstring& path) {
+  if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return false;
+  }
+  SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+  if (DeleteFileW(path.c_str())) return true;
+  LogLine(L"[cleanup] retired data delete failed: %s", path.c_str());
+  return false;
 }
 
 // ---- In-use wallpaper rescue -------------------------------------------
@@ -343,7 +455,7 @@ void DeleteDirExceptFile(const std::wstring& dir,
 // Purge config / cache / snapshots / logs / webview2-* while preserving user
 // (wallpapers/ + wallpaper.json below are legacy leftovers of the wallpaper
 // feature removed 2026-12-10; purging them here is the only remaining use.)
-// documents (笔记 / 录屏 / 纪要 / notes / todos).
+// documents (笔记 / 录屏 / notes).
 void CleanNativeDataDir() {
   const std::wstring base = NativeDataDir();
   // P2-2: portable mode uses `<exe>\data` (no DeskTidyNative in path).
@@ -406,6 +518,8 @@ void CleanNativeDataDir() {
       L"last_settings_push_meta.txt",
       L"last_toggle.txt",
       L"todos_geo.json",
+      L"todos.json",
+      L"todos.txt",
       L"pet.json",
       L"pet.png",
   };
@@ -414,11 +528,66 @@ void CleanNativeDataDir() {
     DeleteFileBestEffort(p);
     DeleteFileBestEffort(p + L".bak");
   }
-  LogLine(L"[cleanup] 已清理数据目录（保留 笔记/录屏/纪要 等用户文档）：%s",
+  LogLine(L"[cleanup] 已清理数据目录（保留 笔记/录屏 等用户文档）：%s",
           base.c_str());
 }
 
 }  // namespace
+
+
+void CleanRetiredFeatureData() {
+  int removed = 0;
+  const std::wstring base = NativeDataDir();
+  if (!base.empty()) {
+    // Todos: data + geometry + legacy text + WebView profile.
+    const wchar_t* todo_files[] = {L"todos.json", L"todos.json.bak",
+                                   L"todos.txt", L"todos_geo.json",
+                                   L"todos_geo.json.bak"};
+    for (const wchar_t* f : todo_files) {
+      if (DeleteKnownFile(JoinPath(base, f))) ++removed;
+    }
+    const std::wstring webview_todo = JoinPath(base, L"webview2-todo");
+    if (GetFileAttributesW(webview_todo.c_str()) !=
+        INVALID_FILE_ATTRIBUTES) {
+      DeleteDirBestEffort(webview_todo);
+      ++removed;
+    }
+    // Minutes: config-pointed folder first (pattern files only), then
+    // the config itself.
+    const std::wstring cfg = JoinPath(base, L"minutes.json");
+    const std::wstring cfg_folder = ReadMinutesFolderCfg(cfg);
+    if (!cfg_folder.empty()) {
+      removed += DeleteMinutesPatternFiles(cfg_folder);
+    }
+    if (DeleteKnownFile(cfg)) ++removed;
+    if (DeleteKnownFile(cfg + L".bak")) ++removed;
+  }
+  // Legacy Python todos import source: %USERPROFILE%\.desktidy\todos.json
+  wchar_t profile[MAX_PATH] = {};
+  if (GetEnvironmentVariableW(L"USERPROFILE", profile,
+                              static_cast<DWORD>(std::size(profile))) > 0) {
+    const std::wstring legacy =
+        JoinPath(JoinPath(profile, L".desktidy"), L"todos.json");
+    if (DeleteKnownFile(legacy)) ++removed;
+  }
+  // Default minutes folder beside the exe: pattern files only, then the
+  // folder itself if it is now empty (RemoveDirectory fails harmlessly
+  // when other files remain).
+  const std::wstring default_minutes = JoinPath(NativeExeDir(), L"纪要");
+  removed += DeleteMinutesPatternFiles(default_minutes);
+  // A junction/symlink named 纪要 is the user's own arrangement — the
+  // pattern delete above already refused to enter it; do not remove the
+  // link itself either.
+  const DWORD dm_attr = GetFileAttributesW(default_minutes.c_str());
+  if (dm_attr != INVALID_FILE_ATTRIBUTES &&
+      !(dm_attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    RemoveDirectoryW(default_minutes.c_str());
+  }
+  if (removed > 0) {
+    LogLine(L"[cleanup] retired todos/minutes data removed: %d item(s)",
+            removed);
+  }
+}
 
 void RunNativeCleanup(HWND owner) {
   const MistMsgResult wipe = MistMessage(

@@ -703,10 +703,11 @@ bool ParseAndWrite(const std::string& json) {
     state.current_page = 0;
   }
 
-  if (!SaveAppState(state)) {
+  // Python 迁移是显式权威覆盖：以下 Save* 均 force，绕过降级守卫。
+  if (!SaveAppState(state, /*force=*/true)) {
     return false;
   }
-  if (!SavePins(pins)) {
+  if (!SavePins(pins, /*force=*/true)) {
     return false;
   }
 
@@ -736,7 +737,7 @@ bool ParseAndWrite(const std::string& json) {
       }
     }
     if (!folders.empty()) {
-      SavePageFolders(folders);
+      SavePageFolders(folders, /*force=*/true);
     }
   }
 
@@ -751,7 +752,7 @@ bool ParseAndWrite(const std::string& json) {
       for (const auto& s : wl) {
         names.push_back(WidenUtf8(s));
       }
-      SaveWhitelist(names);
+      SaveWhitelist(names, /*allow_empty=*/false, /*force=*/true);
     }
   }
   return true;
@@ -857,17 +858,9 @@ void MigratePythonPrefs(const std::string& json) {
       prefs.notepad_folder = WidenUtf8(folder);
     }
   }
-  const std::string minutes = FindNestedObject(json, "meeting_minutes");
-  if (!minutes.empty()) {
-    FindBool(minutes, "enabled", &prefs.minutes_enabled);
-  }
   const std::string calc = FindNestedObject(json, "calculator");
   if (!calc.empty()) {
     FindBool(calc, "enabled", &prefs.calculator_enabled);
-  }
-  const std::string todos = FindNestedObject(json, "desktop_todos");
-  if (!todos.empty()) {
-    FindBool(todos, "enabled", &prefs.todos_enabled);
   }
 
   const std::string dock = FindNestedObject(json, "dock");
@@ -947,7 +940,7 @@ void MigratePythonPrefs(const std::string& json) {
         }
       }
     }
-    SaveHotkeys(defs);
+    SaveHotkeys(defs, /*force=*/true);
   }
 
   // Pet: Python desktop_pet → pet.json (native PetWindow::PersistPrefs shape).

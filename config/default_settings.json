@@ -52,18 +52,11 @@
     "max_depth": 12,
     "threads": 2
   },
-  "meeting_minutes": {
-    "enabled": false,
-    "folder": ""
-  },
   "notepad": {
     "enabled": true,
     "folder": ""
   },
   "calculator": {
-    "enabled": false
-  },
-  "desktop_todos": {
     "enabled": false
   },
   "account_vault": {
