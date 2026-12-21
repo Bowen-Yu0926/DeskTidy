@@ -637,6 +637,12 @@ bool CollectLocalBundle(Bundle* out, std::string* err) {
   std::map<std::string, std::string> path_to_name;
   std::map<std::string, std::string> name_to_sha;  // 只存哈希，不留明文副本
   for (sshcore::SshHost& host : bundle.store.hosts) {
+    if (sshcore::EffectiveAuthMode(host) == "password") {
+      // 密码模式残留私钥路径不采集上云（argv 本就忽略它），
+      // 包内清掉引用，避免用户以为已停用的私钥长期留云端。
+      host.identity_file.clear();
+      continue;
+    }
     if (host.identity_file.empty()) continue;
     const std::string source_path = host.identity_file;
     auto seen = path_to_name.find(source_path);
@@ -657,6 +663,12 @@ bool CollectLocalBundle(Bundle* out, std::string* err) {
     if (dup == name_to_sha.end()) {
       name_to_sha[name] = Sha256Hex(content);
       bundle.keys.push_back(KeyFile{name, content});
+    } else if (dup->second != Sha256Hex(content)) {
+      // 托管名哈希后缀碰撞：绝不把第二把钥静默映射成第一把。
+      SecureWipe(&content);
+      WipeBundle(&bundle);
+      if (err) *err = "私钥托管名冲突，已取消同步，请改名后重试";  // i18n-exempt: engine status, same class as baseline sync errors
+      return false;
     }
     SecureWipe(&content);
     path_to_name[source_path] = name;
@@ -670,6 +682,8 @@ bool CollectLocalBundle(Bundle* out, std::string* err) {
   return true;
 }
 
+void PruneManagedKeys(const sshcore::StoreData& data);
+
 // 应用：私钥写 ssh_keys\（ACL 仅当前用户），被覆盖的旧钥先备份
 // <name>.conflict-<unix>（同样收紧 ACL）；主机库经 DPAPI 落盘。
 bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
@@ -679,14 +693,28 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
     if (err) *err = "主机库处于保护模式，无法恢复";
     return false;
   }
-  if (bundle.store.hosts.empty() && !store.data.hosts.empty()) {
-    if (err) *err = "云端包为空，拒绝覆盖本地主机";
-    return false;
-  }
+  // 空主机包：引擎已按 vv 支配/用户明确选择判定合法性（删光
+  // 主机须能传播）；本地托管钥由下方 Prune 移入备份区保留，
+  // 不无备份删除。
   const std::wstring keys_dir = SshKeysDir();
   CreateDirectoryW(NativeDataDir().c_str(), nullptr);
   CreateDirectoryW(keys_dir.c_str(), nullptr);
   std::map<std::string, std::wstring> name_to_path;
+  struct WrittenKey {
+    std::wstring path;
+    std::wstring backup;  // 空 = 原先不存在
+  };
+  std::vector<WrittenKey> written;
+  auto rollback_keys = [&written] {
+    for (const WrittenKey& w : written) {
+      if (!w.backup.empty()) {
+        MoveFileExW(w.backup.c_str(), w.path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING);
+      } else {
+        DeleteFileW(w.path.c_str());
+      }
+    }
+  };
   for (const KeyFile& key : bundle.keys) {
     if (!IsValidKeyName(key.name)) {
       if (err) *err = "私钥文件名不合法，已取消恢复";
@@ -694,15 +722,18 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
     }
     const std::wstring path = JoinPath(keys_dir, WidenUtf8(key.name));
     std::string existing;
-    if (keep_both_backup && ReadKeyFileBytes(path, &existing) &&
-        existing != key.content) {
-      const std::wstring backup =
-          path + L".conflict-" +
-          std::to_wstring(static_cast<long long>(std::time(nullptr)));
+    const bool existed = ReadKeyFileBytes(path, &existing);
+    std::wstring backup;
+    if (existed && existing != key.content) {
+      backup = path + L".conflict-" +
+               std::to_wstring(static_cast<long long>(std::time(nullptr))) +
+               L"-" + WidenUtf8(NewSshHostId().substr(0, 6));
       // 备份失败则中止：保留两份是冲突处理的前提，不能先覆盖再说。
+      // keep_both_backup=false 时备份仅作事务回滚，成功后删除。
       if (!AtomicWriteUtf8File(backup, existing, /*keep_bak=*/false,
                                /*restrict_owner=*/true)) {
         SecureWipe(&existing);
+        rollback_keys();
         if (err) *err = "备份本地私钥失败，已取消恢复";
         return false;
       }
@@ -710,9 +741,15 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
     SecureWipe(&existing);
     if (!AtomicWriteUtf8File(path, key.content, /*keep_bak=*/false,
                              /*restrict_owner=*/true)) {
+      if (!backup.empty()) {
+        MoveFileExW(backup.c_str(), path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING);
+      }
+      rollback_keys();
       if (err) *err = "私钥写入失败";
       return false;
     }
+    written.push_back(WrittenKey{path, backup});
     name_to_path[key.name] = path;
   }
   sshcore::StoreData restored = bundle.store;
@@ -722,6 +759,7 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
       const std::string name = host.identity_file.substr(prefix.size());
       const auto it = name_to_path.find(name);
       if (it == name_to_path.end()) {
+        rollback_keys();
         if (err) *err = "恢复包缺少主机引用的私钥";
         return false;
       }
@@ -735,9 +773,114 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
   restored.settings.win_h = store.data.settings.win_h;
   store.data = std::move(restored);
   if (!store.Save(/*allow_empty=*/bundle.store.hosts.empty())) {
+    rollback_keys();
     if (err) *err = "主机库保存失败";
     return false;
   }
+  if (!keep_both_backup) {
+    for (const WrittenKey& w : written) {
+      if (!w.backup.empty()) DeleteFileW(w.backup.c_str());
+    }
+  }
+  PruneManagedKeys(store.data);
+  return true;
+}
+
+// 托管私钥名形如 <base>-<8 位 hex>（MakeBundleKeyName）；只清
+// 这种名字的文件，用户自放进 ssh_keys 的其他文件不动，冲突
+// 备份（.conflict-<unix>）保留。
+bool IsManagedKeyFileName(const std::string& name) {
+  if (name.size() < 10 || name[name.size() - 9] != '-') return false;
+  for (size_t i = name.size() - 8; i < name.size(); ++i) {
+    const char c = name[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return IsValidKeyName(name);
+}
+
+// 删除主机/换认证/换新私钥后，托管目录里不再被任何主机引用
+// 的旧钥清理（云端包只含被引用私钥，下次上传即同步清理；
+// 本地托管副本同步清，不留孤儿私钥）。
+void PruneManagedKeys(const sshcore::StoreData& data) {
+  const std::wstring keys_dir = SshKeysDir();
+  std::map<std::string, bool> referenced;
+  for (const sshcore::SshHost& host : data.hosts) {
+    const std::string& path = host.identity_file;
+    const size_t slash = path.find_last_of("/\\");
+    if (slash != std::string::npos) {
+      referenced[path.substr(slash + 1)] = true;
+    }
+  }
+  WIN32_FIND_DATAW fd{};
+  HANDLE find = FindFirstFileW(JoinPath(keys_dir, L"*").c_str(), &fd);
+  if (find == INVALID_HANDLE_VALUE) return;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    const std::string name = NarrowUtf8(fd.cFileName);
+    if (!IsManagedKeyFileName(name) || referenced.count(name)) continue;
+    // 不无备份删除唯一私钥副本（冲突保留钥/本地独有钥可能
+    // 无主机引用）：移入 pruned-backup 保留，清理入口见 P2。
+    const std::wstring backup_dir = JoinPath(keys_dir, L"pruned-backup");
+    CreateDirectoryW(backup_dir.c_str(), nullptr);
+    const std::wstring dest =
+        JoinPath(backup_dir,
+                 std::wstring(fd.cFileName) + L"." +
+                     std::to_wstring(
+                         static_cast<long long>(std::time(nullptr))) +
+                     L"-" + WidenUtf8(NewSshHostId().substr(0, 6)));
+    MoveFileExW(JoinPath(keys_dir, fd.cFileName).c_str(), dest.c_str(),
+                MOVEFILE_REPLACE_EXISTING);
+  } while (FindNextFileW(find, &fd));
+  FindClose(find);
+}
+
+// 上传成功后托管：包内私钥写 ssh_keys\（ACL 仅当前用户），
+// 主机 identity_file 改指托管副本。之后连接读托管副本（云端
+// 同步的同一把），用户原选本地文件移动/删除不影响；本地新
+// 选私钥保存后走同一路径替换云端与托管副本。
+bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
+  SshHostStore store;
+  if (!store.Load() || !store.LoadedOk()) {
+    if (err) *err = "主机库处于保护模式";  // i18n-exempt: pure engine status
+    return false;
+  }
+  const std::wstring keys_dir = SshKeysDir();
+  CreateDirectoryW(NativeDataDir().c_str(), nullptr);
+  CreateDirectoryW(keys_dir.c_str(), nullptr);
+  std::map<std::string, std::wstring> name_to_path;
+  for (const KeyFile& key : bundle.keys) {
+    if (!IsValidKeyName(key.name)) {
+      if (err) *err = "私钥文件名不合法";  // i18n-exempt: pure engine status
+      return false;
+    }
+    const std::wstring path = JoinPath(keys_dir, WidenUtf8(key.name));
+    if (!AtomicWriteUtf8File(path, key.content, /*keep_bak=*/false,
+                             /*restrict_owner=*/true)) {
+      if (err) *err = "托管私钥写入失败";  // i18n-exempt: pure engine status
+      return false;
+    }
+    name_to_path[key.name] = path;
+  }
+  const std::string prefix = kBundleKeyPrefix;
+  bool changed = false;
+  for (const sshcore::SshHost& bundled : bundle.store.hosts) {
+    if (bundled.identity_file.rfind(prefix, 0) != 0) continue;
+    const auto it =
+        name_to_path.find(bundled.identity_file.substr(prefix.size()));
+    if (it == name_to_path.end()) continue;
+    for (sshcore::SshHost& host : store.data.hosts) {
+      if (host.id == bundled.id &&
+          host.identity_file != NarrowUtf8(it->second)) {
+        host.identity_file = NarrowUtf8(it->second);
+        changed = true;
+      }
+    }
+  }
+  if (changed && !store.Save(/*allow_empty=*/false)) {
+    if (err) *err = "主机库保存失败";  // i18n-exempt: pure engine status
+    return false;
+  }
+  PruneManagedKeys(store.data);
   return true;
 }
 
@@ -774,6 +917,8 @@ struct GlobalSync {
     snap.dirty = engine->persisted().dirty ||
                  pending_notify_ms.load() != 0;
     snap.needs_reconfirm = engine->needs_reconfirm();
+    snap.cloud_check_pending = engine->cloud_check_pending();
+    snap.migrated_auto_sync = engine->migrated_auto_sync();
     snap.base_revision = engine->persisted().base_revision;
     std::lock_guard<std::mutex> lock(snap_mutex);
     snap.busy = snapshot.busy;
@@ -808,7 +953,13 @@ struct GlobalSync {
     std::string text;
     bool exists = false;
     if (ReadUtf8FileStrict(SyncStatePath(), &text, &exists) && exists) {
-      ParsePersistedState(text, &state);
+      if (!ParsePersistedState(text, &state)) {
+        // 状态文件损坏不得退化为全新状态静默拉取覆盖本地：
+        // 置待重新确认，解锁时走冲突核对。
+        state = PersistedState{};
+        state.needs_reconfirm = true;
+        LogLineA("[ssh-sync] persisted state parse failed, reconfirm");
+      }
     }
     if (!IsValidDeviceId(state.device_id)) {
       state.device_id = NewSshHostId();
@@ -830,6 +981,7 @@ struct GlobalSync {
           AtomicWriteUtf8File(ConflictCopyPath(), envelope_json,
                               /*keep_bak=*/true, /*restrict_owner=*/true);
         }));
+    engine->SetMaterializeFn(MaterializeUploadedBundle);
     engine->RestoreState(state);
     // 启动即与当前登录账号对账：状态绑的是旧账号（或老文件无
     // account）时当场重置并要求重新确认，不等首次同步。

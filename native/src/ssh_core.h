@@ -28,10 +28,27 @@ struct SshHost {
   std::string host;           // 主机名 / IPv4 / IPv6（不带方括号）
   int port = 22;
   std::string user;           // 可空 = ssh 自行决定（配置/当前用户）
-  std::string identity_file;  // 私钥路径，可空
+  // 认证方式："password" | "key" | "agent"；空 = 旧数据未记录，
+  // 按 identity_file 推断（有 = key，无 = agent/自动，保持旧行为）。
+  // 必须持久化并翻译成 ssh 参数：只在表单里选「密码」而不落到
+  // argv，ssh 仍会先试默认私钥/agent（加密私钥的 passphrase 提示
+  // 易被当成服务器密码输入、失败的公钥尝试还会消耗服务端
+  // MaxAuthTries），~/.ssh/config 也能把密码认证关掉。
+  std::string auth_mode;
+  std::string identity_file;  // 私钥路径，可空（key 模式必填）
   std::string jump;           // -J 透传：[user@]host[:port]，逗号链，可空
   std::string local_forwards;   // -L 列表，分号分隔，可空
   std::string remote_forwards;  // -R 列表，分号分隔，可空
+  // 以下为对标轮 additive 字段（旧读新忽略、新读旧给默认值，
+  // 与 auth_mode/startup_commands 同口径，随同步包 E2E 上云）：
+  std::string group;            // 单层分组名，可空 = 未分组
+  bool favorite = false;        // 收藏（列表置顶分区）
+  std::string tags;             // 标签，逗号分隔，可空
+  std::string dynamic_forwards;  // -D SOCKS 列表：[bind:]port，分号分隔
+  // 保活预设：""（旧数据）| "standard" 30s×3 | "weak" 15s×6 |
+  // "off" 关闭。预设化不给自由数值（与终端双预设同哲学）。
+  std::string keepalive;
+  bool auto_reconnect = false;  // 断线自动重连（仅 key/agent 实际生效）
   bool agent_forward = false;   // -A
   std::string upload_dir;       // scp 上传目标目录，可空 = 远端 home
   std::string note;
@@ -43,6 +60,13 @@ struct SshHost {
 };
 
 struct TermSettings {
+  // 终端样式预设 id："classic"（深色经典）| "soft"（柔和护眼）。
+  // 页面只给两套整套预设（字体栈/字号/配色/光标），持久化只存 id；
+  // 空/未知 = 旧数据，由 EffectiveTermPreset 按旧 font_size 迁移。
+  std::string preset;
+  // 旧自由配置字段：仅作迁移来源与旧版本回读兼容，不再由页面编辑。
+  // 保存预设时同步维护（font_family 清空、font_size 写预设字号），
+  // 旧版本读新库/同步包仍得到最接近的字号。
   std::string font_family;  // 空 = 页面默认等宽字体栈
   int font_size = 14;       // 10..24
   int win_x = -1;           // 窗口位置/尺寸（-1 = 默认居中）
@@ -51,10 +75,29 @@ struct TermSettings {
   int win_h = 0;
 };
 
+// 常用命令：名称 + 单行命令文本，vector 顺序即显示顺序。
+// 随主机库 DPAPI 存储并进入同步包 E2E 加密上云；点击只填入
+// 终端输入行（或填入并执行），命令内容不进日志。
+struct CommonCommand {
+  std::string id;       // 本地稳定 id（hex，创建时生成）
+  std::string name;     // 显示名
+  std::string command;  // 单行命令文本
+};
+
 struct StoreData {
   std::vector<SshHost> hosts;
+  std::vector<CommonCommand> commands;
   TermSettings settings;
 };
+
+// 有效预设：显式 preset 优先；旧数据（空/未知，如未来版本的新预设
+// 被旧构建读到）按旧字号映射最接近的一套——≥15 → soft（15px），
+// 其余 → classic（14px）；旧自定义字体忽略。页面 currentPresetId
+// 同口径。序列化写有效值，旧库在下一次保存时即完成迁移落盘。
+inline std::string EffectiveTermPreset(const TermSettings& s) {
+  if (s.preset == "classic" || s.preset == "soft") return s.preset;
+  return s.font_size >= 15 ? "soft" : "classic";
+}
 
 // ---------------------------------------------------------------------------
 // 字段校验。返回空串 = 合法；否则返回可直接展示的中文错误。
@@ -71,11 +114,11 @@ inline bool HasControlOrSpace(const std::string& s) {
 // 一律拒绝；首字符 '-' 拒绝（防选项注入，纵使 argv 隔离也不放行）。
 inline std::string ValidateHostField(const std::string& host) {
   if (host.empty()) return "主机地址不能为空";
-  if (host.size() > 253) return "主机地址过长";
+  if (host.size() > 253) return "主机地址过长";  // i18n-exempt: pure-logic error, core has no i18n dep
   if (host.front() == '-') return "主机地址不能以 - 开头";
   if (host.front() == '.' || host.back() == '.') {
     // 尾点 FQDN 合法（example.com.），首点不合法。
-    if (host.front() == '.') return "主机地址格式不正确";
+    if (host.front() == '.') return "主机地址格式不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
   }
   for (unsigned char c : host) {
     const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
@@ -89,7 +132,7 @@ inline std::string ValidateHostField(const std::string& host) {
       static_cast<size_t>(std::count(host.begin(), host.end(), ':'));
   if (colons == 1) return "地址里不要带端口，端口请填在端口栏";
   if (colons > 0 && host.find("::") == std::string::npos && colons < 2) {
-    return "IPv6 地址格式不正确";
+    return "IPv6 地址格式不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
   }
   return {};
 }
@@ -162,7 +205,7 @@ inline std::string ValidateJumpField(const std::string& jump) {
     std::string host = rest;
     if (!rest.empty() && rest.front() == '[') {
       const size_t close = rest.find(']');
-      if (close == std::string::npos) return "跳板 IPv6 地址缺少 ]";
+      if (close == std::string::npos) return "跳板 IPv6 地址缺少 ]";  // i18n-exempt: pure-logic error, core has no i18n dep
       host = rest.substr(1, close - 1);
       const std::string tail = rest.substr(close + 1);
       if (!tail.empty()) {
@@ -273,6 +316,58 @@ inline std::string ValidateForwardList(const std::string& list) {
   return {};
 }
 
+// 动态转发 -D：[bind:]port（SOCKS 代理）。bind 口径与 -L 相同；
+// 页面默认只生成 127.0.0.1:port，用户手写 0.0.0.0 才对外暴露。
+inline std::string ValidateDynamicForwardSpec(const std::string& spec) {
+  if (spec.empty()) return "动态转发配置不能为空";  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (spec.size() > 256) return "动态转发配置过长";  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (HasControlOrSpace(spec)) return "动态转发配置不能含空格";  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (spec.front() == '-') return "动态转发配置不能以 - 开头";  // i18n-exempt: pure-logic error, core has no i18n dep
+  std::string rest = spec;
+  if (rest.front() == '[') {  // [ipv6]:port
+    const size_t close = rest.find(']');
+    if (close == std::string::npos) return "动态转发 IPv6 缺少 ]";  // i18n-exempt: pure-logic error, core has no i18n dep
+    const std::string err =
+        ValidateHostField(rest.substr(1, close - 1));
+    if (!err.empty()) return "动态转发绑定地址不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
+    if (close + 1 >= rest.size() || rest[close + 1] != ':' ||
+        !ParsePort(rest.substr(close + 2), nullptr)) {
+      return "动态转发端口不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
+    }
+    return {};
+  }
+  const size_t colon = rest.rfind(':');
+  if (colon == std::string::npos) {
+    return ParsePort(rest, nullptr) ? std::string{}
+                                    : std::string("动态转发端口不正确");  // i18n-exempt: pure-logic error, core has no i18n dep
+  }
+  if (rest.find(':') != colon) return "动态转发格式应为 [绑定地址:]端口";  // i18n-exempt: pure-logic error, core has no i18n dep
+  const std::string bind = rest.substr(0, colon);
+  if (bind != "*") {
+    const std::string err = ValidateHostField(bind);
+    if (!err.empty()) return "动态转发绑定地址不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
+  }
+  if (!ParsePort(rest.substr(colon + 1), nullptr)) {
+    return "动态转发端口不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
+  }
+  return {};
+}
+
+inline std::string ValidateDynamicForwardList(const std::string& list) {
+  for (const std::string& spec : SplitForwards(list)) {
+    const std::string err = ValidateDynamicForwardSpec(spec);
+    if (!err.empty()) return err;
+  }
+  return {};
+}
+
+// 保活预设 → ServerAliveInterval/CountMax。空/未知（旧数据或未来
+// 版本新预设被旧构建读到）一律 standard，与历史硬编码 30×3 一致。
+inline std::string EffectiveKeepalive(const SshHost& h) {
+  if (h.keepalive == "off" || h.keepalive == "weak") return h.keepalive;
+  return "standard";
+}
+
 // 远端路径（scp 上传目录 / 下载源路径）。现代 OpenSSH scp 默认走
 // SFTP 协议、路径按字面传递，但仍拒绝 shell 元字符与首 '-'，
 // 避免旧式 scp/远端 shell 解释面。
@@ -354,6 +449,42 @@ inline std::string ValidateStartupCommands(const std::string& text) {
   for (const std::string& line : lines) {
     if (line.size() > kMaxStartupLineBytes) {
       return "自动执行命令单行超上限（1024 字节）";
+    }
+  }
+  return {};
+}
+
+constexpr size_t kMaxCommonCommands = 100;
+constexpr size_t kMaxCommonCommandNameBytes = 128;
+constexpr size_t kMaxCommonCommandBytes = 2048;
+
+// 常用命令整表校验（保存与同步包入站共用）：单行、无控制字符
+// （填入终端时不会夹带回车/ESC 提前执行或驱动终端），id 唯一。
+inline std::string ValidateCommonCommands(
+    const std::vector<CommonCommand>& commands) {
+  if (commands.size() > kMaxCommonCommands) {
+    return "常用命令最多 100 条";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  }
+  std::vector<std::string> ids;
+  for (const CommonCommand& c : commands) {
+    if (c.id.empty() || c.id.size() > 64) return "常用命令 id 不合法";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    for (const std::string& seen : ids) {
+      if (seen == c.id) return "常用命令 id 重复";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    }
+    ids.push_back(c.id);
+    if (c.name.empty() || c.name.size() > kMaxCommonCommandNameBytes) {
+      return "常用命令名称不能为空且不超过 128 字节";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    }
+    if (c.command.empty() || c.command.size() > kMaxCommonCommandBytes) {
+      return "常用命令不能为空且不超过 2048 字节";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    }
+    for (unsigned char ch : c.name) {
+      if (ch < 0x20 || ch == 0x7F) return "常用命令名称含有控制字符";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    }
+    for (unsigned char ch : c.command) {
+      if ((ch < 0x20 && ch != '\t') || ch == 0x7F) {
+        return "常用命令须为单行且不含控制字符";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+      }
     }
   }
   return {};
@@ -481,8 +612,9 @@ inline bool StartupPromptBlocked(const std::string& output_tail) {
       "are you sure", "(yes/no", "yes/no", "y/n", "press enter",
       "press any key", "authentication is required",
       "authentication required", "密码", "口令", "验证码", "校验码",
-      "动态码", "短信码", "认证码", "安全码", "令牌", "指纹确认",
-      "确认指纹", "按回车", "按任意键",
+      "动态码", "短信码", "短信验证", "认证码", "安全码", "令牌",  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+      "二次验证", "双重验证", "身份验证", "指纹确认", "确认指纹",  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+      "按回车", "按任意键", "凭证",  // i18n-exempt: prompt pattern
   };
   for (const char* needle : kStrong) {
     if (line.find(needle) != std::string::npos) return true;
@@ -508,9 +640,10 @@ inline bool StartupPromptBlocked(const std::string& output_tail) {
   }
   static const char* kKeywords[] = {
       "token", "secret", "credential", "credentials", "login",
-      "username", "user name", "authentication", "fingerprint",
-      "challenge", "tokencode", "用户名", "账号", "账户", "密钥",
-      "指纹",
+      "username", "user name", "user", "authentication",
+      "fingerprint", "challenge", "tokencode", "code", "factor",
+      "response", "option", "select", "choose", "choice",
+      "authenticator", "用户名", "账号", "账户", "密钥", "指纹",
   };
   for (const char* keyword : kKeywords) {
     if (prompt_ending &&
@@ -621,6 +754,16 @@ inline StartupDecision DecideStartupNextLine(long long wait_elapsed_ms,
   return StartupDecision::Wait;
 }
 
+// 有效认证方式：显式 auth_mode 优先；旧数据（空）按旧行为推断
+// ——有私钥走 key、无私钥走 agent/自动，不改变老主机的登录路径。
+inline std::string EffectiveAuthMode(const SshHost& h) {
+  if (h.auth_mode == "password" || h.auth_mode == "key" ||
+      h.auth_mode == "agent") {
+    return h.auth_mode;
+  }
+  return h.identity_file.empty() ? "agent" : "key";
+}
+
 // 整机校验（保存与连接前都跑）。返回首个错误。
 inline std::string ValidateHost(const SshHost& h) {
   std::string err = ValidateDisplayText(h.name, "名称", 128, false);
@@ -630,14 +773,31 @@ inline std::string ValidateHost(const SshHost& h) {
   if (h.port < 1 || h.port > 65535) return "端口应在 1–65535 之间";
   err = ValidateUserField(h.user);
   if (!err.empty()) return err;
+  if (!h.auth_mode.empty() && h.auth_mode != "password" &&
+      h.auth_mode != "key" && h.auth_mode != "agent") {
+    return "认证方式不正确";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  }
   err = ValidateIdentityFile(h.identity_file);
   if (!err.empty()) return err;
+  if (h.auth_mode == "key" && h.identity_file.empty()) {
+    return "私钥登录需要选择私钥文件";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  }
   err = ValidateJumpField(h.jump);
   if (!err.empty()) return err;
   err = ValidateForwardList(h.local_forwards);
   if (!err.empty()) return "本地转发：" + err;
   err = ValidateForwardList(h.remote_forwards);
   if (!err.empty()) return "远程转发：" + err;
+  err = ValidateDynamicForwardList(h.dynamic_forwards);
+  if (!err.empty()) return "动态转发：" + err;  // i18n-exempt: pure-logic error, core has no i18n dep
+  err = ValidateDisplayText(h.group, "分组", 64, true);  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (!err.empty()) return err;
+  err = ValidateDisplayText(h.tags, "标签", 256, true);  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (!err.empty()) return err;
+  if (!h.keepalive.empty() && h.keepalive != "standard" &&
+      h.keepalive != "weak" && h.keepalive != "off") {
+    return "保活预设不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
+  }
   err = ValidateRemotePath(h.upload_dir, true);
   if (!err.empty()) return "上传目录：" + err;
   err = ValidateDisplayText(h.note, "备注", 512, true);
@@ -666,19 +826,198 @@ inline std::string ScpTarget(const SshHost& h, const std::string& remote_path) {
   return out;
 }
 
+// 快速连接解析：[ssh://][user@]host[:port]，IPv6 用 [::1][:port]
+// 或裸 ::1（无端口）。只解析不拼命令——结果填进 SshHost 走与保存
+// 主机完全相同的 ValidateHost + argv 路径，注入面不新增。auth
+// 默认 agent/自动（密码回退由 AppendCommonOptions 保证）。
+inline bool ParseQuickConnect(const std::string& text, SshHost* out,
+                              std::string* err) {
+  auto fail = [&](const std::string& message) {
+    if (err) *err = message;
+    return false;
+  };
+  std::string s = text;
+  const size_t b = s.find_first_not_of(" \t\r\n");
+  const size_t e = s.find_last_not_of(" \t\r\n");
+  if (b == std::string::npos) return fail("请输入要连接的地址");  // i18n-exempt: pure-logic error, core has no i18n dep
+  s = s.substr(b, e - b + 1);
+  if (s.size() > 512) return fail("地址过长");  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (HasControlOrSpace(s)) return fail("地址不能含空格");  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (s.rfind("ssh://", 0) == 0) {
+    s = s.substr(6);
+    if (!s.empty() && s.back() == '/') s.pop_back();
+    if (s.find_first_of("/?#") != std::string::npos) {
+      return fail("地址格式不正确（不要带路径）");  // i18n-exempt: pure-logic error, core has no i18n dep
+    }
+  }
+  SshHost h;
+  h.port = 22;
+  h.auth_mode = "agent";
+  std::string rest = s;
+  const size_t at = rest.rfind('@');
+  if (at != std::string::npos) {
+    h.user = rest.substr(0, at);
+    rest = rest.substr(at + 1);
+    const std::string uerr = ValidateUserField(h.user);
+    if (!uerr.empty() || h.user.empty()) {
+      return fail(uerr.empty() ? "用户名不能为空" : uerr);  // i18n-exempt: pure-logic error, core has no i18n dep
+    }
+  }
+  if (!rest.empty() && rest.front() == '[') {
+    const size_t close = rest.find(']');
+    if (close == std::string::npos) return fail("IPv6 地址缺少 ]");  // i18n-exempt: pure-logic error, core has no i18n dep
+    h.host = rest.substr(1, close - 1);
+    const std::string tail = rest.substr(close + 1);
+    if (!tail.empty()) {
+      if (tail.front() != ':' || !ParsePort(tail.substr(1), &h.port)) {
+        return fail("端口不正确（应为 1–65535）");  // i18n-exempt: pure-logic error, core has no i18n dep
+      }
+    }
+  } else {
+    const size_t colons =
+        static_cast<size_t>(std::count(rest.begin(), rest.end(), ':'));
+    if (colons == 1) {
+      const size_t colon = rest.find(':');
+      h.host = rest.substr(0, colon);
+      if (!ParsePort(rest.substr(colon + 1), &h.port)) {
+        return fail("端口不正确（应为 1–65535）");  // i18n-exempt: pure-logic error, core has no i18n dep
+      }
+    } else {
+      h.host = rest;  // 无端口主机名或裸 IPv6
+    }
+  }
+  const std::string herr = ValidateHostField(h.host);
+  if (!herr.empty()) return fail(herr);
+  h.name = h.host;
+  if (out) *out = h;
+  return true;
+}
+
+// known_hosts 主机名提取（管理 UI 用）：逐行取首字段，逗号分隔的
+// 别名展开，[host]:port 还原为 host；哈希行（|1|…）与注释/标记
+// 行（@cert-authority 等）跳过——哈希名不可读、删除走 ssh-keygen
+// -R 按用户输入主机名执行，不在本层猜。去重保序，上限 500。
+inline std::vector<std::string> ParseKnownHostsNames(
+    const std::string& content) {
+  std::vector<std::string> out;
+  size_t pos = 0;
+  while (pos <= content.size() && out.size() < 500) {
+    const size_t nl = content.find('\n', pos);
+    std::string line = content.substr(
+        pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    if (nl == std::string::npos) pos = content.size() + 1;
+    else pos = nl + 1;
+    const size_t sp = line.find_first_of(" \t\r");
+    std::string field = sp == std::string::npos ? line : line.substr(0, sp);
+    if (field.empty() || field.front() == '#' || field.front() == '@' ||
+        field.rfind("|1|", 0) == 0) {
+      continue;
+    }
+    size_t p = 0;
+    while (p <= field.size()) {
+      const size_t comma = field.find(',', p);
+      std::string name = field.substr(
+          p, comma == std::string::npos ? std::string::npos : comma - p);
+      if (name.size() >= 2 && name.front() == '[') {
+        const size_t close = name.find(']');
+        if (close != std::string::npos) name = name.substr(1, close - 1);
+      }
+      if (!name.empty() && ValidateHostField(name).empty() &&
+          std::find(out.begin(), out.end(), name) == out.end()) {
+        out.push_back(name);
+      }
+      if (comma == std::string::npos) break;
+      p = comma + 1;
+    }
+  }
+  return out;
+}
+
+// ssh-keygen 参数（Ed25519 一键生成）：空口令（私钥靠 DPAPI 本地
+// 存储 + E2E 同步保护，与托管私钥同口径；页面明示）。path/comment
+// 校验后进 argv 数组，永不拼 shell。文件已存在时 ssh-keygen 会
+// 交互询问覆盖——调用方必须先保证目标不存在。
+inline std::vector<std::string> BuildKeygenArgs(
+    const std::string& keygen_exe, const std::string& path,
+    const std::string& comment) {
+  if (keygen_exe.empty() || !ValidateIdentityFile(path).empty() ||
+      path.empty()) {
+    return {};
+  }
+  if (comment.size() > 128 || HasControlOrSpace(comment) ||
+      (!comment.empty() && comment.front() == '-')) {
+    return {};
+  }
+  std::vector<std::string> argv = {keygen_exe, "-t", "ed25519", "-f", path,
+                                   "-N", ""};
+  if (!comment.empty()) {
+    argv.push_back("-C");
+    argv.push_back(comment);
+  }
+  return argv;
+}
+
 namespace detail {
+inline void AppendOption(std::vector<std::string>* argv,
+                         const char* option) {
+  argv->push_back("-o");
+  argv->push_back(option);
+}
+
 inline void AppendCommonOptions(const SshHost& h, bool scp,
                                 std::vector<std::string>* argv) {
   argv->push_back(scp ? "-P" : "-p");
   argv->push_back(std::to_string(h.port));
-  if (!h.identity_file.empty()) {
-    argv->push_back("-i");
-    argv->push_back(h.identity_file);
-    // 指定密钥时只用这把，避免 agent 里其它密钥先试错触发服务端限流。
-    argv->push_back("-o");
-    argv->push_back("IdentitiesOnly=yes");
+  // 交互终端口径（命令行优先于 ~/.ssh/config，首值生效）：
+  // BatchMode 在配置里打开会直接禁掉密码/指纹提示，DeskTerm 是
+  // 交互式 ConPTY，永远关掉；密码与 keyboard-interactive 显式
+  // 打开，保证私钥被拒后能回退到密码提示（表单文案承诺的回退
+  // 不能被用户配置悄悄关掉）。ChallengeResponseAuthentication
+  // 是 KbdInteractiveAuthentication 的旧名（8.7 起改名、旧名保留
+  // 为废弃别名）：系统自带旧版 OpenSSH 不认新名会直接报错退出，
+  // 故用全版本都认的旧名。NumberOfPasswordPrompts 恢复默认 3，
+  // 防配置写 1 时手误一次就断开。
+  AppendOption(argv, "BatchMode=no");
+  AppendOption(argv, "PasswordAuthentication=yes");
+  AppendOption(argv, "ChallengeResponseAuthentication=yes");
+  AppendOption(argv, "NumberOfPasswordPrompts=3");
+  const std::string auth_mode = EffectiveAuthMode(h);
+  if (auth_mode == "password") {
+    // 纯密码：不试任何私钥/agent/默认身份文件。否则加密私钥的
+    // passphrase 提示会被当成服务器密码、失败的公钥尝试消耗
+    // 服务端 MaxAuthTries，都表现为「密码正确却提示错误」。
+    // identity_file 即使残留（旧数据/同步）也忽略。
+    AppendOption(argv, "PubkeyAuthentication=no");
+    AppendOption(argv, "IdentitiesOnly=yes");
+    AppendOption(argv,
+                 "PreferredAuthentications=keyboard-interactive,password");
+  } else {
+    // key/agent：config 的 PubkeyAuthentication no 不能悄悄
+    // 关掉私钥登录（用户会以为私钥被拒）。
+    AppendOption(argv, "PubkeyAuthentication=yes");
+    if (auth_mode == "key" && !h.identity_file.empty()) {
+      argv->push_back("-i");
+      argv->push_back(h.identity_file);
+      // 指定密钥时只用这把，避免 agent 里其它密钥先试错触发
+      // 服务端限流（MaxAuthTries）。
+      AppendOption(argv, "IdentitiesOnly=yes");
+    }
+    if (auth_mode == "key") {
+      // 私钥优先、密码兜底的顺序写死，不受配置 Preferred 影响。
+      // agent/自动模式不写 Preferred，尊重用户配置（含 GSSAPI
+      // 等其它方法），只靠上面几项保证密码回退可用。
+      AppendOption(
+          argv,
+          "PreferredAuthentications=publickey,keyboard-interactive,"
+          "password");
+    }
   }
-  if (h.agent_forward) argv->push_back("-A");
+  if (h.agent_forward) {
+    argv->push_back("-A");
+  } else {
+    // 用户明确关闭时 config 的 ForwardAgent yes 不得仍转发。
+    AppendOption(argv, "ForwardAgent=no");
+  }
   if (!h.jump.empty()) {
     argv->push_back("-J");
     argv->push_back(h.jump);
@@ -688,10 +1027,22 @@ inline void AppendCommonOptions(const SshHost& h, bool scp,
   argv->push_back("StrictHostKeyChecking=ask");
   if (!scp) {
     // 死连接探测：断线后终端能及时给出重连提示而不是假死。
+    // 保活三档预设（standard 历史默认 30×3；weak 弱网更勤探测、
+    // 容忍更久；off 显式关，覆盖 config 里的 ServerAlive）。
+    const std::string keepalive = EffectiveKeepalive(h);
     argv->push_back("-o");
-    argv->push_back("ServerAliveInterval=30");
+    argv->push_back(keepalive == "off"    ? "ServerAliveInterval=0"
+                    : keepalive == "weak" ? "ServerAliveInterval=15"
+                                          : "ServerAliveInterval=30");
     argv->push_back("-o");
-    argv->push_back("ServerAliveCountMax=3");
+    argv->push_back(keepalive == "weak" ? "ServerAliveCountMax=6"
+                                        : "ServerAliveCountMax=3");
+    // 有转发规则时转发建不起来（本地端口被占等）必须显式失败，
+    // 不能连上后用户以为隧道通了实际没通（市面对标口径）。
+    if (!h.local_forwards.empty() || !h.remote_forwards.empty() ||
+        !h.dynamic_forwards.empty()) {
+      AppendOption(argv, "ExitOnForwardFailure=yes");
+    }
   }
 }
 }  // namespace detail
@@ -708,6 +1059,10 @@ inline std::vector<std::string> BuildSshArgs(const std::string& ssh_exe,
   }
   for (const std::string& f : SplitForwards(h.remote_forwards)) {
     argv.push_back("-R");
+    argv.push_back(f);
+  }
+  for (const std::string& f : SplitForwards(h.dynamic_forwards)) {
+    argv.push_back("-D");
     argv.push_back(f);
   }
   argv.push_back("--");
@@ -755,6 +1110,237 @@ inline std::vector<std::string> BuildScpDownloadArgs(
   argv.push_back(ScpTarget(h, remote_path));
   argv.push_back(local_dir);
   return argv;
+}
+
+
+// ---------------------------------------------------------------------------
+// SFTP 文件面板（系统 sftp.exe 常驻进程 + stdin 命令管道）。
+// 认证口径与 ssh 会话一致（AppendCommonOptions scp 口径：-P 端口、
+// 密码/key/agent 同规则）；密码经 SSH_ASKPASS 弹窗输入、不存储。
+// 命令分帧：每组命令后追加 `version`，其输出行
+// "SFTP protocol version N" 作完成标记（管道模式无 sftp> 提示符）。
+// ---------------------------------------------------------------------------
+
+inline std::vector<std::string> BuildSftpArgs(const std::string& sftp_exe,
+                                              const SshHost& h) {
+  if (!ValidateHost(h).empty()) return {};
+  std::vector<std::string> argv;
+  argv.push_back(sftp_exe);
+  detail::AppendCommonOptions(h, true, &argv);
+  // 连接超时：面板操作不能无限挂起等网络（密码输入时间不计入
+  // ConnectTimeout，它只约束 TCP/握手阶段）。
+  detail::AppendOption(&argv, "ConnectTimeout=15");
+  argv.push_back(Destination(h));
+  return argv;
+}
+
+// SFTP 路径校验：协议层字面传递，空格/$/引号都合法（靠 SftpQuote
+// 转义）；只拒绝控制字符（会破坏 stdin 命令分行）与超长。
+inline std::string ValidateSftpPath(const std::string& path,
+                                    bool allow_empty) {
+  if (path.empty()) return allow_empty ? std::string{} : "路径不能为空";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  if (path.size() > 4096) return "路径过长";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  for (unsigned char c : path) {
+    if (c < 0x20 || c == 0x7F) return "路径含有不允许的字符";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  }
+  return {};
+}
+
+// 单个文件名（新建/重命名）：不含分隔符、不是 . / ..。
+inline std::string ValidateRemoteName(const std::string& name) {
+  if (name.empty()) return "名称不能为空";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  if (name == "." || name == "..") return "名称不合法";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  if (name.size() > 255) return "名称过长";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+  for (unsigned char c : name) {
+    if (c < 0x20 || c == 0x7F || c == '/' || c == '\\') {
+      return "名称含有不允许的字符";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    }
+  }
+  return {};
+}
+
+// sftp 命令参数引号：双引号包裹，内部 \ 与 " 反斜杠转义
+// （OpenSSH sftp 的 makeargv 口径）。
+inline std::string SftpQuote(const std::string& path) {
+  std::string out = "\"";
+  for (char c : path) {
+    if (c == '"' || c == '\\') out += '\\';
+    out += c;
+  }
+  out += '"';
+  return out;
+}
+
+inline std::string RemoteJoin(const std::string& dir,
+                              const std::string& name) {
+  if (dir.empty() || dir == ".") return name;
+  if (dir.back() == '/') return dir + name;
+  return dir + "/" + name;
+}
+
+inline std::string RemoteParent(const std::string& path) {
+  std::string p = path;
+  while (p.size() > 1 && p.back() == '/') p.pop_back();
+  const size_t slash = p.rfind('/');
+  if (slash == std::string::npos) return ".";
+  if (slash == 0) return "/";
+  return p.substr(0, slash);
+}
+
+inline std::string RemoteBaseName(const std::string& path) {
+  std::string p = path;
+  while (p.size() > 1 && p.back() == '/') p.pop_back();
+  const size_t slash = p.rfind('/');
+  return slash == std::string::npos ? p : p.substr(slash + 1);
+}
+
+// 词法归一：折叠 // 与 . ，解析 ..（不越过根）；相对路径保留相对。
+inline std::string NormalizeRemotePath(const std::string& path) {
+  if (path.empty()) return ".";
+  const bool absolute = path.front() == '/';
+  std::vector<std::string> parts;
+  size_t pos = 0;
+  while (pos <= path.size()) {
+    const size_t slash = path.find('/', pos);
+    const std::string seg = path.substr(
+        pos, slash == std::string::npos ? std::string::npos : slash - pos);
+    if (!seg.empty() && seg != ".") {
+      if (seg == "..") {
+        if (!parts.empty() && parts.back() != "..") {
+          parts.pop_back();
+        } else if (!absolute) {
+          parts.push_back(seg);
+        }
+      } else {
+        parts.push_back(seg);
+      }
+    }
+    if (slash == std::string::npos) break;
+    pos = slash + 1;
+  }
+  std::string out = absolute ? "/" : "";
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i) out += "/";
+    out += parts[i];
+  }
+  if (out.empty()) return ".";
+  return out;
+}
+
+struct RemoteEntry {
+  std::string name;
+  bool is_dir = false;
+  bool is_link = false;
+  std::string link_target;
+  long long size = 0;
+  std::string mtime;  // 原样保留 ls 的 "Jan  2  2024" / "Jan  2 03:04"
+  std::string perms;
+};
+
+// 解析 `ls -la` 一行（OpenSSH sftp 长格式）：
+// -rw-r--r--    1 user group     1234 Jan  2  2024 name with spaces
+// lrwxrwxrwx    1 user group       11 Jan  2 03:04 link -> target
+// 返回 false = 非条目行（total/空/提示等）。name 含 " -> " 的普通
+// 文件按链接误判的概率极低且仅影响图标/目标显示，可接受。
+inline bool ParseSftpLsLine(const std::string& line, RemoteEntry* out) {
+  // 切前 8 个空白分隔字段，余下整段为名称。
+  std::vector<std::string> fields;
+  size_t pos = 0;
+  while (fields.size() < 8) {
+    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+      ++pos;
+    if (pos >= line.size()) return false;
+    const size_t start = pos;
+    while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t')
+      ++pos;
+    fields.push_back(line.substr(start, pos - start));
+  }
+  while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+    ++pos;
+  if (pos >= line.size()) return false;
+  const std::string& perms = fields[0];
+  if (perms.size() < 10) return false;
+  const char kind = perms[0];
+  if (kind != '-' && kind != 'd' && kind != 'l' && kind != 'b' &&
+      kind != 'c' && kind != 'p' && kind != 's') {
+    return false;
+  }
+  // size 字段必须全数字（防把其它输出误认成条目）。
+  for (char c : fields[4]) {
+    if (c < '0' || c > '9') return false;
+  }
+  RemoteEntry e;
+  e.perms = perms;
+  e.is_dir = kind == 'd';
+  e.is_link = kind == 'l';
+  try {
+    e.size = std::stoll(fields[4]);
+  } catch (...) {
+    e.size = 0;
+  }
+  e.mtime = fields[5] + " " + fields[6] + " " + fields[7];
+  std::string name = line.substr(pos);
+  if (e.is_link) {
+    const size_t arrow = name.rfind(" -> ");
+    if (arrow != std::string::npos) {
+      e.link_target = name.substr(arrow + 4);
+      name = name.substr(0, arrow);
+    }
+  }
+  e.name = name;
+  if (e.name == "." || e.name == "..") return false;
+  *out = e;
+  return true;
+}
+
+// `pwd` 输出行："Remote working directory: /home/user"
+inline bool ParseSftpPwdLine(const std::string& line, std::string* out) {
+  const std::string prefix = "Remote working directory: ";
+  if (line.rfind(prefix, 0) != 0) return false;
+  *out = line.substr(prefix.size());
+  return !out->empty();
+}
+
+inline bool IsSftpVersionMarker(const std::string& line) {
+  return line.rfind("SFTP protocol version ", 0) == 0;
+}
+
+// 批命令构建（每组末尾由调用方追加 "version" 标记行）。
+// 失败容忍：cd 失败时 sftp 交互模式不退出，ls 仍在旧目录执行——
+// 调用方必须比对 pwd 结果与目标目录，不一致即报错（防在错误目录
+// 删/传文件）。故 List 固定 cd+pwd+ls 三连。
+inline std::vector<std::string> SftpListCommands(const std::string& dir) {
+  std::vector<std::string> cmds;
+  if (!dir.empty()) cmds.push_back("cd " + SftpQuote(dir));
+  cmds.push_back("pwd");
+  cmds.push_back("ls -la");
+  return cmds;
+}
+inline std::vector<std::string> SftpMkdirCommands(const std::string& path) {
+  return {"mkdir " + SftpQuote(path)};
+}
+inline std::vector<std::string> SftpRenameCommands(const std::string& from,
+                                                   const std::string& to) {
+  return {"rename " + SftpQuote(from) + " " + SftpQuote(to)};
+}
+inline std::vector<std::string> SftpRemoveCommands(const std::string& path,
+                                                   bool is_dir) {
+  // 目录仅 rmdir（空目录）；递归删除不提供，防误删整棵树。
+  return {(is_dir ? "rmdir " : "rm ") + SftpQuote(path)};
+}
+// 上传：resume=true 用 reput 断点续传（远端已有部分文件时）。
+inline std::vector<std::string> SftpUploadCommands(
+    const std::string& local_path, const std::string& remote_path,
+    bool resume) {
+  return {std::string(resume ? "reput " : "put ") + SftpQuote(local_path) +
+          " " + SftpQuote(remote_path)};
+}
+// 下载到本机 .part 临时名，成功后调用方改名；resume 用 reget。
+inline std::vector<std::string> SftpDownloadCommands(
+    const std::string& remote_path, const std::string& local_part_path,
+    bool resume) {
+  return {std::string(resume ? "reget " : "get ") +
+          SftpQuote(remote_path) + " " + SftpQuote(local_part_path)};
 }
 
 // ---------------------------------------------------------------------------
@@ -960,10 +1546,19 @@ inline std::string SerializeStore(const StoreData& data) {
     field("host", h.host);
     out += "\"port\":" + std::to_string(h.port) + ",";
     field("user", h.user);
+    field("auth_mode", h.auth_mode);
     field("identity_file", h.identity_file);
     field("jump", h.jump);
     field("local_forwards", h.local_forwards);
     field("remote_forwards", h.remote_forwards);
+    field("group", h.group);
+    out += std::string("\"favorite\":") + (h.favorite ? "true" : "false") +
+           ",";
+    field("tags", h.tags);
+    field("dynamic_forwards", h.dynamic_forwards);
+    field("keepalive", h.keepalive);
+    out += std::string("\"auto_reconnect\":") +
+           (h.auto_reconnect ? "true" : "false") + ",";
     out += std::string("\"agent_forward\":") +
            (h.agent_forward ? "true" : "false") + ",";
     field("upload_dir", h.upload_dir);
@@ -974,7 +1569,17 @@ inline std::string SerializeStore(const StoreData& data) {
     out += "\"last_connected\":" + std::to_string(h.last_connected);
     out += "}";
   }
+  out += "],\"commands\":[";
+  first = true;
+  for (const CommonCommand& c : data.commands) {
+    if (!first) out += ",";
+    first = false;
+    out += "{\"id\":\"" + JsonEscapeUtf8(c.id) + "\",\"name\":\"" +
+           JsonEscapeUtf8(c.name) + "\",\"command\":\"" +
+           JsonEscapeUtf8(c.command) + "\"}";
+  }
   out += "],\"settings\":{";
+  out += "\"preset\":\"" + EffectiveTermPreset(data.settings) + "\",";
   out += "\"font_family\":\"" + JsonEscapeUtf8(data.settings.font_family) +
          "\",";
   out += "\"font_size\":" + std::to_string(data.settings.font_size) + ",";
@@ -1217,10 +1822,16 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
           !detail::GetString(item, "name", &h.name) ||
           !detail::GetString(item, "host", &h.host) ||
           !detail::GetString(item, "user", &h.user) ||
+          !detail::GetString(item, "auth_mode", &h.auth_mode) ||
           !detail::GetString(item, "identity_file", &h.identity_file) ||
           !detail::GetString(item, "jump", &h.jump) ||
           !detail::GetString(item, "local_forwards", &h.local_forwards) ||
           !detail::GetString(item, "remote_forwards", &h.remote_forwards) ||
+          !detail::GetString(item, "group", &h.group) ||
+          !detail::GetString(item, "tags", &h.tags) ||
+          !detail::GetString(item, "dynamic_forwards",
+                             &h.dynamic_forwards) ||
+          !detail::GetString(item, "keepalive", &h.keepalive) ||
           !detail::GetString(item, "upload_dir", &h.upload_dir) ||
           !detail::GetString(item, "note", &h.note) ||
           !detail::GetString(item, "startup_commands",
@@ -1239,6 +1850,14 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
         if (v->type != detail::JsonValue::Type::Bool) return false;
         h.startup_enabled = v->boolean;
       }
+      if (const detail::JsonValue* v = item.Find("favorite")) {
+        if (v->type != detail::JsonValue::Type::Bool) return false;
+        h.favorite = v->boolean;
+      }
+      if (const detail::JsonValue* v = item.Find("auto_reconnect")) {
+        if (v->type != detail::JsonValue::Type::Bool) return false;
+        h.auto_reconnect = v->boolean;
+      }
       if (const detail::JsonValue* v = item.Find("last_connected")) {
         if (v->type != detail::JsonValue::Type::Number) return false;
         h.last_connected = static_cast<long long>(v->number);
@@ -1246,9 +1865,26 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
       data.hosts.push_back(std::move(h));
     }
   }
+  // commands 缺失 = 老库/老同步包，默认空表兼容。
+  if (const detail::JsonValue* commands = root.Find("commands")) {
+    if (commands->type != detail::JsonValue::Type::Array) return false;
+    for (const detail::JsonValue& item : commands->items) {
+      if (item.type != detail::JsonValue::Type::Object) return false;
+      CommonCommand c;
+      if (!detail::GetString(item, "id", &c.id) ||
+          !detail::GetString(item, "name", &c.name) ||
+          !detail::GetString(item, "command", &c.command)) {
+        return false;
+      }
+      data.commands.push_back(std::move(c));
+    }
+    if (!ValidateCommonCommands(data.commands).empty()) return false;
+  }
   if (const detail::JsonValue* settings = root.Find("settings")) {
     if (settings->type != detail::JsonValue::Type::Object) return false;
-    if (!detail::GetString(*settings, "font_family",
+    if (!detail::GetString(*settings, "preset",
+                           &data.settings.preset) ||
+        !detail::GetString(*settings, "font_family",
                            &data.settings.font_family)) {
       return false;
     }
@@ -1272,6 +1908,46 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
     }
   }
   *out = std::move(data);
+  return true;
+}
+
+// 页面保存常用命令整表（JSON 数组字符串）解析 + 校验。
+inline bool ParseCommonCommandsJson(const std::string& json,
+                                    std::vector<CommonCommand>* out,
+                                    std::string* err) {
+  detail::JsonParser parser{json.data(), json.data() + json.size(), 0};
+  detail::JsonValue root;
+  if (!parser.ParseValue(&root)) {
+    if (err) *err = "常用命令数据不合法";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    return false;
+  }
+  parser.SkipWs();
+  if (parser.p != parser.end ||
+      root.type != detail::JsonValue::Type::Array) {
+    if (err) *err = "常用命令数据不合法";  // i18n-exempt: pure-logic error, core has no i18n dep
+    return false;
+  }
+  std::vector<CommonCommand> commands;
+  for (const detail::JsonValue& item : root.items) {
+    if (item.type != detail::JsonValue::Type::Object) {
+      if (err) *err = "常用命令数据不合法";  // i18n-exempt: pure-logic error, core has no i18n dep
+      return false;
+    }
+    CommonCommand c;
+    if (!detail::GetString(item, "id", &c.id) ||
+        !detail::GetString(item, "name", &c.name) ||
+        !detail::GetString(item, "command", &c.command)) {
+      if (err) *err = "常用命令数据不合法";  // i18n-exempt: pure-logic error, core has no i18n dep
+      return false;
+    }
+    commands.push_back(std::move(c));
+  }
+  const std::string invalid = ValidateCommonCommands(commands);
+  if (!invalid.empty()) {
+    if (err) *err = invalid;
+    return false;
+  }
+  *out = std::move(commands);
   return true;
 }
 

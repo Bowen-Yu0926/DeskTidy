@@ -25,6 +25,7 @@
 // unit-tested headless on Linux: tests/test_ssh_output_queue.cpp.
 
 #include <condition_variable>
+#include <deque>
 #include <cstddef>
 #include <mutex>
 #include <string>
@@ -57,16 +58,17 @@ class BoundedOutputQueue {
       if (stopped_) {
         return false;
       }
-      if (queue_.size() >= cap_) {
+      if (size_ >= cap_) {
         notice_pending_ = true;
-        cv_space_.wait(lk, [&] { return stopped_ || queue_.size() < cap_; });
+        cv_space_.wait(lk, [&] { return stopped_ || size_ < cap_; });
         if (stopped_) {
           return false;
         }
       }
-      const size_t room = cap_ - queue_.size();
+      const size_t room = cap_ - size_;
       const size_t take = room < (len - off) ? room : (len - off);
-      queue_.append(data + off, take);
+      chunks_.emplace_back(data + off, take);
+      size_ += take;
       off += take;
     }
     return true;
@@ -77,10 +79,21 @@ class BoundedOutputQueue {
     std::string chunk;
     {
       std::lock_guard<std::mutex> lk(mu_);
-      const size_t take =
-          queue_.size() < max_bytes ? queue_.size() : max_bytes;
-      chunk.assign(queue_.data(), take);
-      queue_.erase(0, take);
+      size_t want = size_ < max_bytes ? size_ : max_bytes;
+      chunk.reserve(want);
+      while (want > 0 && !chunks_.empty()) {
+        std::string& front = chunks_.front();
+        const size_t avail = front.size() - front_off_;
+        const size_t take = avail < want ? avail : want;
+        chunk.append(front.data() + front_off_, take);
+        front_off_ += take;
+        size_ -= take;
+        want -= take;
+        if (front_off_ >= front.size()) {
+          chunks_.pop_front();
+          front_off_ = 0;
+        }
+      }
     }
     cv_space_.notify_all();
     return chunk;
@@ -98,12 +111,12 @@ class BoundedOutputQueue {
 
   bool empty() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return queue_.empty();
+    return size_ == 0;
   }
 
   size_t size() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return queue_.size();
+    return size_;
   }
 
   size_t cap() const { return cap_; }
@@ -121,7 +134,10 @@ class BoundedOutputQueue {
   const size_t cap_;
   mutable std::mutex mu_;
   std::condition_variable cv_space_;
-  std::string queue_;
+  // Chunk deque (no O(n) front-erase memmove on Take).
+  std::deque<std::string> chunks_;
+  size_t front_off_ = 0;
+  size_t size_ = 0;
   bool stopped_ = false;
   bool notice_pending_ = false;
 };

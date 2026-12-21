@@ -44,6 +44,36 @@ constexpr size_t kKeyBytes = 32;
 constexpr size_t kMinPassphraseChars = 12;
 constexpr char kBundleKeyPrefix[] = "bundle://keys/";
 
+// 选私钥保存后的云端化动作判定（纯逻辑，UI 据此提示，绝不
+// 静默假装已上传）。无同步开关：已登录+已设/输入同步口令
+// （unlocked）即自动同步；未登录或未设口令明确仅本地并引导
+// 登录/设口令。enabled 为存量字段，仅迁移判定用，不再是开关。
+enum class KeyCloudAction {
+  AutoUpload,      // 已登录+已解锁：防抖后自动加密上传
+  NeedLogin,       // 未登录：仅本地
+  NeedReconfirm,   // 换号待确认账号：输入口令确认后自动同步
+  NeedUnlock,      // 已登录未设/未输入口令：仅本地，设口令后自动
+};
+
+inline KeyCloudAction EvaluateKeyCloudAction(bool logged_in, bool /*enabled*/,
+                                             bool unlocked,
+                                             bool needs_reconfirm) {
+  if (!logged_in) return KeyCloudAction::NeedLogin;
+  if (needs_reconfirm && !unlocked) return KeyCloudAction::NeedReconfirm;
+  if (!unlocked) return KeyCloudAction::NeedUnlock;
+  return KeyCloudAction::AutoUpload;
+}
+
+inline const char* KeyCloudActionName(KeyCloudAction action) {
+  switch (action) {
+    case KeyCloudAction::AutoUpload: return "auto_upload";
+    case KeyCloudAction::NeedLogin: return "need_login";
+    case KeyCloudAction::NeedReconfirm: return "need_reconfirm";
+    case KeyCloudAction::NeedUnlock: return "need_unlock";
+  }
+  return "need_unlock";
+}
+
 // 敏感内存清零（volatile 写，防编译器优化掉）。
 inline void SecureWipe(void* p, size_t n) {
   if (!p || n == 0) return;
@@ -586,11 +616,14 @@ inline bool ValidateBundle(const Bundle& b, std::string* err) {
     return false;
   };
   if (b.store.hosts.size() > kMaxHosts) return fail("主机数量超上限");
+  if (!sshcore::ValidateCommonCommands(b.store.commands).empty()) {
+    return fail("常用命令不合法");  // i18n-exempt: pure engine status
+  }
   if (b.keys.size() > kMaxKeyFiles) return fail("私钥文件数量超上限");
   std::map<std::string, bool> names;
   size_t total = 0;
   for (const KeyFile& k : b.keys) {
-    if (!IsValidKeyName(k.name)) return fail("私钥文件名不合法");
+    if (!IsValidKeyName(k.name)) return fail("私钥文件名不合法");  // i18n-exempt: pure engine status
     if (names.count(k.name)) return fail("私钥文件名重复");
     names[k.name] = true;
     if (k.content.empty() || k.content.size() > kMaxKeyFileBytes) {
@@ -759,6 +792,40 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote,
       out.store.hosts[it->second] = std::move(rh);
     }
   }
+  // 常用命令按 id 并集（本地顺序优先，远端独有追加）；同 id
+  // 内容不同保留两份，远端那份换 id 并标注来源，不静默丢弃。
+  std::map<std::string, size_t> cmd_index;
+  for (size_t i = 0; i < out.store.commands.size(); ++i) {
+    cmd_index[out.store.commands[i].id] = i;
+  }
+  for (sshcore::CommonCommand rc : remote.store.commands) {
+    const auto it = cmd_index.find(rc.id);
+    if (it == cmd_index.end()) {
+      if (out.store.commands.size() >= sshcore::kMaxCommonCommands) break;
+      cmd_index[rc.id] = out.store.commands.size();
+      out.store.commands.push_back(std::move(rc));
+    } else if (out.store.commands[it->second].name != rc.name ||
+               out.store.commands[it->second].command != rc.command) {
+      if (out.store.commands.size() >= sshcore::kMaxCommonCommands) break;
+      const std::string base_id =
+          rc.id.substr(0, 40) + "-r" + remote_device_id.substr(0, 8);
+      rc.id = base_id;
+      for (int n = 2; cmd_index.count(rc.id); ++n) {
+        rc.id = base_id + "-" + std::to_string(n);
+      }
+      rc.name += " (cloud)";
+      if (rc.name.size() > sshcore::kMaxCommonCommandNameBytes) {
+        size_t cut = sshcore::kMaxCommonCommandNameBytes;
+        while (cut > 0 &&
+               (static_cast<unsigned char>(rc.name[cut]) & 0xC0) == 0x80) {
+          --cut;  // 不切断多字节 UTF-8
+        }
+        rc.name.resize(cut);
+      }
+      cmd_index[rc.id] = out.store.commands.size();
+      out.store.commands.push_back(std::move(rc));
+    }
+  }
   return out;
 }
 
@@ -779,14 +846,14 @@ inline SyncError ValidateKdfParams(const KdfParams& k) {
     if (k.memory_kib < 19456 || k.time_cost < 2 || k.parallelism < 1) {
       return SyncError::KdfTooWeak;
     }
-    if (k.memory_kib > 262144 || k.time_cost > 10 || k.parallelism > 8) {
+    if (k.memory_kib > 131072 || k.time_cost > 4 || k.parallelism > 4) {
       return SyncError::InvalidEnvelope;
     }
     return SyncError::Ok;
   }
   if (k.algo == "pbkdf2") {
     if (k.iterations < 600000) return SyncError::KdfTooWeak;
-    if (k.iterations > 4000000) return SyncError::InvalidEnvelope;
+    if (k.iterations > 1200000) return SyncError::InvalidEnvelope;
     return SyncError::Ok;
   }
   return SyncError::UnsupportedVersion;
@@ -1066,10 +1133,21 @@ inline bool ParseRemoteMeta(const std::string& json, RemoteMeta* out) {
     if (!detail::ExtractIntField(json, "revision", &rev)) return false;
     meta.revision = std::to_string(rev);
   }
+  // revision 会拼进 If-Match 头：字符集白名单防 CRLF 头注入
+  // （服务端 revision 为 UUID，数字 revision 已转字符串）。
+  if (meta.revision.empty() || meta.revision.size() > 128) return false;
+  for (char c : meta.revision) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                    c == '.';
+    if (!ok) return false;
+  }
   std::string vv_text;
-  detail::ExtractStringField(json, "device_id", &meta.device_id);
-  if (detail::ExtractStringField(json, "vv", &vv_text) &&
-      !ParseVersionVector(vv_text, &meta.vv)) {
+  // device_id/vv 必填：缺失即空 vv 会绕过冲突判定静默覆盖。
+  if (!detail::ExtractStringField(json, "device_id", &meta.device_id) ||
+      meta.device_id.empty() ||
+      !detail::ExtractStringField(json, "vv", &vv_text) ||
+      !ParseVersionVector(vv_text, &meta.vv) || meta.vv.empty()) {
     return false;
   }
   detail::ExtractIntField(json, "updated_at", &meta.updated_at);
@@ -1092,8 +1170,8 @@ struct PersistedState {
   // 或换号/老文件待重新确认期间）。
   std::string account;
   // 待重新确认：换号或老状态文件无 account 时置位。置位期间
-  // enabled 恒为 false、不自动上传；用户在同步弹窗明确重新开启
-  // 自动同步（或明确拉取恢复）后才绑定当前账号并清位。
+  // enabled 恒为 false、不自动上传；用户确认账号并输入口令
+  // （或明确拉取恢复）后才绑定当前账号并清位。
   bool needs_reconfirm = false;
   VersionVector vv;               // 本地已知向量（含未上传的本地计数）
   std::string base_revision;      // 最后所知服务端 revision
@@ -1202,6 +1280,11 @@ class SyncEngine {
       std::function<bool(const Bundle& bundle, bool keep_both_backup,
                          std::string* err)>;
   using PersistFn = std::function<void(const PersistedState& state)>;
+  // 上传成功后把包内私钥落本地托管目录（受限 ACL）并把主机
+  // identity_file 改指托管副本：之后连接不再依赖用户原选的
+  // 本地路径（原文件移动/删除也不影响），下次打开优先云端。
+  using MaterializeFn =
+      std::function<bool(const Bundle& bundle, std::string* err)>;
   // 冲突副本落盘（远端密文信封原样存，平台层加仅当前用户 ACL）。
   using ConflictCopyFn = std::function<void(const std::string& envelope_json)>;
 
@@ -1218,12 +1301,29 @@ class SyncEngine {
   ~SyncEngine() { Lock(); }
 
   void SetConfig(const Config& cfg) { cfg_ = cfg; }
+  void SetMaterializeFn(MaterializeFn fn) {
+    materialize_ = std::move(fn);
+  }
+  // 启动/解锁后待与云端核对一次（本地干净也要查：其他设备
+  // 可能已上传新私钥，下次打开优先读云端新版）。
+  bool cloud_check_pending() const { return cloud_check_pending_; }
+  // 存量迁移：旧版关过开关但已设过口令（有同步历史/已绑账号）
+  // 者本次启动视为自动同步开启，UI 一次性提示；从未设口令
+  // （无历史无绑定）不自动开启，等用户设口令。
+  bool migrated_auto_sync() const { return migrated_auto_sync_; }
   void RestoreState(const PersistedState& s) {
     state_ = s;
     if (state_.needs_reconfirm) {
-      state_.enabled = false;  // 待确认期间自动同步恒关
+      state_.enabled = false;  // 待确认期间不自动上传
       last_message_ = kReconfirmMessage;
+    } else if (!state_.enabled &&
+               (!state_.vv.empty() || !state_.base_revision.empty() ||
+                !state_.account.empty())) {
+      state_.enabled = true;
+      migrated_auto_sync_ = true;
+      Persist();
     }
+    cloud_check_pending_ = state_.enabled;
     RefreshState();
   }
   const PersistedState& persisted() const { return state_; }
@@ -1235,8 +1335,8 @@ class SyncEngine {
   bool needs_reconfirm() const { return state_.needs_reconfirm; }
 
   static constexpr const char* kReconfirmMessage =
-      "同步状态尚未绑定当前账号，自动同步已关闭、不会自动上传。"
-      "请确认账号无误后，输入同步口令并重新开启自动同步；"
+      "同步状态尚未绑定当前账号，不会自动上传。"  // i18n-exempt: pure engine status
+      "请确认账号无误后输入同步口令，确认后即自动同步；"  // i18n-exempt: pure engine status
       "或从云端拉取恢复。";
 
   // 登录账号对账（UI 层在启动/登录/登出/换号及每个同步操作前
@@ -1300,7 +1400,7 @@ class SyncEngine {
     }
     if (current_account_known_ && current_account_.empty()) {
       last_error_ = SyncError::Unauthorized;
-      last_message_ = "请先登录账号，再开启自动同步";
+      last_message_ = "请先登录账号，再设置同步口令";  // i18n-exempt: pure engine status
       RefreshState();
       return false;
     }
@@ -1329,19 +1429,24 @@ class SyncEngine {
       state_.account = current_account_;  // 首次开启绑定当前账号
     }
     state_.enabled = true;
+    cloud_check_pending_ = true;  // 开启后先与云端核对再谈已同步
     Persist();
     RefreshState();
     return true;
   }
 
-  // 输入同步口令解锁（仅驻内存）。不校验对错——校验发生在解密远端
-  // 信封或用户显式 Pull 时；首次开启无远端数据时口令即新口令。
+  // 输入同步口令解锁（仅驻内存）。无同步开关：已登录+输入
+  // 口令即自动同步——绑定当前账号、开启、待查云端。待重新
+  // 确认时这次输入即用户对当前账号的确认（账号页已明示账号），
+  // 本地标 dirty 强制与云端核对走冲突保护，不静默覆盖。
+  // 不校验对错——校验发生在解密远端信封时；云端无数据时
+  // 口令即新口令（UI 已二次确认）。
   SyncError Unlock(const std::string& passphrase) {
     if (passphrase.size() < kMinPassphraseChars) {
       return Fail(SyncError::Locked, "同步口令至少 12 个字符");
     }
     if (current_account_known_ && current_account_.empty()) {
-      return Fail(SyncError::Unauthorized, "请先登录账号，再解锁同步");
+      return Fail(SyncError::Unauthorized, "请先登录账号，再设置同步口令");  // i18n-exempt: pure engine status
     }
     if (!state_.needs_reconfirm && current_account_known_ &&
         !current_account_.empty() && state_.account != current_account_ &&
@@ -1354,12 +1459,35 @@ class SyncEngine {
     }
     SecureWipe(&passphrase_);
     passphrase_ = passphrase;
-    if (state_.needs_reconfirm) {
-      // 待确认期间解锁是确认流程的一步（开启/拉取），保留引导文案。
-      last_error_ = SyncError::Disabled;
-      last_message_ = kReconfirmMessage;
-    } else if (sync_state_ != SyncState::Failed &&
-               sync_state_ != SyncState::Conflict) {
+    if (current_account_known_ && !current_account_.empty()) {
+      if (state_.needs_reconfirm) {
+        state_.needs_reconfirm = false;
+        if (!state_.dirty) state_.queued_at_ms = 0;
+        state_.dirty = true;  // 来源不明：先核对/冲突，不静默覆盖
+        reconfirm_dirty_ = true;  // 但不挡用户明确拉取恢复
+        due_ms_ = 0;
+      }
+      if (state_.vv.empty() && state_.base_revision.empty() &&
+          !state_.dirty && collect_) {
+        // 首次绑定且本地已有数据（同步上线前的主机/命令等）：
+        // 标 dirty 走冲突核对，云端已有数据时不静默覆盖本地。
+        Bundle local;
+        std::string collect_err;
+        if (collect_(&local, &collect_err) &&
+            (!local.store.hosts.empty() ||
+             !local.store.commands.empty())) {
+          state_.dirty = true;
+          reconfirm_dirty_ = true;  // 不挡用户明确拉取恢复
+        }
+        WipeBundle(&local);
+      }
+      state_.account = current_account_;
+      state_.enabled = true;  // 登录+口令即自动同步，无开关
+      cloud_check_pending_ = true;
+      Persist();
+    }
+    if (sync_state_ != SyncState::Failed &&
+        sync_state_ != SyncState::Conflict) {
       last_error_ = SyncError::Ok;
       last_message_.clear();
     }
@@ -1388,6 +1516,7 @@ class SyncEngine {
     }
     if (!state_.dirty) state_.queued_at_ms = now_ms;
     state_.dirty = true;
+    reconfirm_dirty_ = false;  // 真实本地变更，拉取须走冲突
     due_ms_ = now_ms + cfg_.debounce_ms;
     Persist();
     RefreshState();
@@ -1407,11 +1536,17 @@ class SyncEngine {
     if (!unlocked()) return SyncError::Locked;
     if (sync_state_ == SyncState::Conflict) return SyncError::Conflict;
     if (sync_state_ == SyncState::Failed) return last_error_;
-    if (!state_.dirty) return SyncError::Ok;
+    // 本地干净但启动/解锁后尚未查云端：也要核对一次，远端
+    // 较新（其他设备换了私钥）自动拉取，本地不静默用旧钥。
+    if (!state_.dirty && !cloud_check_pending_) return SyncError::Ok;
     if (now_ms < due_ms_ || now_ms < state_.next_retry_ms) {
       return SyncError::Ok;  // 防抖/退避未到期
     }
-    return SyncNow(now_ms);
+    const SyncError e = SyncNow(now_ms);
+    if (e == SyncError::Ok || e == SyncError::Conflict) {
+      cloud_check_pending_ = false;
+    }
+    return e;
   }
 
   // 立即同步：先看远端元数据，按版本向量决定上传/拉取/冲突。
@@ -1451,7 +1586,11 @@ class SyncEngine {
       state_.dirty = true;
     }
     if (!state_.dirty && !remote.exists) {
-      return MarkSynced();  // 无本地变更、无远端数据：无事可做
+      // 首次设口令/启动核对且云端为空：本地已有主机私钥也要
+      // 加密上传（否则选好的私钥永远不上云）。非核对期无变更
+      // 无远端才无事可做。
+      if (!cloud_check_pending_) return MarkSynced();
+      state_.dirty = true;
     }
     return UploadLocal(remote.exists ? remote.revision : std::string(),
                        now_ms);
@@ -1478,10 +1617,13 @@ class SyncEngine {
     if (!remote.exists) {
       return Fail(SyncError::ServerError, "云端暂无同步数据");
     }
-    if (state_.dirty) {
+    if (state_.dirty && !reconfirm_dirty_) {
       // 本地有未同步修改：拉取不得静默覆盖，走冲突保留两份。
+      // reconfirm_dirty 只是待确认解锁的保护标记，用户明确
+      // 拉取即以云端为准（apply 仍备份被覆盖私钥）。
       return EnterConflict(remote, now_ms);
     }
+    reconfirm_dirty_ = false;
     return PullRemote(remote, now_ms);
   }
 
@@ -1524,10 +1666,11 @@ class SyncEngine {
     if (up_err != SyncError::Ok) {
       SecureWipe(&passphrase_);
       passphrase_ = old_passphrase;
-      state_.dirty = old_state.dirty;
+      // 上传可能已被服务端接受但响应丢失：保持 dirty 待核对，
+      // 绝不回滚成「已同步」让新旧口令分叉无声。
+      state_.dirty = true;
       state_.queued_at_ms = old_state.queued_at_ms;
-      state_.attempts = old_state.attempts;
-      state_.next_retry_ms = old_state.next_retry_ms;
+      (void)old_state;
       Persist();
       RefreshState();
     }
@@ -1742,6 +1885,7 @@ class SyncEngine {
   }
 
   SyncError MarkSynced() {
+    cloud_check_pending_ = false;  // 已与云端核对一致
     last_error_ = SyncError::Ok;
     last_message_.clear();
     sync_state_ = state_.enabled ? SyncState::Synced : SyncState::Disabled;
@@ -1827,7 +1971,20 @@ class SyncEngine {
     state_.queued_at_ms = 0;
     BindCurrentAccountIfPending();
     Persist();
-    return MarkSynced();
+    const SyncError synced = MarkSynced();
+    // 已加密上传成功：把私钥落托管目录并改指，之后不再依赖
+    // 用户原选本地路径。托管失败不回滚云端（云端已是新版），
+    // 明示下次打开仍可从云端恢复，不静默假装本地已切换。
+    if (materialize_) {
+      std::string mat_err;
+      if (!materialize_(bundle, &mat_err)) {
+        last_message_ =
+            "私钥已加密上传到云端，但本地托管副本写入失败" +  // i18n-exempt: pure engine status
+            (mat_err.empty() ? std::string() : "：" + mat_err) +
+            "。下次打开解锁后会从云端读取。";  // i18n-exempt: pure engine status
+      }
+    }
+    return synced;
   }
 
   SyncError PullRemote(const RemoteMeta& remote, long long now_ms) {
@@ -1848,6 +2005,11 @@ class SyncEngine {
       WipeBundle(&bundle);
       // 错口令不进离线队列重试（重试也不会对），等用户改口令。
       return Fail(dec_err, err.empty() ? "解密云端数据失败" : err);
+    }
+    if (!remote.vv.empty() && meta.vv != remote.vv) {
+      WipeBundle(&bundle);
+      return Fail(SyncError::InvalidEnvelope,
+                  "云端元数据与信封版本不一致，已拒绝恢复");  // i18n-exempt: pure engine status
     }
     const bool ok = apply_ && apply_(bundle, /*keep_both_backup=*/true, &err);
     WipeBundle(&bundle);
@@ -1889,6 +2051,12 @@ class SyncEngine {
       WipeBundle(&remote_bundle);
       return Fail(dec_err, err.empty() ? "解密云端数据失败" : err);
     }
+    if (!remote.vv.empty() && meta.vv != remote.vv) {
+      SecureWipe(&envelope);
+      WipeBundle(&remote_bundle);
+      return Fail(SyncError::InvalidEnvelope,
+                  "云端元数据与信封版本不一致，已拒绝合并");  // i18n-exempt: pure engine status
+    }
     Bundle local_bundle;
     if (!collect_ || !collect_(&local_bundle, &err)) {
       SecureWipe(&envelope);
@@ -1906,6 +2074,7 @@ class SyncEngine {
     conflict_revision_ =
         dl_meta.revision.empty() ? remote.revision : dl_meta.revision;
     has_conflict_bundles_ = true;
+    cloud_check_pending_ = false;  // 已查云端，冲突等用户选择
     pending_bind_on_resolve_ = state_.needs_reconfirm;
     last_error_ = SyncError::Conflict;
     last_message_ = "本地与云端都有修改，已保留两份，请选择合并方式";
@@ -1931,6 +2100,10 @@ class SyncEngine {
   ApplyFn apply_;
   PersistFn persist_;
   ConflictCopyFn conflict_copy_;
+  MaterializeFn materialize_;
+  bool cloud_check_pending_ = false;
+  bool migrated_auto_sync_ = false;
+  bool reconfirm_dirty_ = false;
   Config cfg_;
   PersistedState state_;
   SyncState sync_state_ = SyncState::Disabled;
@@ -2004,8 +2177,10 @@ struct UiSnapshot {
   bool dirty = false;  // 离线队列/防抖待上传
   bool busy = false;   // 后台操作进行中（快照为操作前状态 + busy）
   // 换号/老文件待重新确认：enabled 恒 false、不自动上传，UI
-  // 须引导用户确认当前账号后重新开启自动同步或拉取恢复。
+  // 须引导用户确认当前账号后输入口令自动同步或拉取恢复。
   bool needs_reconfirm = false;
+  bool cloud_check_pending = false;  // 启动/解锁后待查云端新版
+  bool migrated_auto_sync = false;   // 存量迁移开启，UI 一次性提示
   std::string base_revision;
 };
 

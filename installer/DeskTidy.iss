@@ -96,6 +96,9 @@ Type: files; Name: "{app}\desktidy_dev.marker"
 Source: "{#SourceDir}\native\build\Release\desktidy_native.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\native\build\Release\deskNote.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\native\build\Release\deskTerm.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Release\assets\* below includes desknote_icon.ico and deskterm_icon.ico
+; (CMake POST_BUILD copies both from repo assets\); deskTerm.exe also
+; embeds deskterm_icon.ico as its PE icon (deskterm_icon.rc).
 Source: "{#SourceDir}\native\build\Release\assets\*"; DestDir: "{app}\assets"; Excludes: "笔记\*,录屏\*,纪要\*,邮件\*,logs\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\assets\fd\fd.exe"; DestDir: "{app}\assets\fd"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 Source: "{#SourceDir}\config\default_settings.json"; DestDir: "{app}\config"; Flags: ignoreversion onlyifdoesntexist
@@ -107,6 +110,9 @@ Source: "{#SourceDir}\docs\images\*"; DestDir: "{app}\docs\images"; Flags: ignor
 Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
+; No DeskTerm shortcut: it is launched from DeskTidy settings. A manual
+; shortcut to deskTerm.exe picks up its embedded deskterm_icon.ico
+; (also shipped loose at {app}\assets\deskterm_icon.ico).
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\DeskNote"; Filename: "{app}\deskNote.exe"; IconFilename: "{app}\assets\desknote_icon.ico"; Comment: "DeskNote 记事本"; Tasks: desknote
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"

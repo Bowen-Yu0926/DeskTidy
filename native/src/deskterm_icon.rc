@@ -1,2 +1,7 @@
-// DeskTerm PE icon — 一期复用主程序图标（assets/app_icon.ico）。
-IDI_ICON1 ICON "..\\..\\assets\\app_icon.ico"
+// DeskTerm PE icon — teal ">_" prompt (assets/deskterm_icon.ico),
+// distinct from the DeskTidy main icon (assets/app_icon.ico).
+// Path is relative to this .rc file (native/src -> repo assets/).
+// Numeric id 1 (not a named IDI_ICON1): ssh_terminal_window.cpp loads
+// it as the window class icon via MAKEINTRESOURCEW(1), and the shell
+// uses the lowest icon id as the exe icon.
+1 ICON "..\\..\\assets\\deskterm_icon.ico"

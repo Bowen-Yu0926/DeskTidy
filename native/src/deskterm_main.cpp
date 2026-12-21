@@ -8,6 +8,7 @@
 #include "save_failure_notice.h"
 #include "ssh_terminal_window.h"
 #include "ui_theme.h"
+#include "vault_http.h"  // 共享会话广播消息 id
 
 #include <Windows.h>
 #include <ole2.h>
@@ -131,6 +132,19 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     return FALSE;
   }
+  // 共享会话变更广播（DeskTidy/DeskNote 登录/登出/换号，
+  // wParam=发起方 PID）：转发终端窗立即 force 刷新登录态+
+  // 对账+推状态，不等 1s tick/4s 缓存轮询兜底。本进程发起
+  // 的忽略（登录/登出路径已自行刷新并 toast）。终端窗本身
+  // 也放行直达一份，处理幂等（第二次只推状态）。
+  const UINT shared_session_msg = VaultHttpSharedSessionMessage();
+  if (shared_session_msg != 0 && msg == shared_session_msg) {
+    if (static_cast<DWORD>(wparam) != GetCurrentProcessId() &&
+        g_window && g_window->Hwnd()) {
+      PostMessageW(g_window->Hwnd(), msg, wparam, lparam);
+    }
+    return 0;
+  }
   if (msg == kMsgDeskTermActionQueued) {
     auto* action = reinterpret_cast<std::wstring*>(lparam);
     if (action) {
@@ -182,14 +196,161 @@ bool CreateMsgWindow(HINSTANCE instance) {
                           0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
   if (g_msg) {
     ChangeWindowMessageFilterEx(g_msg, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+    // 共享会话广播放行（同主程序 app.cpp 对 message_hwnd_ 的
+    // ChangeWindowMessageFilter 口径，此处按窗放行）：发送方
+    // 完整性级别更高时 UIPI 默认拦截广播，不放行则被动登出/
+    // 换号只能等轮询兜底感知。
+    if (const UINT shared_msg = VaultHttpSharedSessionMessage()) {
+      ChangeWindowMessageFilterEx(g_msg, shared_msg, MSGFLT_ALLOW,
+                                  nullptr);
+    }
     SetTimer(g_msg, kTimerSaveFailureDrain, 2000, nullptr);
   }
   return g_msg != nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// SSH_ASKPASS 模式：deskTerm 自身作 askpass 程序。SFTP 面板走管道
+// 无 tty，密码/私钥口令/主机指纹确认经此弹窗输入，口径与终端
+// 会话一致（密码不存储、不进日志，用后清零）。ssh 以
+// `deskTerm.exe --askpass "<prompt>"` 调用，stdout 回一行答案；
+// 取消退出码 1，ssh 随即放弃该认证方式。
+// ---------------------------------------------------------------------------
+struct AskpassState {
+  std::wstring prompt;
+  std::wstring answer;
+  bool accepted = false;
+  HWND edit = nullptr;
+};
+
+LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
+                             LPARAM lparam) {
+  auto* state = reinterpret_cast<AskpassState*>(
+      GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_CREATE: {
+      auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+      state = static_cast<AskpassState*>(cs->lpCreateParams);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(state));
+      const bool confirm =
+          state->prompt.find(L"yes/no") != std::wstring::npos ||
+          state->prompt.find(L"fingerprint") != std::wstring::npos;
+      CreateWindowExW(0, L"STATIC", state->prompt.c_str(),
+                      WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 16, 14, 408, 64,
+                      hwnd, nullptr, cs->hInstance, nullptr);
+      state->edit = CreateWindowExW(
+          WS_EX_CLIENTEDGE, L"EDIT", L"",
+          WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL |
+              (confirm ? 0 : ES_PASSWORD),
+          16, 84, 408, 26, hwnd, reinterpret_cast<HMENU>(101),
+          cs->hInstance, nullptr);
+      CreateWindowExW(0, L"BUTTON", Tr("askpass_ok").c_str(),
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                      248, 122, 84, 30, hwnd,
+                      reinterpret_cast<HMENU>(IDOK), cs->hInstance, nullptr);
+      CreateWindowExW(0, L"BUTTON", Tr("askpass_cancel").c_str(),
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP, 340, 122, 84, 30,
+                      hwnd, reinterpret_cast<HMENU>(IDCANCEL),
+                      cs->hInstance, nullptr);
+      SetFocus(state->edit);
+      return 0;
+    }
+    case WM_COMMAND:
+      if (LOWORD(wparam) == IDOK && state) {
+        wchar_t buf[1024] = {};
+        GetWindowTextW(state->edit, buf, 1024);
+        state->answer = buf;
+        SecureZeroMemory(buf, sizeof(buf));
+        state->accepted = true;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      if (LOWORD(wparam) == IDCANCEL) {
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    case WM_CLOSE:
+      DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      PostQuitMessage(0);
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
+  AskpassState state;
+  state.prompt = prompt;
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = AskpassProc;
+  wc.hInstance = instance;
+  wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+  wc.lpszClassName = L"DeskTermAskpass";
+  RegisterClassExW(&wc);
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  const int w = 456, h = 196;
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, wc.lpszClassName,
+      Tr("askpass_title").c_str(), WS_POPUP | WS_CAPTION | WS_SYSMENU,
+      work.left + ((work.right - work.left) - w) / 2,
+      work.top + ((work.bottom - work.top) - h) / 2, w, h, nullptr,
+      nullptr, instance, &state);
+  if (!hwnd) return 1;
+  ShowWindow(hwnd, SW_SHOW);
+  SetForegroundWindow(hwnd);
+  MSG msg{};
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    if (!IsDialogMessageW(hwnd, &msg)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+  }
+  if (!state.accepted) return 1;
+  std::string answer = NarrowUtf8(state.answer);
+  if (!state.answer.empty()) {
+    SecureZeroMemory(state.answer.data(),
+                     state.answer.size() * sizeof(wchar_t));
+  }
+  answer += "\n";
+  HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+  DWORD written = 0;
+  const bool ok = out && out != INVALID_HANDLE_VALUE &&
+                  WriteFile(out, answer.data(),
+                            static_cast<DWORD>(answer.size()), &written,
+                            nullptr) &&
+                  written == answer.size();
+  SecureZeroMemory(answer.data(), answer.size());
+  return ok ? 0 : 1;
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+  // askpass 子进程模式必须在单实例锁之前分流（SFTP 认证时主
+  // 实例正运行，绝不能被当作第二实例转发聚焦）。
+  {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv) {
+      std::wstring prompt;
+      bool askpass = false;
+      for (int i = 1; i < argc; ++i) {
+        if (std::wstring(argv[i]) == L"--askpass") {
+          askpass = true;
+          if (i + 1 < argc) prompt = argv[i + 1];
+          break;
+        }
+      }
+      LocalFree(argv);
+      if (askpass) return RunAskpass(instance, prompt);
+    }
+  }
   LogInit();
   SetProcessAppUserModelId(kDeskTermAumid);
   using SetDpiCtxFn = BOOL(WINAPI*)(void*);

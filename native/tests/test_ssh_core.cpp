@@ -233,6 +233,79 @@ void TestArgv() {
   h.host = "2001:db8::1";
   argv = BuildScpUploadArgs(scp, h, {"C:\\a.txt"}, "");
   CheckEq(argv.back(), "alice@[2001:db8::1]:.", "scp ipv6 bracketed");
+
+  // 认证方式必须落到 argv（表单选「密码」曾经只清 identity_file，
+  // ssh 仍先试默认私钥/agent、配置还能关掉密码认证）。
+  h = BaseHost();
+  h.auth_mode = "password";
+  h.identity_file = "C:\\Users\\alice\\.ssh\\id_ed25519";  // 残留也忽略
+  argv = BuildSshArgs(ssh, h);
+  Check(ArgvHas(argv, "PubkeyAuthentication=no"),
+        "password mode disables pubkey");
+  Check(ArgvHas(argv,
+                "PreferredAuthentications=keyboard-interactive,password"),
+        "password mode preferred order");
+  Check(!ArgvHas(argv, "-i"), "password mode sends no identity");
+  Check(ArgvHas(argv, "BatchMode=no"), "batch mode forced off");
+  Check(ArgvHas(argv, "PasswordAuthentication=yes"),
+        "password auth forced on");
+  Check(ArgvHas(argv, "ChallengeResponseAuthentication=yes"),
+        "kbd-interactive forced on (compat name)");
+  Check(ArgvHas(argv, "NumberOfPasswordPrompts=3"),
+        "password prompts default restored");
+  argv = BuildScpUploadArgs(scp, h, {"C:\\a.txt"}, "");
+  Check(ArgvHas(argv, "PubkeyAuthentication=no"),
+        "scp password mode disables pubkey");
+
+  h = BaseHost();
+  h.auth_mode = "key";
+  h.identity_file = "C:\\Users\\alice\\.ssh\\id_ed25519";
+  argv = BuildSshArgs(ssh, h);
+  Check(ArgvHas(argv, "-i") && ArgvHas(argv, "IdentitiesOnly=yes"),
+        "key mode identity only");
+  Check(ArgvHas(argv,
+                "PreferredAuthentications=publickey,keyboard-interactive,"
+                "password"),
+        "key mode falls back to password");
+  Check(!ArgvHas(argv, "PubkeyAuthentication=no"),
+        "key mode keeps pubkey");
+
+  h = BaseHost();
+  h.auth_mode = "agent";
+  h.identity_file = "C:\\Users\\alice\\.ssh\\id_ed25519";  // 残留忽略
+  argv = BuildSshArgs(ssh, h);
+  Check(!ArgvHas(argv, "-i") && !ArgvHas(argv, "IdentitiesOnly=yes"),
+        "agent mode ignores stale identity");
+  Check(ArgvHas(argv, "PubkeyAuthentication=yes"),
+        "agent mode forces pubkey on");
+  Check(ArgvHas(argv, "ForwardAgent=no"),
+        "agent forward off overrides config");
+  Check(!ArgvHas(argv, "PubkeyAuthentication=no"),
+        "agent mode keeps pubkey");
+  Check(!ArgvHas(argv,
+                 "PreferredAuthentications=publickey,keyboard-interactive,"
+                 "password"),
+        "agent mode respects config preference");
+  Check(ArgvHas(argv, "BatchMode=no") &&
+            ArgvHas(argv, "PasswordAuthentication=yes"),
+        "agent mode password fallback available");
+
+  // 旧数据（auth_mode 空）推断：有私钥 = key，无 = agent，保持旧行为
+  h = BaseHost();
+  CheckEq(EffectiveAuthMode(h), "agent", "legacy no identity is agent");
+  h.identity_file = "C:\\Users\\alice\\.ssh\\id_ed25519";
+  CheckEq(EffectiveAuthMode(h), "key", "legacy identity is key");
+  argv = BuildSshArgs(ssh, h);
+  Check(ArgvHas(argv, "-i"), "legacy identity still used");
+
+  // 非法 auth_mode / key 无私钥：整机校验拒绝，argv 为空
+  h = BaseHost();
+  h.auth_mode = "bogus";
+  Check(!ValidateHost(h).empty(), "bogus auth mode rejected");
+  Check(BuildSshArgs(ssh, h).empty(), "bogus auth mode yields no argv");
+  h.auth_mode = "key";
+  Check(!ValidateHost(h).empty(), "key mode without identity rejected");
+  Check(BuildSshArgs(ssh, h).empty(), "key without identity no argv");
 }
 
 void TestQuoting() {
@@ -258,6 +331,7 @@ void TestStoreJson() {
   using namespace sshcore;
   StoreData data;
   SshHost h = BaseHost();
+  h.auth_mode = "password";
   h.identity_file = "C:\\Users\\alice\\.ssh\\id_ed25519";
   h.jump = "bastion.example.com";
   h.local_forwards = "8080:localhost:80";
@@ -283,6 +357,8 @@ void TestStoreJson() {
     CheckEq(back.hosts[0].note, h.note, "roundtrip note escapes");
     CheckEq(back.hosts[0].identity_file, h.identity_file,
             "roundtrip identity");
+    CheckEq(back.hosts[0].auth_mode, "password", "roundtrip auth_mode");
+    Check(back.hosts[1].auth_mode.empty(), "legacy auth_mode empty");
     Check(back.hosts[0].agent_forward, "roundtrip agent flag");
     Check(back.hosts[0].last_connected == 1766000000LL,
           "roundtrip last_connected");
@@ -290,6 +366,34 @@ void TestStoreJson() {
   }
   CheckEq(back.settings.font_family, "Cascadia Mono", "roundtrip font");
   Check(back.settings.font_size == 15, "roundtrip font size");
+  // preset 未设 + 旧字号 15：序列化写迁移后的有效预设 soft。
+  CheckEq(back.settings.preset, "soft", "legacy size15 migrates to soft");
+
+  // 预设往返：显式 preset 原样保留（不被旧字号覆盖）。
+  {
+    StoreData pd;
+    pd.settings.preset = "classic";
+    pd.settings.font_size = 18;  // 与预设不一致的旧字段不反客为主
+    StoreData pb;
+    Check(ParseStore(SerializeStore(pd), &pb), "preset store parses");
+    CheckEq(pb.settings.preset, "classic", "explicit preset roundtrip");
+    CheckEq(EffectiveTermPreset(pb.settings), "classic",
+            "explicit preset wins over legacy size");
+  }
+  // 旧库无 preset 字段：按字号映射最接近预设；未知 preset 同样回退
+  // （未来新预设被旧构建读到时不报错、按字号就近）。
+  for (const auto& tc : {std::pair<const char*, const char*>{
+           "{\"settings\":{\"font_size\":18}}", "soft"},
+       {"{\"settings\":{\"font_size\":12}}", "classic"},
+       {"{\"settings\":{\"preset\":\"future\",\"font_size\":14}}",
+        "classic"},
+       {"{\"settings\":{\"preset\":\"soft\",\"font_size\":12}}", "soft"}}) {
+    StoreData ld;
+    Check(ParseStore(tc.first, &ld),
+          (std::string("legacy settings parse: ") + tc.first).c_str());
+    CheckEq(EffectiveTermPreset(ld.settings), tc.second,
+            (std::string("legacy preset mapping: ") + tc.first).c_str());
+  }
 
   // 空库
   StoreData empty;
@@ -305,6 +409,7 @@ void TestStoreJson() {
                           "{\"hosts\":[{\"name\":\"unterminated}]}",
                           "{\"hosts\":[{\"agent_forward\":1}]}",
                           "[1,2,3]", "{\"hosts\":[{\"name\":\"\\ud800\"}]}",
+                          "{\"hosts\":[{\"auth_mode\":1}]}",
                           "{\"settings\":{\"font_size\":\"big\"}}"}) {
     StoreData out = sentinel;
     Check(!ParseStore(bad, &out),
@@ -414,6 +519,13 @@ void TestStartupCommands() {
   Check(DecideStartupReady(16000, 3500, true, false, false) ==
             StartupDecision::Send,
         "ready custom prompt fallback sends");
+  // 但兜底绝不越过交互提示：用户慢慢输密码（>15s）时命令不能
+  // 被灌进密码框污染密码。
+  Check(DecideStartupReady(
+            30000, 10000, true,
+            StartupPromptBlocked("alice@example.com's password: "),
+            false) == StartupDecision::Wait,
+        "ready fallback never sends into password prompt");
   Check(StartupPromptReady("alice@host:~$ "), "prompt ready dollar");
   Check(StartupPromptReady("[root@host ~]# "), "prompt ready hash");
   Check(!StartupPromptReady("connecting..."), "prompt ready none");
@@ -428,7 +540,16 @@ void TestStartupCommands() {
         "Secret:", "Enter security key", "Input the code", "login:",
         "用户名：", "服务器指纹：", "Overwrite file? [y/n] ",
         "Press ENTER to continue", "Passcode or option (1-3):",
-        "Authentication is required", "请输入账号："}) {
+        "Authentication is required", "请输入账号：",
+        "(alice@example.com) Password: ",
+        "Enter passphrase for key 'C:\\Users\\alice\\.ssh\\id_rsa': ",
+        "请输入密码：", "Code:", "First Factor:", "Second Factor:",
+        "Authenticator code:", "User:", "请完成二次验证",
+        "alice@example.com's password: \r",
+        "The authenticity of host 'example.com' can't be established.\r\n"
+        "ED25519 key fingerprint is SHA256:abc.\r\n"
+        "Are you sure you want to continue connecting "
+        "(yes/no/[fingerprint])? "}) {
     Check(StartupPromptBlocked(prompt),
           (std::string("prompt unknown form blocked: ") + prompt)
               .c_str());
@@ -587,6 +708,232 @@ void TestStoreGuard() {
         "nonempty save allowed");
 }
 
+void TestCommonCommands() {
+  sshcore::StoreData store;
+  store.commands = {{"c1", "看日志", "tail -f /var/log/app.log"},
+                    {"c2", "磁盘", "df -h"}};
+  std::string err;
+  Check(sshcore::ValidateCommonCommands(store.commands).empty(),
+        "commands valid");
+  const std::string json = sshcore::SerializeStore(store);
+  sshcore::StoreData back;
+  Check(sshcore::ParseStore(json, &back), "commands roundtrip parse");
+  Check(back.commands.size() == 2 && back.commands[0].id == "c1" &&
+            back.commands[1].command == "df -h",
+        "commands roundtrip order");
+  // 旧 store 无 commands 字段 → 空表兼容
+  sshcore::StoreData old;
+  Check(sshcore::ParseStore("{\"version\":1,\"hosts\":[]}", &old) &&
+            old.commands.empty(),
+        "old store without commands");
+  // 注入防护：多行/控制字符/空/重复 id/超限
+  auto bad = [](std::vector<sshcore::CommonCommand> v) {
+    return !sshcore::ValidateCommonCommands(v).empty();
+  };
+  Check(bad({{"a", "x", "ls\nrm -rf /"}}), "command newline rejected");
+  Check(bad({{"a", "x", "ls\rrm"}}), "command CR rejected");
+  Check(bad({{"a", "x", std::string("ls\x1b[31m")}}), "command ESC rejected");
+  Check(bad({{"a", "", "ls"}}), "command empty name rejected");
+  Check(bad({{"a", "x", ""}}), "command empty text rejected");
+  Check(bad({{"a", "x", "ls"}, {"a", "y", "pwd"}}), "command dup id rejected");
+  Check(bad({{"", "x", "ls"}}), "command empty id rejected");
+  Check(!bad({{"a", "x", "echo\thi"}}), "command tab allowed");
+  std::vector<sshcore::CommonCommand> many;
+  for (int i = 0; i < 101; ++i)
+    many.push_back({"id" + std::to_string(i), "n", "ls"});
+  Check(bad(many), "command count cap");
+  // 页面整表 JSON 解析
+  std::vector<sshcore::CommonCommand> parsed;
+  Check(sshcore::ParseCommonCommandsJson(
+            "[{\"id\":\"a\",\"name\":\"n\",\"command\":\"ls -la\"}]", &parsed,
+            &err) &&
+            parsed.size() == 1,
+        "commands json parse");
+  Check(!sshcore::ParseCommonCommandsJson("[{\"id\":\"a\"}]", &parsed, &err),
+        "commands json incomplete rejected");
+  Check(!sshcore::ParseCommonCommandsJson("not json", &parsed, &err),
+        "commands json garbage rejected");
+  Check(sshcore::ParseCommonCommandsJson("[]", &parsed, &err) &&
+            parsed.empty(),
+        "commands json empty ok");
+}
+
+void TestSftp() {
+  sshcore::SshHost h;
+  h.id = "x"; h.name = "n"; h.host = "example.com"; h.port = 2222;
+  h.user = "alice"; h.auth_mode = "password";
+  const auto argv = sshcore::BuildSftpArgs("sftp.exe", h);
+  Check(!argv.empty() && argv[0] == "sftp.exe", "sftp argv exe");
+  bool has_port = false, has_dest = false, pubkey_off = false;
+  for (size_t i = 0; i < argv.size(); ++i) {
+    if (argv[i] == "-P" && i + 1 < argv.size() && argv[i + 1] == "2222")
+      has_port = true;
+    if (argv[i] == "alice@example.com") has_dest = true;
+    if (argv[i] == "PubkeyAuthentication=no") pubkey_off = true;
+  }
+  Check(has_port && has_dest && pubkey_off, "sftp argv port/dest/password-mode");
+  // 路径工具
+  Check(sshcore::RemoteJoin("/a/b", "c.txt") == "/a/b/c.txt", "remote join");
+  Check(sshcore::RemoteJoin("/", "c") == "/c", "remote join root");
+  Check(sshcore::RemoteParent("/a/b/c") == "/a/b", "remote parent");
+  Check(sshcore::RemoteParent("/a") == "/", "remote parent root");
+  Check(sshcore::RemoteBaseName("/a/b c.txt") == "b c.txt", "remote base");
+  Check(sshcore::NormalizeRemotePath("/a//b/./c/../d") == "/a/b/d",
+        "normalize abs");
+  Check(sshcore::NormalizeRemotePath("/../a") == "/a", "normalize no escape");
+  Check(sshcore::NormalizeRemotePath("a/../../b") == "../b",
+        "normalize relative");
+  Check(sshcore::NormalizeRemotePath("/") == "/", "normalize root");
+  // 校验
+  Check(sshcore::ValidateSftpPath("/a b/$x\"q\"", false).empty(),
+        "sftp path specials allowed");
+  Check(!sshcore::ValidateSftpPath("/a\nrm", false).empty(),
+        "sftp path newline rejected");
+  Check(sshcore::ValidateRemoteName("new folder").empty(), "name ok");
+  Check(!sshcore::ValidateRemoteName("a/b").empty(), "name slash rejected");
+  Check(!sshcore::ValidateRemoteName("..").empty(), "name dotdot rejected");
+  Check(sshcore::SftpQuote("a\"b\\c") == "\"a\\\"b\\\\c\"", "sftp quote");
+  // ls 解析
+  sshcore::RemoteEntry e;
+  Check(sshcore::ParseSftpLsLine(
+            "-rw-r--r--    1 alice staff     1234 Jan  2  2024 my file.txt",
+            &e) &&
+            e.name == "my file.txt" && e.size == 1234 && !e.is_dir &&
+            e.mtime == "Jan 2 2024",
+        "ls parse file spaces");
+  Check(sshcore::ParseSftpLsLine(
+            "drwxr-xr-x    2 alice staff     4096 Dec 21 03:04 sub dir", &e) &&
+            e.is_dir && e.name == "sub dir",
+        "ls parse dir");
+  Check(sshcore::ParseSftpLsLine(
+            "lrwxrwxrwx    1 alice staff       11 Jan  2 03:04 link1 -> /etc/hosts",
+            &e) &&
+            e.is_link && e.name == "link1" && e.link_target == "/etc/hosts",
+        "ls parse link");
+  Check(!sshcore::ParseSftpLsLine("total 123", &e), "ls total skipped");
+  Check(!sshcore::ParseSftpLsLine(
+            "drwxr-xr-x    2 alice staff     4096 Dec 21 03:04 .", &e),
+        "ls dot skipped");
+  Check(!sshcore::ParseSftpLsLine("Permission denied", &e),
+        "ls error line skipped");
+  std::string pwd;
+  Check(sshcore::ParseSftpPwdLine("Remote working directory: /home/alice",
+                                  &pwd) &&
+            pwd == "/home/alice",
+        "pwd parse");
+  Check(sshcore::IsSftpVersionMarker("SFTP protocol version 3"),
+        "version marker");
+  // 批命令
+  const auto list = sshcore::SftpListCommands("/a b");
+  Check(list.size() == 3 && list[0] == "cd \"/a b\"" && list[2] == "ls -la",
+        "list commands");
+  Check(sshcore::SftpRemoveCommands("/a/d", true)[0] == "rmdir \"/a/d\"",
+        "rmdir command");
+  Check(sshcore::SftpUploadCommands("C:\\x y.txt", "/r/x.txt", true)[0] ==
+            "reput \"C:\\\\x y.txt\" \"/r/x.txt\"",
+        "reput command quoting");
+  Check(sshcore::SftpDownloadCommands("/r/x.txt", "C:\\x.txt.part",
+                                      false)[0] ==
+            "get \"/r/x.txt\" \"C:\\\\x.txt.part\"",
+        "get command quoting");
+}
+
+void TestBenchmarkRound() {
+  // 快速连接解析
+  sshcore::SshHost h;
+  std::string err;
+  Check(sshcore::ParseQuickConnect("alice@example.com:2200", &h, &err) &&
+            h.user == "alice" && h.host == "example.com" && h.port == 2200 &&
+            h.auth_mode == "agent",
+        "quick user@host:port");
+  Check(sshcore::ParseQuickConnect("ssh://bob@[2001:db8::1]:2222/", &h,
+                                   &err) &&
+            h.user == "bob" && h.host == "2001:db8::1" && h.port == 2222,
+        "quick ssh:// ipv6");
+  Check(sshcore::ParseQuickConnect("example.com", &h, &err) &&
+            h.user.empty() && h.port == 22,
+        "quick bare host");
+  Check(sshcore::ParseQuickConnect("2001:db8::2", &h, &err) &&
+            h.host == "2001:db8::2" && h.port == 22,
+        "quick bare ipv6");
+  Check(!sshcore::ParseQuickConnect("-oProxyCommand=evil", &h, &err),
+        "quick option injection rejected");
+  Check(!sshcore::ParseQuickConnect("alice@example.com;rm", &h, &err),
+        "quick metachar rejected");
+  Check(!sshcore::ParseQuickConnect("alice@example.com:70000", &h, &err),
+        "quick bad port rejected");
+  Check(!sshcore::ParseQuickConnect("ssh://example.com/path", &h, &err),
+        "quick path rejected");
+  Check(!sshcore::ParseQuickConnect("a b@example.com", &h, &err),
+        "quick space rejected");
+  // 动态转发 + 保活 + 分组/收藏/标签校验与 argv
+  sshcore::SshHost host = BaseHost();
+  host.group = "生产环境";
+  host.favorite = true;
+  host.tags = "web,线上";
+  host.dynamic_forwards = "127.0.0.1:1080;1081";
+  host.keepalive = "weak";
+  host.auto_reconnect = true;
+  Check(sshcore::ValidateHost(host).empty(), "benchmark fields valid");
+  const auto argv = sshcore::BuildSshArgs("ssh.exe", host);
+  Check(ArgvHas(argv, "-D") && ArgvHas(argv, "127.0.0.1:1080") &&
+            ArgvHas(argv, "ExitOnForwardFailure=yes") &&
+            ArgvHas(argv, "ServerAliveInterval=15") &&
+            ArgvHas(argv, "ServerAliveCountMax=6"),
+        "dynamic forward + weak keepalive argv");
+  host.keepalive = "off";
+  Check(ArgvHas(sshcore::BuildSshArgs("ssh.exe", host),
+                "ServerAliveInterval=0"),
+        "keepalive off argv");
+  host.keepalive = "bogus";
+  Check(!sshcore::ValidateHost(host).empty(), "keepalive enum validated");
+  host.keepalive.clear();
+  host.dynamic_forwards = "99999";
+  Check(!sshcore::ValidateHost(host).empty(), "dynamic port validated");
+  host.dynamic_forwards = "-D1080";
+  Check(!sshcore::ValidateHost(host).empty(), "dynamic injection rejected");
+  // 存储往返 + 旧 JSON 缺字段默认
+  host.dynamic_forwards = "127.0.0.1:1080";
+  sshcore::StoreData data;
+  data.hosts.push_back(host);
+  sshcore::StoreData back;
+  Check(sshcore::ParseStore(sshcore::SerializeStore(data), &back) &&
+            back.hosts.size() == 1 && back.hosts[0].group == "生产环境" &&
+            back.hosts[0].favorite && back.hosts[0].tags == "web,线上" &&
+            back.hosts[0].dynamic_forwards == "127.0.0.1:1080" &&
+            back.hosts[0].auto_reconnect,
+        "benchmark fields store roundtrip");
+  sshcore::StoreData old;
+  Check(sshcore::ParseStore(
+            "{\"version\":1,\"hosts\":[{\"id\":\"x\",\"name\":\"n\","
+            "\"host\":\"example.com\",\"port\":22}]}",
+            &old) &&
+            old.hosts.size() == 1 && old.hosts[0].group.empty() &&
+            !old.hosts[0].favorite && old.hosts[0].keepalive.empty(),
+        "old store defaults for new fields");
+  // known_hosts 解析
+  const auto names = sshcore::ParseKnownHostsNames(
+      "# comment\n"
+      "example.com,192.0.2.1 ssh-ed25519 AAAA\n"
+      "[db.example.com]:2200 ssh-rsa AAAA\n"
+      "|1|hashed ssh-ed25519 AAAA\n"
+      "@cert-authority *.example.com ssh-ed25519 AAAA\n"
+      "example.com ssh-rsa AAAA\n");
+  Check(names.size() == 3 && names[0] == "example.com" &&
+            names[1] == "192.0.2.1" && names[2] == "db.example.com",
+        "known_hosts names parse");
+  // keygen argv
+  const auto kg = sshcore::BuildKeygenArgs(
+      "ssh-keygen.exe", "C:\\keys\\id_ed25519_desktidy", "desktidy@example");
+  Check(kg.size() == 9 && kg[1] == "-t" && kg[2] == "ed25519" &&
+            kg[5] == "-N" && kg[6].empty(),
+        "keygen argv");
+  Check(sshcore::BuildKeygenArgs("ssh-keygen.exe", "-evil", "").empty(),
+        "keygen path injection rejected");
+  Check(sshcore::BuildKeygenArgs("ssh-keygen.exe", "C:\\k", "a b").empty(),
+        "keygen comment space rejected");
+}
+
 int main() {
   TestValidation();
   TestArgv();
@@ -595,6 +942,9 @@ int main() {
   TestStartupCommands();
   TestMisc();
   TestStoreGuard();
+  TestCommonCommands();
+  TestSftp();
+  TestBenchmarkRound();
   std::printf("test_ssh_core: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

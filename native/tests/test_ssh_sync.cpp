@@ -386,7 +386,27 @@ void TestMergeBundles() {
   }
   Check(has_conflict_name, "conflict key renamed");
   Check(ValidateBundle(m2, &err), "renamed merge valid");
+  // 常用命令合并：并集 + 同 id 不同内容保留双方
+  Bundle cl = SampleBundle("h", kFakeKeyA);
+  Bundle cr = SampleBundle("h", kFakeKeyA);
+  cl.store.commands = {{"c1", "本地", "ls"}, {"c2", "相同", "pwd"}};
+  cr.store.commands = {{"c1", "云端改", "ls -la"}, {"c2", "相同", "pwd"},
+                       {"c3", "云端独有", "df -h"}};
+  const Bundle cm = MergeBundles(cl, cr, kDeviceB);
+  Check(cm.store.commands.size() == 4, "merge commands union+conflict kept");
+  bool has_cloud_copy = false, has_remote_only = false;
+  for (const auto& c : cm.store.commands) {
+    if (c.name.find("(cloud)") != std::string::npos) has_cloud_copy = true;
+    if (c.id == "c3") has_remote_only = true;
+  }
+  Check(has_cloud_copy && has_remote_only, "merge commands copies present");
+  Check(ValidateBundle(cm, &err), "merged commands bundle valid");
+  // 非法命令进包校验拒绝
+  Bundle badb = SampleBundle("h", kFakeKeyA);
+  badb.store.commands = {{"x", "n", "ls\nrm"}};
+  Check(!ValidateBundle(badb, &err), "bundle invalid command rejected");
 }
+
 
 void TestEngineSyncAndRestore(ICrypto* crypto) {
   FakeServer server;
@@ -683,20 +703,16 @@ void TestAccountBinding(ICrypto* crypto) {
   Check(engine.Tick(1000000) == SyncError::Disabled &&
             server.upload_count == 0,
         "needs_reconfirm tick does not upload");
+  // 无开关：确认账号后输入口令即绑定并自动同步。
   Check(engine.Unlock(kPassphrase) == SyncError::Ok,
-        "unlock allowed while reconfirm pending");
-  Check(engine.SyncNow(1000000) == SyncError::Disabled &&
-            server.upload_count == 0,
-        "needs_reconfirm sync does not upload");
-  // 明确重新开启 = 确认绑定当前账号，随后才上传。
-  Check(engine.SetEnabled(true), "reconfirm enable accepted");
+        "unlock confirms account while reconfirm pending");
   Check(!engine.needs_reconfirm() &&
             engine.persisted().account == "bob@example.com" &&
             engine.persisted().enabled && engine.persisted().dirty,
-        "reconfirm binds current account");
+        "reconfirm passphrase binds current account");
   Check(engine.SyncNow(1001000) == SyncError::Ok &&
             server.upload_count == 1 && !engine.persisted().dirty,
-        "upload after reconfirm");
+        "upload after reconfirm passphrase");
   Check(dev.persisted.account == "bob@example.com" &&
             !dev.persisted.needs_reconfirm,
         "bound account persisted");
@@ -718,12 +734,12 @@ void TestAccountBinding(ICrypto* crypto) {
             legacy_server.upload_count == 0,
         "legacy engine does not auto upload");
   Check(legacy_engine.Unlock(kPassphrase) == SyncError::Ok &&
-            legacy_engine.SetEnabled(true) &&
             legacy_engine.persisted().account == "alice@example.com" &&
+            legacy_engine.persisted().enabled &&
             !legacy_engine.needs_reconfirm(),
-        "legacy confirm binds current account");
+        "legacy passphrase binds current account");
 
-  // 全新状态首次开启绑定；换号清口令但无历史不要求重新确认。
+  // 全新状态设口令即绑定自动同步；之后换号清口令并待确认。
   FakeDevice fresh_dev;
   fresh_dev.local = SampleBundle("示例服务器", kFakeKeyA);
   SyncEngine fresh_engine(crypto, &legacy_server, fresh_dev.Collect(),
@@ -736,14 +752,18 @@ void TestAccountBinding(ICrypto* crypto) {
   Check(!fresh_engine.SetCurrentAccount("alice@example.com"),
         "fresh state needs no reconfirm");
   Check(fresh_engine.Unlock(kPassphrase) == SyncError::Ok, "fresh unlock");
-  Check(!fresh_engine.SetCurrentAccount("bob@example.com") &&
-            !fresh_engine.unlocked(),
-        "fresh account switch clears passphrase only");
-  Check(fresh_engine.SetEnabled(true) &&
-            fresh_engine.persisted().account == "bob@example.com",
-        "first enable binds current account");
+  Check(fresh_engine.persisted().enabled &&
+            fresh_engine.persisted().account == "alice@example.com",
+        "fresh passphrase binds and auto-syncs");
+  Check(fresh_engine.SetCurrentAccount("bob@example.com") &&
+            fresh_engine.needs_reconfirm() && !fresh_engine.unlocked(),
+        "account switch clears passphrase, needs confirm");
+  Check(fresh_engine.Unlock(kPassphrase) == SyncError::Ok &&
+            fresh_engine.persisted().account == "bob@example.com" &&
+            fresh_engine.persisted().enabled,
+        "passphrase for new account binds it");
 
-  // 待重新确认时明确拉取恢复：成功后绑定当前账号，开关仍关。
+  // 待重新确认时明确拉取恢复：成功后绑定当前账号并自动同步。
   FakeServer bob_server;
   FakeDevice bob_dev;
   bob_dev.local = SampleBundle("Bob 的主机", kFakeKeyB);
@@ -776,8 +796,101 @@ void TestAccountBinding(ICrypto* crypto) {
             pull_dev.has_applied &&
             pull_engine.persisted().account == "bob@example.com" &&
             !pull_engine.needs_reconfirm() &&
-            !pull_engine.persisted().enabled,
-        "explicit pull binds current account");
+            pull_engine.persisted().enabled,
+        "explicit pull binds current account and auto-syncs");
+}
+
+// 私钥云端化 + 无开关自动同步：状态判定、登录+口令即开启、
+// 首次设口令云端为空也上传、启动查云拉新钥、上传后托管回调、
+// 换新私钥替换云端、存量迁移（已设口令开启/从未设不开启）。
+void TestKeyCloudAutoSync(ICrypto* crypto) {
+  Check(EvaluateKeyCloudAction(false, false, false, false) ==
+            KeyCloudAction::NeedLogin,
+        "key cloud: logged out local only");
+  Check(EvaluateKeyCloudAction(true, false, false, false) ==
+            KeyCloudAction::NeedUnlock,
+        "key cloud: no passphrase local only");
+  Check(EvaluateKeyCloudAction(true, false, false, true) ==
+            KeyCloudAction::NeedReconfirm,
+        "key cloud: reconfirm before passphrase");
+  Check(EvaluateKeyCloudAction(true, false, true, false) ==
+            KeyCloudAction::AutoUpload,
+        "key cloud: login+passphrase auto uploads, no switch");
+
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+
+  // 首次设口令：云端为空、本地干净也要加密上传选好的私钥，
+  // 上传成功触发托管回调（落 ssh_keys 并改指，平台层实现）。
+  FakeServer server;
+  FakeDevice dev;
+  dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                    dev.Persist(), dev.ConflictCopy());
+  engine.SetConfig(cfg);
+  PersistedState fresh = DeviceState(kDeviceA);
+  fresh.enabled = false;
+  engine.RestoreState(fresh);
+  Check(!engine.migrated_auto_sync() && !engine.persisted().enabled,
+        "never set passphrase: not auto enabled");
+  engine.SetCurrentAccount("alice@example.com");
+  int materialized = 0;
+  std::string materialized_key;
+  engine.SetMaterializeFn([&](const Bundle& b, std::string*) {
+    ++materialized;
+    if (!b.keys.empty()) materialized_key = b.keys[0].content;
+    return true;
+  });
+  Check(engine.Unlock(kPassphrase) == SyncError::Ok &&
+            engine.persisted().enabled &&
+            engine.persisted().account == "alice@example.com",
+        "login+passphrase enables auto-sync, no switch");
+  Check(engine.Tick(1000) == SyncError::Ok && server.upload_count == 1,
+        "first passphrase uploads local key to empty cloud");
+  Check(materialized == 1 && materialized_key == kFakeKeyA,
+        "materialize callback after upload");
+
+  // 本地换新私钥：保存通知后防抖上传替换云端。
+  dev.local = SampleBundle("示例服务器", kFakeKeyB);
+  engine.NotifyLocalChanged(10000);
+  Check(engine.Tick(14999) == SyncError::Ok && server.upload_count == 1,
+        "key replace debounce holds");
+  Check(engine.Tick(15000) == SyncError::Ok && server.upload_count == 2 &&
+            materialized_key == kFakeKeyB,
+        "new local key replaces cloud key");
+
+  // 下次打开：新设备本地干净，解锁后 Tick 先查云端拉新版。
+  FakeDevice dev2;
+  SyncEngine engine2(crypto, &server, dev2.Collect(), dev2.Apply(),
+                     dev2.Persist(), dev2.ConflictCopy());
+  engine2.SetConfig(cfg);
+  PersistedState state2 = DeviceState(kDeviceB);
+  state2.enabled = false;
+  state2.account = "alice@example.com";
+  engine2.RestoreState(state2);
+  Check(engine2.migrated_auto_sync() && engine2.persisted().enabled,
+        "stock user with passphrase history migrates to auto-sync");
+  engine2.SetCurrentAccount("alice@example.com");
+  Check(engine2.Unlock(kPassphrase) == SyncError::Ok &&
+            engine2.cloud_check_pending(),
+        "unlock queues cloud check");
+  Check(engine2.Tick(20000) == SyncError::Ok && dev2.has_applied &&
+            dev2.applied.keys.size() == 1 &&
+            dev2.applied.keys[0].content == kFakeKeyB,
+        "startup check pulls latest cloud key");
+  Check(!engine2.cloud_check_pending(), "cloud check cleared after pull");
+
+  // 存量从未设口令（只有 dirty 队列）：不迁移开启。
+  FakeDevice dev3;
+  SyncEngine engine3(crypto, &server, dev3.Collect(), dev3.Apply(),
+                     dev3.Persist(), dev3.ConflictCopy());
+  engine3.SetConfig(cfg);
+  PersistedState state3 = DeviceState(kDeviceB);
+  state3.enabled = false;
+  state3.dirty = true;
+  engine3.RestoreState(state3);
+  Check(!engine3.migrated_auto_sync() && !engine3.persisted().enabled,
+        "dirty-only stock state not migrated");
 }
 
 }  // namespace
@@ -793,6 +906,7 @@ int main() {
   TestEngineConflict(crypto.get());
   TestVerifyRemotePassphrase(crypto.get());
   TestAccountBinding(crypto.get());
+  TestKeyCloudAutoSync(crypto.get());
   std::printf("test_ssh_sync: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

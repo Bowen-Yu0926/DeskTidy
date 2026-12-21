@@ -225,6 +225,7 @@ add_executable(deskTerm WIN32
   src/deskterm_launch.cpp
   src/desknote_launch.cpp
   src/ssh_terminal_window.cpp
+  src/ssh_sftp.cpp
   src/ssh_store.cpp
   src/ssh_sync.cpp
   # 私钥同步复用 star-nav 登录态：共享会话文件 + Bearer token 现取
@@ -241,7 +242,6 @@ add_executable(deskTerm WIN32
   src/app_prefs.cpp
   src/ui_theme.cpp
   src/fence_style.cpp
-  src/brand_mark.cpp
   # Save-failure toast drain (AUDIT5 part1): toast.cpp needs
   # desktop_shell.cpp's overlay seating helpers.
   src/toast.cpp
@@ -276,6 +276,12 @@ add_custom_command(TARGET deskTerm POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           $<TARGET_FILE:deskTerm>
           $<TARGET_FILE_DIR:desktidy_native>/deskTerm.exe
+  # Loose deskTerm icon next to the exe (same pattern as
+  # desknote_icon.ico): the installer ships Release/assets/*, so
+  # {app}\assets\deskterm_icon.ico is available for shortcuts.
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_CURRENT_SOURCE_DIR}/../assets/deskterm_icon.ico
+          $<TARGET_FILE_DIR:desktidy_native>/assets/deskterm_icon.ico
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets/ssh/terminal.html
           $<TARGET_FILE_DIR:desktidy_native>/assets/ssh/terminal.html
