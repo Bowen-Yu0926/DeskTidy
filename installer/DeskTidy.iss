@@ -78,16 +78,15 @@ VersionInfoProductName=DeskTidy
 VersionInfoProductVersion={#MyAppVersion}
 CloseApplications=yes
 CloseApplicationsFilter=desktidy_native.exe,deskNote.exe,deskTerm.exe,DeskTidy.exe
-; Close negotiation (AUDIT7 F3): Restart Manager asks the three
-; processes to close; never force-kill them — DeskNote may hold an
-; unsaved note and deskTerm live SSH sessions, so a veto must surface
-; as a failed/blocked install, not silent data loss. The in-app
-; updater additionally warns before launching when DeskNote/deskTerm
-; are running (update_check.cpp). RestartApplications only relaunches
-; apps that registered for restart; DeskTidy itself returns via the
-; [Run] postinstall entry, DeskNote/deskTerm stay closed after an
+; Close negotiation (AUDIT7 F3): `CloseApplications=yes` (not `force`)
+; asks the three processes to close gracefully via Restart Manager without
+; force-killing them — DeskNote may hold an unsaved note and deskTerm live
+; SSH sessions, so a veto must surface as a failed/blocked install, not
+; silent data loss. The in-app updater additionally warns before launching
+; when DeskNote/deskTerm are running (update_check.cpp). RestartApplications
+; only relaunches apps that registered for restart; DeskTidy itself returns
+; via the [Run] postinstall entry, DeskNote/deskTerm stay closed after an
 ; update until the user reopens them.
-CloseApplicationsForce=no
 RestartApplications=yes
 
 [Languages]
