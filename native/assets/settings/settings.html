@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-0/iWnz3Q3klMVh+0bjqDPeYgEbM1LgOw/hM6cMJwNgA='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-zt7c42Bgcz6YnwbjYVFyLxCpe8TDAPjkULGK4BlOeis='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
@@ -462,13 +462,14 @@
     display: flex; gap: 4px; margin-bottom: 20px; flex-wrap: wrap;
     background: var(--card-sub); border: 1px solid var(--border);
     border-radius: 12px; padding: 4px;
-    width: fit-content;
+    width: fit-content; max-width: 100%;
   }
   .subtabs button {
     border: 0; background: transparent; color: var(--muted);
-    border-radius: 8px; height: 28px; padding: 0 16px; font: inherit; cursor: pointer;
+    border-radius: 8px; height: 28px; padding: 0 12px; font: inherit; cursor: pointer;
     font-weight: 500; font-size: 13px; transition: background 140ms, color 140ms;
-    white-space: nowrap;
+    white-space: nowrap; min-width: 0; flex: 0 1 auto;
+    overflow: hidden; text-overflow: ellipsis;
   }
   .subtabs button:hover { background: var(--hover); color: var(--text); }
   .subtabs button.on {
@@ -1148,13 +1149,15 @@
   .ext-switch { padding: 2px; margin: -2px -2px 0 0; flex-shrink: 0; }
   .ext-switch:hover { background: transparent; }
   .ext-desc { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    overflow: hidden; overflow-wrap: anywhere; min-height: calc(12px * 1.45 * 2); }
   .ext-sum { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
     display: flex; flex-direction: column; gap: 5px; }
-  .ext-sum-row { display: flex; gap: 10px; font-size: 12px; line-height: 1.4; }
+  .ext-sum-row { display: grid; grid-template-columns: minmax(52px, max-content) 1fr;
+    gap: 10px; font-size: 12px; line-height: 1.4; }
   .ext-sum-row[hidden] { display: none; }
-  .ext-sum-key { flex-shrink: 0; min-width: 52px; color: var(--faint); }
-  .ext-sum-val { flex: 1; min-width: 0; color: var(--text);
+  .ext-sum-key { color: var(--faint); overflow-wrap: anywhere; }
+  .ext-sum-val { min-width: 0; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ext-card-foot { margin-top: auto; padding-top: 10px; display: flex; justify-content: flex-end; }
   .ext-open { color: var(--accent-hover); font-size: 12px; font-weight: 700; }
@@ -1239,6 +1242,20 @@
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
     }
+  }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea, .ext-card, .subtabs, .card {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    .subtabs button.on, [aria-selected="true"], .on {
+      background: Highlight; color: HighlightText;
+    }
+    button:disabled, input:disabled, select:disabled, textarea:disabled {
+      color: GrayText; border-color: GrayText;
+    }
+    a { color: LinkText; }
   }
 </style>
 </head>
@@ -1488,11 +1505,11 @@
         <p class="page-sub" data-i18n="sub_extensions">点任意卡片打开它的设置；开关可直接在卡上拨，改动即时生效。</p>
       </div>
       <div class="ext-grid" id="ext-grid">
-      <div class="card ext-card" data-ext="totp" data-ext-order="0" tabindex="0" role="button" aria-haspopup="dialog">
+      <div class="card ext-card" data-ext="totp" data-ext-order="0" tabindex="0" role="group" aria-labelledby="ext-card-title-totp">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="8" cy="16" r="4.5"/><path d="M11.2 12.8 20 4"/><path d="M16.5 7.5l3 3"/></svg></div>
           <div class="ext-card-titles">
-            <h3 data-i18n="ext_totp_title">身份验证器（TOTP）</h3>
+            <h3 id="ext-card-title-totp" data-i18n="ext_totp_title">身份验证器（TOTP）</h3>
             <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_totp_widget_card" data-i18n-aria="ext_totp_enable" aria-label="启用" /></label>
@@ -1504,11 +1521,11 @@
         </div>
         <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card" data-ext="ssh" data-ext-order="1" tabindex="0" role="button" aria-haspopup="dialog">
+      <div class="card ext-card" data-ext="ssh" data-ext-order="1" tabindex="0" role="group" aria-labelledby="ext-card-title-ssh">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 3-3 3"/><path d="M12.5 15.5H17"/></svg></div>
           <div class="ext-card-titles">
-            <h3 data-i18n="ext_ssh_title">SSH 终端</h3>
+            <h3 id="ext-card-title-ssh" data-i18n="ext_ssh_title">SSH 终端</h3>
             <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_ssh_terminal" data-i18n-aria="ext_ssh_enable" aria-label="启用" /></label>
@@ -1521,11 +1538,11 @@
         </div>
         <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card" data-ext="desknote" data-ext-order="2" tabindex="0" role="button" aria-haspopup="dialog">
+      <div class="card ext-card" data-ext="desknote" data-ext-order="2" tabindex="0" role="group" aria-labelledby="ext-card-title-desknote">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/></svg></div>
           <div class="ext-card-titles">
-            <h3>DeskNote</h3>
+            <h3 id="ext-card-title-desknote">DeskNote</h3>
             <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_notepad" data-i18n-aria="ext_desknote_enable" aria-label="启用" /></label>
@@ -1538,11 +1555,11 @@
         </div>
         <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card" data-ext="shot" data-ext-order="3" tabindex="0" role="button" aria-haspopup="dialog">
+      <div class="card ext-card" data-ext="shot" data-ext-order="3" tabindex="0" role="group" aria-labelledby="ext-card-title-shot">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3"/><path d="M16 4h3a1 1 0 0 1 1 1v3"/><path d="M20 16v3a1 1 0 0 1-1 1h-3"/><path d="M8 20H5a1 1 0 0 1-1-1v-3"/></svg></div>
           <div class="ext-card-titles">
-            <h3 data-i18n="ext_shot_title">区域截图</h3>
+            <h3 id="ext-card-title-shot" data-i18n="ext_shot_title">区域截图</h3>
             <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
           </div>
 
@@ -1554,11 +1571,11 @@
         </div>
         <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card" data-ext="record" data-ext-order="4" tabindex="0" role="button" aria-haspopup="dialog">
+      <div class="card ext-card" data-ext="record" data-ext-order="4" tabindex="0" role="group" aria-labelledby="ext-card-title-record">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="11" rx="2"/><path d="M16 10.5l5-3v10l-5-3"/></svg></div>
           <div class="ext-card-titles">
-            <h3 data-i18n="ext_record_title">桌面录屏</h3>
+            <h3 id="ext-card-title-record" data-i18n="ext_record_title">桌面录屏</h3>
             <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_record_enabled" data-i18n-aria="ext_record_enable" aria-label="启用" /></label>
@@ -1570,11 +1587,11 @@
         </div>
         <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card" data-ext="search" data-ext-order="5" tabindex="0" role="button" aria-haspopup="dialog">
+      <div class="card ext-card" data-ext="search" data-ext-order="5" tabindex="0" role="group" aria-labelledby="ext-card-title-search">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 21 21"/></svg></div>
           <div class="ext-card-titles">
-            <h3 data-i18n="ext_search_title">文件搜索</h3>
+            <h3 id="ext-card-title-search" data-i18n="ext_search_title">文件搜索</h3>
             <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
           </div>
 
@@ -1586,11 +1603,11 @@
         </div>
         <div class="ext-card-foot"><span class="ext-open" data-i18n="ext_open_settings">设置 ›</span></div>
       </div>
-      <div class="card ext-card" data-ext="calc" data-ext-order="6" tabindex="0" role="button" aria-haspopup="dialog">
+      <div class="card ext-card" data-ext="calc" data-ext-order="6" tabindex="0" role="group" aria-labelledby="ext-card-title-calc">
         <div class="ext-card-head">
           <div class="ext-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 7h6"/><path d="M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01"/></svg></div>
           <div class="ext-card-titles">
-            <h3 data-i18n="ext_calc_title">计算器</h3>
+            <h3 id="ext-card-title-calc" data-i18n="ext_calc_title">计算器</h3>
             <span class="ext-badge"><span class="on" data-i18n="ext_badge_on">已启用</span><span class="off" data-i18n="ext_badge_off">未启用</span></span>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-state-src" id="ext_calc_enabled" data-i18n-aria="ext_calc_enable" aria-label="启用" /></label>
@@ -2545,7 +2562,21 @@
       "ext_sum_not_signed": "未登录 · 仅本机",
       "ext_sum_entry_both": "宠物气泡 · 灵动岛",
       "ext_sum_entry_bubble": "宠物气泡",
-      "ext_sum_ssh_pwd": "不保存 · 密钥 / Agent",
+      "ext_sum_ssh_pwd": "不保存 · 连接时输入 / 密钥 / Agent",
+      "ext_sum_entry_island_tray": "灵动岛 · 托盘",
+      "ext_sum_entry_bubble_tray": "宠物气泡 · 托盘",
+      "ext_sum_entry_tray": "托盘",
+      "ext_sum_entry_off": "未启用",
+      "ext_sum_shortcut_desktop": "仅桌面",
+      "ext_sum_shortcut_start": "仅开始菜单",
+      "ext_sum_scope_desktop": "桌面",
+      "ext_sum_scope_documents": "文档",
+      "ext_sum_scope_downloads": "下载",
+      "ext_sum_scope_all_drives": "全部磁盘",
+      "ext_sum_scope_open_folders": "已打开文件夹",
+      "ext_sum_scope_none": "未选范围",
+      "ext_sum_hk_conflict": "{chord}（冲突）",
+      "ext_sum_hk_fallback": "{chord}（暂用）",
       "ext_sum_shortcut_on": "桌面 + 开始菜单",
       "ext_sum_shortcut_off": "未创建",
       "ext_sum_pin_max": "最多 {n} 张",
@@ -2900,7 +2931,21 @@
       "ext_sum_not_signed": "Not signed in · This PC only",
       "ext_sum_entry_both": "Pet bubble · Island",
       "ext_sum_entry_bubble": "Pet bubble",
-      "ext_sum_ssh_pwd": "Not saved · key / agent",
+      "ext_sum_ssh_pwd": "Not saved · entered at connect / key / agent",
+      "ext_sum_entry_island_tray": "Island · Tray",
+      "ext_sum_entry_bubble_tray": "Pet bubble · Tray",
+      "ext_sum_entry_tray": "Tray",
+      "ext_sum_entry_off": "Disabled",
+      "ext_sum_shortcut_desktop": "Desktop only",
+      "ext_sum_shortcut_start": "Start menu only",
+      "ext_sum_scope_desktop": "Desktop",
+      "ext_sum_scope_documents": "Documents",
+      "ext_sum_scope_downloads": "Downloads",
+      "ext_sum_scope_all_drives": "All drives",
+      "ext_sum_scope_open_folders": "Open folders",
+      "ext_sum_scope_none": "No scope selected",
+      "ext_sum_hk_conflict": "{chord} (conflict)",
+      "ext_sum_hk_fallback": "{chord} (fallback)",
       "ext_sum_shortcut_on": "Desktop + Start menu",
       "ext_sum_shortcut_off": "Not created",
       "ext_sum_pin_max": "up to {n}",
@@ -3314,6 +3359,31 @@
     if (!host) return;
     const target = (saved.inner && host.querySelector(saved.inner)) || host;
     try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  }
+
+  // Select 重建保焦点（F2-13）：options 未变且 select 聚焦时不
+  // 重建、不改 value（用户可能正在下拉选择）；options 变化时
+  // 重建后恢复焦点。
+  function rebuildSelect(sel, items, value) {
+    if (!sel) return;
+    const sig = items.map((it) => it.value + '\u0001' + it.label).join('\u0002');
+    const focused = document.activeElement === sel;
+    if (sel.dataset.optSig === sig) {
+      if (!focused && sel.value !== value) sel.value = value;
+      return;
+    }
+    sel.dataset.optSig = sig;
+    sel.innerHTML = '';
+    items.forEach((it) => {
+      const opt = document.createElement('option');
+      opt.value = it.value;
+      opt.textContent = it.label;
+      sel.appendChild(opt);
+    });
+    sel.value = value;
+    if (focused) {
+      try { sel.focus({ preventScroll: true }); } catch (e) { sel.focus(); }
+    }
   }
 
   function renderPageList() {
@@ -4108,21 +4178,12 @@
     {
       const micSel = document.getElementById('ext_record_mic');
       if (micSel) {
-        micSel.innerHTML = '';
         const devs = state.record_mics || [];
         if (devs.length === 0) {
-          const opt = document.createElement('option');
-          opt.value = '';
-          opt.textContent = tx('ext_no_mic');
-          micSel.appendChild(opt);
+          rebuildSelect(micSel, [{ value: '', label: tx('ext_no_mic') }], '');
         } else {
-          devs.forEach((d) => {
-            const opt = document.createElement('option');
-            opt.value = d;
-            opt.textContent = d;
-            micSel.appendChild(opt);
-          });
-          micSel.value = (state.record_mic && devs.includes(state.record_mic)) ? state.record_mic : devs[0];
+          rebuildSelect(micSel, devs.map((d) => ({ value: d, label: d })),
+            (state.record_mic && devs.includes(state.record_mic)) ? state.record_mic : devs[0]);
         }
       }
     }
@@ -4190,29 +4251,19 @@
       const themes = Array.isArray(state.ui_themes) && state.ui_themes.length
         ? state.ui_themes : state.themes;
       const cur = state.ui_theme || 'obsidian';
-      themeSel.innerHTML = '';
-      (themes || []).forEach((t) => {
-        const opt = document.createElement('option');
-        opt.value = t.id || '';
-        opt.textContent = (t.id === 'obsidian' || t.id === 'mica')
-          ? uiThemeName(t.id) : (t.name || t.id || '');
-        if (opt.value === cur) opt.selected = true;
-        themeSel.appendChild(opt);
-      });
       // Never fall back to a bare raw id: that is what surfaced the internal
       // legacy name「mist」as the only entry when the state payload had not
       // arrived yet. Use the built-in theme table so the control is always
       // usable, and select the normalised id.
-      if (!themes || !themes.length) {
-        ['obsidian', 'mica'].forEach((id) => {
-          const opt = document.createElement('option');
-          opt.value = id;
-          opt.textContent = uiThemeName(id);
-          if (id === cur) opt.selected = true;
-          themeSel.appendChild(opt);
-        });
-        if (!themeSel.value) themeSel.value = 'obsidian';
-      }
+      const items = (themes && themes.length)
+        ? themes.map((t) => ({
+            value: t.id || '',
+            label: (t.id === 'obsidian' || t.id === 'mica')
+              ? uiThemeName(t.id) : (t.name || t.id || ''),
+          }))
+        : ['obsidian', 'mica'].map((id) => ({ value: id, label: uiThemeName(id) }));
+      rebuildSelect(themeSel, items,
+        items.some((it) => it.value === cur) ? cur : 'obsidian');
     }
     const langEl = document.getElementById('ext_lang');
     if (langEl) {
@@ -4708,11 +4759,14 @@
     el.style.color = isErr ? 'var(--danger)' : 'var(--success, #1F7A4D)';
   };
 
+  const normAccount = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
   const renderAdminUsers = (rows) => {
     const box = document.getElementById('admin-user-list');
     if (!box) return;
+    const fk = captureFocusKey(box);
     if (!Array.isArray(rows) || !rows.length) {
       box.innerHTML = '<p class="hint" style="margin:0">' + tx('admin_none') + '</p>';
+      restoreFocusKey(box, fk);
       return;
     }
     const head = '<div class="admin-row admin-head">' +
@@ -4720,7 +4774,7 @@
     const body = rows.map((u) => {
       const role = tx(u.is_admin ? 'admin_role_admin' : 'admin_role_user');
       const roleCls = u.is_admin ? 'admin-badge' : '';
-      return '<div class="admin-row">' +
+      return '<div class="admin-row" data-fk="admin:' + esc(u.id) + '">' +
         '<span title="' + esc(u.id) + '">' + esc(u.id) + '</span>' +
         '<span class="admin-login" title="' + esc(u.login) + '">' + esc(u.login) + '</span>' +
         '<span title="' + esc(u.display_name || '—') + '">' + esc(u.display_name || '—') + '</span>' +
@@ -4731,6 +4785,7 @@
         '</span></div>';
     }).join('');
     box.innerHTML = head + body;
+    restoreFocusKey(box, fk);
 
     box.querySelectorAll('[data-admin-reset]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -4754,14 +4809,50 @@
     });
   };
 
-  // 后端推送：账号列表
-  window.applyAdminUsers = function (ok, rowsJson, error) {
+  // 登出/换号/失去管理员态：清空管理员表单（含新建账号密码）与
+  // 列表，旧账号数据不滞留页面（applyState 调用）。
+  window.__dtClearAdminForm = function () {
+    delete window.__adminUsersPending;
+    delete window.__adminActionPending;
+    const listBox = document.getElementById('admin-user-list');
+    const focusInList = !!(listBox && document.activeElement &&
+                           listBox.contains(document.activeElement));
+    ['admin-new-login', 'admin-new-pass', 'admin-new-name'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    const chk = document.getElementById('admin-new-isadmin');
+    if (chk) chk.checked = false;
+    const list = document.getElementById('admin-user-list');
+    if (list) list.innerHTML = '';
+    ['admin-list-msg', 'admin-create-msg'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '';
+    });
+    const cur = document.getElementById('admin-current-account');
+    if (cur) cur.textContent = '';
+    if (focusInList) {
+      const btn = document.getElementById('admin-refresh-btn');
+      if (btn) { try { btn.focus({ preventScroll: true }); } catch (e) { btn.focus(); } }
+    }
+  };
+  // 后端推送：账号列表。核当前管理员态：登出/换号后迟到的旧应答
+  // 不得把旧账号列表重新渲染出来。
+  window.applyAdminUsers = function (ok, rowsJson, error, account) {
+    // 应答绑账号（F2-3）：与当前身份不一致的迟到应答直接丢弃。
+    if (window.__dtIsAdmin !== true ||
+        normAccount(account) !== normAccount(state.totp_account_login)) {
+      window.__dtClearAdminForm();
+      return;
+    }
     const rows = (() => { try { return JSON.parse(rowsJson || '[]'); } catch (e) { return []; } })();
     renderAdminUsers(rows);
     setAdminMsg('admin-list-msg', ok ? '' : (error || tx('admin_fetch_failed')), !ok);
   };
   // 后端推送：单次操作结果
-  window.applyAdminAction = function (ok, error) {
+  window.applyAdminAction = function (ok, error, account) {
+    if (window.__dtIsAdmin !== true ||
+        normAccount(account) !== normAccount(state.totp_account_login)) return;
     setAdminMsg('admin-create-msg', ok ? tx('admin_op_ok') : (error || tx('admin_op_failed')), !ok);
     if (!ok) setAdminMsg('admin-list-msg', error || tx('admin_op_failed'), true);
   };
@@ -4942,14 +5033,14 @@
       const navAdmin = document.getElementById('nav-admin');
       if (!navAdmin) return;
       const isAdmin = msg.is_admin === true;
+      const prevLogin = state.totp_account_login || '';
+      const nextLogin = typeof msg.totp_account_login === 'string'
+        ? msg.totp_account_login : prevLogin;
+      window.__dtIsAdmin = isAdmin;
       navAdmin.hidden = !isAdmin;
-      if (!isAdmin) {
-        const list = document.getElementById('admin-user-list');
-        if (list) list.innerHTML = '';
-        ['admin-list-msg', 'admin-create-msg'].forEach((id) => {
-          const el = document.getElementById(id);
-          if (el) el.textContent = '';
-        });
+      if (!isAdmin || nextLogin !== prevLogin) {
+        // 登出/换号/非管理员：清表单（含密码）+列表，不滞留旧数据。
+        if (window.__dtClearAdminForm) window.__dtClearAdminForm();
         const page = document.getElementById('page-admin');
         if (page && page.classList.contains('active')) {
           const first = document.querySelector('.nav[data-page="organize"]');
@@ -4991,7 +5082,7 @@
      'double_click_hide','enable_public_desktop','show_page_indicator',
      'calculator_enabled','record_enabled',
      'search_include_open_folders','search_include_hidden',
-     'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled','ssh_terminal_enabled'].forEach(copyBool);
+     'balanced_game_mode','clock_widget_enabled','totp_widget_enabled','totp_account_unlocked','dynamic_island_enabled','ssh_terminal_enabled','notepad_folder_exists','record_dir_exists','desknote_shortcut_desktop','desknote_shortcut_start_menu'].forEach(copyBool);
     ['notepad_folder','record_dir','record_mic',
      'notepad_folder_default','record_dir_default',
      'pet_character','theme_id','ui_theme','page_bar_style','page_display_mode','lang','app_version','totp_account_login'].forEach(copyStr);
@@ -5194,7 +5285,27 @@
     });
     // 卡片摘要：全部取真实当前值（state / 实际生效快捷键），无来源
     // 的项（验证器绑定数、SSH 主机数）不编造，用入口/密码口径代替。
-    const chord = (id) => hotkeyChord(id) || tx('common_unset');
+    const chord = (id) => {
+      const hk = hotkeyRow(id);
+      if (!hk) return tx('common_unset');
+      if (hk.status === 'conflict') {
+        return tx('ext_sum_hk_conflict', { chord: hk.preferred || hk.chord || tx('common_unset') });
+      }
+      if (hk.status === 'fallback') {
+        return tx('ext_sum_hk_fallback', { chord: hk.chord || tx('common_unset') });
+      }
+      return hk.chord || tx('common_unset');
+    };
+    // 入口按 page_display_mode + 启用态真实化（F2-11）：pet 模式
+    // 入口在宠物气泡，edge 模式在灵动岛（calculator 另需 on_bar），
+    // 托盘入口启用时恒有；未启用明示。
+    const entryText = (enabled, onIsland) => {
+      if (!enabled) return tx('ext_sum_entry_off');
+      if (state.page_display_mode === 'edge') {
+        return tx(onIsland ? 'ext_sum_entry_island_tray' : 'ext_sum_entry_tray');
+      }
+      return tx('ext_sum_entry_bubble_tray');
+    };
     // 未登录整行隐藏三卡账号摘要，副标题切中性本机文案；已登录保持。
     // 同步改 data-i18n 键，applyI18n（renderToggles 之后跑）才不会
     // 把副标题覆盖回在线文案。
@@ -5215,30 +5326,43 @@
     setDesc('ext_totp_desc', 'ext_totp_desc_local');
     setDesc('ext_ssh_desc', 'ext_ssh_desc_local');
     extSumSet('ext_sum_totp_cloud', accountStatusText());
-    extSumSet('ext_sum_totp_entry', tx('ext_sum_entry_both'));
+    extSumSet('ext_sum_totp_entry', entryText(!!state.totp_widget_enabled, true));
     extSumSet('ext_sum_ssh_account', accountStatusText());
     extSumSet('ext_sum_note_account', accountStatusText());
-    extSumSet('ext_sum_ssh_entry', tx('ext_sum_entry_both'));
+    extSumSet('ext_sum_ssh_entry', entryText(!!state.ssh_terminal_enabled, true));
     extSumSet('ext_sum_ssh_pwd', tx('ext_sum_ssh_pwd'));
-    extSumSet('ext_sum_note_folder',
-      state.notepad_folder || state.notepad_folder_default || tx('ext_sum_install_notes'));
-    extSumSet('ext_sum_note_shortcut',
-      tx(state.notepad_enabled ? 'ext_sum_shortcut_on' : 'ext_sum_shortcut_off'));
+    extSumSet('ext_sum_note_folder', state.notepad_folder_exists
+      ? (state.notepad_folder || state.notepad_folder_default || '—') : '—');
+    extSumSet('ext_sum_note_shortcut', tx(
+      state.desknote_shortcut_desktop && state.desknote_shortcut_start_menu
+        ? 'ext_sum_shortcut_on'
+        : state.desknote_shortcut_desktop ? 'ext_sum_shortcut_desktop'
+        : state.desknote_shortcut_start_menu ? 'ext_sum_shortcut_start'
+        : 'ext_sum_shortcut_off'));
     extSumSet('ext_sum_shot_hk', chord('screenshot'));
     extSumSet('ext_sum_pin_hk', chord('show_screenshot') + ' · ' +
       tx('ext_sum_pin_max', { n: state.screenshot_max_pins != null ? state.screenshot_max_pins : 3 }));
     const q = state.record_quality != null ? Number(state.record_quality) : 2;
     extSumSet('ext_sum_record_hk', chord('screen_record') + ' · ' +
       tx('ext_sum_quality', { q: tx(q >= 2 ? 'ext_q_high' : (q === 1 ? 'ext_q_mid' : 'ext_q_low')) }));
-    extSumSet('ext_sum_record_dir',
-      state.record_dir || state.record_dir_default || tx('ext_sum_install_record'));
+    extSumSet('ext_sum_record_dir', state.record_dir_exists
+      ? (state.record_dir || state.record_dir_default || '—') : '—');
     extSumSet('ext_sum_search_hk', chord('file_search'));
-    extSumSet('ext_sum_search_scope',
-      tx(state.search_include_hidden ? 'ext_sum_hidden_on' : 'ext_sum_hidden_off') +
-      ' · ' + tx('ext_sum_threads', { n: state.search_threads != null ? state.search_threads : 2 }));
+    {
+      const scopes = [];
+      if (state.search_desktop) scopes.push(tx('ext_sum_scope_desktop'));
+      if (state.search_documents) scopes.push(tx('ext_sum_scope_documents'));
+      if (state.search_downloads) scopes.push(tx('ext_sum_scope_downloads'));
+      if (state.search_all_drives) scopes.push(tx('ext_sum_scope_all_drives'));
+      if (state.search_include_open_folders) scopes.push(tx('ext_sum_scope_open_folders'));
+      extSumSet('ext_sum_search_scope',
+        (scopes.length ? scopes.join(' · ') : tx('ext_sum_scope_none')) +
+        ' · ' + tx(state.search_include_hidden ? 'ext_sum_hidden_on' : 'ext_sum_hidden_off') +
+        ' · ' + tx('ext_sum_threads', { n: state.search_threads != null ? state.search_threads : 2 }));
+    }
     extSumSet('ext_sum_calc_hk', chord('calculator'));
     extSumSet('ext_sum_calc_entry',
-      tx(state.calculator_on_bar ? 'ext_sum_entry_both' : 'ext_sum_entry_bubble'));
+      entryText(!!state.calculator_enabled, !!state.calculator_on_bar));
   }
   function openExtSheet(key, fromCard) {
     const ov = document.getElementById('ext-overlay');

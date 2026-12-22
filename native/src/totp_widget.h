@@ -302,6 +302,9 @@ class TotpWidget {
   // 已登录但主密钥未派生（重启后未解锁）：云端条目只是看不见，
   // 不是丢了。空状态据此提示解锁，而不是误报「还没有绑定」。
   bool cloud_locked_ = false;
+  // 云端拉取失败（网络/服务端）：面板只显示本机条目，必须明示
+  // 云端条目缺失，避免误以为条目丢了或已同步。
+  bool cloud_pull_failed_ = false;
   // 头部状态副行用缓存（Reload/导出时刷新）：Present 每秒+悬停
   // 都跑，不能每帧读会话文件判断登录态。
   bool account_logged_in_ = false;

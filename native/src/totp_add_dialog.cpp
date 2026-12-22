@@ -1,4 +1,5 @@
 #include "totp_add_dialog.h"
+#include <chrono>
 
 #include "i18n.h"
 #include "paths_util.h"
@@ -30,6 +31,8 @@ struct UnlockState {
   bool ok = false;
   VaultLoginError login_err = VaultLoginError::None;
   std::wstring err_msg;
+  // 登录成功 remember 已发、等页面落盘 ack 后关窗（F2-6）。
+  bool awaiting_remember_ack = false;
 };
 
 
@@ -868,6 +871,12 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         }
         return false;
       }
+      if (id == L"remember_ack") {
+        std::lock_guard<std::mutex> lk(unlock->mu);
+        if (!unlock->awaiting_remember_ack) return false;
+        unlock->awaiting_remember_ack = false;
+        return true;
+      }
       if (id == L"local") {
         // 明确选择本机模式：关窗并告知调用方继续本地流程，
         // 与取消/关闭（中止）区分。
@@ -1088,23 +1097,36 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
           return;
         }
         // 与主程序 LogoutTotpAccount 同文案统一确认；取消留在解锁态。
+        const std::wstring logout_label = Tr("account_logout_button");
         if (!MistConfirm(dlg.hwnd,
                          Tr("account_logout_confirm_title").c_str(),
                          TrFmt("account_logout_confirm_body", login).c_str(),
-                         MistMsgTone::Warn)) {
+                         MistMsgTone::Warn, false, {logout_label.c_str()})) {
           return;
         }
         // 确认模态期间其他窗口换号：绝不把新账号当旧账号退出。
         const std::wstring now_login =
             VaultHttpLoggedIn() ? VaultHttpSessionLogin() : std::wstring();
-        if (now_login != login) {
+        if (VaultNormalizeAccount(now_login) !=
+            VaultNormalizeAccount(login)) {  // A→a 不算换号
           if (!now_login.empty()) {
             ShowToast(TrFmt("toast_account_switched", now_login));
           }
           MistWebDialogClose(&dlg);
           return;
         }
-        VaultHttpLogout();
+        // 期望账号登出（F2-15）：确认期间换号不删新会话。
+        if (!VaultHttpLogoutExpected(login)) {
+          const std::wstring now2 =
+              VaultHttpLoggedIn() ? VaultHttpSessionLogin() : std::wstring();
+          ShowToast(!now2.empty() &&
+                            VaultNormalizeAccount(now2) !=
+                                VaultNormalizeAccount(login)
+                        ? TrFmt("toast_account_switched", now2)
+                        : Tr("toast_logout_failed"));
+          MistWebDialogClose(&dlg);
+          return;
+        }
         VaultHttpClearMasterKey();
         ShowToast(Tr("toast_cloud_signed_out"));
         // 关窗返回 false（succeeded 保持 false、local_only 不置位）：
@@ -1127,6 +1149,33 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
       }
       if (ok) {
         succeeded = true;
+        if (op == 2 || op == 3) {
+          // 登录成功后才让页面落盘「记住账号」，带实际账号
+          // （浏览器授权账号可能与输入框不同）。页面 ack 后关窗
+          // （F2-6），800ms 无 ack 兜底关窗，不与落盘竞态。
+          MistWebDialogPostJson(
+              &dlg,
+              std::wstring(L"{\"type\":\"remember\",\"login\":\"") +
+                  MistJsonEscape(VaultHttpSessionLogin()) + L"\"}");
+          {
+            std::lock_guard<std::mutex> lk(unlock->mu);
+            unlock->awaiting_remember_ack = true;
+          }
+          HWND hwnd = dlg.hwnd;
+          std::thread([unlock, hwnd]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            bool still_waiting = false;
+            {
+              std::lock_guard<std::mutex> lk(unlock->mu);
+              still_waiting = unlock->awaiting_remember_ack;
+              unlock->awaiting_remember_ack = false;
+            }
+            if (still_waiting && hwnd && IsWindow(hwnd)) {
+              PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+          }).detach();
+          return;
+        }
         MistWebDialogClose(&dlg);
         return;
       }
@@ -1139,9 +1188,12 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
         return;
       }
       if (op == 2) {
-        const std::wstring msg = Tr(login_err == VaultLoginError::Network
-                                         ? "login_err_network_sync"
-                                         : "login_err_credentials_retry");
+        const std::wstring msg = Tr(
+            login_err == VaultLoginError::Network
+                ? "login_err_network_sync"
+                : (login_err == VaultLoginError::SessionChanged
+                       ? "login_err_session_changed"
+                       : "login_err_credentials_retry"));
         MistWebDialogPostJson(
             &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
                       MistJsonEscape(msg) + L"\"}");

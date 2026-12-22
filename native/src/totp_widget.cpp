@@ -547,6 +547,7 @@ void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
     }
     loading_remote_ = true;
     cloud_locked_ = false;
+    cloud_pull_failed_ = false;
     UpdateSizeForContent();
     Present();
 
@@ -596,9 +597,15 @@ void TotpWidget::Reload(const std::vector<BYTE>& master_key) {
 namespace {
 
 bool IsExactDuplicateTotp(const VaultHttpTotp& a, const VaultHttpTotp& b) {
+  // 参数不同（digits/period/algorithm）生成的验证码不同，不是
+  // 重复条目：去重误删会把云端那条真删掉，必须全比对。
   return a.secret == b.secret &&
          _wcsicmp(a.title.c_str(), b.title.c_str()) == 0 &&
-         _wcsicmp(a.issuer.c_str(), b.issuer.c_str()) == 0;
+         _wcsicmp(a.issuer.c_str(), b.issuer.c_str()) == 0 &&
+         a.params.digits == b.params.digits &&
+         a.params.period == b.params.period &&
+         _wcsicmp(a.params.algorithm.c_str(), b.params.algorithm.c_str()) ==
+             0;
 }
 
 }  // namespace
@@ -616,9 +623,11 @@ void TotpWidget::OnRemoteLoaded(uint64_t gen) {
   }
   loading_remote_ = false;
   if (ok) {
+    cloud_pull_failed_ = false;
     ApplyRemote(std::move(remote), nullptr);
   } else {
     LogLine(L"%s", L"TOTP: 云端拉取失败，回退本地");
+    cloud_pull_failed_ = true;  // 面板明示云端条目缺失
     LoadLocal();
   }
   ClampScrollOffset();
@@ -1221,7 +1230,9 @@ void TotpWidget::ConfirmAndRemoveAt(size_t index) {
   if (!MistConfirm(hwnd_, L"删除验证器", msg.c_str(), MistMsgTone::Danger)) {
     return;
   }
-  if (target_id > 0 && VaultHttpSessionLogin() != login_before) {
+  if (target_id > 0 &&
+      VaultNormalizeAccount(VaultHttpSessionLogin()) !=
+          VaultNormalizeAccount(login_before)) {
     ShowToast(Tr("totp_delete_account_changed"));
     return;
   }
@@ -2030,6 +2041,8 @@ void TotpWidget::Present() {
       status = Tr("totp_status_exporting");
     } else if (loading_remote_) {
       status = Tr("totp_status_syncing");
+    } else if (cloud_pull_failed_) {
+      status = Tr("totp_status_cloud_failed");
     } else {
       const std::wstring login =
           account_logged_in_ ? VaultHttpSessionLogin() : std::wstring();
@@ -2143,13 +2156,19 @@ void TotpWidget::Present() {
       draw_empty_state(L"锁", L"云端验证器已锁定",
                        L"点击此处输入密码解锁，账号不会丢失", body_top,
                        body_h);
+    } else if (cloud_pull_failed_) {
+      draw_empty_state(L"!", Tr("totp_cloud_failed_title").c_str(),
+                       Tr("totp_cloud_failed_hint").c_str(),
+                       body_top, body_h);
     } else {
       draw_empty_state(L"钥", L"还没有验证器",
                        L"点击此处添加，或用右上角「+ 新增」导入二维码",
                        body_top, body_h);
     }
     draw_footer(cloud_locked_ ? L"解锁后可查看与导出云端账号"
-                              : L"添加后点击任意一行即可复制验证码");
+                : cloud_pull_failed_
+                    ? Tr("totp_cloud_failed_footer").c_str()
+                    : L"添加后点击任意一行即可复制验证码");
     submit();
     return;
   }

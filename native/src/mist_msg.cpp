@@ -45,7 +45,8 @@ const wchar_t* ModeName(MistMsgKind kind) {
 
 MistMsgResult Win32Fallback(HWND owner, const wchar_t* title,
                             const wchar_t* message, MistMsgKind kind,
-                            MistMsgTone tone, bool topmost) {
+                            MistMsgTone tone, bool topmost,
+                            const MistMsgLabels& labels = {}) {
   UINT type = MB_OK;
   switch (kind) {
     case MistMsgKind::Confirm:
@@ -71,10 +72,29 @@ MistMsgResult Win32Fallback(HWND owner, const wchar_t* title,
       type |= MB_ICONINFORMATION;
       break;
   }
+  // Danger 确认默认按钮必须是「否」（F2-7）：Win32 回退的 Yes/No
+  // 丢了自定义动作名，Enter 误触默认 Yes 即执行危险动作。
+  if (tone == MistMsgTone::Danger && kind != MistMsgKind::Alert) {
+    type |= MB_DEFBUTTON2;
+  }
   if (topmost) {
     type |= MB_TOPMOST | MB_SETFOREGROUND;
   }
-  const int r = MessageBoxW(owner, message ? message : L"",
+  // 正文首行补动作名（F2-7）：回退按钮只有 是/否，自定义主按钮
+  // 文案（删除/退出登录/导出…）不在正文里点明，用户无从知道
+  // 「是」执行什么。无自定义文案的普通确认不加（动作即标题）。
+  std::wstring body = message ? message : L"";
+  if (kind != MistMsgKind::Alert) {
+    const std::wstring action =
+        labels.yes ? std::wstring(labels.yes)
+                   : (tone == MistMsgTone::Danger ? Tr("delete")
+                                                  : std::wstring());
+    if (!action.empty() &&
+        body.rfind(action, 0) != 0) {
+      body = TrFmt("msg_fallback_action", action) + L"\n\n" + body;
+    }
+  }
+  const int r = MessageBoxW(owner, body.c_str(),
                             title ? title : L"DeskNote", type);
   if (r == IDYES) {
     return MistMsgResult::Yes;
@@ -116,10 +136,11 @@ void MistWarmMessageEnv() {
 
 MistMsgResult MistMessage(HWND owner, const wchar_t* title,
                           const wchar_t* message, MistMsgKind kind,
-                          MistMsgTone tone, bool topmost) {
+                          MistMsgTone tone, bool topmost,
+                          const MistMsgLabels& labels) {
   const std::wstring html = MistFindAssetHtml(L"dialogs\\confirm.html");
   if (html.empty()) {
-    return Win32Fallback(owner, title, message, kind, tone, topmost);
+    return Win32Fallback(owner, title, message, kind, tone, topmost, labels);
   }
 
   MistMsgResult result = MistMsgResult::Cancel;
@@ -145,15 +166,18 @@ MistMsgResult MistMessage(HWND owner, const wchar_t* title,
     json += L"\",\"danger\":";
     json += danger ? L"true" : L"false";
     json += L",\"yes_label\":\"";
-    // Alert/Confirm primary stays 确定/OK (danger: 删除/Delete) — wording
-    // unchanged, only localized (audit #24 batch 1).
-    json += MistJsonEscape(Tr(kind != MistMsgKind::Alert && danger
-                                  ? "delete"
-                                  : "ok"));
+    // 自定义文案优先；默认 Alert/Confirm 主按钮 确定/OK，Danger
+    // Confirm 为 删除/Delete（现有 Danger Confirm 均为删除类，
+    // 非删除场景由调用方传 labels.yes 覆盖）。
+    json += MistJsonEscape(
+        labels.yes ? std::wstring(labels.yes)
+                   : Tr(kind != MistMsgKind::Alert && danger ? "delete"
+                                                             : "ok"));
     json += L"\",\"no_label\":\"";
-    json += MistJsonEscape(Tr("no"));
+    json += MistJsonEscape(labels.no ? std::wstring(labels.no) : Tr("no"));
     json += L"\",\"cancel_label\":\"";
-    json += MistJsonEscape(Tr("cancel"));
+    json += MistJsonEscape(labels.cancel ? std::wstring(labels.cancel)
+                                         : Tr("cancel"));
     json += L"\",\"close_label\":\"";
     json += MistJsonEscape(Tr("dlg_close"));
     json += L"\",\"lang\":\"";
@@ -194,7 +218,7 @@ MistMsgResult MistMessage(HWND owner, const wchar_t* title,
     return result;
   }
   if (!mist_ui_ok) {
-    return Win32Fallback(owner, title, message, kind, tone, topmost);
+    return Win32Fallback(owner, title, message, kind, tone, topmost, labels);
   }
   return MistMsgResult::Cancel;
 }

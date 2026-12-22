@@ -66,6 +66,12 @@ class SettingsWindow {
     int record_quality = 2;
     std::wstring notepad_folder;
     std::wstring record_dir;
+    // 扩展卡摘要真实化探针（F2-11）：文件夹实际存在性与
+    // DeskNote 快捷方式实际落点，由 app 填充，页面不编造。
+    bool notepad_folder_exists = false;
+    bool record_dir_exists = false;
+    bool desknote_shortcut_desktop = false;
+    bool desknote_shortcut_start_menu = false;
     std::wstring record_mic;
     std::vector<std::wstring> record_mics;
     // Resolved defaults for empty-path placeholders (Python resolve_*).
@@ -342,6 +348,8 @@ class SettingsWindow {
   void NavigateHome();
   void NavigateFallback();
   void PushState();
+  // Show() 后 flush 隐藏期间暂存的推送（C-P1-1）。
+  void FlushPendingPushes();
   void OnWebMessage(const std::wstring& json);
   void DispatchAction(const std::wstring& json);
   void OnWebReady();
@@ -359,6 +367,21 @@ class SettingsWindow {
       std::make_shared<secguard::WebSuspendState>();
   bool web_creating_ = false;
   bool push_pending_ = false;
+  // 隐藏挂起期间的宿主推送暂存（C-P1-1）：只置 pending 不 Resume
+  // 页面，Show() 时统一 flush。管理员应答/更新状态/主题变量同走。
+  bool admin_users_pending_ = false;
+  bool admin_users_ok_ = false;
+  std::wstring admin_users_rows_;
+  std::wstring admin_users_error_;
+  std::wstring admin_users_account_;  // 应答绑账号（F2-3）
+  bool admin_action_pending_ = false;
+  bool admin_action_ok_ = false;
+  std::wstring admin_action_error_;
+  std::wstring admin_action_account_;
+  bool update_status_pending_ = false;
+  std::wstring update_status_text_;
+  bool theme_vars_pending_ = false;
+  std::unordered_map<std::string, std::string> theme_vars_;
   bool ready_handling_ = false;
   // Actions that may open MistWebDialog / MessageBox — never run inside
   // WebMessageReceived (nested WebView2 stays blank / freezes).

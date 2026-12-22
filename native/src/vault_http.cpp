@@ -693,7 +693,6 @@ Session ParseSessionFromFile(const std::wstring& path, bool* exists_out = nullpt
   return s;
 }
 
-bool SaveSession(const Session& s);
 bool SaveMigratedSessionIfStillAbsent(const Session& migrated);
 
 // Session cache (guarded by g_session_mutex). LoadSession() is called from
@@ -791,6 +790,29 @@ Session LoadSessionLocked(bool* should_migrate, Session* migrated_out) {
 // Defined after VaultClient/RequestRetry below.
 void MaybeRefreshSessionAsync(const Session& snapshot);
 
+// 旧会话迁移保存失败后的重读：只读共享文件本身，绝不返回未落盘的
+// 迁移快照（B-P1-3 幽灵已登录：保存失败/兄弟进程已登出或换号时，
+// 调用方看到的必须是当前真实状态）。失败后节流 30s 再重试迁移，
+// LoadSession 是热路径，不能每次都做 DPAPI+写文件尝试。
+std::atomic<ULONGLONG> g_migrate_retry_after{0};
+
+Session LoadSharedSessionOnly() {
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  return ParseSessionFromFile(SessionPath());
+}
+
+bool TryMigrateLegacySession(const Session& migrated) {
+  if (GetTickCount64() < g_migrate_retry_after.load(std::memory_order_acquire)) {
+    return false;
+  }
+  if (SaveMigratedSessionIfStillAbsent(migrated)) {
+    return true;
+  }
+  g_migrate_retry_after.store(GetTickCount64() + 30000,
+                              std::memory_order_release);
+  return false;
+}
+
 Session LoadSession() {
   Session migrated;
   bool should_migrate = false;
@@ -800,8 +822,10 @@ Session LoadSession() {
     s = LoadSessionLocked(&should_migrate, &migrated);
   }
   if (should_migrate) {
-    SaveMigratedSessionIfStillAbsent(migrated);
-    return migrated;
+    if (TryMigrateLegacySession(migrated)) {
+      return migrated;
+    }
+    return LoadSharedSessionOnly();
   }
   return s;
 }
@@ -838,8 +862,13 @@ bool AcquireAuthedSession(const VaultExpectedSession* expected, Session* out,
     }
     if (should_migrate && !migrate_tried) {
       migrate_tried = true;
-      SaveMigratedSessionIfStillAbsent(migrated);  // 落盘后重新快照再校验（失败也不死循环）
+      TryMigrateLegacySession(migrated);  // 落盘后重新快照再校验（失败也不死循环）
       continue;
+    }
+    if (should_migrate) {
+      // 迁移保存失败：快照是未落盘的幽灵会话，重读共享文件当前态
+      // 再校验（B-P1-3），绝不拿幽灵 token 发请求。
+      s = LoadSharedSessionOnly();
     }
     if (s.token.empty()) {
       if (err) *err = VaultRequestError::NotLoggedIn;
@@ -862,11 +891,14 @@ bool AcquireAuthedSession(const VaultExpectedSession* expected, Session* out,
   }
 }
 
-void NotifySharedSessionChanged() {
+void NotifySharedSessionChanged(bool identity_changed) {
   const UINT msg = ::VaultHttpSharedSessionMessage();
   if (msg) {
     PostMessageW(HWND_BROADCAST, msg,
-                 static_cast<WPARAM>(GetCurrentProcessId()), 0);
+                 static_cast<WPARAM>(GetCurrentProcessId()),
+                 static_cast<LPARAM>(identity_changed
+                                         ? kVaultSessionChangeIdentity
+                                         : kVaultSessionChangeMetadata));
   }
 }
 
@@ -970,24 +1002,15 @@ bool SaveSessionLocked(const Session& s, bool token_rotation = false) {
       g_session_gen.fetch_add(1, std::memory_order_acq_rel);
       g_next_refresh_check.store(0, std::memory_order_release);
     }
-    NotifySharedSessionChanged();
+    NotifySharedSessionChanged(identity_changed);
   }
   return ok;
 }
 
-bool SaveSession(const Session& s) {
-  // Explicit login save: serialise against sibling conditional saves
-  // (their read-compare-write must not interleave with this write), but
-  // do not fail the login if a wedged sibling holds the lock past the
-  // wait — last explicit writer wins.
-  std::lock_guard<std::mutex> lock(g_session_mutex);
-  SessionFileLock file_lock(/*required=*/false);
-  return SaveSessionLocked(s);
-}
 
 // Legacy-session migration save: only when the shared file is still
 // absent AND the legacy file still holds the migrated token, all under
-// the cross-process lock. An unconditional SaveSession here could
+// the cross-process lock. An unconditional save here could
 // resurrect a session a sibling process just logged out (logout
 // deletes both files; the migration snapshot predates it).
 bool SaveMigratedSessionIfStillAbsent(const Session& migrated) {
@@ -1028,6 +1051,116 @@ bool SaveSessionIfSameLogin(const Session& s) {
     return false;
   }
   return SaveSessionLocked(s);
+}
+
+
+// 登录落盘（B-P1-4/P1-5）：登录请求发出前捕获 snapshot，网络/浏览器
+// 等待期间兄弟进程可能已登录别的账号或改了 api_base。旧代码拿过期
+// 快照无条件 SaveSession，会把新会话整体覆写回去。这里在进程内锁+
+// 跨进程锁内重读当前文件合并：
+//  - api_base 已变：中止（token 是旧主机签发的，绝不写进新主机配置）；
+//  - 当前文件里出现「快照时不存在的、且与本次登录不同的」已登录
+//    账号：中止，保留兄弟进程的新会话（本次登录报 SessionChanged）；
+//  - 同账号重登录/快照账号仍在/当前未登录：以当前文件为底合并字段，
+//    响应缺失的 KDF 等字段同账号保留、换号清空；
+//  - 主密钥 DPAPI：密码登录一律先清、解锁成功后重写（同账号改密/
+//    换钥后旧 blob 不得与新 token 配对）；浏览器登录无密码可解锁，
+//    仅当响应 key_check 与当前文件一致且非空时保留（绑定校验，
+//    GetMasterKey 恢复时也会复核 key_check），否则清。
+struct LoginSessionFields {
+  std::wstring login;
+  std::wstring token;
+  std::string token_expires_at;
+  std::string token_refresh_after;
+  bool has_kdf_salt = false;
+  std::wstring kdf_salt;
+  bool has_kdf_iterations = false;
+  int kdf_iterations = 0;
+  bool has_kdf_algo = false;
+  std::wstring kdf_algo;
+  bool has_key_check = false;
+  std::wstring key_check;
+  bool has_is_admin = false;
+  bool is_admin = false;
+  bool clear_master_key_always = false;  // 密码登录=true
+};
+
+enum class LoginSaveResult { Saved, Superseded, Failed };
+
+LoginSaveResult SaveLoginSessionMerged(const Session& snapshot,
+                                       const LoginSessionFields& f,
+                                       bool* account_switched) {
+  if (account_switched) *account_switched = false;
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  // 合并判断依赖锁内读到的当前文件：拿不到跨进程锁时读到的 cur 可能
+  // 正被兄弟进程改写，合并结果不可信——中止本次登录落盘并报
+  // SessionChanged（Superseded），绝不无锁覆盖（F2-9）。
+  SessionFileLock file_lock(/*required=*/true);
+  if (!file_lock.ok()) {
+    LogLineA("[vault] login superseded: session file lock unavailable");
+    return LoginSaveResult::Superseded;
+  }
+  Session cur = ParseSessionFromFile(SessionPath());
+  if (_wcsicmp(NormalizeBase(cur.api_base).c_str(),
+               NormalizeBase(snapshot.api_base).c_str()) != 0) {
+    LogLineA("[vault] login superseded: api_base changed during login");
+    return LoginSaveResult::Superseded;
+  }
+  const std::wstring next_acct = VaultNormalizeAccount(f.login);
+  const std::wstring cur_acct =
+      cur.token.empty() ? std::wstring() : VaultNormalizeAccount(cur.login);
+  const std::wstring snap_acct = snapshot.token.empty()
+                                     ? std::wstring()
+                                     : VaultNormalizeAccount(snapshot.login);
+  if (!cur_acct.empty() && cur_acct != next_acct && cur_acct != snap_acct) {
+    LogLineA("[vault] login superseded: sibling session changed during login");
+    return LoginSaveResult::Superseded;
+  }
+  // token 比对（F2-9）：快照账号与当前账号相同也不能证明会话没变——
+  // 兄弟进程在登录等待期间以同账号重新登录（新 token）后，本次异账号
+  // 登录若继续落盘会把那次刚完成的登录整体覆盖。当前 token 与快照
+  // 不同且当前账号不是本次登录账号时同样中止；同账号重登录
+  // （cur_acct == next_acct）是同一身份，允许合并。
+  if (!cur.token.empty() && cur.token != snapshot.token &&
+      cur_acct != next_acct) {
+    LogLineA("[vault] login superseded: sibling token changed during login");
+    return LoginSaveResult::Superseded;
+  }
+  const bool switched = !cur_acct.empty() && cur_acct != next_acct;
+  if (account_switched) *account_switched = switched;
+  Session out = cur;  // 以当前文件为底，不回写过期快照字段
+  if (switched) {
+    out.kdf_salt.clear();
+    out.kdf_iterations = 0;
+    out.kdf_algo.clear();
+    out.key_check.clear();
+    out.is_admin = false;
+    out.master_key_dpapi.clear();
+  }
+  out.login = f.login;
+  out.token = f.token;
+  out.token_expires_at = f.token_expires_at;
+  out.token_refresh_after = f.token_refresh_after;
+  if (f.has_kdf_salt) out.kdf_salt = f.kdf_salt;
+  if (f.has_kdf_iterations) out.kdf_iterations = f.kdf_iterations;
+  if (f.has_kdf_algo) out.kdf_algo = f.kdf_algo;
+  const bool key_check_bound =
+      !switched && f.has_key_check && !f.key_check.empty() &&
+      cur.key_check == f.key_check;
+  // key_check 只在一致或当前为空时回写（F2-9）：同账号但响应 key_check
+  // 与文件现值不一致说明密钥世代已在别处变化，覆盖会让现存 DPAPI
+  // blob 与 key_check 脱绑、且掩盖不一致；保留现值，主密钥 blob 按
+  // key_check_bound=false 在下面清掉，等重新解锁时再统一。
+  if (f.has_key_check &&
+      (out.key_check.empty() || out.key_check == f.key_check)) {
+    out.key_check = f.key_check;
+  }
+  if (f.has_is_admin) out.is_admin = f.is_admin;
+  if (f.clear_master_key_always || !key_check_bound) {
+    out.master_key_dpapi.clear();
+  }
+  return SaveSessionLocked(out) ? LoginSaveResult::Saved
+                                 : LoginSaveResult::Failed;
 }
 
 // Refresh 落盘：仅当共享会话文件里仍是轮换前的旧 token 时才写入新
@@ -1071,16 +1204,31 @@ bool SaveSessionExpiryMetadata(const std::wstring& token,
   return SaveSessionLocked(cur, /*token_rotation=*/true);
 }
 
-void ClearSessionFile() {
+// expected_login 非空时为期望账号清理（F2-15）：跨进程锁必须拿到、
+// 且锁内重读的当前 login 与期望规范化一致才删；不一致/未登录/锁
+// 不可用一律不删并返回 false（不递增代次、不广播、不清本地残留）。
+// expected_login 为空是旧无条件清理（显式登出兜底）：兄弟进程卡死
+// 持锁超过等待时仍继续删，避免 UI 挂死。
+bool ClearSessionFileImpl(const std::wstring& expected_login) {
   {
     std::lock_guard<std::mutex> lock(g_session_mutex);
     // Same cross-process lock as the conditional saves: a refresh
     // holding it finishes (and is then deleted) or starts after the
     // delete and re-reads an absent file and aborts — either way the
-    // logged-out session cannot be written back. Explicit logout
-    // still proceeds if a wedged sibling holds the lock past the wait.
-    SessionFileLock file_lock(/*required=*/false);
+    // logged-out session cannot be written back.
+    SessionFileLock file_lock(/*required=*/!expected_login.empty());
+    if (!file_lock.ok()) {
+      return false;
+    }
     const std::wstring path = SessionPath();
+    if (!expected_login.empty()) {
+      const Session cur = ParseSessionFromFile(path);
+      if (cur.token.empty() ||
+          VaultNormalizeAccount(cur.login) !=
+              VaultNormalizeAccount(expected_login)) {
+        return false;
+      }
+    }
     DeleteFileW(path.c_str());
     DeleteFileW((path + L".bak").c_str());
     // 一并清理历史独立会话文件，防止下次 LoadSession 重新迁回失效 token
@@ -1096,7 +1244,7 @@ void ClearSessionFile() {
   }
   // 登出即清在线笔记队列镜像与磁盘缓存正文，不等 DeskNote 是否在运行。
   ClearOnlineNoteLocalFiles();
-  NotifySharedSessionChanged();
+  NotifySharedSessionChanged(true);
   std::function<void()> cb;
   {
     std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
@@ -1105,7 +1253,10 @@ void ClearSessionFile() {
   if (cb) {
     cb();
   }
+  return true;
 }
+
+void ClearSessionFile() { ClearSessionFileImpl(L""); }
 
 // 统一 401 自动登出（防 TOCTOU）：在进程内锁+跨进程文件锁内完成 token
 // 比对与会话文件删除/缓存失效，避免并发慢请求（本进程或兄弟进程）
@@ -1142,7 +1293,7 @@ void ClearSessionIfTokenMatches(const std::wstring& expired_token) {
   LogLine(L"[vault] HTTP 401 detected on authed request; clearing expired session");
   VaultHttpClearMasterKey();
   ClearOnlineNoteLocalFiles();
-  NotifySharedSessionChanged();
+  NotifySharedSessionChanged(true);
   std::function<void()> cb;
   {
     std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);
@@ -1443,6 +1594,31 @@ UINT VaultHttpSharedSessionMessage() {
   return msg;
 }
 
+void VaultHttpInvalidateSessionCache() { InvalidateSessionCache(); }
+
+uint64_t VaultHttpSessionFileFingerprint() {
+  std::ifstream in(SessionPath(), std::ios::binary);
+  if (!in) {
+    return 0;
+  }
+  uint64_t hash = 1469598103934665603ULL;
+  char buf[4096];
+  bool any = false;
+  while (in) {
+    in.read(buf, sizeof(buf));
+    const std::streamsize n = in.gcount();
+    for (std::streamsize i = 0; i < n; ++i) {
+      hash ^= static_cast<uint64_t>(static_cast<unsigned char>(buf[i]));
+      hash *= 1099511628211ULL;
+      any = true;
+    }
+  }
+  if (!any) {
+    return 0;
+  }
+  return hash == 0 ? 1 : hash;
+}
+
 void VaultHttpSetApiBase(const std::wstring& api_base) {
   // 持锁内读-改-写（进程内+跨进程，AUDIT5 P1-1）：分开 Load/Save 时
   // 中间换号/登出会把旧账号会话写回文件。拿不到跨进程锁就放弃本次
@@ -1557,51 +1733,56 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   }
   std::string login_echo;
   FindStringField(resp.body, "login", &login_echo);
-  const std::wstring prev_login = s.login;
-  const std::wstring next_login = login_echo.empty() ? login : WidenUtf8(login_echo);
-  if (_wcsicmp(prev_login.c_str(), next_login.c_str()) != 0) {
+  LoginSessionFields f;
+  f.login = login_echo.empty() ? login : WidenUtf8(login_echo);
+  f.token = WidenUtf8(token);
+  FindStringField(resp.body, "tokenExpiresAt", &f.token_expires_at);
+  FindStringField(resp.body, "refreshAfter", &f.token_refresh_after);
+  // Adopt server KDF params — never overwrite with local fixed values.
+  // 响应缺失的字段由合并保存按同账号保留/换号清空（B-P1-4）。
+  std::string salt, check, algo;
+  if (FindStringField(resp.body, "kdf_salt", &salt) && !salt.empty()) {
+    f.has_kdf_salt = true;
+    f.kdf_salt = WidenUtf8(salt);
+  }
+  int iters = 0;
+  if (FindIntField(resp.body, "kdf_iterations", &iters) && iters > 0) {
+    f.has_kdf_iterations = true;
+    f.kdf_iterations = iters;
+  }
+  if (FindStringField(resp.body, "key_check", &check)) {
+    f.has_key_check = true;
+    f.key_check = WidenUtf8(check);
+  }
+  if (FindStringField(resp.body, "kdf_algo", &algo)) {
+    f.has_kdf_algo = true;
+    f.kdf_algo = WidenUtf8(algo);
+  }
+  f.has_is_admin = true;  // 登录响应为权限标记的权威来源，缺失即非管理员
+  bool isAdmin = false;
+  if (FindBoolField(resp.body, "is_admin", &isAdmin)) {
+    f.is_admin = isAdmin;
+  }
+  // 密码登录先清旧主密钥 DPAPI（B-P1-5），下面 Unlock 成功后重写。
+  f.clear_master_key_always = true;
+  bool account_switched = false;
+  const LoginSaveResult save_result =
+      SaveLoginSessionMerged(s, f, &account_switched);
+  if (save_result == LoginSaveResult::Superseded) {
+    if (err) {
+      *err = VaultLoginError::SessionChanged;
+    }
+    return false;
+  }
+  const bool saved = save_result == LoginSaveResult::Saved;
+  if (saved) {
     VaultHttpClearMasterKey();
-    s.master_key_dpapi.clear();
-    if (!prev_login.empty()) {
+    if (account_switched) {
       // 直接换号（未经登出）：旧账号的待上传正文与磁盘缓存不得被新账号
       // 会话继承/唤醒。队列条目另有账号绑定，这里清文件层残留。
       ClearOnlineNoteLocalFiles();
     }
   }
-  s.login = next_login;
-  s.token = WidenUtf8(token);
-  s.token_expires_at.clear();
-  s.token_refresh_after.clear();
-  FindStringField(resp.body, "tokenExpiresAt", &s.token_expires_at);
-  FindStringField(resp.body, "refreshAfter", &s.token_refresh_after);
-  s.api_base = NormalizeBase(s.api_base);
-  // 清空旧账号遗留的 KDF 参数，防止切换账号后继承上一账号的密钥配置。
-  s.kdf_salt.clear();
-  s.kdf_iterations = 0;
-  s.key_check.clear();
-  s.kdf_algo.clear();
-  // Adopt server KDF params — never overwrite with local fixed values.
-  std::string salt, check, algo;
-  if (FindStringField(resp.body, "kdf_salt", &salt) && !salt.empty()) {
-    s.kdf_salt = WidenUtf8(salt);
-  }
-  int iters = 0;
-  if (FindIntField(resp.body, "kdf_iterations", &iters) && iters > 0) {
-    s.kdf_iterations = iters;
-  }
-  if (FindStringField(resp.body, "key_check", &check)) {
-    s.key_check = WidenUtf8(check);
-  }
-  if (FindStringField(resp.body, "kdf_algo", &algo)) {
-    s.kdf_algo = WidenUtf8(algo);
-  }
-  s.is_admin = false;
-  bool isAdmin = false;
-  if (FindBoolField(resp.body, "is_admin", &isAdmin)) {
-    s.is_admin = isAdmin;
-  }
-
-  const bool saved = SaveSession(s);
 
   // 登录成功后立即派生主密钥（方案 C 的「能自动就自动」分支）。
   //
@@ -1654,6 +1835,31 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
   return true;
 }
 
+bool VaultHttpLogoutExpected(const std::wstring& expected_login) {
+  if (VaultNormalizeAccount(expected_login).empty()) {
+    return false;
+  }
+  // 只在当前会话确属期望账号时才捕获其 token 供吊销；捕获后、删除前
+  // 换号由 ClearSessionFileImpl 锁内复核拦截，届时不删新会话、也
+  // 不吊销（旧 token 随其会话被替换自然失效路径处理）。
+  Session s = LoadSession();
+  if (s.token.empty() ||
+      VaultNormalizeAccount(s.login) !=
+          VaultNormalizeAccount(expected_login)) {
+    return false;
+  }
+  if (!ClearSessionFileImpl(expected_login)) {
+    return false;  // 未删会话：内存主密钥也保留，状态与文件一致
+  }
+  VaultHttpClearMasterKey();
+  VaultClient client(s.api_base);
+  client.SetToken(s.token);
+  const std::string empty = "{}";
+  HttpResponse resp;
+  client.Request(L"POST", L"auth/logout", &empty, true, &resp);
+  return true;
+}
+
 bool VaultHttpLogout() {
   Session s = LoadSession();
   // 先清本地凭据再发网络吊销：避免后台 401 登出在网络慢时返回后，把期间用户
@@ -1688,8 +1894,11 @@ VaultExpectedSession VaultHttpCaptureExpectedSession() {
     }
     if (should_migrate && !migrate_tried) {
       migrate_tried = true;
-      SaveMigratedSessionIfStillAbsent(migrated);
+      TryMigrateLegacySession(migrated);
       continue;
+    }
+    if (should_migrate) {
+      s = LoadSharedSessionOnly();  // 迁移失败不捕获幽灵会话（B-P1-3）
     }
     VaultExpectedSession expected;
     expected.generation = generation;
@@ -1888,7 +2097,11 @@ void VaultHttpSetMasterKey(const std::vector<BYTE>& key) {
     g_master_key_token = s.token;
   }
   if (key.size() == kVaultKeyLen) {
-    if (!s.token.empty()) {
+    // 死 blob 防护（F2-9）：无 key_check 或与本密钥不绑定的 blob
+    // 恢复时必被 GetMasterKey 拒绝，落盘只是留一份永远用不了的
+    // 密文；仅当 key_check 存在且校验通过才持久化。
+    if (!s.token.empty() && !s.key_check.empty() &&
+        VaultVerifyKeyCheck(s.key_check, key)) {
       const std::string protected_mk = ProtectMasterKeyForDisk(key);
       if (!protected_mk.empty() && s.master_key_dpapi != protected_mk) {
         s.master_key_dpapi = protected_mk;
@@ -1945,8 +2158,11 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
   if (!UnprotectMasterKeyFromDisk(s.master_key_dpapi, &restored)) {
     return {};
   }
-  // 若服务端下发了 key_check，必须校验通过才回填，防止改密后沿用旧密钥。
-  if (!s.key_check.empty() && !VaultVerifyKeyCheck(s.key_check, restored)) {
+  // DPAPI blob 必须与当前 key_check 绑定才恢复（B-P1-5）：无
+  // key_check 时无法证明 blob 属于当前密码/密钥世代，宁可要求
+  // 重新解锁（解锁会上传 key_check 并重写 blob），绝不把旧主密钥
+  // 与新 token 配对使用。
+  if (s.key_check.empty() || !VaultVerifyKeyCheck(s.key_check, restored)) {
     SecureZeroMemory(restored.data(), restored.size());
     return {};
   }
@@ -2046,21 +2262,24 @@ bool VaultHttpUnlock(const std::wstring& password) {
   // 首次解锁（或老账号刚补生成 KDF 参数）时还没有 key_check。
   // 此时用刚派生出的密钥生成一个上传；若服务端返回 skipped=true 说明云端已有真实
   // key_check，说明本次密码可能与云端不一致，拒绝写回并中止解锁。
+  bool have_bound_key_check = !key_check.empty();
   if (key_check.empty()) {
     const std::wstring check = VaultMakeKeyCheck(key);
     if (!check.empty()) {
       bool skipped = false;
-      const bool uploaded = UploadKeyCheck(check, expected, &skipped);
+      UploadKeyCheck(check, expected, &skipped);
       if (skipped) {
         SecureZeroMemory(key.data(), key.size());
         return false;
       }
-      if (uploaded) {
-        Session s2;
-        if (AcquireAuthedSession(&expected, &s2, nullptr)) {
-          s2.key_check = check;
-          SaveSessionIfSameLogin(s2);
-        }
+      // 先本地落 key_check 再写 blob（F2-9）：上传失败也不能只留
+      // blob——无 key_check 绑定的 blob 恢复时必被拒绝（死 blob）。
+      // 本地回写成功即视为已绑定；上传失败下次解锁会重试上传
+      // （服务端仍无 key_check 时 UploadKeyCheck 再次尝试）。
+      Session s2;
+      if (AcquireAuthedSession(&expected, &s2, nullptr)) {
+        s2.key_check = check;
+        have_bound_key_check = SaveSessionIfSameLogin(s2);
       }
     }
   }
@@ -2076,7 +2295,8 @@ bool VaultHttpUnlock(const std::wstring& password) {
     g_master_key = key;
     g_master_key_token = final_authed.token;
   }
-  const std::string protected_mk = ProtectMasterKeyForDisk(key);
+  const std::string protected_mk =
+      have_bound_key_check ? ProtectMasterKeyForDisk(key) : std::string();
   if (!protected_mk.empty() && final_authed.master_key_dpapi != protected_mk) {
     final_authed.master_key_dpapi = protected_mk;
     SaveSessionIfSameLogin(final_authed);
@@ -3051,44 +3271,50 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
   }
   std::string login_u8;
   FindStringField(resp.body, "login", &login_u8);
-  const std::wstring next_login = WidenUtf8(login_u8);
-  if (_wcsicmp(s.login.c_str(), next_login.c_str()) != 0) {
-    VaultHttpClearMasterKey();
-    s.master_key_dpapi.clear();
-    // 换号时必须清空旧账号的 KDF 参数、校验值与管理员标志，防止新账号缺省字段时继承旧参数导致永久无法解锁。
-    s.kdf_salt.clear();
-    s.kdf_iterations = 0;
-    s.kdf_algo.clear();
-    s.key_check.clear();
-    s.is_admin = false;
-    if (!s.login.empty()) {
-      ClearOnlineNoteLocalFiles();  // 换号：清旧账号在线笔记残留（同 LoginEx）
-    }
-  }
-  s.login = next_login;
-  s.token = WidenUtf8(token);
-  s.token_expires_at.clear();
-  s.token_refresh_after.clear();
-  FindStringField(resp.body, "tokenExpiresAt", &s.token_expires_at);
-  FindStringField(resp.body, "refreshAfter", &s.token_refresh_after);
+  LoginSessionFields f;
+  f.login = WidenUtf8(login_u8);
+  f.token = WidenUtf8(token);
+  FindStringField(resp.body, "tokenExpiresAt", &f.token_expires_at);
+  FindStringField(resp.body, "refreshAfter", &f.token_refresh_after);
   std::string salt, check, algo;
   int iters = 0;
-  if (FindStringField(resp.body, "kdf_salt", &salt)) s.kdf_salt = WidenUtf8(salt);
-  if (FindIntField(resp.body, "kdf_iterations", &iters)) s.kdf_iterations = iters;
-  if (FindStringField(resp.body, "kdf_algo", &algo)) s.kdf_algo = WidenUtf8(algo);
+  if (FindStringField(resp.body, "kdf_salt", &salt)) {
+    f.has_kdf_salt = true;
+    f.kdf_salt = WidenUtf8(salt);
+  }
+  if (FindIntField(resp.body, "kdf_iterations", &iters)) {
+    f.has_kdf_iterations = true;
+    f.kdf_iterations = iters;
+  }
+  if (FindStringField(resp.body, "kdf_algo", &algo)) {
+    f.has_kdf_algo = true;
+    f.kdf_algo = WidenUtf8(algo);
+  }
   if (FindStringField(resp.body, "key_check", &check)) {
-    const std::wstring next_check = WidenUtf8(check);
-    if (!s.key_check.empty() && s.key_check != next_check) {
-      VaultHttpClearMasterKey();
-      s.master_key_dpapi.clear();
-    }
-    s.key_check = next_check;
+    f.has_key_check = true;
+    f.key_check = WidenUtf8(check);
   }
   bool is_admin = false;
-  if (FindBoolField(resp.body, "is_admin", &is_admin)) s.is_admin = is_admin;
-  if (!SaveSession(s)) {
+  if (FindBoolField(resp.body, "is_admin", &is_admin)) {
+    f.has_is_admin = true;
+    f.is_admin = is_admin;
+  }
+  // 等待授权最长 90 秒：合并保存防过期快照覆写兄弟进程新会话
+  // （B-P1-4）；主密钥 DPAPI 仅 key_check 绑定一致时保留（B-P1-5）。
+  bool account_switched = false;
+  const LoginSaveResult save_result =
+      SaveLoginSessionMerged(s, f, &account_switched);
+  if (save_result == LoginSaveResult::Superseded) {
+    set_err(L"登录状态已在其他窗口变化，已保留当前账号，请重试");  // i18n-exempt: engine status, same class as handoff errors above
+    return false;
+  }
+  if (save_result != LoginSaveResult::Saved) {
     set_err(L"保存本地加密会话失败");
     return false;
+  }
+  VaultHttpClearMasterKey();
+  if (account_switched) {
+    ClearOnlineNoteLocalFiles();  // 换号：清旧账号在线笔记残留（同 LoginEx）
   }
   return true;
 }

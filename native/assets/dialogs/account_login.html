@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-4qthJdXa9WzkM3p6pGDMpyV7+7yiJ7/DGfmlTNaKfiw=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-RsxWDR3f87/OkMXUM05wHLtih2TYDC2eUyHNShADY3o=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>登录云同步账号</title>
 <style>
@@ -19,7 +19,7 @@
     --accent: #4F7EC4; --accent-soft: rgba(79, 126, 196, 0.12);
     --accent-border: rgba(79, 126, 196, 0.45); --accent-hover: #3D68AC;
     --nav-active: #3D68AC;
-    --primary: #4F7EC4; --primary-hover: #3D68AC;
+    --primary: #4A76B8; --primary-hover: #3D68AC;
     --danger: #D83931; --danger-soft: #FDECEC;
     /* success/warn 宿主暂未注入（settings 侧同名 token 的浅色值回退）。 */
     --success: #1F7A4D; --success-soft: #E6F2EA;
@@ -219,10 +219,10 @@
     background: var(--accent); transition: width 250ms linear;
   }
   .wait-meta {
-    display: flex; justify-content: space-between; gap: 8px;
+    display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     font-size: 11.5px; color: var(--muted); margin-bottom: 14px;
   }
-  .wait-meta .left { color: var(--faint); white-space: nowrap; }
+  .wait-meta .left { color: var(--faint); white-space: normal; overflow-wrap: anywhere; }
   .wait-btn {
     width: 100%; height: 38px; border-radius: 10px; font: inherit;
     font-size: 13px; font-weight: 600; cursor: pointer;
@@ -280,6 +280,20 @@
     }
     /* Loading spinners are functional feedback, not decoration: keep them. */
     .spin, .wait-spin { animation: spin 0.9s linear infinite !important; }
+  }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .on, .primary {
+      background: Highlight; color: HighlightText;
+    }
+    button:disabled, input:disabled, select:disabled, textarea:disabled {
+      color: GrayText; border-color: GrayText;
+    }
+    a { color: LinkText; }
   }
 </style>
 </head>
@@ -528,8 +542,14 @@
     if (saved && !$('inp-login').value) $('inp-login').value = saved;
     $('chk-remember').checked = !!saved;
   }
+  // 登录成功后才落盘记住账号：提交时只记待确认值，失败不覆盖
+  // 之前记住的账号。浏览器登录记宿主回填的实际授权账号。
+  let pendingRememberLogin = '';
   function persistRemember(login) {
-    storeRemembered($('chk-remember').checked ? login : '');
+    // m.login 为空不落盘（F2-6）：勾选时保留旧记住账号不误删，
+    // 未勾选才清。
+    if (login) storeRemembered($('chk-remember').checked ? login : '');
+    else if (!$('chk-remember').checked) storeRemembered('');
   }
 
   function showError(msg) {
@@ -643,7 +663,7 @@
       showError(tx('err_password'));
       return;
     }
-    persistRemember(login);
+    pendingRememberLogin = login;
     setBusy(true, 'login');
     showStatus(tx('login_status'));
     post({ type: 'action', id: 'login', login, pass });
@@ -665,7 +685,13 @@
     if (m.type === 'result') {
       const wasBrowser = busyKind === 'browser';
       setBusy(false);
-      if (m.ok) return;  // Host closes the dialog.
+      if (m.ok) {
+        persistRemember(m.login || (wasBrowser ? '' : pendingRememberLogin));
+        // 落盘后 ack，宿主收到才关窗（F2-6 关窗竞态）；不认识
+        // ack 的旧宿主忽略此消息，其兜底关窗不受影响。
+        post({ type: 'action', id: 'remember_ack' });
+        return;
+      }
       if (waitCancelled) {  // 主动取消等待：静默回表单，不报错误
         waitCancelled = false;
         clearBanners();
@@ -686,7 +712,7 @@
   $('browser-login').onclick = () => {
     if (busy) return;
     clearBanners();
-    persistRemember($('inp-login').value.trim());
+    pendingRememberLogin = '';
     setBusy(true, 'browser');
     post({ type: 'action', id: 'browser_login' });
   };

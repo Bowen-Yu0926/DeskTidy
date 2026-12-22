@@ -181,6 +181,20 @@
       scroll-behavior: auto !important;
     }
   }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .on, .primary {
+      background: Highlight; color: HighlightText;
+    }
+    button:disabled, input:disabled, select:disabled, textarea:disabled {
+      color: GrayText; border-color: GrayText;
+    }
+    a { color: LinkText; }
+  }
 </style>
 </head>
 <body class="alert">

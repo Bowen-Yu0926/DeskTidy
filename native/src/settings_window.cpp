@@ -25,6 +25,16 @@ constexpr wchar_t kHostClass[] = L"DeskTidyNativeSettingsWeb";
 
 std::wstring JsonEscape(const std::wstring& s) { return EscapeJsonWide(s); }
 
+// 账号规范化（与 vault 口径一致：去空白+小写），admin 应答绑账号用。
+std::wstring NormalizeAccountLocal(std::wstring s) {
+  std::wstring out;
+  for (wchar_t c : s) {
+    if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') continue;
+    out += static_cast<wchar_t>(towlower(c));
+  }
+  return out;
+}
+
 // Escape a full JSON document so it can be embedded inside a JS "..." literal
 // and recovered with JSON.parse — avoids ExecuteScript choking on raw Unicode
 // object literals in some WebView2 builds.
@@ -756,7 +766,15 @@ std::wstring SettingsWindow::BuildStateJson() const {
   json += JsonEscape(ext_.notepad_folder);
   json += L"\",\"record_dir\":\"";
   json += JsonEscape(ext_.record_dir);
-  json += L"\",\"record_mic\":\"";
+  json += L"\",\"notepad_folder_exists\":";
+  json += ext_.notepad_folder_exists ? L"true" : L"false";
+  json += L",\"record_dir_exists\":";
+  json += ext_.record_dir_exists ? L"true" : L"false";
+  json += L",\"desknote_shortcut_desktop\":";
+  json += ext_.desknote_shortcut_desktop ? L"true" : L"false";
+  json += L",\"desknote_shortcut_start_menu\":";
+  json += ext_.desknote_shortcut_start_menu ? L"true" : L"false";
+  json += L",\"record_mic\":\"";
   json += JsonEscape(ext_.record_mic);
   json += L"\",\"record_mics\":[";
   for (size_t i = 0; i < ext_.record_mics.size(); ++i) {
@@ -1146,8 +1164,19 @@ std::wstring SettingsWindow::BuildStateJson() const {
 
 void SettingsWindow::PushAdminUsers(bool ok, const std::wstring& rows_json,
                                     const std::wstring& error) {
+  // 应答绑账号（F2-3）：捕获当前身份，flush/页面双校验，换号后
+  // 旧管理员列表绝不回放到新账号页面。
+  const std::wstring account = NormalizeAccountLocal(ext_.totp_account_login);
   auto* web = static_cast<ICoreWebView2*>(webview_);
-  if (!web || !web_ready_) return;
+  if (!web || !web_ready_ || !IsOpen()) {
+    // 隐藏/未就绪：暂存待 Show flush，绝不 Resume 挂起页（C-P1-1）。
+    admin_users_pending_ = true;
+    admin_users_ok_ = ok;
+    admin_users_rows_ = rows_json;
+    admin_users_error_ = error;
+    admin_users_account_ = account;
+    return;
+  }
   webguard::ResumeForHostCall(suspend_state_, web);
 
   const std::wstring script =
@@ -1155,35 +1184,49 @@ void SettingsWindow::PushAdminUsers(bool ok, const std::wstring& rows_json,
       L"if(typeof window.applyAdminUsers==='function'){"
       L"window.applyAdminUsers(" + std::wstring(ok ? L"true" : L"false") +
       L",\"" + EscapeJsStringLiteral(rows_json) + L"\",\"" +
-      EscapeJsStringLiteral(error) + L"\");"
+      EscapeJsStringLiteral(error) + L"\",\"" +
+      EscapeJsStringLiteral(account) + L"\");"
       L"}else{window.__adminUsersPending={ok:" +
       std::wstring(ok ? L"true" : L"false") + L",rows:\"" +
       EscapeJsStringLiteral(rows_json) + L"\",error:\"" +
-      EscapeJsStringLiteral(error) + L"\"};}"
+      EscapeJsStringLiteral(error) + L"\",account:\"" +
+      EscapeJsStringLiteral(account) + L"\"};}"
       L"}catch(e){}})();";
   web->ExecuteScript(script.c_str(), nullptr);
 }
 
 void SettingsWindow::PushAdminAction(bool ok, const std::wstring& error) {
+  const std::wstring account = NormalizeAccountLocal(ext_.totp_account_login);
   auto* web = static_cast<ICoreWebView2*>(webview_);
-  if (!web || !web_ready_) return;
+  if (!web || !web_ready_ || !IsOpen()) {
+    admin_action_pending_ = true;
+    admin_action_ok_ = ok;
+    admin_action_error_ = error;
+    admin_action_account_ = account;
+    return;
+  }
   webguard::ResumeForHostCall(suspend_state_, web);
 
   const std::wstring script =
       L"(function(){try{"
       L"if(typeof window.applyAdminAction==='function'){"
       L"window.applyAdminAction(" + std::wstring(ok ? L"true" : L"false") +
-      L",\"" + EscapeJsStringLiteral(error) + L"\");"
+      L",\"" + EscapeJsStringLiteral(error) + L"\",\"" +
+      EscapeJsStringLiteral(account) + L"\");"
       L"}else{window.__adminActionPending={ok:" +
       std::wstring(ok ? L"true" : L"false") + L",error:\"" +
-      EscapeJsStringLiteral(error) + L"\"};}"
+      EscapeJsStringLiteral(error) + L"\",account:\"" +
+      EscapeJsStringLiteral(account) + L"\"};}"
       L"}catch(e){}})();";
   web->ExecuteScript(script.c_str(), nullptr);
 }
 
 void SettingsWindow::PushState() {
   auto* web = static_cast<ICoreWebView2*>(webview_);
-  if (!web || !web_ready_) {
+  // 隐藏挂起时只置 pending（C-P1-1）：旧逻辑任意宿主推送都
+  // ResumeForHostCall 唤醒页面且永不重睡，设置页常驻 ~390MB。
+  // 状态已存在成员里，Show() flush 时 BuildStateJson 取最新值。
+  if (!web || !web_ready_ || !IsOpen()) {
     push_pending_ = true;
     return;
   }
@@ -1211,7 +1254,9 @@ void SettingsWindow::PushState() {
 
 void SettingsWindow::SetUpdateStatus(const std::wstring& text) {
   auto* web = static_cast<ICoreWebView2*>(webview_);
-  if (!web || !web_ready_) {
+  if (!web || !web_ready_ || !IsOpen()) {
+    update_status_pending_ = true;
+    update_status_text_ = text;
     return;
   }
   webguard::ResumeForHostCall(suspend_state_, web);
@@ -1223,6 +1268,19 @@ void SettingsWindow::SetUpdateStatus(const std::wstring& text) {
 }
 
 void SettingsWindow::SetExtensionState(const ExtState& ext) {
+  // 身份变化（登出/换号/失去管理员）清 admin pending（F2-3），
+  // 旧应答不回放到新身份页面。
+  if (NormalizeAccountLocal(ext_.totp_account_login) !=
+          NormalizeAccountLocal(ext.totp_account_login) ||
+      (ext_.is_admin && !ext.is_admin)) {
+    admin_users_pending_ = false;
+    admin_users_rows_.clear();
+    admin_users_error_.clear();
+    admin_users_account_.clear();
+    admin_action_pending_ = false;
+    admin_action_error_.clear();
+    admin_action_account_.clear();
+  }
   ext_ = ext;
   PushState();
 }
@@ -1266,7 +1324,10 @@ void SettingsWindow::ApplyUiThemeVars(
       }
     }
   }
-  if (!webview_ || !web_ready_) {
+  if (!webview_ || !web_ready_ || !IsOpen()) {
+    // 宿主底色上面已同步；页面变量暂存待 Show flush，不唤醒挂起页。
+    theme_vars_pending_ = true;
+    theme_vars_ = vars;
     return;
   }
   std::wstring json = L"{\"type\":\"ui_theme\",\"vars\":{";
@@ -1319,9 +1380,7 @@ void SettingsWindow::OnWebReady() {
     on_ready_();
   }
   ready_handling_ = false;
-  if (push_pending_) {
-    PushState();
-  }
+  FlushPendingPushes();  // 隐藏时内部判 IsOpen 只保留 pending
 }
 
 void SettingsWindow::OnWebMessage(const std::wstring& json) {
@@ -1658,6 +1717,45 @@ void SettingsWindow::Show() {
   if (on_shown_) {
     on_shown_();
   }
+  FlushPendingPushes();
+}
+
+void SettingsWindow::FlushPendingPushes() {
+  if (!IsOpen() || !webview_ || !web_ready_) {
+    return;  // 页面未就绪时保留 pending，ready 后 Show/OnWebReady 再 flush
+  }
+  if (theme_vars_pending_) {
+    theme_vars_pending_ = false;
+    ApplyUiThemeVars(theme_vars_);
+  }
+  if (push_pending_) {
+    PushState();
+  }
+  if (admin_users_pending_) {
+    admin_users_pending_ = false;
+    if (admin_users_account_ ==
+        NormalizeAccountLocal(ext_.totp_account_login)) {
+      PushAdminUsers(admin_users_ok_, admin_users_rows_, admin_users_error_);
+    } else {
+      admin_users_rows_.clear();
+      admin_users_error_.clear();
+    }
+    admin_users_account_.clear();
+  }
+  if (admin_action_pending_) {
+    admin_action_pending_ = false;
+    if (admin_action_account_ ==
+        NormalizeAccountLocal(ext_.totp_account_login)) {
+      PushAdminAction(admin_action_ok_, admin_action_error_);
+    } else {
+      admin_action_error_.clear();
+    }
+    admin_action_account_.clear();
+  }
+  if (update_status_pending_) {
+    update_status_pending_ = false;
+    SetUpdateStatus(update_status_text_);
+  }
 }
 
 void SettingsWindow::Hide() {
@@ -1977,6 +2075,14 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         if (controller_) {
           static_cast<ICoreWebView2Controller*>(controller_)
               ->put_IsVisible(TRUE);
+        }
+        // 最小化恢复同样 flush 隐藏期间 pending（C-P1-1）；宿主侧
+        // dirty 由 on_shown_ 补推（与 Show 同口径）。
+        if (wparam == SIZE_RESTORED) {
+          if (on_shown_) {
+            on_shown_();
+          }
+          FlushPendingPushes();
         }
       }
       return 0;

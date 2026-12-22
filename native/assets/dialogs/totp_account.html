@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-xCbMxkGaRKuTuYA0ienaw1kpgg7SDZ2Ab13/PqLBcHg=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-GqCng7gZON28VGVQtyOwUk5ON05sVgVoY7TfwP4LA8Y=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>登录云同步账号</title>
 <style>
@@ -19,7 +19,7 @@
     --accent: #4F7EC4; --accent-soft: rgba(79, 126, 196, 0.12);
     --accent-border: rgba(79, 126, 196, 0.45); --accent-hover: #3D68AC;
     --nav-active: #3D68AC;
-    --primary: #4F7EC4; --primary-hover: #3D68AC;
+    --primary: #4A76B8; --primary-hover: #3D68AC;
     --danger: #D83931; --danger-soft: #FDECEC;
     /* success/warn 宿主暂未注入（settings 侧同名 token 的浅色值回退）。 */
     --success: #1F7A4D; --success-soft: #E6F2EA;
@@ -275,10 +275,10 @@
     background: var(--accent); transition: width 250ms linear;
   }
   .wait-meta {
-    display: flex; justify-content: space-between; gap: 8px;
+    display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     font-size: 11.5px; color: var(--muted); margin-bottom: 14px;
   }
-  .wait-meta .left { color: var(--faint); white-space: nowrap; }
+  .wait-meta .left { color: var(--faint); white-space: normal; overflow-wrap: anywhere; }
   .wait-btn {
     width: 100%; height: 38px; border-radius: 10px; font: inherit;
     font-size: 13px; font-weight: 600; cursor: pointer;
@@ -337,6 +337,20 @@
     }
     /* Loading spinners are functional feedback, not decoration: keep them. */
     .spin, .wait-spin { animation: spin 0.9s linear infinite !important; }
+  }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .on, .primary {
+      background: Highlight; color: HighlightText;
+    }
+    button:disabled, input:disabled, select:disabled, textarea:disabled {
+      color: GrayText; border-color: GrayText;
+    }
+    a { color: LinkText; }
   }
 </style>
 </head>
@@ -634,8 +648,11 @@
     if (saved && !$('inp-login').value) $('inp-login').value = saved;
     $('chk-remember').checked = !!saved;
   }
+  // 登录成功后才落盘（宿主 remember 消息带实际账号，浏览器登录
+  // 同口径）；提交/失败不覆盖之前记住的账号。
   function persistRemember(login) {
-    storeRemembered($('chk-remember').checked ? login : '');
+    if (login) storeRemembered($('chk-remember').checked ? login : '');
+    else if (!$('chk-remember').checked) storeRemembered('');
   }
 
   function showError(msg) {
@@ -811,7 +828,6 @@
   $('browser-login').addEventListener('click', () => {
     if (busy) return;
     clearBanners();
-    persistRemember($('inp-login').value.trim());
     setBusy(true, 'browser');
     post({ type: 'action', id: 'browser_login',
            api_base: $('inp-api').value.trim() });
@@ -861,7 +877,6 @@
       showError(tx('err_password'));
       return;
     }
-    if (mode !== 'unlock') persistRemember(login);
     setBusy(true, mode);
     showStatus(tx(mode === 'unlock' ? 'unlock_status' : 'login_status'));
     post({ type: 'action', id: mode, login, password: pass,
@@ -911,6 +926,9 @@
       if (busyKind !== 'browser') {
         showStatus(msg.message || tx('busy_fallback'));
       }
+    } else if (msg.type === 'remember') {
+      persistRemember(msg.login || '');
+      post({ type: 'action', id: 'remember_ack' });
     } else if (msg.type === 'error') {
       const wasBrowser = busyKind === 'browser';
       setBusy(false);

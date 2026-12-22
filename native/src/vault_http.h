@@ -42,7 +42,7 @@ bool VaultHttpLogin(const std::wstring& login, const std::wstring& password);
 // need the distinction: "wrong password" and "server unreachable" used to be
 // reported with one vague sentence, so a user with a dead network kept
 // retyping a correct password.
-enum class VaultLoginError { None, Network, Rejected, Empty };
+enum class VaultLoginError { None, Network, Rejected, Empty, SessionChanged };
 bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
                       VaultLoginError* err);
 // Register (auth/register). Returns false with *error_msg set on failure.
@@ -50,6 +50,13 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
                        const std::wstring& display_name,
                        std::wstring* error_msg);
 bool VaultHttpLogout();
+// 期望账号登出（F2-15）：仅当共享会话文件当前 login 与 expected_login
+// 规范化后一致时才在进程内锁+跨进程文件锁内删除会话并吊销该 token；
+// 账号已变化/未登录/拿不到跨进程锁时不删任何会话、返回 false，调用方
+// 按当前真实状态刷新 UI（绝不把新账号当旧账号退出）。expected_login
+// 为空恒返回 false。deskTerm 宿主同样应走此接口（前端确认时捕获的
+// login 传入），不要再用无条件 VaultHttpLogout。
+bool VaultHttpLogoutExpected(const std::wstring& expected_login);
 // Session-token refresh (AUDIT4 R7): star-nav sessions cap at 30 days;
 // inside the last 7 days the desktop rotates via POST auth/refresh in
 // the background (old token keeps a 10-minute server grace), so an
@@ -87,7 +94,24 @@ VaultExpectedSession VaultHttpCaptureExpectedSession();
 void VaultHttpSetOnSessionCleared(std::function<void()> cb);
 // 跨进程共享会话变更广播消息（DeskTidy 与 DeskNote 任一方登录/登出时自动广播，
 // wParam 为发起方 PID，接收方忽略本进程消息并同步刷新登录状态）。
+// lParam 为变更种类（VaultSessionChangeKind）：每次会话保存都广播，但
+// 非身份变更（主密钥落盘、key_check 回写、token 轮换、api_base 等）
+// 接收方只失效会话缓存，绝不关页签/清队列/清主密钥——否则未登录时
+// 任意一次保存都会反复清掉 DeskNote 的隔离队列（B-P1-1）。
+// 0 = 旧版本发送方（未带种类）：按身份变更处理，兼容混版本三进程。
+enum VaultSessionChangeKind {
+  kVaultSessionChangeLegacyIdentity = 0,
+  kVaultSessionChangeMetadata = 1,
+  kVaultSessionChangeIdentity = 2,
+};
 UINT VaultHttpSharedSessionMessage();
+// 只失效本进程会话文件缓存（下一次 LoadSession 重读共享文件），
+// 不动主密钥/队列/页签。元数据类广播的接收方用它。
+void VaultHttpInvalidateSessionCache();
+// 共享会话文件内容指纹（FNV-1a 64，文件不存在为 0）：跨进程广播接收方
+// 去重用——文件未变（与上次已处理广播的指纹相同）的重复/伪造广播直接
+// no-op，状态一律以会话文件现值为准，不信任广播本身（F2-14①）。
+uint64_t VaultHttpSessionFileFingerprint();
 // Master key (derived) kept in process memory only — never persisted.
 void VaultHttpSetMasterKey(const std::vector<BYTE>& key);
 void VaultHttpClearMasterKey();
