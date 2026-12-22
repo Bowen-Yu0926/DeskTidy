@@ -325,19 +325,42 @@ inline size_t SkipWs(const std::string& s, size_t i) {
   return i;
 }
 
-// 找 "key" 后跟 ':' 的位置，返回冒号后第一个非空白下标；找不到返回 npos。
+// 词法感知的 JSON 顶层对象字段查找：跳过字符串字面量及其转义，
+// 追踪 { / [ 嵌套深度，仅在当前对象顶层（depth == 1）匹配 "key" : value，
+// 返回冒号后第一个非空白下标；找不到返回 npos。
 inline size_t FindFieldValue(const std::string& json, const std::string& key) {
-  const std::string needle = "\"" + key + "\"";
-  size_t pos = 0;
-  while (true) {
-    pos = json.find(needle, pos);
-    if (pos == std::string::npos) return std::string::npos;
-    size_t i = SkipWs(json, pos + needle.size());
-    if (i < json.size() && json[i] == ':') {
-      return SkipWs(json, i + 1);
+  size_t i = SkipWs(json, 0);
+  if (i >= json.size() || json[i] != '{') return std::string::npos;
+  int depth = 0;
+  for (; i < json.size(); ++i) {
+    const char c = json[i];
+    if (c == '"') {
+      const size_t str_start = i + 1;
+      ++i;
+      while (i < json.size()) {
+        if (json[i] == '\\') {
+          i += 2;
+          continue;
+        }
+        if (json[i] == '"') break;
+        ++i;
+      }
+      if (i >= json.size()) return std::string::npos;
+      if (depth == 1 && (i - str_start) == key.size() &&
+          json.compare(str_start, key.size(), key) == 0) {
+        const size_t colon = SkipWs(json, i + 1);
+        if (colon < json.size() && json[colon] == ':') {
+          return SkipWs(json, colon + 1);
+        }
+      }
+    } else if (c == '{' || c == '[') {
+      ++depth;
+    } else if (c == '}' || c == ']') {
+      --depth;
+      if (depth <= 0) break;
     }
-    pos += needle.size();
   }
+  return std::string::npos;
 }
 
 inline bool ExtractStringField(const std::string& json, const std::string& key,
@@ -1093,6 +1116,26 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote_in,
                               it->second.deleted_at > h.updated_at;
                      }),
       out.store.hosts.end());
+  // 墓碑删除主机后裁剪已无任何存活主机引用的孤儿私钥，防残留上传或撑爆上限。
+  {
+    std::map<std::string, bool> referenced_keys;
+    const std::string key_prefix = kBundleKeyPrefix;
+    for (const sshcore::SshHost& h : out.store.hosts) {
+      if (h.identity_file.rfind(key_prefix, 0) == 0) {
+        referenced_keys[h.identity_file.substr(key_prefix.size())] = true;
+      }
+    }
+    std::vector<KeyFile> live_keys;
+    live_keys.reserve(out.keys.size());
+    for (KeyFile& k : out.keys) {
+      if (referenced_keys.count(k.name)) {
+        live_keys.push_back(std::move(k));
+      } else {
+        SecureWipe(&k.content);
+      }
+    }
+    out.keys = std::move(live_keys);
+  }
   out.store.commands.erase(
       std::remove_if(out.store.commands.begin(), out.store.commands.end(),
                      [&](const sshcore::CommonCommand& c) {
@@ -2015,6 +2058,15 @@ class SyncEngine {
     RemoteMeta remote;
     const SyncError meta_err = transport_->ListMeta(&remote);
     if (meta_err != SyncError::Ok) return HandleTransportError(meta_err, now_ms);
+    if (state_.passphrase_change_pending) {
+      // 上次改口令结果未确认：先核对远端现行口令，避免跳过核对直接覆盖云端。
+      const SyncError rec = ReconcilePassphraseChange(remote, now_ms);
+      if (rec != SyncError::Ok) return rec;
+      const SyncError meta2 = transport_->ListMeta(&remote);
+      if (meta2 != SyncError::Ok) {
+        return HandleTransportError(meta2, now_ms);
+      }
+    }
     if (!remote.exists) {
       return Fail(SyncError::ServerError, "云端暂无同步数据");
     }
@@ -2046,6 +2098,15 @@ class SyncEngine {
     RemoteMeta remote;
     const SyncError meta_err = transport_->ListMeta(&remote);
     if (meta_err != SyncError::Ok) return HandleTransportError(meta_err, now_ms);
+    if (state_.passphrase_change_pending) {
+      // 上次改口令结果未确认：先核对远端现行口令，避免跳过核对直接覆盖云端。
+      const SyncError rec = ReconcilePassphraseChange(remote, now_ms);
+      if (rec != SyncError::Ok) return rec;
+      const SyncError meta2 = transport_->ListMeta(&remote);
+      if (meta2 != SyncError::Ok) {
+        return HandleTransportError(meta2, now_ms);
+      }
+    }
     if (remote.exists) {
       const VvRelation rel = CompareVersionVectors(state_.vv, remote.vv);
       if (rel == VvRelation::Concurrent ||

@@ -455,12 +455,21 @@ int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   // askpass 子进程模式必须在单实例锁之前分流（SFTP 认证时主
   // 实例正运行，绝不能被当作第二实例转发聚焦）。
+  // OpenSSH 启动 SSH_ASKPASS 时仅传 prompt 作为 argv[1]、不传 --askpass，
+  // 因此同时支持 DESKTIDY_ASKPASS_CONTEXT 环境变量（BuildEnvBlock 注入）
+  // 与 --askpass 参数；RunAskpass 内部仍强制校验父进程为 OpenSSH。
   {
+    wchar_t ctx_env[8] = {};
+    const bool env_askpass =
+        GetEnvironmentVariableW(L"DESKTIDY_ASKPASS_CONTEXT", ctx_env, 8) > 0;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
       std::wstring prompt;
-      bool askpass = false;
+      bool askpass = env_askpass;
+      if (env_askpass && argc >= 2) {
+        prompt = argv[1];
+      }
       for (int i = 1; i < argc; ++i) {
         if (std::wstring(argv[i]) == L"--askpass") {
           askpass = true;

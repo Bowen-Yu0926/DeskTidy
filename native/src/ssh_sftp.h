@@ -109,6 +109,7 @@ class SftpManager {
 
   void WorkerLoop();
   bool EnsureConn(const SftpJob& job, std::string* error);
+  void AbortCurrentConn();
   void CloseConn();
   // 发送一组命令 + version 标记，等待标记行；收集标记前的
   // stdout 行。超时/进程退出/取消返回 false 并填 error。
@@ -131,12 +132,11 @@ class SftpManager {
   // 取消世代：CancelAll 递增，取消前入队的任务（世代旧）即使
   // 已被工作线程取出也不执行；取消后新入队任务世代新、不受影响。
   std::atomic<long long> cancel_generation_{0};
-  // 当前 sftp 进程句柄镜像：CancelAll（UI 线程）只读此原子量，
-  // 不触碰工作线程独占的 conn_，避免 unique_ptr reset 竞态 UAF。
-  std::atomic<void*> conn_process_{nullptr};
-  // Job 对象镜像：CancelAll 杀整棵进程树（sftp 的 ssh 子进程
-  // 一并终止），不只杀 sftp 本体留孤儿 ssh。
-  std::atomic<void*> conn_job_{nullptr};
+  // 进程/Job 句柄由 conn_handle_mu_ 保护，避免 CancelAll（UI 线程）与
+  // CloseConn（工作线程）之间的句柄关闭后使用（TOCTOU）竞态。
+  std::mutex conn_handle_mu_;
+  void* active_process_ = nullptr;  // HANDLE（不拥有）
+  void* active_job_ = nullptr;      // HANDLE（不拥有）
   std::string current_host_id_;  // mu_ 保护，执行中任务主机
   std::unique_ptr<Conn> conn_;  // 仅工作线程访问
 };

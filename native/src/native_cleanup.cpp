@@ -513,6 +513,17 @@ void CleanTempRecordArtifacts() {
 // remaining known data-dir content (note snapshots/backups, UI state,
 // update staging); it is the fallback when the whole-directory wipe
 // in RunUninstallCleanup cannot run (wallpaper rescue failure).
+void CleanLegacyFfmpegCache() {
+  // Legacy FFmpeg fetch cache under %USERPROFILE%\.desktidy\ffmpeg
+  // (non-portable download location, outside NativeDataDir()).
+  wchar_t profile[MAX_PATH] = {};
+  if (GetEnvironmentVariableW(L"USERPROFILE", profile,
+                              static_cast<DWORD>(std::size(profile))) > 0) {
+    DeleteDirBestEffort(
+        JoinPath(JoinPath(profile, L".desktidy"), L"ffmpeg"));
+  }
+}
+
 void CleanNativeDataDir(bool wipe_all = false) {
   const std::wstring base = NativeDataDir();
   // P2-2: portable mode uses `<exe>\data` (no DeskTidyNative in path).
@@ -545,16 +556,7 @@ void CleanNativeDataDir(bool wipe_all = false) {
       DeleteDirBestEffort(JoinPath(base, d));
     }
   }
-  {
-    // Legacy FFmpeg fetch cache under %USERPROFILE%\.desktidy\ffmpeg
-    // (pre-portable download location, still probed by tool_paths).
-    wchar_t profile[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"USERPROFILE", profile,
-                                static_cast<DWORD>(std::size(profile))) > 0) {
-      DeleteDirBestEffort(
-          JoinPath(JoinPath(profile, L".desktidy"), L"ffmpeg"));
-    }
-  }
+  CleanLegacyFfmpegCache();
   {
     // Legacy wallpaper cache: never delete the in-use wallpaper.
     const std::wstring wallpapers = JoinPath(base, L"wallpapers");
@@ -803,7 +805,8 @@ int RunUninstallCleanup(bool wipe_all_data) {
   // CleanTempRecordArtifacts) — the wipe-all success path below never
   // reaches CleanNativeDataDir.
   CleanTempRecordArtifacts();
-  LogLineA("[uninstall] temp recording artifacts removed");
+  CleanLegacyFfmpegCache();
+  LogLineA("[uninstall] temp recording artifacts and ffmpeg cache removed");
   if (wipe_all_data) {
     // User explicitly chose full data deletion in the uninstaller:
     // send the whole data dir to the Recycle Bin (recoverable),

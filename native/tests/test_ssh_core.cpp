@@ -765,14 +765,20 @@ void TestSftp() {
   h.user = "alice"; h.auth_mode = "password";
   const auto argv = sshcore::BuildSftpArgs("sftp.exe", h);
   Check(!argv.empty() && argv[0] == "sftp.exe", "sftp argv exe");
-  bool has_port = false, has_dest = false, pubkey_off = false;
+  bool has_port = false, has_dest = false, pubkey_off = false,
+       has_dashdash = false;
   for (size_t i = 0; i < argv.size(); ++i) {
     if (argv[i] == "-P" && i + 1 < argv.size() && argv[i + 1] == "2222")
       has_port = true;
+    if (argv[i] == "--" && i + 1 < argv.size() &&
+        argv[i + 1] == "alice@example.com") {
+      has_dashdash = true;
+    }
     if (argv[i] == "alice@example.com") has_dest = true;
     if (argv[i] == "PubkeyAuthentication=no") pubkey_off = true;
   }
-  Check(has_port && has_dest && pubkey_off, "sftp argv port/dest/password-mode");
+  Check(has_port && has_dest && has_dashdash && pubkey_off,
+        "sftp argv port/dest/--/password-mode");
   // 路径工具
   Check(sshcore::RemoteJoin("/a/b", "c.txt") == "/a/b/c.txt", "remote join");
   Check(sshcore::RemoteJoin("/", "c") == "/c", "remote join root");
@@ -794,6 +800,8 @@ void TestSftp() {
   Check(!sshcore::ValidateRemoteName("a/b").empty(), "name slash rejected");
   Check(!sshcore::ValidateRemoteName("..").empty(), "name dotdot rejected");
   Check(sshcore::SftpQuote("a\"b\\c") == "\"a\\\"b\\\\c\"", "sftp quote");
+  Check(sshcore::SftpQuote("a\n!calc\rb") == "\"a!calcb\"",
+        "sftp quote strips control chars");
   // ls 解析
   sshcore::RemoteEntry e;
   Check(sshcore::ParseSftpLsLine(
@@ -831,11 +839,11 @@ void TestSftp() {
   Check(sshcore::SftpRemoveCommands("/a/d", true)[0] == "rmdir \"/a/d\"",
         "rmdir command");
   Check(sshcore::SftpUploadCommands("C:\\x y.txt", "/r/x.txt", true)[0] ==
-            "reput \"C:\\\\x y.txt\" \"/r/x.txt\"",
+            "reput -- \"C:\\\\x y.txt\" \"/r/x.txt\"",
         "reput command quoting");
   Check(sshcore::SftpDownloadCommands("/r/x.txt", "C:\\x.txt.part",
                                       false)[0] ==
-            "get \"/r/x.txt\" \"C:\\\\x.txt.part\"",
+            "get -- \"/r/x.txt\" \"C:\\\\x.txt.part\"",
         "get command quoting");
 }
 

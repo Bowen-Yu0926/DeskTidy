@@ -229,12 +229,15 @@ void SftpManager::CancelAll() {
       on_done_(std::move(result));
     }
   }
-  // 杀 Job 整棵进程树（sftp 拉起的 ssh 一并终止）；无 Job
-  // 时退回杀 sftp 本体。
-  if (void* job = conn_job_.load()) {
-    TerminateJobObject(static_cast<HANDLE>(job), 1);
-  } else if (void* process = conn_process_.load()) {
-    TerminateProcess(static_cast<HANDLE>(process), 1);
+  AbortCurrentConn();
+}
+
+void SftpManager::AbortCurrentConn() {
+  std::lock_guard<std::mutex> lk(conn_handle_mu_);
+  if (active_job_) {
+    TerminateJobObject(static_cast<HANDLE>(active_job_), 1);
+  } else if (active_process_) {
+    TerminateProcess(static_cast<HANDLE>(active_process_), 1);
   }
 }
 
@@ -287,8 +290,11 @@ void SftpManager::WorkerLoop() {
 }
 
 void SftpManager::CloseConn() {
-  conn_process_.store(nullptr);
-  conn_job_.store(nullptr);
+  {
+    std::lock_guard<std::mutex> lk(conn_handle_mu_);
+    active_process_ = nullptr;
+    active_job_ = nullptr;
+  }
   if (!conn_) return;
   conn_->dead.store(true);
   if (conn_->stdin_write) {
@@ -459,8 +465,11 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
     }
     CloseHandle(err_read);
   });
-  conn_process_.store(conn->process);
-  conn_job_.store(conn->job_object);
+  {
+    std::lock_guard<std::mutex> lk(conn_handle_mu_);
+    active_process_ = conn->process;
+    active_job_ = conn->job_object;
+  }
   conn_ = std::move(conn);
   LogLineA("[sftp] connected process started host_id=%s",
            job.host_id.c_str());
@@ -541,11 +550,15 @@ bool SftpManager::RunCommands(const SftpJob& job,
     lk.unlock();
     if (overflow && !marker) {
       *error = "远端输出过多，已断开连接，请缩小目录后重试";  // i18n-exempt: sftp status, no Tr key in this round
-      CancelAll();  // 分帧已不可信，杀连接防串话到下一任务
+      conn_->dead.store(true);
+      AbortCurrentConn();  // 分帧已不可信，仅断当前连接防串话，不误杀排队任务
       return false;
     }
     if (marker) {
       conn_->authed = true;
+      // stdout 收到 version 标记时，stderr 读取线程可能尚未把本轮错误
+      // 刷入 err_tail；短暂让出时间片等待管道缓冲落位，降低双管道竞态。
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
       return true;
     }
     if (cancel_current_.load() ||
@@ -563,7 +576,8 @@ bool SftpManager::RunCommands(const SftpJob& job,
     const long long now = NowMs();
     if (timeout_ms > 0 && now - started > timeout_ms) {
       *error = Err("sftp_err_timeout");
-      CancelAll();  // 杀进程防半死连接被复用
+      conn_->dead.store(true);
+      AbortCurrentConn();  // 仅杀当前连接防半死复用，不误杀排队任务
       return false;
     }
     if (transfer && on_progress_ && now - last_progress >= 250) {
@@ -579,9 +593,10 @@ bool SftpManager::RunCommands(const SftpJob& job,
           last_part_size = size;
           last_growth = now;
         } else if (size >= 0 && now - last_growth > 120000) {
-          // 下载 2 分钟无增长判停滞：断开并保留 .part 续传。
+          // 下载 2 分钟无增长判停滞：仅断开当前连接并保留 .part 续传。
           *error = Err("sftp_err_stalled");
-          CancelAll();
+          conn_->dead.store(true);
+          AbortCurrentConn();
           return false;
         }
       }
@@ -598,6 +613,21 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
   result.host_id = job.host_id;
   result.remote_path = job.remote_path;
   result.local_path = job.local_path;
+  // 第二道闸：统一校验远端/本地路径，杜绝任何调用方绕过校验引发批命令注入。
+  const bool allow_empty_remote = job.kind == SftpJob::Kind::List;
+  std::string path_err =
+      sshcore::ValidateSftpPath(job.remote_path, allow_empty_remote);
+  if (path_err.empty() && job.kind == SftpJob::Kind::Rename) {
+    path_err = sshcore::ValidateSftpPath(job.remote_path2, false);
+  }
+  if (path_err.empty() && (job.kind == SftpJob::Kind::Upload ||
+                           job.kind == SftpJob::Kind::Download)) {
+    path_err = sshcore::ValidateSftpPath(NarrowUtf8(job.local_path), false);
+  }
+  if (!path_err.empty()) {
+    result.error = path_err;
+    return result;
+  }
   std::string error;
   if (!EnsureConn(job, &error)) {
     result.error = error;
@@ -673,7 +703,7 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
       std::string check_err;
       bool present = false;
       bool verified = false;
-      if (RunCommands(job, {"ls -la " + sshcore::SftpQuote(parent)},
+      if (RunCommands(job, {"ls -la -- " + sshcore::SftpQuote(parent)},
                       &check, &check_err)) {
         verified = true;
         for (const std::string& line : check) {
@@ -729,7 +759,7 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
           std::vector<std::string> check;
           std::string check_err;
           if (RunCommands(job,
-                          {"ls -l " + sshcore::SftpQuote(job.remote_path)},
+                          {"ls -l -- " + sshcore::SftpQuote(job.remote_path)},
                           &check, &check_err)) {
             for (const std::string& line : check) {
               sshcore::RemoteEntry entry;
@@ -772,7 +802,7 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
         bool found = false;
         long long remote_size = -1;
         if (RunCommands(job,
-                        {"ls -l " + sshcore::SftpQuote(job.remote_path)},
+                        {"ls -l -- " + sshcore::SftpQuote(job.remote_path)},
                         &check, &check_err)) {
           for (const std::string& line : check) {
             sshcore::RemoteEntry entry;

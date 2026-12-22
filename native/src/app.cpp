@@ -11791,8 +11791,12 @@ std::vector<BYTE> App::EnsureTotpMasterKey() {
     if (TotpAddDialog::ShowAccountDialog(nullptr, instance_, true)) {
       key = VaultHttpGetMasterKey();
     }
-    // 解锁窗可换号/退出：同步上次已知账号，避免广播重复 toast。
+    // 解锁窗可换号/退出：同步上次已知账号并刷新验证器与设置页三态。
     RememberCurrentAccountLogin();
+    if (totp_widget_.Hwnd()) {
+      totp_widget_.Reload(key);
+    }
+    PushExtensionSettings();
   }
   return key;
 }
@@ -11990,10 +11994,15 @@ void App::OpenTotpAddDialog() {
     const bool ready = TotpAddDialog::ShowAccountDialog(
         owner, instance_, VaultHttpLoggedIn(), &local_only);
     RememberCurrentAccountLogin();
+    key = VaultHttpGetMasterKey();
+    if (totp_widget_.Hwnd()) {
+      totp_widget_.Reload(key);
+    }
+    PushExtensionSettings();
     if (!ready && !local_only) {
+      if (!key.empty()) SecureZeroMemory(key.data(), key.size());
       return;
     }
-    key = VaultHttpGetMasterKey();
   }
 
   std::vector<totp::OtpauthEntry> entries;
@@ -12081,12 +12090,17 @@ void App::ExportTotpQr(HWND owner_hint) {
     const bool ready = TotpAddDialog::ShowAccountDialog(
         owner, instance_, VaultHttpLoggedIn(), &local_only);
     RememberCurrentAccountLogin();
+    key = VaultHttpGetMasterKey();
+    if (totp_widget_.Hwnd()) {
+      totp_widget_.Reload(key);
+    }
+    PushExtensionSettings();
     if (!ready && !local_only) {
+      if (!key.empty()) SecureZeroMemory(key.data(), key.size());
       totp_export_in_progress_ = false;
       totp_widget_.SetExporting(false);
       return;
     }
-    key = VaultHttpGetMasterKey();
   }
   const bool cloud = !local_only && !key.empty() && VaultHttpLoggedIn();
   if (!cloud && !local_only && VaultHttpLoggedIn()) {

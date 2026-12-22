@@ -173,8 +173,21 @@ std::wstring SanitizedDownloadPath(const std::wstring& dir,
     const std::wstring ext =
         dot == std::wstring::npos ? L"" : clean_w.substr(dot);
     for (int n = 2; n < 100; ++n) {
-      std::wstring candidate = JoinPath(
-          dir, stem + L" (" + std::to_wstring(n) + L")" + ext);
+      const std::wstring suffix = L" (" + std::to_wstring(n) + L")";
+      // 预留 suffix 长度，确保避让后总长仍 <= 240 UTF-16 单元，不被二次净化截断误拒。
+      std::wstring trimmed_stem = stem;
+      const size_t max_name_units = 240;
+      const size_t reserve = suffix.size() + ext.size();
+      if (trimmed_stem.size() + reserve > max_name_units &&
+          reserve < max_name_units) {
+        trimmed_stem.resize(max_name_units - reserve);
+        while (!trimmed_stem.empty() &&
+               (trimmed_stem.back() == L' ' || trimmed_stem.back() == L'.')) {
+          trimmed_stem.pop_back();
+        }
+        if (trimmed_stem.empty()) trimmed_stem = L"file";
+      }
+      std::wstring candidate = JoinPath(dir, trimmed_stem + suffix + ext);
       if (!IsPathWithinDir(dir, candidate)) return {};
       candidate = CanonicalLocalPath(candidate);
       if (GetFileAttributesW(candidate.c_str()) ==
@@ -668,13 +681,14 @@ struct SshTerminalWindow::Impl {
       return;
     }
     last_login_refresh_ms = now;
-    std::string token = VaultHttpBearerTokenUtf8();
+    std::wstring snap_login;
+    std::string token;
+    const bool logged_in = VaultHttpSessionSnapshot(&snap_login, &token);
     const std::string hash =
         token.empty() ? std::string() : sshsync::Sha256Hex(token);
     sshsync::SecureWipe(&token);
-    const bool logged_in = !hash.empty();
     const std::string login =
-        logged_in ? NarrowUtf8(VaultHttpSessionLogin()) : std::string();
+        logged_in ? NarrowUtf8(snap_login) : std::string();
     if (!SyncBusy()) {
       std::lock_guard<std::mutex> lock(sync_expected_login->mu);
       sync_expected_login->login = login;
@@ -1074,6 +1088,11 @@ struct SshTerminalWindow::Impl {
   // （拉取/合并已写盘，内存旧数据不能再覆盖恢复结果）、反馈。
   void OnSyncDone(SyncDone* done) {
     std::unique_ptr<SyncDone> guard(done);
+    if (!SyncBusy()) {
+      // 后台任务完成后补刷期望登录账号，防 SyncBusy 期间换号广播滞后导致后续同步误拒。
+      std::lock_guard<std::mutex> lock(sync_expected_login->mu);
+      sync_expected_login->login = sync_login;
+    }
     const sshsync::UiSnapshot snap = sshsync::SshSyncUiSnapshot();
     using Kind = SyncOp::Kind;
     const bool ok = done->error == sshsync::SyncError::Ok;
@@ -1978,6 +1997,8 @@ struct SshTerminalWindow::Impl {
         }
       }
       if (ok) {
+        // 显式收紧私钥文件 DACL 仅限当前用户，与托管私钥同口径。
+        RestrictFileToCurrentUser(path);
         ok = ReadUtf8FileStrict(path + L".pub", &public_key) &&
              !public_key.empty();
         const size_t nl = public_key.find_first_of("\r\n");
@@ -3019,10 +3040,10 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
       auth->busy = true;
     }
     const std::wstring login = MistJsonStringField(json, L"login");
-    const std::wstring pass = MistJsonStringField(json, L"pass");
+    std::wstring pass = MistJsonStringField(json, L"pass");
     const bool browser = id == L"browser_login";
     const HWND hwnd = dlg.hwnd;
-    std::thread([auth, login, pass, browser, hwnd] {
+    std::thread([auth, login, pass = std::move(pass), browser, hwnd]() mutable {
       std::wstring reply;
       bool ok = false;
       if (browser) {
@@ -3050,6 +3071,10 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
           reply = L"{\"type\":\"result\",\"ok\":false,\"error\":\"" +
                   MistJsonEscape(reason) + L"\"}";
         }
+      }
+      if (!pass.empty()) {
+        SecureZeroMemory(pass.data(), pass.size() * sizeof(wchar_t));
+        pass.clear();
       }
       if (ok) {
         // 带实际登录账号，页面记住账号记授权账号而非输入框旧值。
@@ -3619,6 +3644,11 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       // 失败重试（断点续传）：本机路径由页面回传（源自先前
       // sftp_done 的 local_path），校验存在且为文件。
       const std::wstring local = MistJsonStringField(json, L"local_path");
+      if (!sshcore::ValidateSftpPath(remote, false).empty() ||
+          !sshcore::ValidateSftpPath(NarrowUtf8(local), false).empty()) {
+        sftp_error(NarrowUtf8(Tr("sftp_err_invalid_path")));
+        return;
+      }
       const DWORD attrs = GetFileAttributesW(local.c_str());
       if (attrs == INVALID_FILE_ATTRIBUTES ||
           (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -3655,6 +3685,12 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       const size_t slash = local.find_last_of(L"\\/");
       const std::string base = NarrowUtf8(
           slash == std::wstring::npos ? local : local.substr(slash + 1));
+      const std::string remote_target = sshcore::RemoteJoin(remote_dir, base);
+      if (!sshcore::ValidateSftpPath(remote_target, false).empty() ||
+          !sshcore::ValidateSftpPath(NarrowUtf8(local), false).empty()) {
+        sftp_error(NarrowUtf8(Tr("sftp_err_invalid_path")));
+        return;
+      }
       WIN32_FILE_ATTRIBUTE_DATA data{};
       long long size = 0;
       if (GetFileAttributesExW(local.c_str(), GetFileExInfoStandard,
@@ -3666,7 +3702,7 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       job.kind = SftpJob::Kind::Upload;
       job.host_id = host_id;
       job.local_path = local;
-      job.remote_path = sshcore::RemoteJoin(remote_dir, base);
+      job.remote_path = remote_target;
       job.total_size = size;
       job.resume = JsonBoolField(json, L"resume");
       job.overwrite_confirmed =
@@ -3677,6 +3713,10 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       // 覆盖确认按最终路径，未确认且最终文件/.part 已存在时
       // 回页面确认后再投（页面按左栏同名判断会漏掉净化后
       // 改名/穿越目标）。
+      if (!sshcore::ValidateSftpPath(remote, false).empty()) {
+        sftp_error(NarrowUtf8(Tr("sftp_err_invalid_path")));
+        return;
+      }
       const std::wstring local_dir = MistJsonStringField(json, L"local_dir");
       SftpJob job;
       job.kind = SftpJob::Kind::Download;

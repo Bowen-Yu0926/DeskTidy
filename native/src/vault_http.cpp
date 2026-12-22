@@ -891,28 +891,31 @@ bool AcquireAuthedSession(const VaultExpectedSession* expected, Session* out,
   }
 }
 
-void NotifySharedSessionChanged(bool identity_changed) {
+void NotifySharedSessionChanged(VaultSessionChangeKind kind) {
   const UINT msg = ::VaultHttpSharedSessionMessage();
   if (msg) {
     PostMessageW(HWND_BROADCAST, msg,
                  static_cast<WPARAM>(GetCurrentProcessId()),
-                 static_cast<LPARAM>(identity_changed
-                                         ? kVaultSessionChangeIdentity
-                                         : kVaultSessionChangeMetadata));
+                 static_cast<LPARAM>(kind));
   }
 }
 
-// 登出/换号时清理在线笔记的本机残留：待上传队列镜像（含正文）与在线笔记
-// 磁盘缓存（含正文）。放在 vault 层而不是各 UI 入口，是因为登出入口有
-// 主程序、DeskNote 侧栏、独立在线笔记窗、401 自动清理等多处，且主程序
-// 并不链接 notes_cloud_sync——只清文件层，运行中的 DeskNote 再由共享会话
-// 广播清内存队列/缓存（其队列条目另有账号绑定兜底，见 notes_cloud_sync）。
+void NotifySharedSessionChanged(bool identity_changed) {
+  NotifySharedSessionChanged(identity_changed ? kVaultSessionChangeIdentity
+                                              : kVaultSessionChangeMetadata);
+}
+
+// 登出/换号时清理在线笔记的本机残留：在线笔记磁盘缓存（含正文）与可选的
+// 待上传队列镜像（手动登出/换号清队列；401 令牌过期保留按账号隔离的待推送队列，
+// 以便重新登录原账号后自动续传）。
 // 递归删 online_note_cache 下全部账号子目录与旧版平铺文件。
-void ClearOnlineNoteLocalFiles() {
-  const std::wstring pending =
-      JoinPath(NativeDataDir(), L"notes_push_pending.json");
-  DeleteFileW(pending.c_str());
-  DeleteFileW((pending + L".bak").c_str());
+void ClearOnlineNoteLocalFiles(bool clear_push_pending = true) {
+  if (clear_push_pending) {
+    const std::wstring pending =
+        JoinPath(NativeDataDir(), L"notes_push_pending.json");
+    DeleteFileW(pending.c_str());
+    DeleteFileW((pending + L".bak").c_str());
+  }
   const std::wstring cache_dir =
       JoinPath(NativeDataDir(), L"online_note_cache");
   std::vector<std::wstring> dirs{cache_dir};
@@ -1292,8 +1295,9 @@ void ClearSessionIfTokenMatches(const std::wstring& expired_token) {
   if (!matched) return;
   LogLine(L"[vault] HTTP 401 detected on authed request; clearing expired session");
   VaultHttpClearMasterKey();
-  ClearOnlineNoteLocalFiles();
-  NotifySharedSessionChanged(true);
+  // 401 仅清在线正文磁盘缓存，保留按账号隔离的 notes_push_pending.json 以便续传。
+  ClearOnlineNoteLocalFiles(/*clear_push_pending=*/false);
+  NotifySharedSessionChanged(kVaultSessionChangeExpired);
   std::function<void()> cb;
   {
     std::lock_guard<std::mutex> lk(g_session_clear_cb_mu);

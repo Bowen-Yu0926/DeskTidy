@@ -5066,10 +5066,14 @@ void NotesWindow::PersistTabs() {
   for (const auto& deferred : deferred_online_tabs_) {
     const std::wstring key = NormalizePathKey(deferred.path);
     bool already = false;
-    for (const auto& mp : merged_paths) {
-      if (_wcsicmp(NormalizePathKey(mp).c_str(), key.c_str()) == 0) {
-        already = true;
-        break;
+    for (size_t j = 0; j < merged_paths.size(); ++j) {
+      if (_wcsicmp(NormalizePathKey(merged_paths[j]).c_str(), key.c_str()) == 0) {
+        // 异账号可能拥有相同 online://<id>，必须同时校验归属，防覆盖丢失原账号延期页签。
+        if (!IsOnlineNotePath(deferred.path) ||
+            merged_owners[j] == deferred.owner) {
+          already = true;
+          break;
+        }
       }
     }
     if (already) {
@@ -19218,8 +19222,11 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         // 别处登录同样恢复启动时延期的 online:// 页签（仅同账号）。
         RestoreDeferredOnlineTabs();
       } else if (account_changed) {
-        // 只有已登录→未登录真跃迁才清推送队列与磁盘缓存（B-P1-1）。
-        NoteCloudPushClearAll();
+        // 只有已登录→未登录真跃迁才清磁盘缓存（B-P1-1）；
+        // 401 会话过期广播保留按账号隔离的待推送队列，仅手动退出清空。
+        if (lparam != kVaultSessionChangeExpired) {
+          NoteCloudPushClearAll();
+        }
         ClearAllOnlineDiskCache();
         library_online_cache_.clear();
         online_body_cache_.clear();
@@ -19913,6 +19920,28 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           if (MistConfirm(hwnd_, Tr("account_logout_confirm_title").c_str(),
                           account_msg.c_str(), MistMsgTone::Warn, false,
                           {logout_label.c_str()})) {
+            // 模态确认期间可能已收到跨进程换号/登出广播：先复检当前会话仍为
+            // 确认前的账号，再执行关页签与救援，防误关新账号页签或错标归属。
+            const bool cur_in = VaultHttpLoggedIn();
+            const std::wstring cur_name =
+                cur_in ? VaultHttpSessionLogin() : std::wstring();
+            if (!cur_in || NoteCloudNormalizeAccount(cur_name) !=
+                               NoteCloudNormalizeAccount(name)) {
+              last_session_init_ = true;
+              last_session_logged_in_ = cur_in;
+              last_session_login_ = cur_name;
+              last_session_fingerprint_init_ = true;
+              last_session_fingerprint_ = VaultHttpSessionFileFingerprint();
+              if (sidebar_account_) {
+                InvalidateRect(sidebar_account_, nullptr, TRUE);
+              }
+              PushLibraryRailState(cur_in);
+              RefreshAccountChrome();
+              if (cur_in) {
+                ShowToast(TrFmt("toast_account_switched", cur_name));
+              }
+              return 0;
+            }
             // 关页签（含 dirty 救援 B-P1-8）先于登出：救援副本与
             // 页签 owner 都按旧账号落盘，再清共享会话。
             close_online_tabs(NoteCloudNormalizeAccount(name));
@@ -19960,7 +19989,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
             if (sidebar_account_) {
               InvalidateRect(sidebar_account_, nullptr, TRUE);
             }
-            PushLibraryRailState(true);
+            PushLibraryRailState(false);
             RefreshAccountChrome();
             ShowToast(Tr("toast_cloud_signed_out"));
           }

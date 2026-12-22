@@ -1140,6 +1140,32 @@ void TestAudit7Sync(ICrypto* crypto) {
         "base url change requires reconfirm");
 }
 
+void TestReviewFixes() {
+  // FindFieldValue 词法感知：跳过字符串字面量伪键与嵌套对象同名键。
+  const std::string tricky =
+      "{\"account\":\"a\\\"dirty\\\":false\",\"nested\":{\"dirty\":false},"
+      "\"dirty\":true}";
+  bool dirty = false;
+  Check(detail::ExtractBoolField(tricky, "dirty", &dirty) && dirty,
+        "FindFieldValue skips string literal and nested object keys");
+
+  // MergeBundles 墓碑删除主机后必须裁剪孤儿私钥。
+  Bundle local = SampleBundle("h-del", kFakeKeyA);
+  local.store.hosts[0].updated_at = 100;
+  Bundle remote = SampleBundle("h-del", kFakeKeyA);
+  remote.store.hosts.clear();
+  sshcore::Tombstone tomb;
+  tomb.kind = "host";
+  tomb.id = local.store.hosts[0].id;
+  tomb.deleted_at = 200;
+  remote.store.tombstones.push_back(tomb);
+  remote.keys.clear();
+  std::string merge_err;
+  Bundle merged = MergeBundles(local, remote, "dev-local", &merge_err, 300);
+  Check(merged.store.hosts.empty() && merged.keys.empty(),
+        "MergeBundles prunes orphan keys after tombstone host deletion");
+}
+
 }  // namespace
 
 int main() {
@@ -1156,6 +1182,7 @@ int main() {
   TestKeyCloudAutoSync(crypto.get());
   TestAudit6Sync(crypto.get());
   TestAudit7Sync(crypto.get());
+  TestReviewFixes();
   std::printf("test_ssh_sync: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

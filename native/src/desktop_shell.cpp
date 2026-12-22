@@ -734,6 +734,21 @@ bool QueryPetOcclusionRatio(HWND self, const std::vector<RECT>& targets,
     if (IsShellFullscreenClass(cur) || IsWindowDwmCloaked(cur)) {
       continue;
     }
+    // 跳过点击穿透或透明/半透明分层覆盖窗（游戏覆层、字幕、输入法透明窗等），
+    // 避免肉眼可见的宠物被误判为 100% 遮挡而停绘。
+    const LONG_PTR ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
+    if ((ex & WS_EX_TRANSPARENT) != 0) {
+      continue;
+    }
+    if ((ex & WS_EX_LAYERED) != 0) {
+      BYTE alpha = 255;
+      DWORD lwa_flags = 0;
+      if (GetLayeredWindowAttributes(cur, nullptr, &alpha, &lwa_flags)) {
+        if ((lwa_flags & LWA_ALPHA) != 0 && alpha < 240) {
+          continue;
+        }
+      }
+    }
     occluders.push_back({static_cast<int>(rc.left),
                          static_cast<int>(rc.top),
                          static_cast<int>(rc.right),

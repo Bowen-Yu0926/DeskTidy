@@ -67,13 +67,14 @@ bool ProbeImageHeaderDims(const std::wstring& path, int* w, int* h) {
         (static_cast<uint32_t>(buf[off + 3]) << 24));
   };
   // BMP: "BM" + BITMAPINFOHEADER width/height (height may be negative
-  // for top-down bitmaps).
+  // for top-down bitmaps; promote to int64_t before negation to avoid UB on INT32_MIN).
   if (buf[0] == 'B' && buf[1] == 'M' && n >= 26) {
-    const int32_t bw = le32(18);
-    const int32_t bh = le32(22);
-    if (bw > 0 && bh != 0) {
-      *w = bw;
-      *h = bh < 0 ? -bh : bh;
+    const int64_t bw = le32(18);
+    const int64_t bh = le32(22);
+    const int64_t abs_bh = bh < 0 ? -bh : bh;
+    if (bw > 0 && abs_bh > 0 && abs_bh <= INT32_MAX) {
+      *w = static_cast<int>(bw);
+      *h = static_cast<int>(abs_bh);
       return true;
     }
     return false;

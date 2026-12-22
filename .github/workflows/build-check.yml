@@ -67,14 +67,17 @@ jobs:
                [rf'#define MyAppVersion "{ver}"']),
               ('native/src/version.rc',
                [r'FILEVERSION (\d+),(\d+),(\d+),0',
+                r'PRODUCTVERSION (\d+),(\d+),(\d+),0',
                 rf'VALUE "FileVersion", "{ver}"',
                 rf'VALUE "ProductVersion", "{ver}"']),
               ('native/src/desknote_version.rc',
                [r'FILEVERSION (\d+),(\d+),(\d+),0',
+                r'PRODUCTVERSION (\d+),(\d+),(\d+),0',
                 rf'VALUE "FileVersion", "{ver}"',
                 rf'VALUE "ProductVersion", "{ver}"']),
               ('native/src/deskterm_version.rc',
                [r'FILEVERSION (\d+),(\d+),(\d+),0',
+                r'PRODUCTVERSION (\d+),(\d+),(\d+),0',
                 rf'VALUE "FileVersion", "{ver}"',
                 rf'VALUE "ProductVersion", "{ver}"']),
               ('README.md',
@@ -90,14 +93,15 @@ jobs:
           for rel, patterns in surfaces:
               text = (root / rel).read_text(encoding='utf-8')
               for pat in patterns:
-                  m = re.search(pat, text)
-                  if not m:
+                  matches = list(re.finditer(pat, text))
+                  if not matches:
                       problems.append(f'{rel}: pattern not found: {pat}')
                       continue
-                  found = '.'.join(m.groups())
-                  if found != version:
-                      problems.append(
-                          f'{rel}: {found} != VERSION {version} ({pat})')
+                  for m in matches:
+                      found = '.'.join(m.groups())
+                      if found != version:
+                          problems.append(
+                              f'{rel}: {found} != VERSION {version} ({pat})')
           # update_check compile-time fallbacks (0.0.0 is the
           # no-module-path sentinel, not a version surface).
           uc = (root / 'native/src/update_check.cpp').read_text(

@@ -103,6 +103,7 @@ enum VaultSessionChangeKind {
   kVaultSessionChangeLegacyIdentity = 0,
   kVaultSessionChangeMetadata = 1,
   kVaultSessionChangeIdentity = 2,
+  kVaultSessionChangeExpired = 3,
 };
 UINT VaultHttpSharedSessionMessage();
 // 只失效本进程会话文件缓存（下一次 LoadSession 重读共享文件），

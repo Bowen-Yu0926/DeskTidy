@@ -1281,6 +1281,7 @@ inline std::vector<std::string> BuildSftpArgs(const std::string& sftp_exe,
   // 连接超时：面板操作不能无限挂起等网络（密码输入时间不计入
   // ConnectTimeout，它只约束 TCP/握手阶段）。
   detail::AppendOption(&argv, "ConnectTimeout=15");
+  argv.push_back("--");
   argv.push_back(Destination(h));
   return argv;
 }
@@ -1311,10 +1312,12 @@ inline std::string ValidateRemoteName(const std::string& name) {
 }
 
 // sftp 命令参数引号：双引号包裹，内部 \ 与 " 反斜杠转义
-// （OpenSSH sftp 的 makeargv 口径）。
+// （OpenSSH sftp 的 makeargv 口径）；兜底剔除控制字符防换行注入。
 inline std::string SftpQuote(const std::string& path) {
   std::string out = "\"";
-  for (char c : path) {
+  for (unsigned char uc : path) {
+    if (uc < 0x20 || uc == 0x7F) continue;
+    const char c = static_cast<char>(uc);
     if (c == '"' || c == '\\') out += '\\';
     out += c;
   }
@@ -1489,18 +1492,19 @@ inline std::vector<std::string> SftpRemoveCommands(const std::string& path,
   // 目录仅 rmdir（空目录）；递归删除不提供，防误删整棵树。
   return {(is_dir ? "rmdir " : "rm ") + SftpQuote(path)};
 }
-// 上传：resume=true 用 reput 断点续传（远端已有部分文件时）。
+// 上传：resume=true 用 reput 断点续传（远端已有部分文件时）；
+// 加 -- 防止以 '-' 开头的路径被 OpenSSH sftp getopt 当成选项解析。
 inline std::vector<std::string> SftpUploadCommands(
     const std::string& local_path, const std::string& remote_path,
     bool resume) {
-  return {std::string(resume ? "reput " : "put ") + SftpQuote(local_path) +
-          " " + SftpQuote(remote_path)};
+  return {std::string(resume ? "reput -- " : "put -- ") +
+          SftpQuote(local_path) + " " + SftpQuote(remote_path)};
 }
 // 下载到本机 .part 临时名，成功后调用方改名；resume 用 reget。
 inline std::vector<std::string> SftpDownloadCommands(
     const std::string& remote_path, const std::string& local_part_path,
     bool resume) {
-  return {std::string(resume ? "reget " : "get ") +
+  return {std::string(resume ? "reget -- " : "get -- ") +
           SftpQuote(remote_path) + " " + SftpQuote(local_part_path)};
 }
 
