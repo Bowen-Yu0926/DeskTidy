@@ -32,7 +32,12 @@ struct SftpJob {
   std::wstring local_path;     // Upload: 本机文件；Download: 本机目标文件
   bool is_dir = false;         // Remove: 目录走 rmdir（仅空目录）
   bool resume = false;         // Upload/Download: reput/reget
-  long long total_size = 0;    // 已知总字节（0=未知），进度/校验用
+  long long total_size = 0;    // 已知总字节（0=未知，链接下载），进度/校验用
+  std::string remote_mtime;    // Download: 远端 ls mtime 文本，续传比对
+  // 用户已确认覆盖同名目标：续传元数据对不上时整文件 put/get，
+  // 未确认则拒绝续传拼接并明示，不静默拼混合文件。
+  bool overwrite_confirmed = false;
+  long long generation = 0;    // 入队时取消世代（内部，见 CancelAll）
 };
 
 struct SftpResult {
@@ -45,7 +50,8 @@ struct SftpResult {
   std::string cwd;             // List: 远端实际工作目录
   std::string remote_path;
   std::wstring local_path;
-  std::vector<sshcore::RemoteEntry> entries;  // List 结果
+  std::vector<sshcore::RemoteEntry> entries;  // List 结果（封顶 5000）
+  bool truncated = false;  // List 条目超封顶被截断，UI 明示
 };
 
 struct SftpProgress {
@@ -73,11 +79,17 @@ class SftpManager {
   // 排队任务一并以 cancelled 回报。
   void CancelAll();
   bool Busy();
+  // 该主机是否有排队/执行中任务（主机配置变更时调用方据此
+  // CancelAll 并明示，防排队任务按旧指纹操作旧服务器）。
+  bool HasPendingForHost(const std::string& host_id);
   void Shutdown();
 
  private:
   struct Conn {
     std::string host_id;
+    // 连接指纹（host/port/user/auth/identity/jump）：主机改址后
+    // 指纹不一致必须断旧连，绝不继续操作旧服务器。
+    std::string fingerprint;
     void* process = nullptr;    // HANDLE
     void* job_object = nullptr; // HANDLE，防孤儿
     void* stdin_write = nullptr;
@@ -86,6 +98,9 @@ class SftpManager {
     std::mutex mu;
     std::condition_variable cv;
     std::deque<std::string> out_lines;
+    size_t out_bytes = 0;       // out_lines 总字节（封顶防灌爆）
+    bool marker_ready = false;  // reader 已收到 version 标记行
+    bool out_overflow = false;  // 输出超总量封顶，任务报错断连
     std::string err_tail;       // 最近 stderr（封顶），错误摘要用
     size_t err_mark = 0;        // 任务开始时 err_tail 长度水位
     std::atomic<bool> dead{false};
@@ -113,8 +128,15 @@ class SftpManager {
   bool stop_ = false;
   bool busy_ = false;
   std::atomic<bool> cancel_current_{false};
+  // 取消世代：CancelAll 递增，取消前入队的任务（世代旧）即使
+  // 已被工作线程取出也不执行；取消后新入队任务世代新、不受影响。
+  std::atomic<long long> cancel_generation_{0};
   // 当前 sftp 进程句柄镜像：CancelAll（UI 线程）只读此原子量，
   // 不触碰工作线程独占的 conn_，避免 unique_ptr reset 竞态 UAF。
   std::atomic<void*> conn_process_{nullptr};
+  // Job 对象镜像：CancelAll 杀整棵进程树（sftp 的 ssh 子进程
+  // 一并终止），不只杀 sftp 本体留孤儿 ssh。
+  std::atomic<void*> conn_job_{nullptr};
+  std::string current_host_id_;  // mu_ 保护，执行中任务主机
   std::unique_ptr<Conn> conn_;  // 仅工作线程访问
 };

@@ -178,6 +178,8 @@ enum class SyncError {
   NotConfigured,
   Locked,    // 未输入同步口令
   Disabled,  // 自动同步开关关（默认）
+  Permanent,  // 服务端永久 4xx（400/405/410/422 等）：停自动重试，
+              // 明示检查服务地址/版本后手动同步，不进离线队列
 };
 
 inline const char* SyncErrorName(SyncError e) {
@@ -196,6 +198,7 @@ inline const char* SyncErrorName(SyncError e) {
     case SyncError::NotConfigured: return "NotConfigured";
     case SyncError::Locked: return "Locked";
     case SyncError::Disabled: return "Disabled";
+    case SyncError::Permanent: return "Permanent";
   }
   return "Unknown";
 }
@@ -559,6 +562,10 @@ struct Bundle {
   // 不携带源设备绝对路径。
   sshcore::StoreData store;
   std::vector<KeyFile> keys;
+  // 入站包 store 无 tombstones 字段 = 旧版本设备上传：删除
+  // 记录缺失，已删条目可能被旧包复活，引擎据此提示升级
+  // 旧设备（本地采集/新包恒 false）。
+  bool missing_tombstones = false;
 };
 
 inline void WipeBundle(Bundle* b) {
@@ -610,6 +617,23 @@ inline std::string MakeBundleKeyName(const std::string& source_path,
   return clean + "-" + Sha256Hex(content).substr(0, 8);
 }
 
+// 入站包规范化（ParseBundle 解密后、ValidateBundle 前）：
+// - 非 key 模式主机残留的 identity 标记清掉不拒包（旧设备/
+//   换认证残留，argv 本就忽略它；拒整包会让同步永久卡死）；
+// - 墓碑去重（同 kind+id 取 deleted_at 最大），重复墓碑
+//   不再整包拒绝。
+// id 字符集等硬校验仍在 ValidateBundle 整包拒绝。
+inline void NormalizeBundle(Bundle* b) {
+  for (sshcore::SshHost& h : b->store.hosts) {
+    if (sshcore::EffectiveAuthMode(h) != "key") {
+      h.identity_file.clear();
+    }
+  }
+  // now=0：只去重+超限丢最旧，不按墙钟丢过期（过期裁决在
+  // 合并/落盘 prune 按墙钟做，入站不擅自丢删除记录）。
+  sshcore::PruneTombstones(&b->store.tombstones, 0);
+}
+
 inline bool ValidateBundle(const Bundle& b, std::string* err) {
   auto fail = [&](const char* msg) {
     if (err) *err = msg;
@@ -620,6 +644,13 @@ inline bool ValidateBundle(const Bundle& b, std::string* err) {
     return fail("常用命令不合法");  // i18n-exempt: pure engine status
   }
   if (b.keys.size() > kMaxKeyFiles) return fail("私钥文件数量超上限");
+  if (b.store.tombstones.size() > sshcore::kMaxTombstones) {
+    return fail("删除墓碑数量超上限");  // i18n-exempt: pure engine status
+  }
+  if (b.store.settings.preset.size() > 32 ||
+      b.store.settings.font_family.size() > 128) {
+    return fail("终端设置不合法");  // i18n-exempt: pure engine status
+  }
   std::map<std::string, bool> names;
   size_t total = 0;
   for (const KeyFile& k : b.keys) {
@@ -629,15 +660,34 @@ inline bool ValidateBundle(const Bundle& b, std::string* err) {
     if (k.content.empty() || k.content.size() > kMaxKeyFileBytes) {
       return fail("私钥文件大小不合法");
     }
+    if (!sshcore::LooksLikePrivateKey(k.content)) {
+      return fail("私钥文件内容不是私钥格式");  // i18n-exempt: pure engine status
+    }
     total += k.content.size();
     if (total > kMaxBundleBytes) return fail("同步包超上限");
   }
   const std::string prefix = kBundleKeyPrefix;
+  std::map<std::string, bool> host_ids;
   for (const sshcore::SshHost& h : b.store.hosts) {
-    // 自动执行命令随包同步：超限/控制字符的包整包拒绝（防恶意包
-    // 灌入超长命令）；字段缺失 = 老包，默认空命令兼容。
-    if (!sshcore::ValidateStartupCommands(h.startup_commands).empty()) {
-      return fail("主机自动执行命令不合法");
+    // 入站整机校验：id 非空唯一 + ValidateHost 全字段（auth/jump/
+    // 转发/长度上限）。identity 是包内标记时以占位路径过校验，
+    // 真实引用存在性在下方单独查。
+    if (!sshcore::IsValidSyncId(h.id)) {
+      return fail("主机 id 不合法");  // i18n-exempt: pure engine status
+    }
+    if (host_ids.count(h.id)) return fail("主机 id 重复");  // i18n-exempt: pure engine status
+    host_ids[h.id] = true;
+    if (h.local_forwards.size() > 2048 ||
+        h.remote_forwards.size() > 2048 ||
+        h.dynamic_forwards.size() > 2048 || h.jump.size() > 512) {
+      return fail("主机转发/跳板配置过长");  // i18n-exempt: pure engine status
+    }
+    sshcore::SshHost probe = h;
+    if (probe.identity_file.rfind(prefix, 0) == 0) {
+      probe.identity_file = "bundle-key";
+    }
+    if (!sshcore::ValidateHost(probe).empty()) {
+      return fail("主机配置不合法");  // i18n-exempt: pure engine status
     }
     if (h.identity_file.empty()) continue;
     if (h.identity_file.rfind(prefix, 0) != 0) {
@@ -646,6 +696,24 @@ inline bool ValidateBundle(const Bundle& b, std::string* err) {
     if (!names.count(h.identity_file.substr(prefix.size()))) {
       return fail("主机引用的私钥不在包内");
     }
+  }
+  for (const sshcore::CommonCommand& c : b.store.commands) {
+    if (!sshcore::IsValidSyncId(c.id)) {
+      return fail("常用命令 id 不合法");  // i18n-exempt: pure engine status
+    }
+  }
+  std::map<std::string, bool> tomb_keys;
+  for (const sshcore::Tombstone& t : b.store.tombstones) {
+    if (!sshcore::IsValidSyncId(t.id) || t.deleted_at < 0 ||
+        (t.kind != "host" && t.kind != "command" && !t.kind.empty())) {
+      return fail("删除墓碑不合法");  // i18n-exempt: pure engine status
+    }
+    const std::string key =
+        (t.kind.empty() ? "host" : t.kind) + "\n" + t.id;
+    if (tomb_keys.count(key)) {
+      return fail("删除墓碑重复");  // i18n-exempt: pure engine status
+    }
+    tomb_keys[key] = true;
   }
   return true;
 }
@@ -687,9 +755,11 @@ inline bool ParseBundle(const std::string& json, Bundle* out,
     return fail("同步包缺少主机配置");
   }
   Bundle b;
-  if (!sshcore::ParseStore(store_json, &b.store)) {
+  bool had_tombstones = false;
+  if (!sshcore::ParseStore(store_json, &b.store, 0, &had_tombstones)) {
     return fail("主机配置解析失败");
   }
+  b.missing_tombstones = !had_tombstones;
   const size_t store_json_len = store_json.size();
   SecureWipe(&store_json);
   std::vector<std::string> key_objs;
@@ -722,6 +792,7 @@ inline bool ParseBundle(const std::string& json, Bundle* out,
     }
     b.keys.push_back(std::move(k));
   }
+  NormalizeBundle(&b);
   if (!ValidateBundle(b, err)) {
     WipeBundle(&b);
     return false;
@@ -730,12 +801,81 @@ inline bool ParseBundle(const std::string& json, Bundle* out,
   return true;
 }
 
-// 冲突合并（保留两份的合并策略）：主机按 id 并集，同 id 取
-// last_connected 较新者（平局取 local）；私钥按 name 并集，同名不同
-// 内容时 remote 钥改名 <name>-conflict-<device 前 8 位> 并修正引用。
-inline Bundle MergeBundles(const Bundle& local, const Bundle& remote,
-                           const std::string& remote_device_id) {
+// 主机内容判等（忽略 last_connected/updated_at 两个时间戳）。
+inline bool HostContentEqual(const sshcore::SshHost& a,
+                             const sshcore::SshHost& b) {
+  return a.name == b.name && a.host == b.host && a.port == b.port &&
+         a.user == b.user && a.auth_mode == b.auth_mode &&
+         a.identity_file == b.identity_file && a.jump == b.jump &&
+         a.local_forwards == b.local_forwards &&
+         a.remote_forwards == b.remote_forwards && a.group == b.group &&
+         a.favorite == b.favorite && a.tags == b.tags &&
+         a.dynamic_forwards == b.dynamic_forwards &&
+         a.keepalive == b.keepalive &&
+         a.auto_reconnect == b.auto_reconnect &&
+         a.agent_forward == b.agent_forward &&
+         a.upload_dir == b.upload_dir && a.note == b.note &&
+         a.startup_commands == b.startup_commands &&
+         a.startup_enabled == b.startup_enabled;
+}
+
+// 内容判等忽略名称（(cloud) 副本去重用：副本名 = 原名 +
+// " (cloud)"，其余字段全同即同一份内容）。
+inline bool HostContentEqualExceptName(const sshcore::SshHost& a,
+                                       const sshcore::SshHost& b) {
+  sshcore::SshHost copy = b;
+  copy.name = a.name;
+  return HostContentEqual(a, copy);
+}
+inline std::string StripCloudSuffix(const std::string& name) {
+  const std::string suffix = " (cloud)";
+  if (name.size() > suffix.size() &&
+      name.compare(name.size() - suffix.size(), suffix.size(),
+                   suffix) == 0) {
+    return name.substr(0, name.size() - suffix.size());
+  }
+  return name;
+}
+
+// 冲突合并（保留两份的合并策略）：
+// - 主机/命令按 id 并集，同 id 按 updated_at 编辑打戳裁决（绝不
+//   用 last_connected，连接记录不能覆盖编辑）；打戳相同、或
+//   相差 <120s（两设备时钟偏差内无法判定先后）且内容不同 =
+//   保留两份（远端份换 id 标 (cloud)），不静默覆盖。旧数据
+//   updated_at=0 同理走保留两份。(cloud) 副本按内容去重，
+//   多轮合并/混跑不再增殖副本。入站未来戳先钳到 now+300s。
+// - 删除墓碑按 deleted_at 裁决：新于对方 updated_at 才删，防
+//   复活；墓碑并集合并、保留 180 天后清理。
+// - 私钥按 name 并集，同名不同内容远端钥改名并修正引用。
+// - 合并超限（主机/命令/私钥数）不静默丢弃：全量保留并经
+//   merge_note 明示，ValidateBundle 随后拒绝，UI 引导先删减
+//   再合并或改选保留本地/远端（Merge 不再永久不可用无提示）。
+inline Bundle MergeBundles(const Bundle& local, const Bundle& remote_in,
+                           const std::string& remote_device_id,
+                           std::string* merge_note = nullptr,
+                           long long now_sec = 0) {
+  Bundle remote = remote_in;
   Bundle out = local;
+  if (now_sec > 0) {
+    for (sshcore::SshHost& h : out.store.hosts) {
+      h.updated_at = sshcore::ClampFutureTimestamp(h.updated_at, now_sec);
+    }
+    for (sshcore::SshHost& h : remote.store.hosts) {
+      h.updated_at = sshcore::ClampFutureTimestamp(h.updated_at, now_sec);
+    }
+    for (sshcore::CommonCommand& c : out.store.commands) {
+      c.updated_at = sshcore::ClampFutureTimestamp(c.updated_at, now_sec);
+    }
+    for (sshcore::CommonCommand& c : remote.store.commands) {
+      c.updated_at = sshcore::ClampFutureTimestamp(c.updated_at, now_sec);
+    }
+    for (sshcore::Tombstone& t : out.store.tombstones) {
+      t.deleted_at = sshcore::ClampFutureTimestamp(t.deleted_at, now_sec);
+    }
+    for (sshcore::Tombstone& t : remote.store.tombstones) {
+      t.deleted_at = sshcore::ClampFutureTimestamp(t.deleted_at, now_sec);
+    }
+  }
   std::map<std::string, size_t> key_index;  // name -> out.keys 下标
   for (size_t i = 0; i < out.keys.size(); ++i) key_index[out.keys[i].name] = i;
   std::map<std::string, std::string> remote_rename;  // 旧名 -> 合并后名
@@ -785,15 +925,74 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote,
     }
     const auto it = host_index.find(rh.id);
     if (it == host_index.end()) {
+      // (cloud) 副本内容去重：远端带来的副本与本地已有条目
+      // （原名或同名副本）内容全同则不重复添加，只并时间戳，
+      // 防多轮合并副本增殖。
+      bool deduped = false;
+      if (StripCloudSuffix(rh.name) != rh.name) {
+        for (sshcore::SshHost& eh : out.store.hosts) {
+          if ((eh.name == rh.name ||
+               eh.name == StripCloudSuffix(rh.name)) &&
+              HostContentEqualExceptName(eh, rh)) {
+            eh.last_connected =
+                std::max(eh.last_connected, rh.last_connected);
+            eh.updated_at = std::max(eh.updated_at, rh.updated_at);
+            deduped = true;
+            break;
+          }
+        }
+      }
+      if (deduped) continue;
       host_index[rh.id] = out.store.hosts.size();
       out.store.hosts.push_back(std::move(rh));
-    } else if (rh.last_connected >
-               out.store.hosts[it->second].last_connected) {
-      out.store.hosts[it->second] = std::move(rh);
+      continue;
     }
+    sshcore::SshHost& lh = out.store.hosts[it->second];
+    const long long host_diff = rh.updated_at > lh.updated_at
+                                    ? rh.updated_at - lh.updated_at
+                                    : lh.updated_at - rh.updated_at;
+    const bool host_tie = lh.updated_at > 0 && rh.updated_at > 0 &&
+                          host_diff < 120;
+    if (HostContentEqual(lh, rh)) {
+      lh.last_connected = std::max(lh.last_connected, rh.last_connected);
+      lh.updated_at = std::max(lh.updated_at, rh.updated_at);
+    } else if (rh.updated_at > lh.updated_at && !host_tie) {
+      const long long last = std::max(lh.last_connected, rh.last_connected);
+      lh = std::move(rh);
+      lh.last_connected = last;
+    } else if (rh.updated_at == lh.updated_at || host_tie) {
+      // 已有同内容 (cloud) 副本则不增殖（上轮合并已保留过）。
+      bool has_copy = false;
+      for (const sshcore::SshHost& eh : out.store.hosts) {
+        if (eh.id != lh.id && eh.name == rh.name + " (cloud)" &&
+            HostContentEqualExceptName(eh, rh)) {
+          has_copy = true;
+          break;
+        }
+      }
+      if (has_copy) continue;
+      // 无法判定新旧：保留两份，远端份换 id 并标注来源。
+      const std::string base_id =
+          rh.id.substr(0, 40) + "-r" + remote_device_id.substr(0, 8);
+      rh.id = base_id;
+      for (int n = 2; host_index.count(rh.id); ++n) {
+        rh.id = base_id + "-" + std::to_string(n);
+      }
+      rh.name += " (cloud)";
+      if (rh.name.size() > 128) {
+        size_t cut = 128;
+        while (cut > 0 &&
+               (static_cast<unsigned char>(rh.name[cut]) & 0xC0) == 0x80) {
+          --cut;
+        }
+        rh.name.resize(cut);
+      }
+      host_index[rh.id] = out.store.hosts.size();
+      out.store.hosts.push_back(std::move(rh));
+    }
+    // rh.updated_at < lh.updated_at：本地编辑较新，远端旧份丢弃。
   }
-  // 常用命令按 id 并集（本地顺序优先，远端独有追加）；同 id
-  // 内容不同保留两份，远端那份换 id 并标注来源，不静默丢弃。
+  // 常用命令同口径：updated_at 裁决，平局内容不同保留两份。
   std::map<std::string, size_t> cmd_index;
   for (size_t i = 0; i < out.store.commands.size(); ++i) {
     cmd_index[out.store.commands[i].id] = i;
@@ -801,12 +1000,43 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote,
   for (sshcore::CommonCommand rc : remote.store.commands) {
     const auto it = cmd_index.find(rc.id);
     if (it == cmd_index.end()) {
-      if (out.store.commands.size() >= sshcore::kMaxCommonCommands) break;
+      bool deduped = false;
+      if (StripCloudSuffix(rc.name) != rc.name) {
+        for (sshcore::CommonCommand& ec : out.store.commands) {
+          if ((ec.name == rc.name ||
+               ec.name == StripCloudSuffix(rc.name)) &&
+              ec.command == rc.command) {
+            ec.updated_at = std::max(ec.updated_at, rc.updated_at);
+            deduped = true;
+            break;
+          }
+        }
+      }
+      if (deduped) continue;
       cmd_index[rc.id] = out.store.commands.size();
       out.store.commands.push_back(std::move(rc));
-    } else if (out.store.commands[it->second].name != rc.name ||
-               out.store.commands[it->second].command != rc.command) {
-      if (out.store.commands.size() >= sshcore::kMaxCommonCommands) break;
+      continue;
+    }
+    sshcore::CommonCommand& lc = out.store.commands[it->second];
+    const long long cmd_diff = rc.updated_at > lc.updated_at
+                                   ? rc.updated_at - lc.updated_at
+                                   : lc.updated_at - rc.updated_at;
+    const bool cmd_tie =
+        lc.updated_at > 0 && rc.updated_at > 0 && cmd_diff < 120;
+    if (lc.name == rc.name && lc.command == rc.command) {
+      lc.updated_at = std::max(lc.updated_at, rc.updated_at);
+    } else if (rc.updated_at > lc.updated_at && !cmd_tie) {
+      lc = std::move(rc);
+    } else if (rc.updated_at == lc.updated_at || cmd_tie) {
+      bool has_copy = false;
+      for (const sshcore::CommonCommand& ec : out.store.commands) {
+        if (ec.id != lc.id && ec.name == rc.name + " (cloud)" &&
+            ec.command == rc.command) {
+          has_copy = true;
+          break;
+        }
+      }
+      if (has_copy) continue;
       const std::string base_id =
           rc.id.substr(0, 40) + "-r" + remote_device_id.substr(0, 8);
       rc.id = base_id;
@@ -825,6 +1055,104 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote,
       cmd_index[rc.id] = out.store.commands.size();
       out.store.commands.push_back(std::move(rc));
     }
+  }
+  // 墓碑并集（同 kind+id 取 deleted_at 最大），再按时间裁决
+  // 删除并清理过期/已被更新编辑 supersede 的墓碑。
+  std::map<std::string, sshcore::Tombstone> tombs;
+  // 墓碑保留期以墙钟 now 为准，不被入站未来戳推后；now_sec=0
+  // （旧调用/测试）才回退到包内最大时间戳。
+  long long newest = now_sec;
+  const bool wall_clock = now_sec > 0;
+  auto add_tomb = [&](const sshcore::Tombstone& t) {
+    if (t.id.empty()) return;
+    const std::string kind = t.kind.empty() ? "host" : t.kind;
+    const std::string key = kind + "\n" + t.id;
+    const auto it = tombs.find(key);
+    if (it == tombs.end() || t.deleted_at > it->second.deleted_at) {
+      sshcore::Tombstone copy = t;
+      copy.kind = kind;
+      tombs[key] = copy;
+    }
+    if (!wall_clock) newest = std::max(newest, t.deleted_at);
+  };
+  for (const auto& t : local.store.tombstones) add_tomb(t);
+  for (const auto& t : remote.store.tombstones) add_tomb(t);
+  if (!wall_clock) {
+    for (const auto& h : out.store.hosts) {
+      newest = std::max(newest, h.updated_at);
+    }
+    for (const auto& c : out.store.commands) {
+      newest = std::max(newest, c.updated_at);
+    }
+  }
+  out.store.hosts.erase(
+      std::remove_if(out.store.hosts.begin(), out.store.hosts.end(),
+                     [&](const sshcore::SshHost& h) {
+                       const auto it = tombs.find("host\n" + h.id);
+                       return it != tombs.end() &&
+                              it->second.deleted_at > h.updated_at;
+                     }),
+      out.store.hosts.end());
+  out.store.commands.erase(
+      std::remove_if(out.store.commands.begin(), out.store.commands.end(),
+                     [&](const sshcore::CommonCommand& c) {
+                       const auto it = tombs.find("command\n" + c.id);
+                       return it != tombs.end() &&
+                              it->second.deleted_at > c.updated_at;
+                     }),
+      out.store.commands.end());
+  out.store.tombstones.clear();
+  for (const auto& kv : tombs) {
+    const sshcore::Tombstone& t = kv.second;
+    if (newest > 0 &&
+        t.deleted_at < newest - sshcore::kTombstoneRetentionSec) {
+      continue;  // 超 180 天清理
+    }
+    // 条目仍在且编辑不旧于删除：墓碑已被 supersede，丢弃防误杀
+    // 后续同 id 新建（id 随机生成，实际极罕见）。
+    bool superseded = false;
+    if (t.kind == "host") {
+      for (const auto& h : out.store.hosts) {
+        if (h.id == t.id && h.updated_at >= t.deleted_at) superseded = true;
+      }
+    } else {
+      for (const auto& c : out.store.commands) {
+        if (c.id == t.id && c.updated_at >= t.deleted_at) superseded = true;
+      }
+    }
+    if (!superseded) out.store.tombstones.push_back(t);
+  }
+  // 合并后墓碑超限：丢最旧并经 merge_note 明示，不让合并
+  // 因墓碑数整包失败自锁。
+  const sshcore::TombstonePruneResult tomb_prune =
+      sshcore::PruneTombstones(&out.store.tombstones, newest);
+  if (merge_note) {
+    std::string note;
+    if (tomb_prune.dropped_oldest > 0) {
+      note += "删除记录超过上限，已丢弃最旧的 " +  // i18n-exempt: pure engine status
+              std::to_string(tomb_prune.dropped_oldest) +
+              " 条（极旧的删除可能被旧设备复活，请升级旧设备）；";  // i18n-exempt: pure engine status
+    }
+    if (out.store.hosts.size() > kMaxHosts) {
+      note += "合并后主机 " + std::to_string(out.store.hosts.size()) +  // i18n-exempt: pure engine status
+              " 台，超过上限 " + std::to_string(kMaxHosts) + " 台；";  // i18n-exempt: pure engine status
+    }
+    if (out.store.commands.size() > sshcore::kMaxCommonCommands) {
+      note += "合并后常用命令 " +  // i18n-exempt: pure engine status
+              std::to_string(out.store.commands.size()) +
+              " 条，超过上限 " +  // i18n-exempt: pure engine status
+              std::to_string(sshcore::kMaxCommonCommands) + " 条；";  // i18n-exempt: pure engine status
+    }
+    if (out.keys.size() > kMaxKeyFiles) {
+      note += "合并后私钥 " + std::to_string(out.keys.size()) +  // i18n-exempt: pure engine status
+              " 把，超过上限 " + std::to_string(kMaxKeyFiles) + " 把；";  // i18n-exempt: pure engine status
+    }
+    if (out.store.hosts.size() > kMaxHosts ||
+        out.store.commands.size() > sshcore::kMaxCommonCommands ||
+        out.keys.size() > kMaxKeyFiles) {
+      note += "请先删减后再合并，或改选保留本地/保留远端。";  // i18n-exempt: pure engine status
+    }
+    *merge_note = note;
   }
   return out;
 }
@@ -1176,6 +1504,16 @@ struct PersistedState {
   VersionVector vv;               // 本地已知向量（含未上传的本地计数）
   std::string base_revision;      // 最后所知服务端 revision
   bool dirty = false;             // 离线队列：有未同步变更
+  // 改同步口令已发起但结果未确认（上传响应可能丢失）：下次同步
+  // 先核对云端 revision/试解密确认现行口令，绝不用旧口令直接
+  // 覆盖云端新口令信封。持久化防进程重启丢失这个事实。
+  bool passphrase_change_pending = false;
+  // 改口令上传信封的 vv（上传前持久化）：reconcile 时只有云端
+  // 信封 vv 与它完全相等才认定「我那次上传已落云」并采纳
+  // 合并；不等 = 他端在改口令期间上传过，转冲突保留两份，
+  // 绝不把他端更新合并进本地 vv 后静默覆盖。空 = 旧状态
+  // 文件无此字段，按无法证明处理（revision 已变即转冲突）。
+  VersionVector pending_upload_vv;
   long long queued_at_ms = 0;
   int attempts = 0;
   long long next_retry_ms = 0;
@@ -1197,6 +1535,8 @@ inline void ResetPersistedStateForAccountChange(PersistedState* s) {
   s->vv.clear();
   s->base_revision.clear();
   s->dirty = false;
+  s->passphrase_change_pending = false;
+  s->pending_upload_vv.clear();
   s->queued_at_ms = 0;
   s->attempts = 0;
   s->next_retry_ms = 0;
@@ -1213,6 +1553,10 @@ inline std::string SerializePersistedState(const PersistedState& s) {
          "\",\"base_revision\":\"" +
          sshcore::JsonEscapeUtf8(s.base_revision) + "\",\"dirty\":";
   out += s.dirty ? "true" : "false";
+  out += ",\"passphrase_change_pending\":";
+  out += s.passphrase_change_pending ? "true" : "false";
+  out += ",\"pending_upload_vv\":\"" +
+         SerializeVersionVector(s.pending_upload_vv) + "\"";
   out += ",\"queued_at_ms\":" + std::to_string(s.queued_at_ms) +
          ",\"attempts\":" + std::to_string(s.attempts) +
          ",\"next_retry_ms\":" + std::to_string(s.next_retry_ms) + "}";
@@ -1235,6 +1579,16 @@ inline bool ParsePersistedState(const std::string& json, PersistedState* out) {
   }
   detail::ExtractStringField(json, "base_revision", &s.base_revision);
   detail::ExtractBoolField(json, "dirty", &s.dirty);
+  detail::ExtractBoolField(json, "passphrase_change_pending",
+                           &s.passphrase_change_pending);
+  {
+    std::string pending_vv_text;
+    if (detail::ExtractStringField(json, "pending_upload_vv",
+                                   &pending_vv_text) &&
+        !ParseVersionVector(pending_vv_text, &s.pending_upload_vv)) {
+      return false;
+    }
+  }
   if (detail::ExtractIntField(json, "queued_at_ms", &v)) s.queued_at_ms = v;
   if (detail::ExtractIntField(json, "attempts", &v)) {
     s.attempts = static_cast<int>(std::max<long long>(0, std::min<long long>(v, 1000)));
@@ -1301,8 +1655,39 @@ class SyncEngine {
   ~SyncEngine() { Lock(); }
 
   void SetConfig(const Config& cfg) { cfg_ = cfg; }
+  // api_base 变化时换传输层（保留驻内存口令与状态，不重建引擎）。
+  void SetTransport(ITransport* transport) { transport_ = transport; }
+  // 同步服务地址变化 = 换源：旧源的 vv/base_revision 对新源
+  // 无意义，沿用可能把本地包静默覆盖新源云端数据。已有同步
+  // 历史时置 needs_reconfirm、关自动同步、清 base_revision
+  // 与 vv（与换号同口径），用户确认账号+口令后走冲突核对；
+  // 全新状态只更新地址不打扰。
+  void UpdateBaseUrl(const std::string& base_url) {
+    if (state_.base_url == base_url) return;
+    state_.base_url = base_url;
+    if (PersistedStateHasSyncHistory(state_) || !state_.account.empty()) {
+      state_.enabled = false;
+      state_.needs_reconfirm = true;
+      state_.base_revision.clear();
+      state_.vv.clear();
+      state_.passphrase_change_pending = false;
+      state_.pending_upload_vv.clear();
+      last_message_ =
+          "同步服务地址已变更，已暂停自动同步。请确认账号无误后"  // i18n-exempt: pure engine status
+          "输入同步口令重新确认，确认后将与新地址云端核对"  // i18n-exempt: pure engine status
+          "（有差异会保留两份供选择，不会静默覆盖）。";  // i18n-exempt: pure engine status
+    }
+    Persist();
+    RefreshState();
+  }
   void SetMaterializeFn(MaterializeFn fn) {
     materialize_ = std::move(fn);
+  }
+  // 冲突解决成功后清理平台层冲突副本（密文信封 + .bak），
+  // 不让冲突副本无限滞留磁盘。
+  using ConflictResolvedFn = std::function<void()>;
+  void SetConflictResolvedFn(ConflictResolvedFn fn) {
+    conflict_resolved_ = std::move(fn);
   }
   // 启动/解锁后待与云端核对一次（本地干净也要查：其他设备
   // 可能已上传新私钥，下次打开优先读云端新版）。
@@ -1564,10 +1949,26 @@ class SyncEngine {
     const SyncError meta_err = transport_->ListMeta(&remote);
     if (meta_err != SyncError::Ok) return HandleTransportError(meta_err, now_ms);
 
+    if (state_.passphrase_change_pending) {
+      // 改口令结果未确认：先确认现行口令再谈上传，绝不用旧口令
+      // 覆盖可能已落云的新口令信封（反之亦然）。
+      const SyncError rec = ReconcilePassphraseChange(remote, now_ms);
+      if (rec != SyncError::Ok) return rec;
+      // 核对后远端元数据可能已变（采纳新 revision），重新取。
+      const SyncError meta2 = transport_->ListMeta(&remote);
+      if (meta2 != SyncError::Ok) {
+        return HandleTransportError(meta2, now_ms);
+      }
+    }
     if (remote.exists) {
       const VvRelation rel = CompareVersionVectors(state_.vv, remote.vv);
       if (rel == VvRelation::Concurrent ||
-          (rel == VvRelation::Dominated && state_.dirty)) {
+          (rel == VvRelation::Dominated && state_.dirty) ||
+          (rel == VvRelation::Equal && state_.dirty &&
+           !state_.base_revision.empty() &&
+           remote.revision != state_.base_revision)) {
+        // vv 相等但云端 revision 已变：上次上传响应丢失或他端
+        // 同向量覆盖，内容可能不同——走冲突保留两份，不静默覆盖。
         return EnterConflict(remote, now_ms);
       }
       if (rel == VvRelation::Dominated) {
@@ -1661,8 +2062,21 @@ class SyncEngine {
     SecureWipe(&passphrase_);
     passphrase_ = new_passphrase;
     state_.dirty = true;
+    // 先持久化「改口令未确认」+ 本次上传信封的 vv 再上传：
+    // UploadBundle 会把本机计数 +1 进信封 vv，这里预先算好
+    // 同一向量落盘。响应丢失/进程退出后 reconcile 只认
+    // vv 完全相等的信封是自己那次上传，他端更新转冲突。
+    state_.passphrase_change_pending = true;
+    state_.pending_upload_vv = state_.vv;
+    state_.pending_upload_vv[state_.device_id] += 1;
+    Persist();
     const SyncError up_err =
         UploadLocal(remote.exists ? remote.revision : std::string(), now_ms);
+    if (up_err == SyncError::Ok) {
+      state_.passphrase_change_pending = false;
+      state_.pending_upload_vv.clear();
+      Persist();
+    }
     if (up_err != SyncError::Ok) {
       SecureWipe(&passphrase_);
       passphrase_ = old_passphrase;
@@ -1746,17 +2160,6 @@ class SyncEngine {
     return SyncError::Ok;
   }
 
-  SyncError DeleteRemote(long long now_ms) {
-    std::string gate_message;
-    const SyncError gate = CheckAccountGate(false, &gate_message);
-    if (gate != SyncError::Ok) return Fail(gate, gate_message);
-    if (!transport_) return Fail(SyncError::NotConfigured, "同步未配置");
-    const SyncError e = transport_->Delete(state_.base_revision);
-    if (e != SyncError::Ok) return HandleTransportError(e, now_ms);
-    state_.base_revision.clear();
-    Persist();
-    return MarkSynced();
-  }
 
   // 冲突解决（两份都已保留：本地原地不动 + 远端信封冲突副本）。
   SyncError ResolveConflict(ConflictStrategy strategy, long long now_ms) {
@@ -1781,22 +2184,29 @@ class SyncEngine {
       }
       state_.vv = MergeVersionVectors(state_.vv, conflict_remote_vv_);
       state_.base_revision = conflict_revision_;
+      state_.passphrase_change_pending = false;
+      state_.pending_upload_vv.clear();
       state_.dirty = false;
       state_.attempts = 0;
       state_.next_retry_ms = 0;
       ClearConflict();
+      if (conflict_resolved_) conflict_resolved_();
       BindCurrentAccountIfPending();
       Persist();
       return MarkSynced();
     }
     Bundle merged;
+    std::string merge_note;
     if (strategy == ConflictStrategy::Merge) {
       merged = MergeBundles(conflict_local_, conflict_remote_,
-                            conflict_remote_device_);
+                            conflict_remote_device_, &merge_note,
+                            now_ms / 1000);
       if (!ValidateBundle(merged, &err)) {
         WipeBundle(&merged);
         return Fail(SyncError::InvalidBundle,
-                    err.empty() ? "合并结果不合法" : err);
+                    merge_note.empty()
+                        ? (err.empty() ? "合并结果不合法" : err)
+                        : merge_note);
       }
       if (!apply_ || !apply_(merged, /*keep_both_backup=*/true, &err)) {
         WipeBundle(&merged);
@@ -1812,6 +2222,11 @@ class SyncEngine {
     // 合并/保留本地后上传覆盖远端（以冲突时远端 revision 为前置条件）。
     SyncError e = UploadBundle(merged, base_revision, now_ms);
     WipeBundle(&merged);
+    if (e == SyncError::Ok && conflict_resolved_) conflict_resolved_();
+    if (e == SyncError::Ok && !merge_note.empty()) {
+      // 合并成功但有明示事项（如墓碑超限丢最旧）：不吞掉。
+      last_message_ = merge_note;
+    }
     return e;
   }
 
@@ -1914,6 +2329,13 @@ class SyncEngine {
     if (e == SyncError::Unauthorized) {
       return Fail(e, "登录已失效，请重新登录后再同步");
     }
+    if (e == SyncError::Permanent) {
+      // 永久 4xx：重试也不会成功，停自动重试（Failed 态
+      // Tick 不再入队）并明示，dirty 队列保留待手动同步。
+      return Fail(e,
+                  "同步服务拒绝了请求（永久错误），已停止自动重试。"  // i18n-exempt: pure engine status
+                  "请检查同步服务地址与版本，或升级应用后手动同步。");  // i18n-exempt: pure engine status
+    }
     if (e == SyncError::Conflict) {
       // revision 前置条件失败：下一轮 SyncNow 会拉元数据走冲突判定。
       state_.dirty = true;
@@ -1924,6 +2346,61 @@ class SyncEngine {
       return e;
     }
     return Fail(e, "同步失败");
+  }
+
+  // 改口令未确认核对：云端 revision 未变 = 上传没落云，云端仍是
+  // 旧口令信封，当前口令试解密通过即现行口令，清 pending 继续；
+  // revision 已变 = 新信封可能已落云，当前口令能解开才清 pending
+  // 并采纳 revision，解不开停同步明示用新口令解锁，绝不上传覆盖。
+  SyncError ReconcilePassphraseChange(const RemoteMeta& remote,
+                                      long long now_ms) {
+    if (!remote.exists) {
+      state_.passphrase_change_pending = false;
+      state_.pending_upload_vv.clear();
+      Persist();
+      return SyncError::Ok;
+    }
+    std::string envelope;
+    RemoteMeta dl_meta;
+    const SyncError dl_err = transport_->Download(&envelope, &dl_meta);
+    if (dl_err != SyncError::Ok) {
+      SecureWipe(&envelope);
+      return HandleTransportError(dl_err, now_ms);
+    }
+    Bundle bundle;
+    EnvelopeMeta meta;
+    std::string err;
+    const SyncError dec_err =
+        DecryptEnvelope(envelope, passphrase_, crypto_, &bundle, &meta,
+                        &err);
+    SecureWipe(&envelope);
+    WipeBundle(&bundle);
+    if (dec_err != SyncError::Ok) {
+      return Fail(SyncError::Locked,
+                  "上次更换同步口令的结果未确认，云端信封无法用当前"  // i18n-exempt: pure engine status
+                  "口令解开，已暂停自动同步以免覆盖云端。请用更换后的"  // i18n-exempt: pure engine status
+                  "新口令解锁后再同步。");  // i18n-exempt: pure engine status
+    }
+    if (remote.revision != state_.base_revision &&
+        meta.vv != state_.pending_upload_vv) {
+      // 云端已变但信封 vv 不是我改口令那次上传的向量：他端
+      // 在改口令期间上传过。绝不合并采纳后静默覆盖他端——
+      // 转冲突保留两份等用户选（当前口令已能解开，冲突流程
+      // 可正常解密远端包）。pending 保留，冲突解决/上传成功
+      // 后由正常路径清（见 ResolveConflict/UploadBundle）。
+      return EnterConflict(remote, now_ms);
+    }
+    state_.passphrase_change_pending = false;
+    state_.pending_upload_vv.clear();
+    if (remote.revision != state_.base_revision) {
+      // 自己改口令的新信封已落云（vv 完全相等）且当前口令
+      // 可解：采纳云端向量/revision，本地 dirty 保留走
+      // 正常裁决。
+      state_.vv = MergeVersionVectors(state_.vv, meta.vv);
+      state_.base_revision = remote.revision;
+    }
+    Persist();
+    return SyncError::Ok;
   }
 
   SyncError UploadLocal(const std::string& base_revision, long long now_ms) {
@@ -1969,6 +2446,10 @@ class SyncEngine {
     state_.attempts = 0;
     state_.next_retry_ms = 0;
     state_.queued_at_ms = 0;
+    // 上传成功即现行口令已确认落云，改口令待确认状态解除
+    // （含 reconcile 转冲突后经 Resolve 上传的路径）。
+    state_.passphrase_change_pending = false;
+    state_.pending_upload_vv.clear();
     BindCurrentAccountIfPending();
     Persist();
     const SyncError synced = MarkSynced();
@@ -2011,6 +2492,7 @@ class SyncEngine {
       return Fail(SyncError::InvalidEnvelope,
                   "云端元数据与信封版本不一致，已拒绝恢复");  // i18n-exempt: pure engine status
     }
+    const bool legacy_remote = bundle.missing_tombstones;
     const bool ok = apply_ && apply_(bundle, /*keep_both_backup=*/true, &err);
     WipeBundle(&bundle);
     if (!ok) {
@@ -2027,7 +2509,13 @@ class SyncEngine {
     // （待重新确认时这是用户明确确认的绑定路径，enabled 不变）。
     BindCurrentAccountIfPending();
     Persist();
-    return MarkSynced();
+    const SyncError synced = MarkSynced();
+    if (legacy_remote) {
+      last_message_ =
+          "检测到另一台设备仍是旧版本（同步包无删除记录），"  // i18n-exempt: pure engine status
+          "请尽快升级该设备，否则已删除的主机/命令可能重新出现。";  // i18n-exempt: pure engine status
+    }
+    return synced;
   }
 
   // 进入冲突：下载远端信封解密留存 + 采集本地包留存，两份都保留，
@@ -2057,6 +2545,7 @@ class SyncEngine {
       return Fail(SyncError::InvalidEnvelope,
                   "云端元数据与信封版本不一致，已拒绝合并");  // i18n-exempt: pure engine status
     }
+    const bool legacy_remote = remote_bundle.missing_tombstones;
     Bundle local_bundle;
     if (!collect_ || !collect_(&local_bundle, &err)) {
       SecureWipe(&envelope);
@@ -2078,6 +2567,11 @@ class SyncEngine {
     pending_bind_on_resolve_ = state_.needs_reconfirm;
     last_error_ = SyncError::Conflict;
     last_message_ = "本地与云端都有修改，已保留两份，请选择合并方式";
+    if (legacy_remote && !conflict_local_.store.tombstones.empty()) {
+      last_message_ +=
+          "。注意：另一台设备仍是旧版本（无删除记录），请尽快"  // i18n-exempt: pure engine status
+          "升级该设备，否则已删除的主机/命令可能重新出现";  // i18n-exempt: pure engine status
+    }
     sync_state_ = SyncState::Conflict;
     Persist();
     return SyncError::Conflict;
@@ -2101,6 +2595,7 @@ class SyncEngine {
   PersistFn persist_;
   ConflictCopyFn conflict_copy_;
   MaterializeFn materialize_;
+  ConflictResolvedFn conflict_resolved_;
   bool cloud_check_pending_ = false;
   bool migrated_auto_sync_ = false;
   bool reconfirm_dirty_ = false;
@@ -2182,6 +2677,9 @@ struct UiSnapshot {
   bool cloud_check_pending = false;  // 启动/解锁后待查云端新版
   bool migrated_auto_sync = false;   // 存量迁移开启，UI 一次性提示
   std::string base_revision;
+  // 本地私钥备份滞留数（.conflict-*/pruned-backup/冲突信封），
+  // 同步弹窗明示并提供清理入口；-1 = 未统计。
+  int key_backup_count = -1;
 };
 
 // UI 配置入口（进程启动时调用一次；重建引擎会清驻内存口令，
@@ -2213,5 +2711,10 @@ SyncError SshSyncUiChangePassphrase(const std::string& new_passphrase,
 SyncError SshSyncUiPullNow(long long now_ms);
 SyncError SshSyncUiResolveConflict(ConflictStrategy strategy, long long now_ms);
 std::string SshSyncUiLastMessage();
+// 清理本地私钥备份（保留策略外的 .conflict-*/pruned-backup 与
+// 冲突信封副本），返回删除数量；同步弹窗入口调用，用户确认后。
+int SshSyncUiCleanupKeyBackups();
+// api_base 变化时重配传输（保留口令/状态）；返回是否已重配。
+bool SshSyncUiReconfigureBaseUrl(const std::string& base_url);
 
 }  // namespace sshsync

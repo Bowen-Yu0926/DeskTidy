@@ -6,6 +6,7 @@
 #include "ssh_core.h"
 
 #include <cstdio>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -934,6 +935,229 @@ void TestBenchmarkRound() {
         "keygen comment space rejected");
 }
 
+void TestAudit6Core() {
+  // 落盘文件名净化：穿越/ADS/非法字符/保留名/尾点空格
+  Check(sshcore::SanitizeLocalFileName("../../evil.txt") == "evil.txt",
+        "sanitize traversal");
+  Check(sshcore::SanitizeLocalFileName("..\\..\\evil.txt") == "evil.txt",
+        "sanitize backslash traversal");
+  Check(sshcore::SanitizeLocalFileName("a:b*c?d\"e<f>g|h.txt") ==
+            "a_b_c_d_e_f_g_h.txt",
+        "sanitize illegal chars");
+  Check(sshcore::SanitizeLocalFileName("file.txt:ads") == "file.txt_ads",
+        "sanitize ads colon");
+  Check(sshcore::SanitizeLocalFileName("CON") == "_CON",
+        "sanitize reserved");
+  Check(sshcore::SanitizeLocalFileName("nul.txt") == "_nul.txt",
+        "sanitize reserved with ext");
+  Check(sshcore::SanitizeLocalFileName("com1.log") == "_com1.log",
+        "sanitize reserved com");
+  Check(sshcore::SanitizeLocalFileName("name...   ") == "name",
+        "sanitize trailing dots spaces");
+  Check(sshcore::SanitizeLocalFileName("..") == "download",
+        "sanitize dotdot fallback");
+  Check(sshcore::SanitizeLocalFileName("") == "download",
+        "sanitize empty fallback");
+  Check(sshcore::SanitizeLocalFileName("normal file (1).tar.gz") ==
+            "normal file (1).tar.gz",
+        "sanitize keeps normal");
+  // 连接指纹：关键字段变化即变
+  sshcore::SshHost h;
+  h.host = "example.com";
+  h.port = 22;
+  h.user = "alice";
+  h.auth_mode = "key";
+  h.identity_file = "C:\\keys\\id";
+  const std::string fp = sshcore::HostConnectionFingerprint(h);
+  sshcore::SshHost h2 = h;
+  h2.host = "other.example.com";
+  Check(sshcore::HostConnectionFingerprint(h2) != fp,
+        "fingerprint host change");
+  h2 = h; h2.port = 2200;
+  Check(sshcore::HostConnectionFingerprint(h2) != fp,
+        "fingerprint port change");
+  h2 = h; h2.jump = "jump.example.com";
+  Check(sshcore::HostConnectionFingerprint(h2) != fp,
+        "fingerprint jump change");
+  h2 = h; h2.name = "renamed";
+  Check(sshcore::HostConnectionFingerprint(h2) == fp,
+        "fingerprint ignores display name");
+  // 私钥头校验
+  Check(sshcore::LooksLikePrivateKey(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n"),
+        "private key header ok");
+  Check(!sshcore::LooksLikePrivateKey("hello world\n"),
+        "private key header rejects text");
+  Check(!sshcore::LooksLikePrivateKey(
+            "x-----BEGIN OPENSSH PRIVATE KEY-----\n"),
+        "private key header must be at start");
+  // 续传元数据往返与比对
+  sshcore::ResumeMeta meta{"/srv/a b.txt", 1000, "Jan  2 03:04"};
+  sshcore::ResumeMeta back;
+  Check(sshcore::ParseResumeMeta(sshcore::SerializeResumeMeta(meta),
+                                 &back) &&
+            back.remote_path == meta.remote_path &&
+            back.total_size == 1000,
+        "resume meta roundtrip");
+  Check(sshcore::ResumeMetaMatches(back, "/srv/a b.txt", 1000,
+                                   "Jan  2 03:04", 400),
+        "resume meta matches");
+  Check(!sshcore::ResumeMetaMatches(back, "/srv/a b.txt", 2000,
+                                    "Jan  2 03:04", 400),
+        "resume meta size mismatch");
+  Check(!sshcore::ResumeMetaMatches(back, "/srv/a b.txt", 1000,
+                                    "Feb  3 04:05", 400),
+        "resume meta mtime mismatch");
+  Check(!sshcore::ResumeMetaMatches(back, "/srv/a b.txt", 0, "", 400),
+        "resume meta unknown size no resume");
+  // ParseStore 数值范围：double cast UB 防护
+  sshcore::StoreData out;
+  Check(!sshcore::ParseStore(
+            "{\"hosts\":[{\"id\":\"a\",\"name\":\"n\",\"host\":\"h\","
+            "\"port\":1e30}]}", &out),
+        "parse store huge port rejected");
+  Check(!sshcore::ParseStore(
+            "{\"hosts\":[{\"id\":\"a\",\"name\":\"n\",\"host\":\"h\","
+            "\"port\":22.5}]}", &out),
+        "parse store fractional port rejected");
+  Check(!sshcore::ParseStore(
+            "{\"hosts\":[{\"id\":\"a\",\"name\":\"n\",\"host\":\"h\","
+            "\"last_connected\":-5}]}", &out),
+        "parse store negative timestamp rejected");
+  // updated_at + tombstone 往返
+  sshcore::StoreData data;
+  sshcore::SshHost host;
+  host.id = "abc";
+  host.name = "n";
+  host.host = "example.com";
+  const long long now_ts =
+      static_cast<long long>(std::time(nullptr));
+  host.updated_at = now_ts - 300;
+  data.hosts.push_back(host);
+  data.commands.push_back(
+      sshcore::CommonCommand{"c1", "ls", "ls -la", now_ts - 200});
+  data.tombstones.push_back(
+      sshcore::Tombstone{"dead1", now_ts - 100, "host"});
+  sshcore::StoreData restored;
+  Check(sshcore::ParseStore(sshcore::SerializeStore(data), &restored) &&
+            restored.hosts.size() == 1 &&
+            restored.hosts[0].updated_at == now_ts - 300 &&
+            restored.commands.size() == 1 &&
+            restored.commands[0].updated_at == now_ts - 200 &&
+            restored.tombstones.size() == 1 &&
+            restored.tombstones[0].id == "dead1" &&
+            restored.tombstones[0].kind == "host",
+        "updated_at tombstone roundtrip");
+  // 老库无 tombstones/updated_at 默认空/0
+  sshcore::StoreData legacy;
+  Check(sshcore::ParseStore("{\"hosts\":[]}", &legacy) &&
+            legacy.tombstones.empty(),
+        "legacy store no tombstones ok");
+}
+
+void TestAudit7Core() {
+  const long long now = 1800000000LL;
+  // config 叠加面钉死：ssh 全项、scp 无 RemoteCommand、
+  // jump 空钉 ProxyJump=none、表单跳板不误伤、key 钉 IdentityAgent
+  sshcore::SshHost h;
+  h.id = "h1"; h.name = "n"; h.host = "example.com"; h.port = 22;
+  h.user = "alice"; h.auth_mode = "key";
+  h.identity_file = "C:\\keys\\id";
+  const auto ssh_args = sshcore::BuildSshArgs("ssh.exe", h);
+  for (const char* opt : {"PermitLocalCommand=no", "ForwardX11=no",
+                          "ForwardX11Trusted=no", "ControlMaster=no",
+                          "ClearAllForwardings=no",
+                          "CanonicalizeHostname=no", "RemoteCommand=none",
+                          "ProxyCommand=none", "ProxyJump=none",
+                          "IdentityAgent=none"}) {
+    Check(ArgvHas(ssh_args, opt), opt);
+  }
+  const auto scp_args = sshcore::BuildScpUploadArgs(
+      "scp.exe", h, {"C:\\tmp\\a.txt"}, "");
+  Check(ArgvHas(scp_args, "PermitLocalCommand=no") &&
+            !ArgvHas(scp_args, "RemoteCommand=none"),
+        "scp pins without RemoteCommand");
+  sshcore::SshHost hj = h;
+  hj.jump = "bastion.example.com";
+  const auto jump_args = sshcore::BuildSshArgs("ssh.exe", hj);
+  Check(ArgvHas(jump_args, "-J") &&
+            ArgvHas(jump_args, "bastion.example.com") &&
+            ArgvHas(jump_args, "ProxyCommand=none") &&
+            !ArgvHas(jump_args, "ProxyJump=none"),
+        "form jump kept, config proxy pinned");
+  sshcore::SshHost hp = h;
+  hp.auth_mode = "password";
+  Check(!ArgvHas(sshcore::BuildSshArgs("ssh.exe", hp),
+                 "IdentityAgent=none"),
+        "password mode no IdentityAgent pin");
+  // 墓碑统一入口：去重/过期/超限丢最旧
+  std::vector<sshcore::Tombstone> tombs;
+  sshcore::AddTombstone(&tombs, "host", "a", now - 10, now);
+  sshcore::AddTombstone(&tombs, "host", "a", now - 5, now);
+  sshcore::AddTombstone(&tombs, "command", "a", now - 5, now);
+  Check(tombs.size() == 2, "tombstone dedup by kind+id");
+  sshcore::AddTombstone(&tombs, "host", "old",
+                        now - sshcore::kTombstoneRetentionSec - 1, now);
+  Check(tombs.size() == 2, "tombstone expired dropped");
+  std::vector<sshcore::Tombstone> many;
+  for (size_t i = 0; i < sshcore::kMaxTombstones + 5; ++i) {
+    many.push_back(sshcore::Tombstone{
+        "id" + std::to_string(i), now - 10000 + static_cast<long long>(i),
+        "host"});
+  }
+  const auto pruned = sshcore::PruneTombstones(&many, now);
+  Check(many.size() == sshcore::kMaxTombstones &&
+            pruned.dropped_oldest == 5,
+        "tombstone over cap drops oldest counted");
+  // 未来时间戳钳制 + ParseStore 入站钳制/超限墓碑自愈
+  Check(sshcore::ClampFutureTimestamp(now + 99999, now) == now + 300,
+        "future timestamp clamped");
+  Check(sshcore::ClampFutureTimestamp(now + 100, now) == now + 100,
+        "near future within slack kept");
+  sshcore::StoreData parsed;
+  bool had_tombs = true;
+  Check(sshcore::ParseStore(
+            "{\"hosts\":[{\"id\":\"x\",\"name\":\"n\","
+            "\"host\":\"example.com\",\"updated_at\":4102444800}]}",
+            &parsed, now, &had_tombs) &&
+            parsed.hosts[0].updated_at == now + 300 && !had_tombs,
+        "parse store clamps future, reports missing tombstones");
+  std::string big = "{\"hosts\":[],\"tombstones\":[";
+  for (size_t i = 0; i < sshcore::kMaxTombstones + 10; ++i) {
+    if (i) big += ",";
+    big += "{\"id\":\"t" + std::to_string(i) +
+           "\",\"deleted_at\":" +
+           std::to_string(now - 10000 + static_cast<long long>(i)) +
+           ",\"kind\":\"host\"}";
+  }
+  big += "]}";
+  Check(sshcore::ParseStore(big, &parsed, now) &&
+            parsed.tombstones.size() == sshcore::kMaxTombstones,
+        "parse store over-cap tombstones self-heals");
+  // id 字符集
+  Check(sshcore::IsValidSyncId("abc-123_X.y"), "sync id ok");
+  Check(!sshcore::IsValidSyncId("a/b"), "sync id slash rejected");
+  Check(!sshcore::IsValidSyncId(""), "sync id empty rejected");
+  Check(!sshcore::IsValidSyncId(std::string(129, 'a')),
+        "sync id too long rejected");
+  // 净化 UTF-16 封顶 240：星平面字符每字 2 单元
+  std::string astral;
+  for (int i = 0; i < 200; ++i) astral += "\xF0\x9F\x98\x80";
+  astral += ".txt";
+  const std::string clean = sshcore::SanitizeLocalFileName(astral);
+  // 118 个星平面字 (236 单元) + .txt (4) = 240
+  Check(clean.size() == 118 * 4 + 4, "sanitize utf16 unit cap 240");
+  // 版本标记锚定
+  Check(sshcore::IsSftpVersionMarker("SFTP protocol version 3"),
+        "version marker ok");
+  Check(!sshcore::IsSftpVersionMarker("SFTP protocol version x"),
+        "version marker forged name rejected");
+  Check(!sshcore::IsSftpVersionMarker("SFTP protocol version 3x"),
+        "version marker trailing junk rejected");
+  Check(!sshcore::IsSftpVersionMarker("SFTP protocol version "),
+        "version marker empty rejected");
+}
+
 int main() {
   TestValidation();
   TestArgv();
@@ -945,6 +1169,8 @@ int main() {
   TestCommonCommands();
   TestSftp();
   TestBenchmarkRound();
+  TestAudit6Core();
+  TestAudit7Core();
   std::printf("test_ssh_core: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

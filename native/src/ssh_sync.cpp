@@ -25,8 +25,11 @@
 #include "ssh_store.h"
 #include "update_release_guard.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <map>
+#include <vector>
 #else
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -322,30 +325,51 @@ HttpTransport::HttpTransport(std::string base_url,
 #ifdef _WIN32
 namespace {
 
-// HTTPS 强制；http 仅 loopback（开发联调）。按解析出的主机名精确
-// 判断——前缀判断会被 http://127.0.0.1.evil.example 这类主机绕过，
-// 把 Bearer <redacted> 明文发到外部（与 vault_http 的口径一致）。
+// HTTPS 强制；http 仅 127.0.0.1/::1 字面量（开发联调，
+// localhost 可被 hosts/DNS 改道，不放行）。按解析出的主机名
+// 精确判断——前缀判断会被 http://127.0.0.1.evil.example
+// 这类主机绕过，把 Bearer <redacted> 明文发到外部。userinfo/query/
+// fragment 一律拒绝：userinfo 会把凭据形态混进地址、query/
+// fragment 会被拼进请求目标改道接口路径，都不是合法 api_base。
 bool BaseUrlAllowed(const std::string& base) {
+  if (base.find_first_of("?#") != std::string::npos) return false;
   const std::wstring url = WidenUtf8(base);
   URL_COMPONENTS parts{};
   parts.dwStructSize = sizeof(parts);
   wchar_t host[256] = {};
+  wchar_t user[256] = {};
+  wchar_t pass[256] = {};
+  wchar_t extra[64] = {};
   parts.lpszHostName = host;
   parts.dwHostNameLength = 256;
+  parts.lpszUserName = user;
+  parts.dwUserNameLength = 256;
+  parts.lpszPassword = pass;
+  parts.dwPasswordLength = 256;
+  parts.lpszExtraInfo = extra;
+  parts.dwExtraInfoLength = 64;
   if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts) || host[0] == L'\0') {
+    return false;
+  }
+  if (user[0] != L'\0' || pass[0] != L'\0' || extra[0] != L'\0') {
     return false;
   }
   if (parts.nScheme == INTERNET_SCHEME_HTTPS) return true;
   if (parts.nScheme != INTERNET_SCHEME_HTTP) return false;
-  return _wcsicmp(host, L"localhost") == 0 ||
-         wcscmp(host, L"127.0.0.1") == 0 || wcscmp(host, L"::1") == 0;
+  return wcscmp(host, L"127.0.0.1") == 0 || wcscmp(host, L"::1") == 0;
 }
 
 SyncError MapHttpStatus(DWORD status) {
   if (status == 401 || status == 403) return SyncError::Unauthorized;
   if (status == 409 || status == 412) return SyncError::Conflict;
   if (status == 413) return SyncError::TooLarge;
-  if (status == 429 || status >= 500) return SyncError::ServerError;
+  // 408/429 与 5xx 是暂时性，进离线队列退避重试；其余 4xx
+  // （400/404/405/410/422 等）重试也不会成功，归 Permanent
+  // 停自动重试并明示，不让离线队列无限空转。
+  if (status == 408 || status == 429 || status >= 500) {
+    return SyncError::ServerError;
+  }
+  if (status >= 400 && status < 500) return SyncError::Permanent;
   return SyncError::ServerError;
 }
 
@@ -637,9 +661,9 @@ bool CollectLocalBundle(Bundle* out, std::string* err) {
   std::map<std::string, std::string> path_to_name;
   std::map<std::string, std::string> name_to_sha;  // 只存哈希，不留明文副本
   for (sshcore::SshHost& host : bundle.store.hosts) {
-    if (sshcore::EffectiveAuthMode(host) == "password") {
-      // 密码模式残留私钥路径不采集上云（argv 本就忽略它），
-      // 包内清掉引用，避免用户以为已停用的私钥长期留云端。
+    if (sshcore::EffectiveAuthMode(host) != "key") {
+      // 密码/agent 模式残留私钥路径不采集上云（argv 本就忽略
+      // 它），包内清掉引用，避免用户以为已停用的私钥长期留云端。
       host.identity_file.clear();
       continue;
     }
@@ -655,6 +679,16 @@ bool CollectLocalBundle(Bundle* out, std::string* err) {
       WipeBundle(&bundle);
       if (err) {
         *err = "主机「" + host.name + "」的私钥文件读不出，已取消同步";
+      }
+      return false;
+    }
+    if (!sshcore::LooksLikePrivateKey(content)) {
+      // identity_file 误指普通文件：拒绝当私钥上云/托管。
+      SecureWipe(&content);
+      WipeBundle(&bundle);
+      if (err) {
+        *err = "主机「" + host.name +  // i18n-exempt: engine status, same class as baseline sync errors
+               "」的私钥文件不是私钥格式，已取消同步";  // i18n-exempt: engine status
       }
       return false;
     }
@@ -783,6 +817,7 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
     }
   }
   PruneManagedKeys(store.data);
+  PruneKeyBackups();
   return true;
 }
 
@@ -834,6 +869,90 @@ void PruneManagedKeys(const sshcore::StoreData& data) {
   FindClose(find);
 }
 
+// 私钥备份保留策略：.conflict-* 与 pruned-backup 明文备份只增
+// 不删会长期滞留。按原钥名分组，每钥只留最近 1 份且不超过
+// 30 天，其余删除；冲突信封副本在冲突解决后由回调删除。
+// CountKeyBackups 供同步弹窗明示数量，CleanupKeyBackups 为
+// 用户确认后的全量清理入口。
+struct KeyBackupFile {
+  std::wstring path;
+  std::string group;      // 原钥名
+  long long mtime = 0;    // unix 秒
+};
+std::vector<KeyBackupFile> ListKeyBackups() {
+  std::vector<KeyBackupFile> out;
+  auto scan = [&out](const std::wstring& dir, bool pruned) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = FindFirstFileW(JoinPath(dir, L"*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      const std::string name = NarrowUtf8(fd.cFileName);
+      std::string group;
+      if (pruned) {
+        // <原名>.<unix>-<6hex>
+        const size_t dot = name.rfind('.');
+        if (dot == std::string::npos) continue;
+        group = name.substr(0, dot);
+      } else {
+        const size_t at = name.find(".conflict-");
+        if (at == std::string::npos) continue;
+        group = name.substr(0, at);
+      }
+      ULARGE_INTEGER ticks;
+      ticks.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+      ticks.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+      const long long mtime = static_cast<long long>(
+          ticks.QuadPart / 10000000ULL - 11644473600ULL);
+      out.push_back(KeyBackupFile{JoinPath(dir, fd.cFileName), group,
+                                  mtime});
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+  };
+  scan(SshKeysDir(), false);
+  scan(JoinPath(SshKeysDir(), L"pruned-backup"), true);
+  return out;
+}
+int CountKeyBackups() {
+  int n = static_cast<int>(ListKeyBackups().size());
+  if (GetFileAttributesW(ConflictCopyPath().c_str()) !=
+      INVALID_FILE_ATTRIBUTES) {
+    ++n;
+  }
+  return n;
+}
+void PruneKeyBackups() {
+  const long long now = static_cast<long long>(std::time(nullptr));
+  std::map<std::string, std::vector<KeyBackupFile>> by_group;
+  for (const KeyBackupFile& f : ListKeyBackups()) {
+    by_group[f.group].push_back(f);
+  }
+  for (auto& kv : by_group) {
+    std::vector<KeyBackupFile>& files = kv.second;
+    std::sort(files.begin(), files.end(),
+              [](const KeyBackupFile& a, const KeyBackupFile& b) {
+                return a.mtime > b.mtime;
+              });
+    for (size_t i = 0; i < files.size(); ++i) {
+      const bool keep = i == 0 && now - files[i].mtime <= 30LL * 24 * 3600;
+      if (!keep) DeleteFileW(files[i].path.c_str());
+    }
+  }
+}
+int CleanupKeyBackups() {
+  int deleted = 0;
+  for (const KeyBackupFile& f : ListKeyBackups()) {
+    if (DeleteFileW(f.path.c_str())) ++deleted;
+  }
+  if (DeleteFileW(ConflictCopyPath().c_str())) ++deleted;
+  DeleteFileW((ConflictCopyPath() + L".bak").c_str());
+  return deleted;
+}
+void DeleteConflictCopy() {
+  DeleteFileW(ConflictCopyPath().c_str());
+  DeleteFileW((ConflictCopyPath() + L".bak").c_str());
+}
+
 // 上传成功后托管：包内私钥写 ssh_keys\（ACL 仅当前用户），
 // 主机 identity_file 改指托管副本。之后连接读托管副本（云端
 // 同步的同一把），用户原选本地文件移动/删除不影响；本地新
@@ -862,18 +981,33 @@ bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
     name_to_path[key.name] = path;
   }
   const std::string prefix = kBundleKeyPrefix;
+  std::map<std::string, const std::string*> name_to_content;
+  for (const KeyFile& key : bundle.keys) {
+    name_to_content[key.name] = &key.content;  // 指针不复制私钥明文
+  }
   bool changed = false;
   for (const sshcore::SshHost& bundled : bundle.store.hosts) {
     if (bundled.identity_file.rfind(prefix, 0) != 0) continue;
-    const auto it =
-        name_to_path.find(bundled.identity_file.substr(prefix.size()));
+    const std::string key_name =
+        bundled.identity_file.substr(prefix.size());
+    const auto it = name_to_path.find(key_name);
     if (it == name_to_path.end()) continue;
     for (sshcore::SshHost& host : store.data.hosts) {
-      if (host.id == bundled.id &&
-          host.identity_file != NarrowUtf8(it->second)) {
-        host.identity_file = NarrowUtf8(it->second);
-        changed = true;
+      if (host.id != bundled.id ||
+          host.identity_file == NarrowUtf8(it->second)) {
+        continue;
       }
+      // 改指前比对采集源：上传期间用户已换选另一把私钥时，
+      // 当前 identity 与包内钥（名=源 basename+内容哈希）对
+      // 不上，绝不把新选路径改回旧钥托管副本。
+      const auto content = name_to_content.find(key_name);
+      if (content == name_to_content.end() ||
+          MakeBundleKeyName(host.identity_file, *content->second) !=
+              key_name) {
+        continue;
+      }
+      host.identity_file = NarrowUtf8(it->second);
+      changed = true;
     }
   }
   if (changed && !store.Save(/*allow_empty=*/false)) {
@@ -881,6 +1015,7 @@ bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
     return false;
   }
   PruneManagedKeys(store.data);
+  PruneKeyBackups();
   return true;
 }
 
@@ -920,6 +1055,7 @@ struct GlobalSync {
     snap.cloud_check_pending = engine->cloud_check_pending();
     snap.migrated_auto_sync = engine->migrated_auto_sync();
     snap.base_revision = engine->persisted().base_revision;
+    snap.key_backup_count = CountKeyBackups();
     std::lock_guard<std::mutex> lock(snap_mutex);
     snap.busy = snapshot.busy;
     snapshot = std::move(snap);
@@ -964,11 +1100,15 @@ struct GlobalSync {
     if (!IsValidDeviceId(state.device_id)) {
       state.device_id = NewSshHostId();
     }
-    if (ui_configured && !ui_cfg.base_url.empty()) {
-      state.base_url = ui_cfg.base_url;
-    }
+    // 启动时 api_base 与持久化 base_url 不一致 = 换源：先按
+    // 持久化状态建引擎，Restore 后经 UpdateBaseUrl 走
+    // needs_reconfirm 对账，不静默沿用旧源 vv/revision。
+    const std::string persisted_base_url = state.base_url;
+    const std::string effective_base_url =
+        (ui_configured && !ui_cfg.base_url.empty()) ? ui_cfg.base_url
+                                                    : state.base_url;
     transport.reset(
-        new HttpTransport(state.base_url, ui_cfg.token_provider));
+        new HttpTransport(effective_base_url, ui_cfg.token_provider));
     engine.reset(new SyncEngine(
         crypto.get(), transport.get(), CollectLocalBundle,
         ApplyBundleToLocal,
@@ -982,7 +1122,11 @@ struct GlobalSync {
                               /*keep_bak=*/true, /*restrict_owner=*/true);
         }));
     engine->SetMaterializeFn(MaterializeUploadedBundle);
+    engine->SetConflictResolvedFn([] { DeleteConflictCopy(); });
     engine->RestoreState(state);
+    if (effective_base_url != persisted_base_url) {
+      engine->UpdateBaseUrl(effective_base_url);
+    }
     // 启动即与当前登录账号对账：状态绑的是旧账号（或老文件无
     // account）时当场重置并要求重新确认，不等首次同步。
     if (ui_configured && ui_cfg.account_known) {
@@ -1177,6 +1321,37 @@ SyncError SshSyncUiResolveConflict(ConflictStrategy strategy,
 
 std::string SshSyncUiLastMessage() { return SshSyncUiSnapshot().message; }
 
+int SshSyncUiCleanupKeyBackups() {
+  GlobalSync& g = Global();
+  std::lock_guard<std::mutex> lock(g.mutex);
+  const int deleted = CleanupKeyBackups();
+  if (g.engine) g.RefreshSnapshotLocked();
+  LogLineA("[ssh-sync] key backups cleaned=%d", deleted);
+  return deleted;
+}
+
+bool SshSyncUiReconfigureBaseUrl(const std::string& base_url) {
+  if (base_url.empty()) return false;
+  GlobalSync& g = Global();
+  std::lock_guard<std::mutex> lock(g.mutex);
+  if (g.ui_configured && g.ui_cfg.base_url == base_url && g.engine) {
+    return false;
+  }
+  g.ui_cfg.base_url = base_url;
+  g.ui_configured = true;
+  g.EnsureEngine();
+  // 换传输不重建引擎：驻内存口令、vv、dirty 全部保留。
+  auto transport =
+      std::unique_ptr<HttpTransport>(
+          new HttpTransport(base_url, g.ui_cfg.token_provider));
+  g.engine->SetTransport(transport.get());
+  g.transport = std::move(transport);
+  g.engine->UpdateBaseUrl(base_url);
+  g.RefreshSnapshotLocked();
+  LogLineA("[ssh-sync] base_url reconfigured");
+  return true;
+}
+
 #else  // !_WIN32：UI 挂点仅 Windows，Linux 测试直接用 SyncEngine
 
 void SshSyncUiConfigure(const UiConfig&) {}
@@ -1203,6 +1378,8 @@ SyncError SshSyncUiResolveConflict(ConflictStrategy, long long) {
   return SyncError::NotConfigured;
 }
 std::string SshSyncUiLastMessage() { return {}; }
+int SshSyncUiCleanupKeyBackups() { return 0; }
+bool SshSyncUiReconfigureBaseUrl(const std::string&) { return false; }
 
 #endif  // _WIN32
 

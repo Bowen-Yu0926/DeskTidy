@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-2ldQkkpIE8U1+txA9AIRmcXm1/jFHR3q50w8oEC9pbU='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-PBclwE90qmduoS5DNM3h+S2gwpdD6u7o9DOSma2MxSU='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -18,8 +18,8 @@
     --ink:#e6edf3;
     --muted:#8b949e;
     --accent:#4ea1f3;
-    --accent-fill:#2f81f7;
-    --accent-hover:#3d8bfd;
+    --accent-fill:#1F6FEB;
+    --accent-hover:#2A74DE;
     --accent-ink:#ffffff;
     --accent-text:#79c0ff;
     --plate:rgba(78,161,243,.16);
@@ -49,7 +49,7 @@
     border:1px solid var(--border-strong);border-radius:6px;padding:7px 10px;
     outline:none;transition:border-color .14s ease,box-shadow .14s ease,background .14s ease;
   }
-  input::placeholder,textarea::placeholder{color:rgba(139,148,158,.68)}
+  input::placeholder,textarea::placeholder{color:rgba(139,148,158,.85)}
   input:hover,select:hover,textarea:hover{border-color:rgba(255,255,255,.22)}
   input:focus,select:focus,textarea:focus{
     border-color:var(--accent);
@@ -63,8 +63,9 @@
   :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
   .btn{
     padding:6px 12px;border-radius:6px;border:1px solid var(--border-strong);
-    background:var(--panel2);color:var(--ink);white-space:nowrap;
-    line-height:1.35;
+    background:var(--panel2);color:var(--ink);white-space:normal;
+    line-height:1.35;max-width:100%;overflow-wrap:anywhere;
+    text-align:center;
   }
   .btn:hover{background:#2a3240;border-color:rgba(255,255,255,.22)}
   .btn:active{background:#1e242f}
@@ -429,7 +430,8 @@
   .sftp-row .sz{width:74px;text-align:right;color:var(--muted);font-size:12px}
   .sftp-row .mt{width:96px;text-align:right;color:var(--muted);font-size:11.5px}
   .sftp-row .acts{display:none;gap:2px}
-  .sftp-row:hover .acts{display:flex}
+  .sftp-row:hover .acts,.sftp-row:focus-within .acts{display:flex}
+  .sftp-row:focus{outline:2px solid var(--accent);outline-offset:-2px}
   .sftp-row .acts button{color:var(--muted);padding:2px 6px;border-radius:4px;
     font-size:12px}
   .sftp-row .acts button:hover{color:var(--ink);background:var(--plate)}
@@ -522,10 +524,12 @@
   .auth-seg{
     display:inline-flex;gap:3px;padding:3px;border-radius:8px;
     background:var(--input-bg);border:1px solid var(--border-strong);
+    max-width:100%;flex-wrap:wrap;
   }
   .auth-seg button{
-    flex:1;padding:5px 12px;border-radius:6px;font-size:12.5px;
-    color:var(--muted);white-space:nowrap;
+    flex:1 1 auto;padding:5px 12px;border-radius:6px;font-size:12.5px;
+    color:var(--muted);white-space:normal;overflow-wrap:anywhere;
+    min-width:0;
   }
   .auth-seg button:hover{color:var(--ink);background:var(--plate-soft)}
   .auth-seg button.active{
@@ -744,6 +748,18 @@
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .sftp-bm:hover{color:var(--ink);border-color:var(--plate-edge)}
   #btn-restore-workspace{margin-top:2px}
+  /* Windows 高对比度（forced-colors）：焦点轮廓与选中态走
+     系统色，xterm 画布保持自身配色不被强制改色。 */
+  @media (forced-colors: active){
+    :focus-visible{outline:2px solid Highlight;outline-offset:1px}
+    .tab.active,.sftp-row.selected,.picker-host[aria-selected="true"],
+    .auth-seg button.active,.btn.primary{
+      background:Highlight;color:HighlightText;
+      forced-color-adjust:none;
+    }
+    .tab,.btn,input,select,textarea{border:1px solid ButtonText}
+    .xterm,.xterm canvas,.term-pane{forced-color-adjust:none}
+  }
 </style>
 </head>
 <body>
@@ -1218,7 +1234,7 @@
         </div>
         <div class="s-preview-label" data-i18n="s_preview_label">预览</div>
         <div id="s-preview" data-i18n="s_preview_text">AaBb 0123 中文预览 $ ssh example.com</div>
-        <div class="note" data-i18n="settings_note">点选即生效并保存：字体、字号、配色与光标随预设整套切换，不再单独配置。DeskTerm 配色独立于主程序桌面主题。</div>
+        <div class="note" data-i18n="settings_note">点选即生效并保存：字体、字号、配色与光标随预设整套切换，不再单独配置。DeskTerm 配色独立于主程序桌面主题。回滚行数按会话数共享预算（总计约 40000 行，单会话 2000–10000 行），会话越多单会话保留越少。</div>
       </div>
       <div class="dialog-foot">
         <button class="btn" id="btn-settings-close" data-i18n="close">关闭</button>
@@ -1330,6 +1346,12 @@
           <button class="btn" id="btn-sync-pull" data-i18n="sync_pull">从云端拉取恢复</button>
           <button class="btn" id="btn-sync-change" data-i18n="sync_change_pass">更换同步口令…</button>
           <button class="btn" id="btn-sync-lock" data-i18n="sync_lock">清除同步口令（暂停同步）</button>
+        </div>
+        <div class="sync-row">
+          <span id="sync-backup-count"></span>
+          <span class="spacer"></span>
+          <button class="btn" id="btn-sync-cleanup-backups"
+            data-i18n="sync_cleanup_backups">清理本地私钥备份</button>
         </div>
         <div class="note" data-i18n="sync_actions_note">
           「立即同步」会先与云端核对版本再上传；发现冲突时保留两份
@@ -1554,7 +1576,7 @@
           "preset_soft_desc": "低对比暖灰 · Sarasa / Consolas · 15px · 竖线光标",
           "s_preview_label": "预览",
           "s_preview_text": "AaBb 0123 中文预览 $ ssh example.com",
-          "settings_note": "点选即生效并保存：字体、字号、配色与光标随预设整套切换，不再单独配置。DeskTerm 配色独立于主程序桌面主题。",
+          "settings_note": "点选即生效并保存：字体、字号、配色与光标随预设整套切换，不再单独配置。DeskTerm 配色独立于主程序桌面主题。回滚行数按会话数共享预算（总计约 40000 行，单会话 2000–10000 行），会话越多单会话保留越少。",
           "download_dialog_title": "从服务器下载",
           "d_path": "远端路径",
           "d_path_ph": "例如 ~/backup.tar.gz 或 /var/log/app.log",
@@ -1792,6 +1814,19 @@
           "osc52_title": "远程请求写入剪贴板",
           "osc52_body": "服务器程序（如 tmux/vim）请求把 {n} 个字符写入你的本地剪贴板。允许吗？（DeskTerm 永不把本地剪贴板内容回送给服务器。）",
           "restore_workspace": "恢复上次 {n} 个会话",
+          "workspace_truncated": "（共 {total} 个，已去重并截断到 {n} 个）",
+          "broadcast_blocked": "广播已暂停发送到「{title}」：该会话停在密码/确认提示，答完后自动恢复。",
+          "broadcast_not_receiving": "未接收广播",
+          "broadcast_source_not_receiving": "当前会话未纳入广播接收集，命令只发送到当前会话（关闭再重新开启广播可纳入）。",
+          "sftp_list_truncated": "远端目录条目过多，只显示前 5000 条。",
+          "broadcast_new_session": "广播开启中：新会话默认不接收广播，需要时关闭再重新开启广播纳入。",
+          "sftp_overwrite_final": "本机已存在 {path}，下载将覆盖。确定继续吗？",
+          "sync_backup_count": "本地私钥备份 {n} 份（冲突/清理保留，自动保留每钥最近 1 份/30 天）",
+          "sync_cleanup_backups": "清理本地私钥备份",
+          "sync_cleanup_title": "清理本地私钥备份？",
+          "sync_cleanup_body": "将删除全部 {n} 份本地私钥备份（冲突副本与已清理旧钥）。当前使用的私钥不受影响，删除后不可恢复。",
+          "bookmark_save_failed": "书签保存失败（本地存储不可用或已满）。",
+          "bookmark_corrupt": "书签数据损坏，已保留原文备份，未覆盖全部书签。",
           "auto_reconnect_in": "连接已断开，{n} 秒后自动重连（第 {a} 次）…",
           "auto_reconnect_stop": "停止自动重连",
           "sftp_bookmark": "☆ 收藏",
@@ -1968,7 +2003,7 @@
           "preset_soft_desc": "Low-contrast warm gray · Sarasa / Consolas · 15px · bar cursor",
           "s_preview_label": "Preview",
           "s_preview_text": "AaBb 0123 Preview $ ssh example.com",
-          "settings_note": "Selecting applies and saves immediately: font, size, colors and cursor switch as one preset — no separate options. DeskTerm colors stay independent of the DeskTidy desktop theme.",
+          "settings_note": "Selecting applies and saves immediately: font, size, colors and cursor switch as one preset — no separate options. DeskTerm colors stay independent of the DeskTidy desktop theme. Scrollback shares a budget across sessions (about 40000 lines total, 2000-10000 per session); more sessions means less retained per session.",
           "download_dialog_title": "Download from server",
           "d_path": "Remote path",
           "d_path_ph": "e.g. ~/backup.tar.gz or /var/log/app.log",
@@ -2206,6 +2241,19 @@
           "osc52_title": "Remote clipboard write request",
           "osc52_body": "A server program (e.g. tmux/vim) wants to write {n} characters to your local clipboard. Allow? (DeskTerm never sends your clipboard to the server.)",
           "restore_workspace": "Restore last {n} session(s)",
+          "workspace_truncated": " ({total} total, deduped and capped at {n})",
+          "broadcast_blocked": "Broadcast paused for \"{title}\": it is at a password/confirm prompt; it resumes after you answer.",
+          "broadcast_not_receiving": "not receiving broadcast",
+          "broadcast_source_not_receiving": "This session is not in the broadcast receive set; the command was sent only here (toggle broadcast off/on to include it).",
+          "sftp_list_truncated": "Too many remote entries; showing the first 5000 only.",
+          "broadcast_new_session": "Broadcast is on: new sessions do not receive it by default; toggle broadcast off/on to include them.",
+          "sftp_overwrite_final": "{path} already exists locally and will be overwritten. Continue?",
+          "sync_backup_count": "{n} local private-key backup(s) (conflict/pruned; auto-keeps latest 1 per key / 30 days)",
+          "sync_cleanup_backups": "Clean up key backups",
+          "sync_cleanup_title": "Clean up local key backups?",
+          "sync_cleanup_body": "Delete all {n} local private-key backup(s) (conflict copies and pruned old keys). Keys in use are unaffected; this cannot be undone.",
+          "bookmark_save_failed": "Bookmark save failed (local storage unavailable or full).",
+          "bookmark_corrupt": "Bookmark data is corrupt; the original was backed up and not overwritten.",
           "auto_reconnect_in": "Disconnected. Auto-reconnect in {n}s (attempt {a})…",
           "auto_reconnect_stop": "Stop auto-reconnect",
           "sftp_bookmark": "☆ Bookmark",
@@ -2302,6 +2350,16 @@ let configActive = false;
 let configSnapshot = '';
 let configConnectAfterSave = false;
 let broadcastOn = false;
+// 自动重连计数按 host_id 页面级保存，跨 session 继承（重连新建
+// session 不归零）；存活满 60s 才清零。
+const reconnectByHost = new Map();  // hostId -> {attempts}
+function reconnectState(hostId) {
+  if (!reconnectByHost.has(hostId)) {
+    reconnectByHost.set(hostId, { attempts: 0 });
+  }
+  return reconnectByHost.get(hostId);
+}
+let lastOsc52At = 0;  // OSC52 确认限频，防远端刷确认框
 const collapsedGroups = new Set();
 let workspaceRestoreChecked = false;
 const sessions = new Map(); // id -> session record
@@ -2313,7 +2371,73 @@ reducedMotionMq.addEventListener('change', () => {
   sessions.forEach((s) => { s.term.options.cursorBlink = !reducedMotionMq.matches; });
 });
 let confirmCallback = null;
+const confirmQueue = [];  // 确认队列：单槽覆盖会丢先到的确认
 let toastTimer = 0;
+
+/* 通用 overlay 管理：记返回焦点、聚焦安全按钮、Tab 焦点陷阱、
+   Esc 只关最上层、关闭还原焦点、role=dialog/aria-modal。 */
+const overlayStack = [];  // {id, returnFocus}
+function overlayFocusables(el) {
+  return [...el.querySelectorAll(
+    'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]),' +
+    ' select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter((x) => x.getClientRects().length > 0);
+}
+function openOverlay(id, focusId) {
+  const el = $(id);
+  if (!el || el.classList.contains('show')) {
+    if (focusId && $(focusId)) $(focusId).focus();
+    return;
+  }
+  const dialog = el.querySelector('.dialog') || el;
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  overlayStack.push({ id, returnFocus: document.activeElement });
+  el.classList.add('show');
+  const target = (focusId && $(focusId)) ||
+    overlayFocusables(el)[0];
+  if (target) target.focus();
+}
+function closeOverlay(id) {
+  const el = $(id);
+  if (!el) return;
+  el.classList.remove('show');
+  const idx = overlayStack.map((x) => x.id).lastIndexOf(id);
+  let entry = null;
+  if (idx >= 0) entry = overlayStack.splice(idx, 1)[0];
+  if (entry && entry.returnFocus &&
+      document.contains(entry.returnFocus) &&
+      !overlayStack.length) {
+    entry.returnFocus.focus();
+  } else if (overlayStack.length) {
+    const top = $(overlayStack[overlayStack.length - 1].id);
+    const focusables = top ? overlayFocusables(top) : [];
+    if (focusables.length &&
+        !top.contains(document.activeElement)) focusables[0].focus();
+  }
+}
+function topOverlayId() {
+  return overlayStack.length
+    ? overlayStack[overlayStack.length - 1].id : null;
+}
+document.addEventListener('keydown', (ev) => {
+  const topId = topOverlayId();
+  if (!topId) return;
+  if (ev.key === 'Tab') {
+    const el = $(topId);
+    const focusables = overlayFocusables(el);
+    if (!focusables.length) { ev.preventDefault(); return; }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault(); last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault(); first.focus();
+    } else if (!el.contains(document.activeElement)) {
+      ev.preventDefault(); first.focus();
+    }
+  }
+}, true);
 
 function toast(message) {
   const el = $('toast');
@@ -2347,10 +2471,24 @@ function confirmPaste(session, text, send) {
 }
 
 function askConfirm(title, body, onYes) {
-  $('confirm-title').textContent = title;
-  $('confirm-body').textContent = body;
-  confirmCallback = onYes;
-  $('confirm-dialog').classList.add('show');
+  confirmQueue.push({ title, body, onYes });
+  showNextConfirm();
+}
+function showNextConfirm() {
+  if (confirmCallback || !confirmQueue.length) return;
+  const next = confirmQueue.shift();
+  $('confirm-title').textContent = next.title;
+  $('confirm-body').textContent = next.body;
+  confirmCallback = next.onYes;
+  // 危险确认聚焦取消（安全按钮），防回车误确认。
+  openOverlay('confirm-dialog', 'btn-confirm-no');
+}
+function resolveConfirm(yes) {
+  const cb = confirmCallback;
+  confirmCallback = null;
+  closeOverlay('confirm-dialog');
+  if (yes && cb) cb();
+  showNextConfirm();
 }
 
 /* ---------------- 主机与私钥同步 ----------------
@@ -2371,6 +2509,7 @@ function syncStateLabel(state) {
 }
 let syncState = 'none';
 let syncInfo = { state: 'none', enabled: false, unlocked: false,
+                 key_backup_count: -1,
                  dirty: false, busy: false, verified: false,
                  logged_in: false, login: '', message: '',
                  auth_expired: false, needs_reconfirm: false };
@@ -2519,6 +2658,12 @@ function renderSync() {
   $('btn-sync-lock').disabled = syncInfo.busy || !syncInfo.unlocked;
   $('btn-sync-resolve').disabled = syncInfo.busy;
   $('sync-conflict').hidden = syncInfo.state !== 'conflict';
+  const backupCount = syncInfo.key_backup_count;
+  $('sync-backup-count').textContent =
+    typeof backupCount === 'number' && backupCount >= 0
+      ? tx('sync_backup_count', { n: backupCount }) : '';
+  $('btn-sync-cleanup-backups').disabled =
+    !(typeof backupCount === 'number' && backupCount > 0);
 }
 
 function clearSyncPass() {
@@ -2538,7 +2683,7 @@ function openSyncDialog(intent, toSyncSection) {
   syncPassMode = 'unlock';
   syncFormError('');
   renderSync();
-  $('sync-dialog').classList.add('show');
+  openOverlay('sync-dialog');
   // 徽标 / 云端恢复入口直达下半同步段；账号入口从页首账号段看起。
   // 未登录时先聚焦账号段的「登录」，不滚到同步段。
   if (toSyncSection && syncInfo.logged_in) {
@@ -2554,7 +2699,7 @@ function closeSyncDialog() {
   clearSyncPass();
   syncPassMode = 'unlock';
   syncFormError('');
-  $('sync-dialog').classList.remove('show');
+  closeOverlay('sync-dialog');
 }
 
 function confirmPullThen(fn) {
@@ -2643,16 +2788,21 @@ function sendCommonCommand(cmd, run) {
   if (!sess || sess.exited) { toast(tx('commands_no_session')); return; }
   post({ type: 'command_fill', session: sess.id,
          text: cmd.command, run: !!run });
-  if (broadcastOn) {
+  if (broadcastOn && !sess.broadcastReceive) {
+    // 源会话不在接收集（广播开启后新建）：不反向广播到
+    // 接收集，只发当前会话并明示。
+    toast(tx('broadcast_source_not_receiving'));
+  } else if (broadcastOn) {
     for (const other of sessions.values()) {
       if (other.id !== sess.id && !other.exited &&
-          other.kind === 'ssh') {
+          other.kind === 'ssh' && other.broadcastReceive) {
+        // 原生 command_fill 自带密码提示守卫，命中拒绝并提示。
         post({ type: 'command_fill', session: other.id,
                text: cmd.command, run: !!run });
       }
     }
   }
-  sess.term.focus();
+  if (!topOverlayId()) sess.term.focus();
 }
 function renderCommands() {
   const list = $('cmd-list');
@@ -2725,7 +2875,7 @@ function openCommandsDialog(addRow) {
     list.appendChild(cmdEditRow({ id: '', name: '', command: '' }));
   }
   $('commands-error').classList.remove('show');
-  $('commands-dialog').classList.add('show');
+  openOverlay('commands-dialog', 'btn-cmd-edit-add');
   const first = list.querySelector('input');
   if (first) first.focus();
 }
@@ -3476,8 +3626,26 @@ function textToB64(text) {
 }
 
 function connectHost(hostId) {
+  // 手动连接重置自动重连计数（新一轮人工介入）。
+  reconnectState(hostId).attempts = 0;
   const dims = measureDims();
   post({ type: 'connect', host_id: hostId, cols: dims.cols, rows: dims.rows });
+}
+
+// 回滚总行数预算：clamp(40000/会话数, 2000, 10000)，新建
+// 会话时同步下调已有会话（xterm options.scrollback 可调，
+// 超出部分被裁剪），总内存有界。
+function scrollbackBudget(sessionCount) {
+  return Math.max(2000,
+    Math.min(10000, Math.floor(40000 / Math.max(1, sessionCount))));
+}
+function applyScrollbackBudget() {
+  const budget = scrollbackBudget(sessions.size);
+  for (const s of sessions.values()) {
+    if (s.term.options.scrollback !== budget) {
+      s.term.options.scrollback = budget;
+    }
+  }
 }
 
 // 无会话时用隐藏的参考尺寸估算首帧行列，原生侧开 ConPTY 后页面
@@ -3488,6 +3656,23 @@ function measureDims() {
     return { cols: active.term.cols, rows: active.term.rows };
   }
   return { cols: 100, rows: 30 };
+}
+
+// 多会话广播：只发给开启时已纳入的接收会话；原生侧对目标会话
+// 查密码/确认提示阻塞，命中丢弃并回 session_broadcast_blocked
+// 标示页签。scp 页签不参与。
+function broadcastInput(source, data) {
+  // 源不在接收集时不反向广播（广播开启后新建的会话输入
+  // 只进自己，不同步到接收集）。
+  if (!broadcastOn || source.kind !== 'ssh' ||
+      !source.broadcastReceive) return;
+  for (const other of sessions.values()) {
+    if (other.id !== source.id && !other.exited &&
+        other.kind === 'ssh' && other.broadcastReceive) {
+      post({ type: 'input', session: other.id, broadcast: true,
+             data_b64: textToB64(data) });
+    }
+  }
 }
 
 function createSession(msg) {
@@ -3523,7 +3708,7 @@ function createSession(msg) {
     // ESC[200~ 序列污染（与 Ctrl+Shift+V 原生路径口径一致）。
     ignoreBracketedPasteMode: true,
     cursorBlink: !reducedMotionMq.matches,
-    scrollback: 10000,
+    scrollback: scrollbackBudget(sessions.size + 1),
     allowProposedApi: true,
     theme: preset.theme,
   });
@@ -3549,27 +3734,25 @@ function createSession(msg) {
     id: msg.session, hostId: msg.host_id, title: msg.title,
     kind: msg.kind || 'ssh', term, fit, search, pane, bar, barText,
     exited: false, exitCode: null, gotOutput: false,
-    hasActivity: false, connectedAt: 0, reconnectAttempts: 0,
-    reconnectTimer: 0, userClosed: false,
+    hasActivity: false, connectedAt: 0, reconnectTimer: 0,
+    readyAt: 0, outputTail: '',  // 认证后就绪信号（提示符近似）
+    userClosed: false,
+    // 广播开启后新会话默认不接收（开启时已存在的才接收）。
+    broadcastReceive: false, broadcastBlocked: false,
     autoReconnect: !!(hostRec && hostRec.auto_reconnect &&
       hostRec.auth_mode !== 'password'),
   };
   sessions.set(session.id, session);
+  applyScrollbackBudget();
+  if (broadcastOn && session.kind === 'ssh') {
+    toast(tx('broadcast_new_session'));
+    renderTabs();
+  }
 
   term.onData((data) => {
     if (!session.exited) {
       post({ type: 'input', session: session.id, data_b64: textToB64(data) });
-      // 多会话广播：同步到其它已连接 ssh 会话（开启时已强警告，
-      // 状态栏红条常驻提示；scp 页签不参与）。
-      if (broadcastOn && session.kind === 'ssh') {
-        for (const other of sessions.values()) {
-          if (other.id !== session.id && !other.exited &&
-              other.kind === 'ssh') {
-            post({ type: 'input', session: other.id,
-                   data_b64: textToB64(data) });
-          }
-        }
-      }
+      broadcastInput(session, data);
     }
   });
   // OSC 52：只允许远程写入本地剪贴板且须用户确认；读取请求
@@ -3585,6 +3768,13 @@ function createSession(msg) {
         const bytes = b64ToBytes(payload);
         const text = new TextDecoder().decode(bytes);
         if (!text || text.length > 100000) return true;
+        // 限频：2 秒内只弹一次、确认队列已积压时丢弃，防远端
+        // 刷 OSC52 淹没确认队列。
+        const now = Date.now();
+        if (now - lastOsc52At < 2000 || confirmQueue.length >= 3) {
+          return true;
+        }
+        lastOsc52At = now;
         askConfirm(tx('osc52_title'),
           tx('osc52_body', { n: text.length }),
           () => post({ type: 'clipboard_write', text }));
@@ -3662,7 +3852,7 @@ function createSession(msg) {
   });
 
   btnReconnect.addEventListener('click', () => {
-    session.reconnectAttempts = 0;
+    reconnectState(session.hostId).attempts = 0;
     clearTimeout(session.reconnectTimer);
     const dims = { cols: term.cols, rows: term.rows };
     post({ type: 'reconnect', session: session.id,
@@ -3672,7 +3862,10 @@ function createSession(msg) {
 
   renderTabs();
   activateSession(session.id);
-  requestAnimationFrame(() => { fitSession(session); term.focus(); });
+  requestAnimationFrame(() => {
+    fitSession(session);
+    if (!topOverlayId()) term.focus();  // 弹窗打开时不抢焦点
+  });
   renderHosts();
   return session;
 }
@@ -3689,10 +3882,41 @@ function fitSession(session) {
 let pickerOpen = false;
 let pickerActive = false;
 
+let pendingTabFocusKey = null;  // 键盘切换/重排后焦点落点
+function tabStops() {
+  const stops = [...sessions.keys()].map(
+    (id) => ({ key: 'session:' + id, id }));
+  if (configOpen) stops.push({ key: 'config', id: 'config' });
+  if (pickerOpen) stops.push({ key: 'picker', id: null });
+  return stops;
+}
+function activateTabStop(stop) {
+  if (!stop) return;
+  pendingTabFocusKey = stop.key;
+  if (stop.id === null) activatePicker();
+  else if (stop.id === 'config') activateConfig();
+  else activateSession(stop.id);
+}
+function reorderSessionTabBy(id, dir) {
+  const entries = [...sessions.entries()];
+  const idx = entries.findIndex(([sid]) => sid === id);
+  const next = idx + dir;
+  if (idx < 0 || next < 0 || next >= entries.length) return;
+  const [moved] = entries.splice(idx, 1);
+  entries.splice(next, 0, moved);
+  sessions.clear();
+  for (const [sid, sess] of entries) sessions.set(sid, sess);
+  pendingTabFocusKey = 'session:' + id;
+  renderTabs();
+  persistWorkspace();
+}
+
 function tabElement(opts) {
   const tab = document.createElement('div');
   tab.className = 'tab' + (opts.active ? ' active' : '');
-  tab.tabIndex = 0;
+  // roving tabindex：只有活动页签进 Tab 序，方向键在页签间移动。
+  tab.tabIndex = opts.active ? 0 : -1;
+  tab.dataset.tabKey = opts.tabKey || '';
   tab.setAttribute('role', 'tab');
   tab.setAttribute('aria-selected', opts.active ? 'true' : 'false');
   tab.title = opts.title;
@@ -3704,6 +3928,7 @@ function tabElement(opts) {
   const close = document.createElement('button');
   close.className = 'close';
   close.type = 'button';
+  close.tabIndex = -1;  // roving：关闭走 Delete 键/鼠标
   close.textContent = '✕';
   close.title = tx('close_tab');
   close.setAttribute('aria-label',
@@ -3746,12 +3971,27 @@ function tabElement(opts) {
   }
   tab.addEventListener('click', opts.onActivate);
   tab.addEventListener('keydown', (ev) => {
-    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+    if (ev.target !== tab) return;
+    if (ev.ctrlKey && ev.shiftKey &&
+        (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft')) {
+      // Ctrl+Shift+←/→ 键盘重排会话页签。
+      ev.preventDefault();
+      if (opts.sessionId !== undefined) {
+        reorderSessionTabBy(opts.sessionId,
+                            ev.key === 'ArrowRight' ? 1 : -1);
+      }
+    } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
       ev.preventDefault();
       cycleTab(ev.key === 'ArrowRight' ? 1 : -1);
-    } else if ((ev.key === 'Enter' || ev.key === ' ') &&
-               ev.target === tab) {
-      // 焦点在 ✕ 上时不拦截，让按钮自身的 Enter/Space 关闭页签。
+    } else if (ev.key === 'Home' || ev.key === 'End') {
+      ev.preventDefault();
+      const stops = tabStops();
+      activateTabStop(ev.key === 'Home' ? stops[0]
+                                        : stops[stops.length - 1]);
+    } else if (ev.key === 'Delete') {
+      ev.preventDefault();
+      opts.onClose();
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
       ev.preventDefault();
       opts.onActivate();
     }
@@ -3771,16 +4011,30 @@ function renderTabs() {
   toggle.setAttribute('aria-label', tx('toggle_hosts_aria'));
   const scroll = $('tab-scroll');
   const keepScroll = scroll.scrollLeft;  // 重渲染不丢手动滚动位置
+  // 焦点恢复：重渲染前焦点在页签上则记下其 key，重建后
+  // 还原到同一页签（键盘切换/重排经 pendingTabFocusKey 指定
+  // 新落点）；焦点不在页签区时不抢。
+  const focusedTab = document.activeElement &&
+    document.activeElement.closest
+      ? document.activeElement.closest('.tab') : null;
+  const focusedKey = focusedTab && scroll.contains(focusedTab)
+    ? focusedTab.dataset.tabKey : null;
   scroll.textContent = '';
   for (const s of sessions.values()) {
     const st = sessionState(s);
     scroll.appendChild(tabElement({
       active: !pickerActive && !configActive && s.id === activeSessionId,
-      title: tx('tab_title_state', { title: s.title, state: stateLabel(st) }),
-      label: s.title,
+      title: tx('tab_title_state', { title: s.title, state: stateLabel(st) }) +
+        (broadcastOn && s.kind === 'ssh' && !s.broadcastReceive
+          ? ' · ' + tx('broadcast_not_receiving') : ''),
+      label: s.title +
+        (s.broadcastBlocked ? ' ⚠'
+          : (broadcastOn && s.kind === 'ssh' && !s.broadcastReceive
+             ? ' ⊘' : '')),
       dotClass: s.hasActivity && s.id !== activeSessionId
         ? 'activity' : st,
       sessionId: s.id,
+      tabKey: 'session:' + s.id,
       onActivate: () => activateSession(s.id),
       onClose: () => closeSession(s.id, false),
     }));
@@ -3788,6 +4042,7 @@ function renderTabs() {
   if (configOpen) {
     scroll.appendChild(tabElement({
       active: configActive,
+      tabKey: 'config',
       title: tx('config_tab'),
       label: tx('config_tab'),
       dotClass: '',
@@ -3798,6 +4053,7 @@ function renderTabs() {
   if (pickerOpen) {
     scroll.appendChild(tabElement({
       active: pickerActive,
+      tabKey: 'picker',
       title: tx('new_tab_title'),
       label: tx('new_tab'),
       dotClass: '',
@@ -3806,6 +4062,17 @@ function renderTabs() {
     }));
   }
   scroll.scrollLeft = keepScroll;
+  const focusKey = pendingTabFocusKey || focusedKey;
+  pendingTabFocusKey = null;
+  if (focusKey) {
+    const el = scroll.querySelector(
+      '.tab[data-tab-key="' + focusKey + '"]');
+    if (el) el.focus();
+    else {
+      const active = scroll.querySelector('.tab.active');
+      if (active && focusedKey) active.focus();
+    }
+  }
   $('picker-pane').classList.toggle('show', pickerActive);
   $('config-pane').classList.toggle('show', configActive);
   $('empty-state').style.display =
@@ -3940,6 +4207,9 @@ function activateSession(id) {
   pickerActive = false;
   configActive = false;
   activeSessionId = id;
+  // 键盘页签导航（pendingTabFocusKey 已指定落点）时焦点留
+  // 在页签上继续方向键移动，不被终端抢走。
+  const tabFocusNav = !!pendingTabFocusKey;
   const act = sessions.get(id);
   if (act) act.hasActivity = false;
   for (const s of sessions.values()) {
@@ -3949,7 +4219,10 @@ function activateSession(id) {
   revealActiveTab();
   const s = sessions.get(id);
   if (s) {
-    requestAnimationFrame(() => { fitSession(s); s.term.focus(); });
+    requestAnimationFrame(() => {
+      fitSession(s);
+      if (!topOverlayId() && !tabFocusNav) s.term.focus();
+    });
     selectedHostId = s.hostId;
     renderHosts();
   }
@@ -3957,18 +4230,13 @@ function activateSession(id) {
 
 function cycleTab(dir) {
   // 选择页签是页签序列的最后一站（null 哨兵），可被键盘切到/切走。
-  const stops = [...sessions.keys()];
-  if (configOpen) stops.push('config');
-  if (pickerOpen) stops.push(null);
+  const stops = tabStops();
   if (!stops.length) return;
-  const cur = pickerActive ? null
-    : (configActive ? 'config' : activeSessionId);
-  let idx = stops.indexOf(cur);
+  const curKey = pickerActive ? 'picker'
+    : (configActive ? 'config' : 'session:' + activeSessionId);
+  let idx = stops.findIndex((st) => st.key === curKey);
   if (idx < 0) idx = dir > 0 ? -1 : 0;
-  const next = stops[(idx + dir + stops.length) % stops.length];
-  if (next === null) activatePicker();
-  else if (next === 'config') activateConfig();
-  else activateSession(next);
+  activateTabStop(stops[(idx + dir + stops.length) % stops.length]);
 }
 
 function closeSession(id, alreadyExited) {
@@ -4151,15 +4419,40 @@ window.__deskterm = (msg) => {
     case 'output': {
       const s = sessions.get(msg.session);
       if (s && msg.data_b64) {
-        s.term.write(b64ToBytes(msg.data_b64), () =>
+        const bytes = b64ToBytes(msg.data_b64);
+        s.term.write(bytes, () =>
           post({ type: 'output_ack', session: msg.session }));
+        if (!s.readyAt) {
+          // 认证后就绪信号近似：输出尾出现 shell 提示符
+          // （行尾 $/#）或 Last login。首帧输出（横幅/密码
+          // 提示）不算就绪——认证失败快速退出不能清零计数
+          // 造成无限重连。就绪后存活满 60s 才清零。
+          try {
+            s.outputTail = (s.outputTail +
+              new TextDecoder().decode(bytes)).slice(-1024);
+          } catch (e) { /* 解码失败忽略 */ }
+          if (/(^|\n)[^\n]{0,160}[$#]\s*$/.test(s.outputTail) ||
+              s.outputTail.includes('Last login')) {
+            s.readyAt = Date.now();
+            s.outputTail = '';
+            const hostId = s.hostId;
+            setTimeout(() => {
+              if (!s.exited && sessions.has(s.id)) {
+                reconnectState(hostId).attempts = 0;
+              }
+            }, 60000);
+          }
+        }
         if (!s.gotOutput) {  // 连接中 → 已连接，刷新状态点
           s.gotOutput = true;
           s.connectedAt = Date.now();
-          s.reconnectAttempts = 0;
           renderTabs();
           renderHosts();
-        } else if (!s.hasActivity &&
+        } else if (s.broadcastBlocked) {
+          s.broadcastBlocked = false;  // 提示已答完/输出推进
+          renderTabs();
+        }
+        if (s.gotOutput && !s.hasActivity &&
                    (s.id !== activeSessionId || configActive ||
                     pickerActive)) {
           // 非活动页签活动圆点（只在状态翻转时重渲染，不刷屏）。
@@ -4182,6 +4475,15 @@ window.__deskterm = (msg) => {
       }
       break;
     }
+    case 'session_broadcast_blocked': {
+      const s = sessions.get(msg.session);
+      if (s && !s.broadcastBlocked) {
+        s.broadcastBlocked = true;
+        toast(tx('broadcast_blocked', { title: s.title }));
+        renderTabs();
+      }
+      break;
+    }
     case 'session_error':
       toast(msg.message || tx('connect_failed'));
       break;
@@ -4193,7 +4495,7 @@ window.__deskterm = (msg) => {
       break;
     }
     case 'commands_saved':
-      $('commands-dialog').classList.remove('show');
+      closeOverlay('commands-dialog');
       toast(tx('commands_saved'));
       break;
     case 'commands_error': {
@@ -4267,15 +4569,7 @@ window.__deskterm = (msg) => {
         const sendPaste = () => {
           post({ type: 'input', session: s.id,
                  data_b64: textToB64(text) });
-          if (broadcastOn && s.kind === 'ssh') {
-            for (const other of sessions.values()) {
-              if (other.id !== s.id && !other.exited &&
-                  other.kind === 'ssh') {
-                post({ type: 'input', session: other.id,
-                       data_b64: textToB64(text) });
-              }
-            }
-          }
+          broadcastInput(s, text);
         };
         confirmPaste(s, text, sendPaste);
       }
@@ -4356,6 +4650,25 @@ window.__deskterm = (msg) => {
     case 'sftp_progress':
       onSftpProgress(msg);
       break;
+    case 'sftp_overwrite_confirm':
+      // 原生按净化后最终路径发现同名：确认后带标记重投。
+      askConfirm(tx('sftp_title'),
+        tx('sftp_overwrite_final', { path: msg.local_path || '' }),
+        () => post({
+          type: 'sftp_download_to', host_id: msg.host_id,
+          remote_path: msg.remote_path, local_dir: msg.local_dir,
+          size: msg.size || 0, mtime: msg.mtime || '',
+          confirmed_overwrite: true,
+        }));
+      break;
+    case 'sftp_external_drop': {
+      // Explorer 拖放：同名确认后上传（与面板内上传同口径）。
+      const name = msg.name || '';
+      const local = sftpState.localEntries.find((x) => x.name === name);
+      uploadSelectedLocal(
+        local || { name, is_dir: false, size: 0 }, msg.local_path);
+      break;
+    }
     case 'sftp_error':
       sftpState.loading = false;
       $('sftp-loading').hidden = true;
@@ -4422,12 +4735,19 @@ function renderLocalList() {
   const entries = sortedEntries(sftpState.localEntries,
                                 sftpState.localSortKey,
                                 sftpState.localSortAsc);
-  for (const e of entries) {
+  entries.forEach((e, idx) => {
     const row = document.createElement('div');
     row.className = 'sftp-row' +
       (sftpState.selectedLocal === e.name ? ' selected' : '') +
       (sftpState.selectedRemote === e.name ? ' counterpart' : '');
     row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected',
+                     sftpState.selectedLocal === e.name ? 'true' : 'false');
+    row.setAttribute('aria-label', e.name);
+    row.dataset.name = e.name;
+    // roving tabindex：选中行（或首行）可 Tab 到达，方向键移动。
+    row.tabIndex = (sftpState.selectedLocal === e.name ||
+                    (!sftpState.selectedLocal && idx === 0)) ? 0 : -1;
     row.draggable = !e.is_dir;
     const ic = document.createElement('span');
     ic.className = 'ic';
@@ -4456,26 +4776,29 @@ function renderLocalList() {
       ev.dataTransfer.effectAllowed = 'copy';
     });
     list.appendChild(row);
-  }
+  });
   $('sftp-local-empty').hidden = entries.length > 0;
 }
-function uploadSelectedLocal(entry) {
+function uploadSelectedLocal(entry, localPathOverride) {
   const e = entry || sftpState.localEntries.find(
     (x) => x.name === sftpState.selectedLocal);
   if (!e || e.is_dir) { toast(tx('sftp_select_local')); return; }
   const remoteSame = sftpState.entries.find((x) => x.name === e.name);
-  const go = () => post({
+  const go = (confirmed) => post({
     type: 'sftp_upload_local', host_id: sftpState.hostId,
     remote_path: sftpState.dir,
-    local_path: localJoin(sftpState.localDir, e.name),
+    local_path: localPathOverride || localJoin(sftpState.localDir, e.name),
     resume: !!(remoteSame && !remoteSame.is_dir &&
                remoteSame.size > 0 && remoteSame.size < e.size),
+    confirmed_overwrite: !!confirmed,
   });
-  if (remoteSame && !remoteSame.is_dir && remoteSame.size >= e.size) {
+  // 同名一律确认（含续传情形：元数据对不上时整文件覆盖）。
+  if (remoteSame && !remoteSame.is_dir) {
     askConfirm(tx('sftp_title'),
-               tx('sftp_overwrite_remote', { name: e.name }), go);
+               tx('sftp_overwrite_remote', { name: e.name }),
+               () => go(true));
   } else {
-    go();
+    go(false);
   }
 }
 function downloadSelectedRemote(entry) {
@@ -4483,16 +4806,22 @@ function downloadSelectedRemote(entry) {
     (x) => x.name === sftpState.selectedRemote);
   if (!e || e.is_dir) { toast(tx('sftp_select_remote')); return; }
   const localSame = sftpState.localEntries.find((x) => x.name === e.name);
-  const go = () => post({
+  const partSame = sftpState.localEntries.find(
+    (x) => x.name === e.name + '.part');
+  const go = (confirmed) => post({
     type: 'sftp_download_to', host_id: sftpState.hostId,
     remote_path: remoteJoin(sftpState.dir, e.name),
-    local_dir: sftpState.localDir, size: e.size,
+    local_dir: sftpState.localDir,
+    // 链接 ls 大小是目标路径长度，未知处理：不按大小校验/续传。
+    size: e.is_link ? 0 : e.size, mtime: e.mtime || '',
+    confirmed_overwrite: !!confirmed,
   });
-  if (localSame && !localSame.is_dir) {
+  if ((localSame && !localSame.is_dir) || partSame) {
     askConfirm(tx('sftp_title'),
-               tx('sftp_overwrite_local', { name: e.name }), go);
+               tx('sftp_overwrite_local', { name: e.name }),
+               () => go(true));
   } else {
-    go();
+    go(false);
   }
 }
 function sftpHostName() {
@@ -4564,12 +4893,18 @@ function renderSftpList() {
   list.textContent = '';
   const entries = sortedEntries(sftpState.entries, sftpState.sortKey,
                                 sftpState.sortAsc);
-  for (const e of entries) {
+  entries.forEach((e, idx) => {
     const row = document.createElement('div');
     row.className = 'sftp-row' +
       (sftpState.selectedRemote === e.name ? ' selected' : '') +
       (sftpState.selectedLocal === e.name ? ' counterpart' : '');
     row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected',
+                     sftpState.selectedRemote === e.name ? 'true' : 'false');
+    row.setAttribute('aria-label', e.name);
+    row.dataset.name = e.name;
+    row.tabIndex = (sftpState.selectedRemote === e.name ||
+                    (!sftpState.selectedRemote && idx === 0)) ? 0 : -1;
     row.draggable = !e.is_dir;
     row.title = e.perms + (e.is_link ? ' → ' + e.link_target : '');
     row.addEventListener('click', () => {
@@ -4606,6 +4941,8 @@ function renderSftpList() {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = label;
+      b.setAttribute('aria-label', label + ' ' + e.name);
+      b.tabIndex = -1;  // 行内按钮经行键盘/鼠标到达，不抢 roving 焦点
       b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
       acts.appendChild(b);
     };
@@ -4628,16 +4965,50 @@ function renderSftpList() {
       else downloadSelectedRemote(e);
     });
     list.appendChild(row);
-  }
+  });
   $('sftp-empty').hidden = entries.length > 0 || sftpState.loading;
 }
+/* SFTP 双栏键盘：↑/↓ 移动并选中，Enter 打开/传输，空格选中。 */
+function sftpListKeydown(side) {
+  return (ev) => {
+    const row = ev.target.closest('.sftp-row');
+    if (!row) return;
+    const rows = [...ev.currentTarget.querySelectorAll('.sftp-row')];
+    const idx = rows.indexOf(row);
+    const select = (r) => {
+      if (!r) return;
+      if (side === 'local') sftpState.selectedLocal = r.dataset.name;
+      else sftpState.selectedRemote = r.dataset.name;
+      renderLocalList();
+      renderSftpList();
+      const list = side === 'local' ? $('sftp-local-list')
+                                    : $('sftp-list');
+      const next = list.querySelector(
+        '.sftp-row[data-name="' + CSS.escape(r.dataset.name) + '"]');
+      if (next) next.focus();
+    };
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault(); select(rows[Math.min(idx + 1, rows.length - 1)]);
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault(); select(rows[Math.max(idx - 1, 0)]);
+    } else if (ev.key === ' ') {
+      ev.preventDefault(); select(row);
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      select(row);
+      row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    }
+  };
+}
+$('sftp-local-list').addEventListener('keydown', sftpListKeydown('local'));
+$('sftp-list').addEventListener('keydown', sftpListKeydown('remote'));
+
 function sftpAskName(title, initial, callback) {
   $('sftp-name-title').textContent = title;
   $('sftp-name-input').value = initial || '';
   $('sftp-name-error').classList.remove('show');
   sftpState.nameCallback = callback;
-  $('sftp-name-dialog').classList.add('show');
-  $('sftp-name-input').focus();
+  openOverlay('sftp-name-dialog', 'sftp-name-input');
   $('sftp-name-input').select();
 }
 function renderSftpJobs() {
@@ -4717,7 +5088,7 @@ function onSftpDone(msg) {
     if (msg.ok) {
       sftpState.dir = msg.cwd || sftpState.dir;
       sftpState.entries = msg.entries || [];
-      sftpError('');
+      sftpError(msg.truncated ? tx('sftp_list_truncated') : '');
       renderSftpList();
     } else if (!msg.cancelled) {
       sftpError(msg.error || tx('sftp_job_failed'));
@@ -4810,7 +5181,7 @@ $('btn-cmd-edit-add').addEventListener('click', () => {
   row.querySelector('input').focus();
 });
 $('btn-commands-cancel').addEventListener('click', () =>
-  $('commands-dialog').classList.remove('show'));
+  closeOverlay('commands-dialog'));
 $('btn-commands-save').addEventListener('click', saveCommandsFromEditor);
 $('btn-empty-add').addEventListener('click', () => openHostDialog(null));
 $('btn-host-cancel').addEventListener('click', closeConfig);
@@ -4877,18 +5248,18 @@ $('btn-copy-pubkey').addEventListener('click', () =>
   post({ type: 'copy_public_key',
          identity_file: $('f-identity').value.trim() }));
 $('btn-known-hosts').addEventListener('click', () => {
-  $('known-hosts-dialog').classList.add('show');
+  openOverlay('known-hosts-dialog', 'btn-known-hosts-close');
   post({ type: 'known_hosts_list' });
 });
 $('btn-known-hosts-close').addEventListener('click', () =>
-  $('known-hosts-dialog').classList.remove('show'));
+  closeOverlay('known-hosts-dialog'));
 $('btn-config-account').addEventListener('click', () => openSyncDialog());
 $('btn-config-settings').addEventListener('click', () => {
   renderPresetCards();
-  $('settings-dialog').classList.add('show');
+  openOverlay('settings-dialog', 'btn-settings-close');
 });
 $('btn-config-help').addEventListener('click', () =>
-  $('help-dialog').classList.add('show'));
+  openOverlay('help-dialog', 'btn-help-close'));
 for (const btn of $('f-auth-seg').querySelectorAll('button[data-auth]')) {
   btn.addEventListener('click', () => {
     setHostAuthMode(btn.dataset.auth);
@@ -4913,9 +5284,9 @@ $('host-search-clear').addEventListener('click', () => {
 });
 
 $('btn-help').addEventListener('click', () =>
-  $('help-dialog').classList.add('show'));
+  openOverlay('help-dialog', 'btn-help-close'));
 $('btn-help-close').addEventListener('click', () =>
-  $('help-dialog').classList.remove('show'));
+  closeOverlay('help-dialog'));
 
 // 预设卡片选中态 + 每卡样例与下方预览行都按预设参数渲染
 // （样例/预览的字体、字号、底色、字色、光标形与终端一致）。
@@ -4946,7 +5317,7 @@ function renderPresetCards() {
 }
 $('btn-settings').addEventListener('click', () => {
   renderPresetCards();
-  $('settings-dialog').classList.add('show');
+  openOverlay('settings-dialog', 'btn-settings-close');
   const active = document.querySelector('.preset-card.active');
   if (active) active.focus();
 });
@@ -4972,7 +5343,7 @@ document.querySelectorAll('.preset-card').forEach((card) => {
   });
 });
 $('btn-settings-close').addEventListener('click', () =>
-  $('settings-dialog').classList.remove('show'));
+  closeOverlay('settings-dialog'));
 
 $('btn-sftp').addEventListener('click', openSftpPanel);
 $('btn-sftp-close').addEventListener('click', closeSftpPanel);
@@ -5048,7 +5419,7 @@ for (const [id, key] of [['sftp-sort-name', 'name'],
   });
 }
 $('btn-sftp-name-cancel').addEventListener('click', () =>
-  $('sftp-name-dialog').classList.remove('show'));
+  closeOverlay('sftp-name-dialog'));
 $('btn-sftp-name-ok').addEventListener('click', () => {
   const name = $('sftp-name-input').value.trim();
   const allowSlash = sftpState.nameAllowSlash;
@@ -5060,7 +5431,7 @@ $('btn-sftp-name-ok').addEventListener('click', () => {
     el.classList.add('show');
     return;
   }
-  $('sftp-name-dialog').classList.remove('show');
+  closeOverlay('sftp-name-dialog');
   const cb = sftpState.nameCallback;
   sftpState.nameCallback = null;
   if (cb) cb(name);
@@ -5070,15 +5441,14 @@ $('sftp-name-input').addEventListener('keydown', (ev) => {
 });
 
 
-$('btn-confirm-no').addEventListener('click', () => {
-  confirmCallback = null;
-  $('confirm-dialog').classList.remove('show');
-});
-$('btn-confirm-yes').addEventListener('click', () => {
-  $('confirm-dialog').classList.remove('show');
-  const cb = confirmCallback;
-  confirmCallback = null;
-  if (cb) cb();
+$('btn-confirm-no').addEventListener('click', () => resolveConfirm(false));
+$('btn-confirm-yes').addEventListener('click', () => resolveConfirm(true));
+$('btn-sync-cleanup-backups').addEventListener('click', () => {
+  const n = syncInfo.key_backup_count || 0;
+  if (!n) return;
+  askConfirm(tx('sync_cleanup_title'),
+    tx('sync_cleanup_body', { n }),
+    () => post({ type: 'sync_cleanup_backups' }));
 });
 
 $('btn-search').addEventListener('click', openSearch);
@@ -5102,7 +5472,7 @@ $('btn-account-logout').addEventListener('click', () => {
     syncInfo.login
       ? tx('logout_confirm_body', { login: syncInfo.login })
       : tx('logout_confirm_body_plain'),
-    () => post({ type: 'account_logout' }));
+    () => post({ type: 'account_logout', login: syncInfo.login || '' }));
 });
 $('f-startup-enabled').addEventListener('change', (ev) => {
   $('f-startup').disabled = !ev.target.checked;
@@ -5177,16 +5547,16 @@ document.addEventListener('keydown', (ev) => {
   }
   if (ev.key === 'Escape') {
     hideCtxMenu();
-    for (const id of ['settings-dialog', 'sftp-name-dialog',
-                      'known-hosts-dialog', 'help-dialog']) {
-      $(id).classList.remove('show');
-    }
-    if ($('sync-dialog').classList.contains('show')) {
+    const topId = topOverlayId();
+    if (topId === 'confirm-dialog') {
+      resolveConfirm(false);  // Esc = 取消，绝不误确认
+    } else if (topId === 'sync-dialog') {
       closeSyncDialog();  // Esc 取消并清口令输入，不中断后台同步
-    }
-    if ($('confirm-dialog').classList.contains('show')) {
-      confirmCallback = null;  // Esc = 取消，绝不误确认
-      $('confirm-dialog').classList.remove('show');
+    } else if (topId === 'sftp-name-dialog') {
+      sftpState.nameCallback = null;
+      closeOverlay(topId);
+    } else if (topId) {
+      closeOverlay(topId);  // 只关最上层
     }
   }
 });
@@ -5222,6 +5592,12 @@ $('picker-quick-input').addEventListener('keydown', (ev) => {
 });
 function setBroadcast(on) {
   broadcastOn = on;
+  // 开启时已连接的 ssh 会话纳入接收集；之后新建的默认不接收。
+  for (const s of sessions.values()) {
+    s.broadcastReceive = on && s.kind === 'ssh' && !s.exited;
+    if (!on) s.broadcastBlocked = false;
+  }
+  renderTabs();
   document.body.classList.toggle('broadcast-on', on);
   const btn = $('btn-broadcast');
   btn.classList.toggle('on', on);
@@ -5319,7 +5695,7 @@ function showTerminalMenu(session, x, y) {
     { label: tx('ctx_duplicate'), fn: () => duplicateSession(session) },
     { label: tx('ctx_reconnect'), disabled: !session.exited,
       fn: () => {
-        session.reconnectAttempts = 0;
+        reconnectState(session.hostId).attempts = 0;
         post({ type: 'reconnect', session: session.id,
                cols: session.term.cols, rows: session.term.rows });
       } },
@@ -5399,11 +5775,21 @@ function offerWorkspaceRestore() {
     ids = JSON.parse(
       localStorage.getItem('deskterm_last_sessions') || '[]');
   } catch (e) { ids = []; }
-  const valid = ids.filter((id) => hostById(id));
+  const seen = new Set();
+  const deduped = ids.filter((id) => {
+    if (!hostById(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  const valid = deduped.slice(0, 32);  // 会话上限同口径
   const btn = $('btn-restore-workspace');
   if (!valid.length) { btn.hidden = true; return; }
   btn.hidden = false;
-  btn.textContent = tx('restore_workspace', { n: valid.length });
+  btn.textContent = tx('restore_workspace', { n: valid.length }) +
+    (deduped.length > valid.length
+      ? tx('workspace_truncated',
+           { total: deduped.length, n: valid.length })
+      : '');
   btn.onclick = () => {
     btn.hidden = true;
     valid.forEach((id, i) => {
@@ -5411,21 +5797,41 @@ function offerWorkspaceRestore() {
     });
   };
 }
-/* 断线自动重连：仅主机开启且非密码认证、曾成功连接满 10 秒、
-   异常退出时，指数退避最多 5 次；用户关页签/点停止立即取消。
-   认证失败快速退出不重试，防触发服务端限流。 */
+/* 断线自动重连：仅主机开启且非密码认证、ssh 传输失败（255）
+   时指数退避最多 5 次，计数按 host 跨 session 继承、存活满
+   60s 清零；用户关页签立即取消。 */
 function maybeAutoReconnect(s) {
-  if (!s.autoReconnect || s.userClosed || s.kind !== 'ssh') return;
-  if (!s.exitCode || s.reconnectAttempts >= 5) return;
-  if (!s.connectedAt || Date.now() - s.connectedAt < 10000) return;
-  const delay = [2, 4, 8, 16, 30][s.reconnectAttempts];
-  s.reconnectAttempts += 1;
+  // 执行前回查当前主机配置：等待期间用户关掉自动重连/改成
+  // 密码认证/删主机，都不再自动重连（不按会话快照旧配置）。
+  const hostNow = hostById(s.hostId);
+  const stillEnabled = !!(hostNow && hostNow.auto_reconnect &&
+    hostNow.auth_mode !== 'password');
+  if (!stillEnabled || s.userClosed || s.kind !== 'ssh') return;
+  // 只重连 ssh 传输层失败（255）；远端 shell 正常 exit 非 0
+  // （如 exit 1）是用户/命令结果，不误重连。
+  if (s.exitCode !== 255) return;
+  const state = reconnectState(s.hostId);
+  // 认证就绪后存活满 60s 的会话断线视为新一轮，计数清零。
+  if (s.readyAt && Date.now() - s.readyAt >= 60000) {
+    state.attempts = 0;
+  }
+  if (state.attempts >= 5) return;
+  const delay = [2, 4, 8, 16, 30][state.attempts];
+  state.attempts += 1;
   s.barText.textContent = tx('auto_reconnect_in',
-    { n: delay, a: s.reconnectAttempts });
+    { n: delay, a: state.attempts });
   s.bar.classList.add('show');
   clearTimeout(s.reconnectTimer);
   s.reconnectTimer = setTimeout(() => {
     if (s.userClosed || !sessions.has(s.id)) return;
+    // 退避等待期间配置可能已改：执行前再回查一次。
+    const hostNow = hostById(s.hostId);
+    if (!hostNow || !hostNow.auto_reconnect ||
+        hostNow.auth_mode === 'password') {
+      s.barText.textContent = tx('session_exited',
+                                 { code: s.exitCode });
+      return;
+    }
     post({ type: 'reconnect', session: s.id,
            cols: s.term.cols, rows: s.term.rows });
   }, delay * 1000);
@@ -5454,10 +5860,44 @@ function renderKnownHosts(names) {
   }
 }
 /* SFTP 远程目录书签（本机 localStorage，按主机分开，不同步）。 */
+let sftpBookmarksCorrupt = false;
 function sftpBookmarks() {
+  const raw = localStorage.getItem('deskterm_sftp_bm');
+  if (!raw) return {};
   try {
-    return JSON.parse(localStorage.getItem('deskterm_sftp_bm') || '{}');
-  } catch (e) { return {}; }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('bad shape');
+    }
+    for (const v of Object.values(parsed)) {
+      if (!Array.isArray(v) ||
+          v.some((x) => typeof x !== 'string')) {
+        throw new Error('bad shape');
+      }
+    }
+    return parsed;
+  } catch (e) {
+    // 损坏不覆盖全部：原文备份一份并明示，保存时先备份再写。
+    if (!sftpBookmarksCorrupt) {
+      sftpBookmarksCorrupt = true;
+      try {
+        if (!localStorage.getItem('deskterm_sftp_bm_corrupt')) {
+          localStorage.setItem('deskterm_sftp_bm_corrupt', raw);
+        }
+      } catch (ignored) { /* ignore */ }
+      toast(tx('bookmark_corrupt'));
+    }
+    return {};
+  }
+}
+function saveSftpBookmarks(all) {
+  try {
+    localStorage.setItem('deskterm_sftp_bm', JSON.stringify(all));
+    return true;
+  } catch (e) {
+    toast(tx('bookmark_save_failed'));
+    return false;
+  }
 }
 function renderSftpBookmarks() {
   const box = $('sftp-bookmarks');
@@ -5478,10 +5918,7 @@ function renderSftpBookmarks() {
           const all = sftpBookmarks();
           all[sftpState.hostId] = (all[sftpState.hostId] || [])
             .filter((x) => x !== path);
-          try {
-            localStorage.setItem('deskterm_sftp_bm', JSON.stringify(all));
-          } catch (e) { /* ignore */ }
-          renderSftpBookmarks();
+          if (saveSftpBookmarks(all)) renderSftpBookmarks();
         });
     });
     box.appendChild(chip);
@@ -5494,10 +5931,7 @@ $('btn-sftp-bookmark').addEventListener('click', () => {
   if (!list.includes(sftpState.dir)) {
     list.push(sftpState.dir);
     all[sftpState.hostId] = list.slice(-20);
-    try {
-      localStorage.setItem('deskterm_sftp_bm', JSON.stringify(all));
-    } catch (e) { /* ignore */ }
-    toast(tx('sftp_bookmark_added'));
+    if (saveSftpBookmarks(all)) toast(tx('sftp_bookmark_added'));
   }
   renderSftpBookmarks();
 });

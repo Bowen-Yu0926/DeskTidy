@@ -123,6 +123,71 @@ std::wstring PathFromFileUri(const std::wstring& uri) {
   }
   return path;
 }
+long long NowUnixSec() {
+  return static_cast<long long>(std::time(nullptr));
+}
+
+// 本机路径 canonicalize（词法展开 . / .. 与相对路径，不要求存在）。
+std::wstring CanonicalLocalPath(const std::wstring& path) {
+  if (path.empty()) return {};
+  std::vector<wchar_t> buf(32768);
+  const DWORD n = GetFullPathNameW(path.c_str(),
+                                   static_cast<DWORD>(buf.size()),
+                                   buf.data(), nullptr);
+  if (n == 0 || n >= buf.size()) return {};
+  return std::wstring(buf.data(), n);
+}
+
+// 最终落盘路径必须在目标目录内（大小写不敏感前缀 + 分隔符界）。
+bool IsPathWithinDir(const std::wstring& dir, const std::wstring& file) {
+  const std::wstring d = CanonicalLocalPath(dir);
+  const std::wstring f = CanonicalLocalPath(file);
+  if (d.empty() || f.empty() || f.size() <= d.size()) return false;
+  if (_wcsnicmp(f.c_str(), d.c_str(), d.size()) != 0) return false;
+  const wchar_t next = f[d.size()];
+  return next == L'\\' || next == L'/' ||
+         (!d.empty() && (d.back() == L'\\' || d.back() == L'/'));
+}
+
+// SFTP 下载落盘目标：远端名净化为单段安全名后拼目录，并
+// canonicalize 校验在目录内；失败返回空（调用方明示拒绝）。
+// 净化改名（clean != 远端原名）且目标已存在时自动加 " (2)"
+// 后缀避让并置 *collision_renamed，调用方 toast 明示实际
+// 落盘名——两个远端名净化后撞名时不静默覆盖先下载的那份。
+// 净化未改名的同名走既有覆盖确认路径，不自动改名。
+std::wstring SanitizedDownloadPath(const std::wstring& dir,
+                                   const std::string& remote_path,
+                                   bool* collision_renamed = nullptr) {
+  if (collision_renamed) *collision_renamed = false;
+  const std::string base = sshcore::RemoteBaseName(remote_path);
+  const std::string clean = sshcore::SanitizeLocalFileName(base);
+  std::wstring target = JoinPath(dir, WidenUtf8(clean));
+  if (!IsPathWithinDir(dir, target)) return {};
+  target = CanonicalLocalPath(target);
+  if (clean != base &&
+      GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    const std::wstring clean_w = WidenUtf8(clean);
+    const size_t dot = clean_w.rfind(L'.');
+    const std::wstring stem =
+        dot == std::wstring::npos ? clean_w : clean_w.substr(0, dot);
+    const std::wstring ext =
+        dot == std::wstring::npos ? L"" : clean_w.substr(dot);
+    for (int n = 2; n < 100; ++n) {
+      std::wstring candidate = JoinPath(
+          dir, stem + L" (" + std::to_wstring(n) + L")" + ext);
+      if (!IsPathWithinDir(dir, candidate)) return {};
+      candidate = CanonicalLocalPath(candidate);
+      if (GetFileAttributesW(candidate.c_str()) ==
+          INVALID_FILE_ATTRIBUTES) {
+        if (collision_renamed) *collision_renamed = true;
+        return candidate;
+      }
+    }
+    return {};  // (2)..(99) 全被占：明示拒绝，不覆盖
+  }
+  return target;
+}
+
 constexpr UINT_PTR kSyncTimerId = 7;         // 1s：Tick + 登录态监听
 constexpr UINT_PTR kStartupTimerId = 8;      // 100ms：自动命令就绪判定
 
@@ -157,13 +222,15 @@ const ConPtyApi& ConPty() {
 }
 
 std::wstring FindOpenSshExe(const wchar_t* leaf) {
-  // Dynamic buffers: a fixed MAX_PATH silently truncated a deep system /
-  // PATH location and ssh.exe then "did not exist" (AUDIT4 P1-6).
+  // 只认系统 OpenSSH（System32\OpenSSH）：SearchPath 兜底会
+  // 先搜当前目录/PATH，植入的 ssh.exe 能冒充系统客户端接管
+  // 认证（密码/私钥全经它手）。未安装时返回空，页面引导装
+  // Windows 可选功能 OpenSSH 客户端。
   std::wstring system_dir(MAX_PATH, L'\0');
   for (;;) {
     const UINT n = GetSystemDirectoryW(
         system_dir.data(), static_cast<UINT>(system_dir.size()));
-    if (n == 0) break;
+    if (n == 0) return {};
     if (n < system_dir.size()) {
       system_dir.resize(n);
       const std::wstring candidate =
@@ -172,22 +239,19 @@ std::wstring FindOpenSshExe(const wchar_t* leaf) {
           INVALID_FILE_ATTRIBUTES) {
         return candidate;
       }
-      break;
+      return {};
     }
     system_dir.resize(n + 1);
   }
-  std::wstring found(MAX_PATH, L'\0');
-  for (;;) {
-    const DWORD n = SearchPathW(nullptr, leaf, L".exe",
-                                static_cast<DWORD>(found.size()), found.data(),
-                                nullptr);
-    if (n == 0) return {};
-    if (n < found.size()) {
-      found.resize(n);
-      return found;
-    }
-    found.resize(n + 1);  // n = required size incl. NUL when truncated
-  }
+}
+
+std::wstring UserProfileDir() {
+  wchar_t buf[MAX_PATH * 2] = {};
+  const DWORD n = GetEnvironmentVariableW(
+      L"USERPROFILE", buf,
+      static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
+  if (n == 0 || n >= sizeof(buf) / sizeof(buf[0])) return {};
+  return buf;
 }
 
 std::wstring JsonStr(const std::string& utf8) {
@@ -221,29 +285,6 @@ std::wstring EscapeJsStringLiteral(const std::wstring& s) {
   return o;
 }
 
-COLORREF MixColor(COLORREF a, COLORREF b, int pct_b) {
-  auto mix = [pct_b](int x, int y) {
-    return static_cast<BYTE>((x * (100 - pct_b) + y * pct_b) / 100);
-  };
-  return RGB(mix(GetRValue(a), GetRValue(b)),
-             mix(GetGValue(a), GetGValue(b)),
-             mix(GetBValue(a), GetBValue(b)));
-}
-
-std::wstring HexColor(COLORREF c) {
-  wchar_t buf[8];
-  swprintf_s(buf, L"#%02X%02X%02X", GetRValue(c), GetGValue(c),
-             GetBValue(c));
-  return buf;
-}
-
-std::wstring RgbaColor(COLORREF c, double alpha) {
-  wchar_t buf[48];
-  swprintf_s(buf, L"rgba(%u,%u,%u,%.2f)", GetRValue(c), GetGValue(c),
-             GetBValue(c), alpha);
-  return buf;
-}
-
 bool JsonBoolFieldDefault(const std::wstring& json, const wchar_t* key,
                           bool fallback) {
   const std::wstring needle = std::wstring(L"\"") + key + L"\"";
@@ -271,7 +312,19 @@ bool JsonBoolField(const std::wstring& json, const wchar_t* key) {
 }
 
 std::vector<wchar_t> BuildChildEnvironment() {
-  // 继承当前环境，覆盖 TERM / COLORTERM，让远端按 xterm-256color 渲染。
+  // 环境白名单化：终端 ssh/scp 子进程只透传系统/用户目录/
+  // agent 套接字等必需变量。父进程环境里的 SSH_ASKPASS*
+  // （终端路径必须交互输入，askpass 会把密码提示改道到
+  // 环境指定的程序）、GIT_SSH*、代理类变量一律剥掉，防
+  // 环境注入改道认证。TERM/COLORTERM 固定 xterm-256color。
+  static const wchar_t* kWhitelist[] = {
+      L"SystemRoot", L"windir", L"PATH", L"PATHEXT", L"ComSpec",
+      L"USERPROFILE", L"HOME", L"HOMEDRIVE", L"HOMEPATH",
+      L"APPDATA", L"LOCALAPPDATA", L"TEMP", L"TMP", L"USERNAME",
+      L"USERDOMAIN", L"COMPUTERNAME", L"OS",
+      L"NUMBER_OF_PROCESSORS", L"PROCESSOR_ARCHITECTURE",
+      L"SSH_AUTH_SOCK", L"LANG", L"LC_ALL", L"LC_CTYPE",
+  };
   std::vector<std::wstring> entries;
   LPWCH block = GetEnvironmentStringsW();
   if (block) {
@@ -280,11 +333,11 @@ std::vector<wchar_t> BuildChildEnvironment() {
       const size_t eq = entry.find(L'=');
       const std::wstring name =
           eq == std::wstring::npos ? entry : entry.substr(0, eq);
-      if (_wcsicmp(name.c_str(), L"TERM") == 0 ||
-          _wcsicmp(name.c_str(), L"COLORTERM") == 0) {
-        continue;
+      bool keep = false;
+      for (const wchar_t* w : kWhitelist) {
+        if (_wcsicmp(name.c_str(), w) == 0) { keep = true; break; }
       }
-      entries.push_back(std::move(entry));
+      if (keep) entries.push_back(std::move(entry));
     }
     FreeEnvironmentStringsW(block);
   }
@@ -371,6 +424,8 @@ struct SshTerminalWindow::Impl {
     std::string remote_path;   // SFTP: 远端目录/文件路径
     long long total_size = 0;  // SftpDownloadPick: 远端大小
     bool resume = false;
+    std::string remote_mtime;  // SftpDownloadPick: 续传比对
+    bool overwrite_confirmed = false;
     std::string text;  // LogSave: 会话日志文本（上限见消息处理）
   };
 
@@ -427,100 +482,6 @@ struct SshTerminalWindow::Impl {
   }
   void PushToast(const std::wstring& message) {
     PushJson(L"{\"type\":\"keygen_failed\",\"message\":" + JsonStrW(message) + L"}");
-  }
-
-  // 六主题派生（theme_surface 同源口径，页面不写死色）：底/字/accent
-  // 取预设，槽位 plate/plate_edge、阴影、圆角取派生色板；主按钮底走
-  // ButtonFill + OnAccentInk（深色预设 accent 高亮，白字只有 ~2:1，
-  // 必须深墨）；accent 作文字走 AccentForBase 保 ≥4.5。ok/warn/danger
-  // 是语义色，只分明/暗两套并同样过 AccentForBase 可读调整。
-  std::wstring ThemeJson() {
-    const FenceStylePreset* preset = FenceStyleById(theme_id);
-    if (!preset) preset = &DefaultFenceStyle();
-    const theme_surface::Palette pal = theme_surface::Derive(*preset);
-    const bool light = preset->light;
-    const COLORREF bg = preset->background;
-    const COLORREF ink = preset->title;
-    const COLORREF accent = preset->accent;
-    const COLORREF toward = light ? RGB(255, 255, 255) : RGB(0, 0, 0);
-    const COLORREF panel = MixColor(bg, toward, 5);
-    const COLORREF panel2 = MixColor(bg, toward, 11);
-    const COLORREF muted = pal.muted;
-    const COLORREF accent_fill = theme_surface::ButtonFill(accent);
-    const COLORREF accent_ink = theme_surface::OnAccentInk(accent_fill);
-    const COLORREF accent_text =
-        theme_surface::AccentForBase(accent, panel);
-    auto semantic = [&](COLORREF dark, COLORREF light_v) {
-      return theme_surface::AccentForBase(light ? light_v : dark, panel);
-    };
-    const COLORREF ok = semantic(RGB(0x3F, 0xB6, 0x8B), RGB(0x1F, 0x7A, 0x4D));
-    const COLORREF warn =
-        semantic(RGB(0xD8, 0xA1, 0x3A), RGB(0x9A, 0x67, 0x00));
-    const COLORREF danger =
-        semantic(RGB(0xE5, 0x53, 0x4B), RGB(0xCF, 0x22, 0x2E));
-    auto argb_rgba = [](DWORD argb) {
-      return RgbaColor(theme_surface::RgbOf(argb),
-                       theme_surface::AlphaOf(argb) / 255.0);
-    };
-    // hover 槽位 = plate 降 alpha（静止 < hover < 选中三档，选中用
-    // PlateArgb 下限 70 全量，hover 取其约半）。
-    const DWORD plate = pal.PlateArgb();
-    const DWORD plate_soft = theme_surface::WithAlpha(
-        plate, (std::max)(28, theme_surface::AlphaOf(plate) / 2));
-    // 终端底色比面板再沉一档，保证 ANSI 色与文字对比。
-    const COLORREF term_bg = MixColor(bg, toward, light ? 55 : 38);
-    // ANSI 调色板：深/浅两套，蓝/青借主题 accent 派生。
-    const COLORREF ansi_blue = MixColor(accent, RGB(70, 130, 240), 45);
-    auto ansi = [&](const wchar_t* dark, const wchar_t* light_v) {
-      return JsonStrW(light ? light_v : dark);
-    };
-    std::wstring json = L"{\"css\":{";
-    json += L"\"bg\":" + JsonStrW(HexColor(bg));
-    json += L",\"panel\":" + JsonStrW(HexColor(panel));
-    json += L",\"panel2\":" + JsonStrW(HexColor(panel2));
-    json += L",\"ink\":" + JsonStrW(HexColor(ink));
-    json += L",\"muted\":" + JsonStrW(HexColor(muted));
-    json += L",\"accent\":" + JsonStrW(HexColor(accent));
-    json += L",\"accent-fill\":" + JsonStrW(HexColor(accent_fill));
-    json += L",\"accent-ink\":" + JsonStrW(HexColor(accent_ink));
-    json += L",\"accent-text\":" + JsonStrW(HexColor(accent_text));
-    json += L",\"plate\":" + JsonStrW(argb_rgba(plate));
-    json += L",\"plate-soft\":" + JsonStrW(argb_rgba(plate_soft));
-    json += L",\"plate-edge\":" + JsonStrW(argb_rgba(pal.plate_edge));
-    json += L",\"ok\":" + JsonStrW(HexColor(ok));
-    json += L",\"warn\":" + JsonStrW(HexColor(warn));
-    json += L",\"danger\":" + JsonStrW(HexColor(danger));
-    json += L",\"shadow\":" + JsonStrW(argb_rgba(pal.shadow));
-    json += L",\"radius-plate\":" +
-            JsonStrW(std::to_wstring(pal.plate_radius) + L"px");
-    json += L",\"radius-tab\":" +
-            JsonStrW(std::to_wstring(pal.tab_radius) + L"px");
-    json += L",\"border\":" + JsonStrW(RgbaColor(ink, 0.14));
-    json += L",\"term-bg\":" + JsonStrW(HexColor(term_bg));
-    json += L"},\"xterm\":{";
-    json += L"\"background\":" + JsonStrW(HexColor(term_bg));
-    json += L",\"foreground\":" + JsonStrW(HexColor(ink));
-    json += L",\"cursor\":" + JsonStrW(HexColor(accent));
-    json += L",\"cursorAccent\":" + JsonStrW(HexColor(term_bg));
-    json += L",\"selectionBackground\":" + JsonStrW(RgbaColor(accent, 0.35));
-    json += L",\"black\":" + ansi(L"#3A3F4B", L"#24292F");
-    json += L",\"red\":" + ansi(L"#E5534B", L"#CF222E");
-    json += L",\"green\":" + ansi(L"#3FB68B", L"#116329");
-    json += L",\"yellow\":" + ansi(L"#D8A13A", L"#9A6700");
-    json += L",\"blue\":" + JsonStrW(HexColor(ansi_blue));
-    json += L",\"magenta\":" + ansi(L"#B083F0", L"#8250DF");
-    json += L",\"cyan\":" + ansi(L"#39C5CF", L"#0969DA");
-    json += L",\"white\":" + ansi(L"#D6DEE8", L"#6E7781");
-    json += L",\"brightBlack\":" + ansi(L"#6E7A8A", L"#57606A");
-    json += L",\"brightRed\":" + ansi(L"#FF7B72", L"#A40E26");
-    json += L",\"brightGreen\":" + ansi(L"#56D364", L"#1A7F37");
-    json += L",\"brightYellow\":" + ansi(L"#E3B341", L"#BF8700");
-    json += L",\"brightBlue\":" + ansi(L"#79B8FF", L"#218BFF");
-    json += L",\"brightMagenta\":" + ansi(L"#D2A8FF", L"#A475F9");
-    json += L",\"brightCyan\":" + ansi(L"#56D4DD", L"#3192AA");
-    json += L",\"brightWhite\":" + ansi(L"#F0F6FC", L"#8C959F");
-    json += L"}}";
-    return json;
   }
 
   void PushState() {
@@ -584,9 +545,7 @@ struct SshTerminalWindow::Impl {
     json += store.LoadedOk() ? L"true" : L"false";
     json += L",\"store_recovered\":";
     json += store.RecoveredFromBak() ? L"true" : L"false";
-    json += L"},\"theme\":";
-    json += ThemeJson();
-    json += L"}";
+    json += L"}}";
     PushJson(json);
   }
 
@@ -644,6 +603,10 @@ struct SshTerminalWindow::Impl {
       std::make_shared<ExpectedLogin>();
   bool sync_logged_in = false;
   std::string sync_login;
+  std::string sync_api_base;  // 启动定格的 api_base，变化时重配传输
+  // 测试连接单飞（shared_ptr：后台线程持有，窗口先关也不 UAF）
+  std::shared_ptr<std::atomic<bool>> test_connection_busy =
+      std::make_shared<std::atomic<bool>>(false);
   std::string sync_token_hash;  // 只存哈希判登录态变化，不留 token
 
   bool SyncBusy() {
@@ -651,12 +614,12 @@ struct SshTerminalWindow::Impl {
     return sync_busy || !sync_queue.empty();
   }
 
-  // 编辑守卫分级：只有会改本地库（拉取/合并落盘、解锁后核对
-  // 可能应用远端、换口令重加密上传）的操作才拦本地编辑；
-  // AccountChanged（账号对账）/Lock（清口令）/Tick（后台防抖，
-  // 冲突/失败不重试、应用远端时整库重载）/Recheck（空操作）
-  // 不拦——本地功能不被后台任务误拦。排队中的同类操作同样拦
-  // （编辑保存后紧接着被拉取覆盖的风险与执行中相同）。
+  // 编辑守卫分级：会改本地库（拉取/合并落盘、解锁后核对可能
+  // 应用远端、换口令重加密上传、Tick 自动拉取/托管落盘）的
+  // 操作拦本地编辑；AccountChanged（账号对账）/Lock（清口令）/
+  // Recheck（空操作）不拦。Tick 只在 dirty/待核对时入队且
+  // 执行短暂，拦保存防与自动拉取竞态覆盖。排队中的同类操作
+  // 同样拦（编辑保存后紧接着被拉取覆盖的风险与执行中相同）。
   bool SyncBusyBlockingLocalEdit() {
     auto blocks = [](SyncOp::Kind kind) {
       switch (kind) {
@@ -665,8 +628,11 @@ struct SshTerminalWindow::Impl {
         case SyncOp::Kind::PullNow:
         case SyncOp::Kind::Resolve:
         case SyncOp::Kind::ChangePassphrase:
-          return true;
+        // Tick 自动拉取/托管落盘与本地编辑竞态：Tick 只在
+        // dirty/待核对时入队，执行期拦保存/删除，防内存旧库
+        // 覆盖刚应用的远端（或反之）。
         case SyncOp::Kind::Tick:
+          return true;
         case SyncOp::Kind::Lock:
         case SyncOp::Kind::Recheck:
         case SyncOp::Kind::AccountChanged:
@@ -732,6 +698,7 @@ struct SshTerminalWindow::Impl {
     RefreshLoginState(&changed, &switched, &token_changed);
     sshsync::UiConfig cfg;
     cfg.base_url = NarrowUtf8(VaultHttpGetApiBase());
+    sync_api_base = cfg.base_url;
     cfg.account_known = true;
     cfg.account = sync_login;
     std::shared_ptr<ExpectedLogin> expected = sync_expected_login;
@@ -960,6 +927,8 @@ struct SshTerminalWindow::Impl {
     json += auth_expired ? L"true" : L"false";
     json += L",\"needs_reconfirm\":";
     json += snap.needs_reconfirm ? L"true" : L"false";
+    json += L",\"key_backup_count\":" +
+            std::to_string(snap.key_backup_count);
     json += L",\"migrated_auto_sync\":";
     json += snap.migrated_auto_sync ? L"true" : L"false";
     json += L",\"message\":" + JsonStrW(message);
@@ -977,10 +946,43 @@ struct SshTerminalWindow::Impl {
   // 按 wParam=PID 在窗口层忽略，不会重复提示。同账号 token
   // 轮换不 toast（仅 401 失败态恢复一次同步，见下）。
   // 返回 true = 本轮已处理登出/换号/恢复同步，tick 不再入队。
+  // 广播伪造缓解：会话指纹（login+token 哈希+会话世代+
+  // api_base）未变的广播直接 no-op——伪造/重复广播不能反复
+  // 触发对账、toast 与状态推送。真实变化必改指纹。
+  std::string last_login_fingerprint_;
+  bool login_fingerprint_valid_ = false;
   bool ObserveLoginState(bool force) {
     bool changed = false, switched = false, token_changed = false;
     const bool was_logged_in = sync_logged_in;
+    const long long refresh_before = last_login_refresh_ms;
     RefreshLoginState(&changed, &switched, &token_changed, force);
+    // api_base 启动定格修复：广播/刷新时检测变化，重配传输层
+    // 并走换源对账（needs_reconfirm，不静默往新地址同步）。
+    // 只在登录态真刷新时读（4s 缓存），不每秒读会话文件。
+    std::string api_base = sync_api_base;
+    if (force || last_login_refresh_ms != refresh_before) {
+      api_base = NarrowUtf8(VaultHttpGetApiBase());
+      if (!api_base.empty() && api_base != sync_api_base) {
+        sync_api_base = api_base;
+        if (sshsync::SshSyncUiReconfigureBaseUrl(api_base)) {
+          PushToast(sshsync::SshSyncUiSnapshot().needs_reconfirm
+                        ? L"同步服务地址已变更，已暂停自动同步，"  // i18n-exempt: deskterm status, no Tr key in this round
+                          L"请在「账号与同步」中重新确认。"  // i18n-exempt: deskterm status, no Tr key in this round
+                        : L"同步服务地址已更新，已切换到新地址继续同步。");  // i18n-exempt: deskterm status
+          PushSyncStatus();
+        }
+      }
+    }
+    const std::string fingerprint =
+        sync_login + "|" + sync_token_hash + "|" +
+        std::to_string(VaultHttpSessionGeneration()) + "|" + api_base;
+    if (force && login_fingerprint_valid_ &&
+        fingerprint == last_login_fingerprint_ && !changed &&
+        !switched && !token_changed) {
+      return true;  // 文件未变：广播 no-op，不重复对账/推送
+    }
+    last_login_fingerprint_ = fingerprint;
+    login_fingerprint_valid_ = true;
     const sshsync::UiSnapshot snap = sshsync::SshSyncUiSnapshot();
     if (switched || (was_logged_in && !sync_logged_in)) {
       // 换号：后台对账重置旧账号状态、关自动同步、清口令并置
@@ -1189,12 +1191,16 @@ struct SshTerminalWindow::Impl {
 
   // 启动一个 ConPTY 会话。argv_utf8[0] 为 exe 完整路径。
   // 失败返回 nullptr 并填 *error（中文，可直接展示）。
-  std::shared_ptr<Session> StartSession(const sshcore::SshHost& host,
+  std::shared_ptr<Session> StartSession(const sshcore::SshHost& ssh_host,
                                         const std::string& kind,
                                         const std::string& title,
                                         const std::vector<std::string>& argv,
                                         int cols, int rows,
                                         std::wstring* error) {
+    if (ActiveCount() >= 32) {
+      *error = L"同时打开的会话已达上限（32 个），请先关闭一些页签。";  // i18n-exempt: deskterm status, no Tr key in this round
+      return nullptr;
+    }
     if (!ConPty().Available()) {
       *error = L"当前 Windows 版本不支持 ConPTY 伪终端"
                L"（需要 Windows 10 1809 或更高版本）。";
@@ -1238,8 +1244,8 @@ struct SshTerminalWindow::Impl {
 
     auto session = std::make_shared<Session>();
     session->id = next_session_id++;
-    session->host_id = host.id;
-    session->host = host;
+    session->host_id = ssh_host.id;
+    session->host = ssh_host;
     session->kind = kind;
     session->title = title;
     session->hpcon = hpcon;
@@ -1308,12 +1314,17 @@ struct SshTerminalWindow::Impl {
     }
     PROCESS_INFORMATION pi{};
     BOOL created = FALSE;
+    // cwd 钉 USERPROFILE：不继承 deskTerm 启动目录（可能是
+    // 下载目录等含植入文件处），ssh 的相对路径/本地命令面
+    // 不落在不可信目录。
+    const std::wstring cwd = UserProfileDir();
     if (attr_ok) {
       created = CreateProcessW(
           exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE,
           EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT |
               CREATE_SUSPENDED,
-          env.data(), nullptr, &si.StartupInfo, &pi);
+          env.data(), cwd.empty() ? nullptr : cwd.c_str(),
+          &si.StartupInfo, &pi);
     }
     if (attr_init_ok && si.lpAttributeList) {
       DeleteProcThreadAttributeList(si.lpAttributeList);
@@ -1442,9 +1453,9 @@ struct SshTerminalWindow::Impl {
 
     // 自动执行命令仅 ssh 会话（scp 传输不注入）；重连走新会话
     // 重新武装。命令内容不进日志，只记条数。
-    if (kind == "ssh" && host.startup_enabled) {
+    if (kind == "ssh" && ssh_host.startup_enabled) {
       session->startup_queue =
-          sshcore::SplitStartupCommands(host.startup_commands);
+          sshcore::SplitStartupCommands(ssh_host.startup_commands);
       session->startup_armed = !session->startup_queue.empty();
       session->startup_started_ms = NowMs();
       if (session->startup_armed && owner->hwnd_) {
@@ -1465,6 +1476,13 @@ struct SshTerminalWindow::Impl {
     {
       std::lock_guard<std::mutex> lk(session->in_mu);
       session->in_stop = true;
+      session->in_queue.clear();  // 待发输入（含可能密码）不滞留
+      session->in_queue.shrink_to_fit();
+    }
+    {
+      std::lock_guard<std::mutex> lk(session->tail_mu);
+      session->output_tail.clear();
+      session->output_tail.shrink_to_fit();
     }
     session->in_cv.notify_all();
     // 先切丢弃排空再唤醒满队列阻塞的读线程：reader 继续读
@@ -1724,16 +1742,16 @@ struct SshTerminalWindow::Impl {
       PushToast(L"主机不存在（可能已被删除）。");
       return;
     }
-    const sshcore::SshHost host = *found;
-    const std::string err = sshcore::ValidateHost(host);
+    const sshcore::SshHost ssh_host = *found;
+    const std::string err = sshcore::ValidateHost(ssh_host);
     if (!err.empty()) {
       PushToast(WidenUtf8("主机配置不合法：" + err));
       return;
     }
     std::wstring error;
     auto session = StartSession(
-        host, "ssh", host.name,
-        sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), host), cols, rows, &error);
+        ssh_host, "ssh", ssh_host.name,
+        sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), ssh_host), cols, rows, &error);
     if (!session) {
       PushJson(L"{\"type\":\"session_error\",\"message\":" + JsonStrW(error) +
                L"}");
@@ -1750,9 +1768,9 @@ struct SshTerminalWindow::Impl {
   // 临时会话不落盘（页签 host 快照供重连，SFTP 需保存后使用）。
   void ConnectQuick(const std::string& text, bool save, int cols,
                     int rows) {
-    sshcore::SshHost host;
+    sshcore::SshHost ssh_host;
     std::string err;
-    if (!sshcore::ParseQuickConnect(text, &host, &err)) {
+    if (!sshcore::ParseQuickConnect(text, &ssh_host, &err)) {
       PushToast(WidenUtf8(err));
       return;
     }
@@ -1760,8 +1778,8 @@ struct SshTerminalWindow::Impl {
       // 已有同址主机：只读命中直接连，不算编辑，冲突/同步中
       // 都不拦。
       for (const sshcore::SshHost& existing : store.data.hosts) {
-        if (existing.host == host.host && existing.port == host.port &&
-            existing.user == host.user) {
+        if (existing.host == ssh_host.host && existing.port == ssh_host.port &&
+            existing.user == ssh_host.user) {
           ConnectHost(existing.id, cols, rows);
           return;
         }
@@ -1778,8 +1796,15 @@ struct SshTerminalWindow::Impl {
       }
     }
     if (save) {
-      host.id = NewSshHostId();
-      store.data.hosts.push_back(host);
+      if (store.data.hosts.size() >= sshcore::kMaxLocalHosts) {
+        PushToast(L"主机数量已达上限（512 台），未保存，仅临时连接。");  // i18n-exempt: deskterm status, no Tr key in this round
+        save = false;
+      }
+    }
+    if (save) {
+      ssh_host.id = NewSshHostId();
+      ssh_host.updated_at = NowUnixSec();
+      store.data.hosts.push_back(ssh_host);
       if (!store.Save(false)) {
         store.Load();
         PushToast(Tr("ssh_commands_save_failed"));
@@ -1789,15 +1814,15 @@ struct SshTerminalWindow::Impl {
       NotifySshSyncChanged();
       PushSyncStatus();
       PushToast(Tr("ssh_quick_saved"));
-      ConnectHost(host.id, cols, rows);
+      ConnectHost(ssh_host.id, cols, rows);
       return;
     }
     std::wstring error;
     const std::string title =
-        host.user.empty() ? host.host : host.user + "@" + host.host;
+        ssh_host.user.empty() ? ssh_host.host : ssh_host.user + "@" + ssh_host.host;
     auto session = StartSession(
-        host, "ssh", title,
-        sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), host), cols, rows,
+        ssh_host, "ssh", title,
+        sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), ssh_host), cols, rows,
         &error);
     if (!session) {
       PushJson(L"{\"type\":\"session_error\",\"message\":" +
@@ -1816,7 +1841,17 @@ struct SshTerminalWindow::Impl {
       PushJson(L"{\"type\":\"test_result\",\"ok\":false}");
       return;
     }
-    std::thread([hwnd = owner->hwnd_, alive_guard = alive, host_name, port] {
+    if (test_connection_busy->exchange(true)) {
+      PushToast(L"连接测试进行中，请稍候。");  // i18n-exempt: deskterm status, no Tr key in this round
+      return;
+    }
+    auto busy_flag = test_connection_busy;
+    std::thread([hwnd = owner->hwnd_, alive_guard = alive, host_name, port,
+                 busy_flag] {
+      struct BusyReset {
+        std::shared_ptr<std::atomic<bool>> flag;
+        ~BusyReset() { flag->store(false); }
+      } busy_reset{busy_flag};
       const long long started = NowMs();
       bool ok = false;
       WSADATA wsa{};
@@ -1922,9 +1957,14 @@ struct SshTerminalWindow::Impl {
         si.hStdOutput = INVALID_HANDLE_VALUE;
         si.hStdError = INVALID_HANDLE_VALUE;
         PROCESS_INFORMATION pi{};
+        std::vector<wchar_t> env = BuildChildEnvironment();
+        const std::wstring cwd = UserProfileDir();
         if (CreateProcessW(keygen.c_str(), cmdline.data(), nullptr,
-                           nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-                           nullptr, &si, &pi)) {
+                           nullptr, FALSE,
+                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                           env.data(),
+                           cwd.empty() ? nullptr : cwd.c_str(), &si,
+                           &pi)) {
           const DWORD waited = WaitForSingleObject(pi.hProcess, 15000);
           DWORD code = 1;
           if (waited == WAIT_TIMEOUT) {
@@ -2032,9 +2072,14 @@ struct SshTerminalWindow::Impl {
       si.hStdError = INVALID_HANDLE_VALUE;
       PROCESS_INFORMATION pi{};
       bool ok = false;
+      std::vector<wchar_t> env = BuildChildEnvironment();
+      const std::wstring cwd = UserProfileDir();
       if (CreateProcessW(keygen.c_str(), cmdline.data(), nullptr,
-                         nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-                         nullptr, &si, &pi)) {
+                         nullptr, FALSE,
+                         CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                         env.data(),
+                         cwd.empty() ? nullptr : cwd.c_str(), &si,
+                         &pi)) {
         const DWORD waited = WaitForSingleObject(pi.hProcess, 10000);
         DWORD code = 1;
         if (waited == WAIT_TIMEOUT) {
@@ -2056,10 +2101,26 @@ struct SshTerminalWindow::Impl {
     }).detach();
   }
 
+  // 重连/复制按 host_id 回查 store 用最新配置；关键字段已变
+  // 明示用新配置，主机已删则明示并保留快照直连（临时会话无 id）。
+  sshcore::SshHost FreshHostForSession(const std::shared_ptr<Session>& old) {
+    if (!old->host_id.empty()) {
+      if (const sshcore::SshHost* found = FindHost(old->host_id)) {
+        if (sshcore::HostConnectionFingerprint(*found) !=
+            sshcore::HostConnectionFingerprint(old->host)) {
+          PushToast(L"主机配置已变更，本次连接使用最新配置。");  // i18n-exempt: deskterm status, no Tr key in this round
+        }
+        return *found;
+      }
+      PushToast(L"该主机已被删除，使用页签保存的配置连接。");  // i18n-exempt: deskterm status
+    }
+    return old->host;
+  }
+
   void ReconnectSession(int session_id, int cols, int rows) {
     std::shared_ptr<Session> old = FindSession(session_id);
     if (!old) return;
-    const sshcore::SshHost host = old->host;
+    const sshcore::SshHost ssh_host = FreshHostForSession(old);
     const std::string kind = old->kind;
     if (kind != "ssh") {
       PushToast(L"传输页签请重新发起上传/下载。");
@@ -2068,8 +2129,8 @@ struct SshTerminalWindow::Impl {
     TeardownSession(old, true);
     std::wstring error;
     auto session = StartSession(
-        host, "ssh", host.name,
-        sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), host), cols, rows, &error);
+        ssh_host, "ssh", ssh_host.name,
+        sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), ssh_host), cols, rows, &error);
     if (!session) {
       PushJson(L"{\"type\":\"session_error\",\"message\":" + JsonStrW(error) +
                L"}");
@@ -2077,17 +2138,17 @@ struct SshTerminalWindow::Impl {
     }
     // 新会话新页签，页面随后关闭旧的已断开页签（id 不复用，
     // 避免读线程投递的旧 id 消息串话）。
-    TouchLastConnected(host.id);
+    TouchLastConnected(ssh_host.id);
     AnnounceSession(session);
     PushJson(L"{\"type\":\"session_replaced\",\"old\":" +
              std::to_wstring(session_id) + L"}");
     PushState();
   }
 
-  void StartTransfer(const sshcore::SshHost& host, const std::string& title,
+  void StartTransfer(const sshcore::SshHost& ssh_host, const std::string& title,
                      const std::vector<std::string>& argv) {
     std::wstring error;
-    auto session = StartSession(host, "scp", title, argv, 100, 30, &error);
+    auto session = StartSession(ssh_host, "scp", title, argv, 100, 30, &error);
     if (!session) {
       PushJson(L"{\"type\":\"session_error\",\"message\":" + JsonStrW(error) +
                L"}");
@@ -2145,7 +2206,8 @@ struct SshTerminalWindow::Impl {
   void EnqueueSftpUploads(const std::string& host_id,
                           const std::string& remote_dir,
                           const std::vector<std::wstring>& files,
-                          const std::vector<std::string>& resume_names) {
+                          const std::vector<std::string>& resume_names,
+                          bool overwrite_confirmed = false) {
     int skipped_dirs = 0;
     for (const std::wstring& file : files) {
       const DWORD attrs = GetFileAttributesW(file.c_str());
@@ -2172,6 +2234,7 @@ struct SshTerminalWindow::Impl {
       job.total_size = size;
       job.resume = std::find(resume_names.begin(), resume_names.end(),
                              base_utf8) != resume_names.end();
+      job.overwrite_confirmed = overwrite_confirmed;
       EnqueueSftp(std::move(job));
     }
     if (skipped_dirs > 0) {
@@ -2270,7 +2333,9 @@ struct SshTerminalWindow::Impl {
       json += L",\"mtime\":" + JsonStr(e.mtime);
       json += L",\"perms\":" + JsonStr(e.perms) + L"}";
     }
-    json += L"]}";
+    json += L"],\"truncated\":";
+    json += result->truncated ? L"true" : L"false";
+    json += L"}";
     if (result->kind == SftpJob::Kind::List && result->ok) {
       sftp_panel_host_id = result->host_id;
       sftp_panel_dir = result->cwd;
@@ -2293,7 +2358,13 @@ struct SshTerminalWindow::Impl {
       PushToast(Tr("sftp_drop_hint"));
       return;
     }
-    EnqueueSftpUploads(sftp_panel_host_id, sftp_panel_dir, {path}, {});
+    // 拖放上传同名确认走页面（页面有远端列表）：原生只报路径，
+    // 页面确认后以 sftp_upload_local 回投，不静默覆盖。
+    const size_t slash = path.find_last_of(L"\\/");
+    const std::wstring base =
+        slash == std::wstring::npos ? path : path.substr(slash + 1);
+    PushJson(L"{\"type\":\"sftp_external_drop\",\"local_path\":" +
+             JsonStrW(path) + L",\"name\":" + JsonStrW(base) + L"}");
   }
 
   void SaveWindowPlacement() {
@@ -2665,15 +2736,37 @@ void SshTerminalWindow::Impl::RunDeferred(DeferredAction* action) {
     }
     case DeferredAction::Kind::UploadPick: {
       if (!found) return;
-      const sshcore::SshHost host = *found;
+      const sshcore::SshHost ssh_host = *found;
       std::vector<std::wstring> files;
       PickFiles(true, L"选择要上传的文件", &files);
       if (files.empty()) return;
+      // scp 上传同名覆盖确认：无法预先列远端目录，列出文件名
+      // 与目标目录明示「远端同名将被覆盖」后才发起。
+      {
+        std::wstring names;
+        for (const std::wstring& f : files) {
+          const size_t slash = f.find_last_of(L"\\/");
+          if (!names.empty()) names += L"、";
+          names += slash == std::wstring::npos ? f : f.substr(slash + 1);
+        }
+        const std::wstring target_dir =
+            ssh_host.upload_dir.empty()
+                ? L"远端 home 目录"  // i18n-exempt: deskterm status, no Tr key in this round
+                : WidenUtf8(ssh_host.upload_dir);
+        if (!MistConfirm(
+                owner->hwnd_, Tr("sftp_overwrite_title").c_str(),
+                (L"将上传 " + names + L" 到 " + target_dir +  // i18n-exempt: deskterm status, no Tr key in this round
+                 L"。远端如有同名文件将被覆盖，确定继续吗？")  // i18n-exempt: deskterm status, no Tr key in this round
+                    .c_str(),
+                MistMsgTone::Warn)) {
+          return;
+        }
+      }
       std::vector<std::string> local;
       for (const std::wstring& f : files) local.push_back(NarrowUtf8(f));
-      StartTransfer(host, "上传 → " + host.name,
-                    sshcore::BuildScpUploadArgs(NarrowUtf8(scp_exe), host,
-                                                local, host.upload_dir));
+      StartTransfer(ssh_host, "上传 → " + ssh_host.name,
+                    sshcore::BuildScpUploadArgs(NarrowUtf8(scp_exe), ssh_host,
+                                                local, ssh_host.upload_dir));
       return;
     }
     case DeferredAction::Kind::AccountLogin: {
@@ -2689,8 +2782,13 @@ void SshTerminalWindow::Impl::RunDeferred(DeferredAction* action) {
       op.kind = SyncOp::Kind::AccountChanged;
       EnqueueSyncOp(std::move(op));
       PushSyncStatus();
-      PushToast(L"已退出登录。本地主机与私钥保留，自动同步已停止；"
-                L"云端密文不受影响。");
+      if (action->text == "fail") {
+        // 期望账号已不是当前会话：没退成，按现值刷新不宣称登出。
+        PushToast(L"当前账号已变化，未退出登录，请重新确认。");  // i18n-exempt: deskterm status
+      } else {
+        PushToast(L"已退出登录。本地主机与私钥保留，自动同步已停止；"
+                  L"云端密文不受影响。");
+      }
       return;
     }
     case DeferredAction::Kind::SftpUploadPick: {
@@ -2698,51 +2796,120 @@ void SshTerminalWindow::Impl::RunDeferred(DeferredAction* action) {
       std::vector<std::wstring> files;
       PickFiles(true, Tr("sftp_pick_upload_title").c_str(), &files);
       if (files.empty()) return;
-      // resume 名单由页面在 sftp_upload_pick 时以 remote_path
-      // 携带目录、此处无法得知远端同名大小，统一普通 put
-      // （覆盖同名）；断点续传走面板内失败重试按钮。
-      EnqueueSftpUploads(action->host_id, action->remote_path, files, {});
+      // 选择器上传同名确认：页面以 remote_names（换行分隔）带
+      // 当前远端文件名，命中同名先确认覆盖，未确认不入队。
+      std::vector<std::string> remote_names;
+      {
+        size_t pos = 0;
+        while (pos <= action->text.size()) {
+          const size_t nl = action->text.find('\n', pos);
+          const std::string name = action->text.substr(
+              pos, nl == std::string::npos ? std::string::npos
+                                           : nl - pos);
+          if (!name.empty()) remote_names.push_back(name);
+          if (nl == std::string::npos) break;
+          pos = nl + 1;
+        }
+      }
+      std::wstring same_names;
+      for (const std::wstring& file : files) {
+        const size_t slash = file.find_last_of(L"\\/");
+        const std::wstring base =
+            slash == std::wstring::npos ? file : file.substr(slash + 1);
+        if (std::find(remote_names.begin(), remote_names.end(),
+                      NarrowUtf8(base)) != remote_names.end()) {
+          if (!same_names.empty()) same_names += L"、";
+          same_names += base;
+        }
+      }
+      bool confirmed = same_names.empty();
+      if (!confirmed) {
+        confirmed = MistConfirm(
+            owner->hwnd_, Tr("sftp_overwrite_title").c_str(),
+            (L"远端已存在同名文件：" + same_names +  // i18n-exempt: deskterm status, no Tr key in this round
+             L"，上传将覆盖。确定继续吗？")  // i18n-exempt: deskterm status
+                .c_str(),
+            MistMsgTone::Warn);
+        if (!confirmed) return;
+      }
+      EnqueueSftpUploads(action->host_id, action->remote_path, files, {},
+                         confirmed);
       return;
     }
     case DeferredAction::Kind::SftpDownloadPick: {
       if (!found) return;
       std::wstring folder;
       if (!PickFolder(&folder)) return;
-      const std::string base = sshcore::RemoteBaseName(action->remote_path);
       SftpJob job;
       job.kind = SftpJob::Kind::Download;
       job.host_id = action->host_id;
       job.remote_path = action->remote_path;
-      job.local_path = JoinPath(folder, WidenUtf8(base));
-      if (GetFileAttributesW(job.local_path.c_str()) !=
-              INVALID_FILE_ATTRIBUTES &&
+      // 落盘名净化 + canonicalize 在所选目录内；覆盖确认按
+      // 最终路径（净化后），穿越目标无确认覆盖不再发生。
+      bool collision_renamed = false;
+      job.local_path = SanitizedDownloadPath(folder, action->remote_path,
+                                             &collision_renamed);
+      if (job.local_path.empty()) {
+        PushToast(L"下载落盘路径不合法，已拒绝。");  // i18n-exempt: deskterm status, no Tr key in this round
+        return;
+      }
+      if (collision_renamed) {
+        PushToast(L"文件名净化后与已有文件重名，已改存为：" +  // i18n-exempt: deskterm status, no Tr key in this round
+                  job.local_path);  // i18n-exempt: deskterm status
+      }
+      const bool final_exists =
+          GetFileAttributesW(job.local_path.c_str()) !=
+          INVALID_FILE_ATTRIBUTES;
+      const std::wstring part = job.local_path + L".part";
+      const bool part_exists =
+          GetFileAttributesW(part.c_str()) != INVALID_FILE_ATTRIBUTES;
+      if ((final_exists || part_exists) && !action->overwrite_confirmed &&
           !MistConfirm(owner->hwnd_, Tr("sftp_overwrite_title").c_str(),
                        TrFmt("sftp_overwrite_body", job.local_path).c_str(),
                        MistMsgTone::Warn)) {
         return;
       }
+      job.overwrite_confirmed =
+          action->overwrite_confirmed || final_exists || part_exists;
       job.total_size = action->total_size;
-      // 本机已有 .part 且小于远端 → 断点续传。
-      const std::wstring part = job.local_path + L".part";
+      job.remote_mtime = action->remote_mtime;
+      // 本机已有 .part → 请求续传，元数据比对在 SftpManager。
       WIN32_FILE_ATTRIBUTE_DATA data{};
       if (GetFileAttributesExW(part.c_str(), GetFileExInfoStandard, &data)) {
         const long long have =
             (static_cast<long long>(data.nFileSizeHigh) << 32) |
             data.nFileSizeLow;
-        job.resume = have > 0 &&
-                     (action->total_size == 0 || have < action->total_size);
+        job.resume = have > 0 && action->total_size > 0 &&
+                     have < action->total_size;
       }
       EnqueueSftp(std::move(job));
       return;
     }
     case DeferredAction::Kind::DownloadPick: {
       if (!found) return;
-      const sshcore::SshHost host = *found;
+      const sshcore::SshHost ssh_host = *found;
       std::wstring folder;
       if (!PickFolder(&folder)) return;
-      StartTransfer(host, "下载 ← " + host.name,
+      // scp 下载同名覆盖确认：按远端 basename 拼本地目标，
+      // 已存在先确认（scp 直接覆盖，无 .part 保护）。
+      {
+        const std::string base =
+            sshcore::RemoteBaseName(action->remote_path);
+        const std::wstring target =
+            JoinPath(folder, WidenUtf8(base));
+        if (!base.empty() &&
+            GetFileAttributesW(target.c_str()) !=
+                INVALID_FILE_ATTRIBUTES &&
+            !MistConfirm(owner->hwnd_,
+                         Tr("sftp_overwrite_title").c_str(),
+                         TrFmt("sftp_overwrite_body", target).c_str(),
+                         MistMsgTone::Warn)) {
+          return;
+        }
+      }
+      StartTransfer(ssh_host, "下载 ← " + ssh_host.name,
                     sshcore::BuildScpDownloadArgs(
-                        NarrowUtf8(scp_exe), host, action->remote_path,
+                        NarrowUtf8(scp_exe), ssh_host, action->remote_path,
                         NarrowUtf8(folder)));
       return;
     }
@@ -2767,6 +2934,9 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
     std::wstring reply;
     bool close = false;
     bool ok = false;
+    // 成功 reply 已发、等页面落盘记住账号后 ack 再关窗
+    // （与 DeskNote/验证器同口径）；ack 不来时兜底超时关窗。
+    bool awaiting_remember_ack = false;
   };
   auto auth = std::make_shared<AuthState>();
   MistWebDialog dlg;
@@ -2816,6 +2986,12 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
         }
       }
       return false;
+    }
+    if (id == L"remember_ack") {
+      std::lock_guard<std::mutex> lk(auth->mu);
+      if (!auth->awaiting_remember_ack) return false;  // 陈旧 ack 不关窗
+      auth->awaiting_remember_ack = false;
+      return true;
     }
     if (id == L"cancel") {
       std::lock_guard<std::mutex> lk(auth->mu);
@@ -2875,7 +3051,11 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
                   MistJsonEscape(reason) + L"\"}";
         }
       }
-      if (ok) reply = L"{\"type\":\"result\",\"ok\":true}";
+      if (ok) {
+        // 带实际登录账号，页面记住账号记授权账号而非输入框旧值。
+        reply = L"{\"type\":\"result\",\"ok\":true,\"login\":" +
+                JsonStr(VaultHttpSessionLogin()) + L"}";
+      }
       {
         std::lock_guard<std::mutex> lk(auth->mu);
         auth->busy = false;
@@ -2897,7 +3077,27 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
       close_after = auth->close;
     }
     if (!reply.empty()) MistWebDialogPostJson(&dlg, reply);
-    if (close_after) MistWebDialogClose(&dlg);
+    if (close_after) {
+      // 页面 ack 后关窗：立即关窗会与页面 localStorage 落盘
+      // 竞态，记住账号可能丢失。800ms 无 ack 兜底关窗。
+      {
+        std::lock_guard<std::mutex> lk(auth->mu);
+        auth->awaiting_remember_ack = true;
+      }
+      const HWND hwnd = dlg.hwnd;
+      std::thread([auth, hwnd] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        bool still_waiting = false;
+        {
+          std::lock_guard<std::mutex> lk(auth->mu);
+          still_waiting = auth->awaiting_remember_ack;
+          auth->awaiting_remember_ack = false;
+        }
+        if (still_waiting && hwnd && IsWindow(hwnd)) {
+          PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+      }).detach();
+    }
   };
   const std::wstring login_title = Tr("login_title_account");
   MistWebDialogRun(&dlg, login_title.c_str(), 400, 544);
@@ -2980,9 +3180,10 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
         FindSession(MistJsonIntField(json, L"session", -1));
     if (old && old->kind == "ssh") {
       std::wstring error;
+      const sshcore::SshHost fresh = FreshHostForSession(old);
       auto session = StartSession(
-          old->host, "ssh", old->title,
-          sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), old->host),
+          fresh, "ssh", old->title,
+          sshcore::BuildSshArgs(NarrowUtf8(ssh_exe), fresh),
           MistJsonIntField(json, L"cols", 100),
           MistJsonIntField(json, L"rows", 30), &error);
       if (!session) {
@@ -3040,6 +3241,16 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       PushToast(Tr("ssh_paste_too_large"));
       return;
     }
+    // 广播副本守卫：目标会话停在密码/确认提示时暂停接收广播
+    // 输入（防密码广播进 sudo/yes-no 提示），页签标示由页面做。
+    if (JsonBoolField(json, L"broadcast")) {
+      std::lock_guard<std::mutex> lk(session->tail_mu);
+      if (sshcore::StartupPromptBlocked(session->output_tail)) {
+        PushJson(L"{\"type\":\"session_broadcast_blocked\",\"session\":" +
+                 std::to_wstring(session->id) + L"}");
+        return;
+      }
+    }
     // 手动输入解除启动命令武装：防启动命令拼到用户半行后
     // 一起执行或打进 vim。仅首行未发时（已开始发送不打断）。
     if (session->startup_armed && session->startup_next == 0) {
@@ -3085,51 +3296,66 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
                L"请稍候再保存主机。\"}");
       return;
     }
-    sshcore::SshHost host;
-    host.id = NarrowUtf8(MistJsonStringField(json, L"id"));
-    host.name = NarrowUtf8(MistJsonStringField(json, L"name"));
-    host.host = NarrowUtf8(MistJsonStringField(json, L"host"));
-    host.port = MistJsonIntField(json, L"port", 0);
-    host.user = NarrowUtf8(MistJsonStringField(json, L"user"));
-    host.auth_mode = NarrowUtf8(MistJsonStringField(json, L"auth_mode"));
-    host.identity_file = NarrowUtf8(MistJsonStringField(json, L"identity_file"));
-    host.jump = NarrowUtf8(MistJsonStringField(json, L"jump"));
-    host.local_forwards = NarrowUtf8(MistJsonStringField(json, L"local_forwards"));
-    host.remote_forwards = NarrowUtf8(MistJsonStringField(json, L"remote_forwards"));
-    host.group = NarrowUtf8(MistJsonStringField(json, L"group"));
-    host.favorite = JsonBoolField(json, L"favorite");
-    host.tags = NarrowUtf8(MistJsonStringField(json, L"tags"));
-    host.dynamic_forwards =
+    sshcore::SshHost ssh_host;
+    ssh_host.id = NarrowUtf8(MistJsonStringField(json, L"id"));
+    ssh_host.name = NarrowUtf8(MistJsonStringField(json, L"name"));
+    ssh_host.host = NarrowUtf8(MistJsonStringField(json, L"host"));
+    ssh_host.port = MistJsonIntField(json, L"port", 0);
+    ssh_host.user = NarrowUtf8(MistJsonStringField(json, L"user"));
+    ssh_host.auth_mode = NarrowUtf8(MistJsonStringField(json, L"auth_mode"));
+    ssh_host.identity_file = NarrowUtf8(MistJsonStringField(json, L"identity_file"));
+    ssh_host.jump = NarrowUtf8(MistJsonStringField(json, L"jump"));
+    ssh_host.local_forwards = NarrowUtf8(MistJsonStringField(json, L"local_forwards"));
+    ssh_host.remote_forwards = NarrowUtf8(MistJsonStringField(json, L"remote_forwards"));
+    ssh_host.group = NarrowUtf8(MistJsonStringField(json, L"group"));
+    ssh_host.favorite = JsonBoolField(json, L"favorite");
+    ssh_host.tags = NarrowUtf8(MistJsonStringField(json, L"tags"));
+    ssh_host.dynamic_forwards =
         NarrowUtf8(MistJsonStringField(json, L"dynamic_forwards"));
-    host.keepalive = NarrowUtf8(MistJsonStringField(json, L"keepalive"));
-    host.auto_reconnect = JsonBoolField(json, L"auto_reconnect");
-    host.agent_forward = JsonBoolField(json, L"agent_forward");
-    host.upload_dir = NarrowUtf8(MistJsonStringField(json, L"upload_dir"));
-    host.note = NarrowUtf8(MistJsonStringField(json, L"note"));
-    host.startup_commands =
+    ssh_host.keepalive = NarrowUtf8(MistJsonStringField(json, L"keepalive"));
+    ssh_host.auto_reconnect = JsonBoolField(json, L"auto_reconnect");
+    ssh_host.agent_forward = JsonBoolField(json, L"agent_forward");
+    ssh_host.upload_dir = NarrowUtf8(MistJsonStringField(json, L"upload_dir"));
+    ssh_host.note = NarrowUtf8(MistJsonStringField(json, L"note"));
+    ssh_host.startup_commands =
         NarrowUtf8(MistJsonStringField(json, L"startup_commands"));
-    host.startup_enabled =
+    ssh_host.startup_enabled =
         JsonBoolFieldDefault(json, L"startup_enabled", true);
-    const std::string err = sshcore::ValidateHost(host);
+    const std::string err = sshcore::ValidateHost(ssh_host);
     if (!err.empty()) {
       PushJson(L"{\"type\":\"form_error\",\"message\":" +
                JsonStrW(WidenUtf8(err)) + L"}");
       return;
     }
     bool replaced = false;
+    bool content_changed = true;
+    bool fingerprint_changed = false;
     std::string old_identity;
     for (sshcore::SshHost& existing : store.data.hosts) {
-      if (!host.id.empty() && existing.id == host.id) {
-        host.last_connected = existing.last_connected;
+      if (!ssh_host.id.empty() && existing.id == ssh_host.id) {
+        ssh_host.last_connected = existing.last_connected;
         old_identity = existing.identity_file;
-        existing = host;
+        // 无变化保存不打戳（与命令同口径）：原样保存不能在
+        // 合并裁决里压过另一设备的真实编辑。
+        content_changed = !sshsync::HostContentEqual(existing, ssh_host);
+        fingerprint_changed =
+            sshcore::HostConnectionFingerprint(existing) !=
+            sshcore::HostConnectionFingerprint(ssh_host);
+        ssh_host.updated_at =
+            content_changed ? NowUnixSec() : existing.updated_at;
+        existing = ssh_host;
         replaced = true;
         break;
       }
     }
+    if (!replaced) ssh_host.updated_at = NowUnixSec();
     if (!replaced) {
-      host.id = NewSshHostId();
-      store.data.hosts.push_back(host);
+      if (store.data.hosts.size() >= sshcore::kMaxLocalHosts) {
+        PushJson(L"{\"type\":\"form_error\",\"message\":\"主机数量已达上限（512 台），请先删除不用的主机。\"}");  // i18n-exempt: deskterm status, no Tr key in this round
+        return;
+      }
+      ssh_host.id = NewSshHostId();
+      store.data.hosts.push_back(ssh_host);
     }
     if (!store.Save(false)) {
       PushJson(L"{\"type\":\"form_error\",\"message\":\"保存失败：主机库"
@@ -3138,14 +3364,22 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       PushState();
       return;
     }
+    if (fingerprint_changed && sftp.HasPendingForHost(ssh_host.id)) {
+      // 连接指纹已变：排队/执行中的 SFTP 任务按旧指纹操作
+      // 旧服务器，保守全取消并明示（跨线程回查 store 锁口径
+      // 复杂，取消+提示是安全侧）。
+      sftp.CancelAll();
+      PushToast(L"主机连接配置已变更，已取消排队中的文件传输任务，"  // i18n-exempt: deskterm status, no Tr key in this round
+                L"请重新发起。");  // i18n-exempt: deskterm status
+    }
     NotifySshSyncChanged();
     PushSyncStatus();
-    PushJson(L"{\"type\":\"host_saved\",\"id\":" + JsonStr(host.id) + L"}");
+    PushJson(L"{\"type\":\"host_saved\",\"id\":" + JsonStr(ssh_host.id) + L"}");
     // 新选/更换私钥：按同步状态明示去向——已开同步自动加密
     // 上传替换云端，未登录/未开启/未解锁明确仅本地并给入口，
     // 不静默假装已上云。判定口径见 EvaluateKeyCloudAction。
-    if (!host.identity_file.empty() &&
-        host.identity_file != old_identity) {
+    if (!ssh_host.identity_file.empty() &&
+        ssh_host.identity_file != old_identity) {
       const sshsync::UiSnapshot snap = sshsync::SshSyncUiSnapshot();
       const sshsync::KeyCloudAction action =
           sshsync::EvaluateKeyCloudAction(sync_logged_in, snap.enabled,
@@ -3174,15 +3408,33 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
     }
     const std::string id = NarrowUtf8(MistJsonStringField(json, L"id"));
     auto& hosts = store.data.hosts;
+    const size_t before = hosts.size();
     hosts.erase(std::remove_if(hosts.begin(), hosts.end(),
                                [&](const sshcore::SshHost& h) {
                                  return h.id == id;
                                }),
                 hosts.end());
+    sshcore::TombstonePruneResult tomb_prune;
+    if (hosts.size() != before && !id.empty()) {
+      // 删除墓碑随同步包传播，防另一设备旧包复活已删主机。
+      // 统一入口去重+过期清理+超限丢最旧。
+      const long long now = NowUnixSec();
+      tomb_prune = sshcore::AddTombstone(&store.data.tombstones,
+                                         "host", id, now, now);
+      if (sftp.HasPendingForHost(id)) {
+        sftp.CancelAll();
+        PushToast(L"主机已删除，已取消排队中的文件传输任务。");  // i18n-exempt: deskterm status
+      }
+    }
     if (!store.Save(true)) {  // 用户显式删除，允许删到空
       PushToast(L"删除失败：主机库处于保护模式，未写入磁盘。");
       store.Load();
     } else {
+      if (tomb_prune.dropped_oldest > 0) {
+        PushToast(L"删除记录超过上限，已丢弃最旧的 " +  // i18n-exempt: deskterm status, no Tr key in this round
+                  std::to_wstring(tomb_prune.dropped_oldest) +
+                  L" 条，极旧的删除可能被旧设备复活，请升级旧设备。");  // i18n-exempt: deskterm status
+      }
       NotifySshSyncChanged();
       PushSyncStatus();
     }
@@ -3213,6 +3465,34 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
     }
     for (sshcore::CommonCommand& c : commands) {
       if (c.id.empty()) c.id = NewSshHostId();
+    }
+    {
+      // 编辑打戳：新命令/内容变化打戳，未变保留原戳；被删命令
+      // 留墓碑随同步传播。
+      const long long now = NowUnixSec();
+      for (sshcore::CommonCommand& c : commands) {
+        bool unchanged = false;
+        for (const sshcore::CommonCommand& old : store.data.commands) {
+          if (old.id == c.id && old.name == c.name &&
+              old.command == c.command) {
+            c.updated_at = old.updated_at;
+            unchanged = true;
+            break;
+          }
+        }
+        if (!unchanged) c.updated_at = now;
+      }
+      for (const sshcore::CommonCommand& old : store.data.commands) {
+        bool still = false;
+        for (const sshcore::CommonCommand& c : commands) {
+          if (c.id == old.id) still = true;
+        }
+        if (!still && !old.id.empty()) {
+          // 统一入口：命令墓碑同样去重+prune，不重复堆积。
+          sshcore::AddTombstone(&store.data.tombstones, "command",
+                                old.id, now, now);
+        }
+      }
     }
     store.data.commands = std::move(commands);
     if (!store.Save(/*allow_empty=*/true)) {
@@ -3302,7 +3582,14 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
     } else if (type == L"sftp_upload_pick") {
       const std::string err = sshcore::ValidateSftpPath(remote, false);
       if (!err.empty()) { sftp_error(err); return; }
-      defer(DeferredAction::Kind::SftpUploadPick, host_id, remote);
+      auto* action = new DeferredAction{
+          DeferredAction::Kind::SftpUploadPick, host_id, remote};
+      action->text =
+          NarrowUtf8(MistJsonStringField(json, L"remote_names"));
+      if (!PostMessageW(owner->hwnd_, kMsgDeferred, 0,
+                        reinterpret_cast<LPARAM>(action))) {
+        delete action;
+      }
     } else if (type == L"sftp_download") {
       const std::string err = sshcore::ValidateSftpPath(remote, false);
       if (!err.empty()) { sftp_error(err); return; }
@@ -3320,6 +3607,10 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       auto* action = new DeferredAction{
           DeferredAction::Kind::SftpDownloadPick, host_id, remote,
           remote_size, false};
+      action->remote_mtime =
+          NarrowUtf8(MistJsonStringField(json, L"mtime"));
+      action->overwrite_confirmed =
+          JsonBoolField(json, L"confirmed_overwrite");
       if (!PostMessageW(owner->hwnd_, kMsgDeferred, 0,
                         reinterpret_cast<LPARAM>(action))) {
         delete action;
@@ -3347,6 +3638,7 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       job.remote_path = remote;
       job.total_size = size;
       job.resume = true;
+      job.overwrite_confirmed = true;  // 用户点重试即确认覆盖部分文件
       EnqueueSftp(std::move(job));
     } else if (type == L"sftp_local_list") {
       PushLocalList(MistJsonStringField(json, L"dir"));
@@ -3377,16 +3669,30 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       job.remote_path = sshcore::RemoteJoin(remote_dir, base);
       job.total_size = size;
       job.resume = JsonBoolField(json, L"resume");
+      job.overwrite_confirmed =
+          JsonBoolField(json, L"confirmed_overwrite");
       EnqueueSftp(std::move(job));
     } else if (type == L"sftp_download_to") {
-      // 双栏右→左：下载到当前本地目录（覆盖先确认，.part 续传）。
+      // 双栏右→左：落盘名净化 + canonicalize 在本地目录内；
+      // 覆盖确认按最终路径，未确认且最终文件/.part 已存在时
+      // 回页面确认后再投（页面按左栏同名判断会漏掉净化后
+      // 改名/穿越目标）。
       const std::wstring local_dir = MistJsonStringField(json, L"local_dir");
-      const std::string base = sshcore::RemoteBaseName(remote);
       SftpJob job;
       job.kind = SftpJob::Kind::Download;
       job.host_id = host_id;
       job.remote_path = remote;
-      job.local_path = JoinPath(local_dir, WidenUtf8(base));
+      bool collision_renamed = false;
+      job.local_path =
+          SanitizedDownloadPath(local_dir, remote, &collision_renamed);
+      if (job.local_path.empty()) {
+        sftp_error("下载落盘路径不合法，已拒绝");  // i18n-exempt: deskterm status, no Tr key in this round
+        return;
+      }
+      if (collision_renamed) {
+        PushToast(L"文件名净化后与已有文件重名，已改存为：" +  // i18n-exempt: deskterm status, no Tr key in this round
+                  job.local_path);  // i18n-exempt: deskterm status
+      }
       long long remote_size = 0;
       const size_t at = json.find(L"\"size\":");
       if (at != std::wstring::npos) {
@@ -3397,16 +3703,31 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
         }
       }
       job.total_size = remote_size;
-      // 覆盖确认由页面做（左栏条目已知同名存在）；原生不弹
-      // 模态框打断 WebMessage 回调。
+      job.remote_mtime = NarrowUtf8(MistJsonStringField(json, L"mtime"));
+      job.overwrite_confirmed =
+          JsonBoolField(json, L"confirmed_overwrite");
       const std::wstring part = job.local_path + L".part";
+      const bool final_exists =
+          GetFileAttributesW(job.local_path.c_str()) !=
+          INVALID_FILE_ATTRIBUTES;
+      const bool part_exists =
+          GetFileAttributesW(part.c_str()) != INVALID_FILE_ATTRIBUTES;
+      if ((final_exists || part_exists) && !job.overwrite_confirmed) {
+        PushJson(L"{\"type\":\"sftp_overwrite_confirm\",\"host_id\":" +
+                 JsonStr(host_id) + L",\"remote_path\":" + JsonStr(remote) +
+                 L",\"local_dir\":" + JsonStrW(local_dir) +
+                 L",\"local_path\":" + JsonStrW(job.local_path) +
+                 L",\"size\":" + std::to_wstring(remote_size) +
+                 L",\"mtime\":" + JsonStr(job.remote_mtime) + L"}");
+        return;
+      }
       WIN32_FILE_ATTRIBUTE_DATA data{};
       if (GetFileAttributesExW(part.c_str(), GetFileExInfoStandard,
                                &data)) {
         const long long have =
             (static_cast<long long>(data.nFileSizeHigh) << 32) |
             data.nFileSizeLow;
-        job.resume = have > 0 && (remote_size == 0 || have < remote_size);
+        job.resume = have > 0 && remote_size > 0 && have < remote_size;
       }
       EnqueueSftp(std::move(job));
     } else if (type == L"sftp_cancel") {
@@ -3446,6 +3767,24 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
         GlobalFree(mem);
       }
     }
+    // 排除剪贴板历史/云同步与监视处理：终端复制可能含密码/
+    // 令牌，不进 Win+V 历史。
+    for (const wchar_t* format_name :
+         {L"CanIncludeInClipboardHistory",
+          L"ExcludeClipboardContentFromMonitorProcessing"}) {
+      const UINT format = RegisterClipboardFormatW(format_name);
+      if (!format) continue;
+      HGLOBAL flag = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+      if (!flag) continue;
+      void* dst = GlobalLock(flag);
+      if (dst) {
+        *static_cast<DWORD*>(dst) = 0;
+        GlobalUnlock(flag);
+        if (!SetClipboardData(format, flag)) GlobalFree(flag);
+      } else {
+        GlobalFree(flag);
+      }
+    }
     CloseClipboard();
   } else if (type == L"clipboard_read") {
     const int session_id = MistJsonIntField(json, L"session", -1);
@@ -3477,16 +3816,45 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       PushToast(L"同步进行中，请稍候再退出登录。");
       return;
     }
+    // 登出复核：前端确认框展示的账号与宿主当前会话规范化
+    // 比对（去空白+ASCII 小写），不一致中止——确认期间账号
+    // 已被换掉时，不能把新账号登出。vault 层 LogoutExpected
+    // 就绪后在此基础上再加一层。
+    {
+      bool changed = false, switched = false, token_changed = false;
+      RefreshLoginState(&changed, &switched, &token_changed);
+      auto normalize = [](std::string v) {
+        const size_t b = v.find_first_not_of(" \t\r\n");
+        const size_t e = v.find_last_not_of(" \t\r\n");
+        v = b == std::string::npos ? std::string()
+                                   : v.substr(b, e - b + 1);
+        for (char& c : v) {
+          if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return v;
+      };
+      const std::string expected = normalize(
+          NarrowUtf8(MistJsonStringField(json, L"login")));
+      if (expected.empty() || normalize(sync_login) != expected) {
+        PushToast(L"当前账号已变化，已取消退出登录，请重新确认。");  // i18n-exempt: deskterm status
+        PushSyncStatus();
+        return;
+      }
+    }
     // 先清同步口令停自动同步，再后台吊销会话（网络不卡 UI）；
     // token 账号绑定保证登出途中不串号上传。本地数据保留。
     SyncOp lock_op;
     lock_op.kind = SyncOp::Kind::Lock;
     EnqueueSyncOp(std::move(lock_op));
     const HWND notify = owner->hwnd_;
-    std::thread([notify] {
-      VaultHttpLogout();
+    const std::wstring expected_login =
+        MistJsonStringField(json, L"login");
+    std::thread([notify, expected_login] {
+      // vault 层锁内复核账号才删：确认期间换号不误退新账号。
+      const bool logged_out = VaultHttpLogoutExpected(expected_login);
       auto* done = new DeferredAction{
           DeferredAction::Kind::AccountLogoutDone, "", ""};
+      done->text = logged_out ? "ok" : "fail";
       if (!PostMessageW(notify, kMsgDeferred, 0,
                         reinterpret_cast<LPARAM>(done))) {
         delete done;
@@ -3635,6 +4003,11 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       op.confirmed = true;
       op.manual = true;
       EnqueueSyncOp(std::move(op));
+    } else if (type == L"sync_cleanup_backups") {
+      const int deleted = sshsync::SshSyncUiCleanupKeyBackups();
+      PushToast(L"已清理 " + std::to_wstring(deleted) +  // i18n-exempt: deskterm status, no Tr key in this round
+                L" 份本地私钥备份。");  // i18n-exempt: deskterm status
+      PushSyncStatus();
     } else if (type == L"sync_lock") {
       SyncOp op;
       op.kind = SyncOp::Kind::Lock;

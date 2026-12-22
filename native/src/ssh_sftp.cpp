@@ -55,6 +55,48 @@ std::string SummarizeStderr(const std::string& text) {
   return t;
 }
 
+long long LocalFileMtime(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+    return -1;
+  }
+  ULARGE_INTEGER ticks;
+  ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
+  ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
+  return static_cast<long long>(ticks.QuadPart / 10000000ULL -
+                                11644473600ULL);
+}
+
+bool WriteTextFile(const std::wstring& path, const std::string& text) {
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  DWORD written = 0;
+  const bool ok = WriteFile(f, text.data(),
+                            static_cast<DWORD>(text.size()), &written,
+                            nullptr) &&
+                  written == text.size();
+  CloseHandle(f);
+  return ok;
+}
+
+bool ReadTextFile(const std::wstring& path, std::string* out) {
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                         nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  char buf[4096];
+  DWORD got = 0;
+  std::string text;
+  while (ReadFile(f, buf, sizeof(buf), &got, nullptr) && got > 0) {
+    text.append(buf, got);
+    if (text.size() > 65536) break;
+  }
+  CloseHandle(f);
+  *out = text;
+  return true;
+}
+
 long long LocalFileSize(const std::wstring& path) {
   WIN32_FILE_ATTRIBUTE_DATA data{};
   if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
@@ -64,10 +106,22 @@ long long LocalFileSize(const std::wstring& path) {
          data.nFileSizeLow;
 }
 
-// 环境块：继承当前环境 + SSH_ASKPASS 指向 deskTerm 自身
-// （--askpass 弹窗，见 deskterm_main.cpp）。REQUIRE=force 需
-// OpenSSH 8.4+；旧版靠 DISPLAY 触发 askpass，一并设置。
-std::wstring BuildEnvBlock() {
+// 环境块白名单化：只透传系统/用户目录/agent 套接字等必需
+// 变量，父进程环境里的 SSH_ASKPASS*、GIT_SSH*、代理类变量
+// 不进 sftp 子进程（防环境注入改道认证/连接）。SSH_ASKPASS
+// 指向 deskTerm 自身（--askpass 弹窗，见 deskterm_main.cpp），
+// REQUIRE=force 需 OpenSSH 8.4+；旧版靠 DISPLAY 触发，一并
+// 设置。DESKTIDY_ASKPASS_CONTEXT 带 user@host:port 供弹窗
+// 展示连接上下文（非机密，主机字段已经校验）。
+std::wstring BuildEnvBlock(const sshcore::SshHost& host) {
+  static const wchar_t* kWhitelist[] = {
+      L"SystemRoot", L"windir", L"PATH", L"PATHEXT", L"ComSpec",
+      L"USERPROFILE", L"HOME", L"HOMEDRIVE", L"HOMEPATH",
+      L"APPDATA", L"LOCALAPPDATA", L"TEMP", L"TMP", L"USERNAME",
+      L"USERDOMAIN", L"COMPUTERNAME", L"OS",
+      L"NUMBER_OF_PROCESSORS", L"PROCESSOR_ARCHITECTURE",
+      L"SSH_AUTH_SOCK",
+  };
   std::wstring self(MAX_PATH, L'\0');
   const DWORD n = GetModuleFileNameW(nullptr, self.data(),
                                      static_cast<DWORD>(self.size()));
@@ -79,10 +133,11 @@ std::wstring BuildEnvBlock() {
       const size_t eq = entry.find(L'=');
       const std::wstring key =
           eq == std::wstring::npos ? entry : entry.substr(0, eq);
-      if (_wcsicmp(key.c_str(), L"SSH_ASKPASS") != 0 &&
-          _wcsicmp(key.c_str(), L"SSH_ASKPASS_REQUIRE") != 0 &&
-          _wcsicmp(key.c_str(), L"DISPLAY") != 0 &&
-          _wcsicmp(key.c_str(), L"TERM") != 0) {
+      bool keep = false;
+      for (const wchar_t* w : kWhitelist) {
+        if (_wcsicmp(key.c_str(), w) == 0) { keep = true; break; }
+      }
+      if (keep) {
         block += entry;
         block += L'\0';
       }
@@ -98,8 +153,22 @@ std::wstring BuildEnvBlock() {
   block += L'\0';
   block += L"TERM=dumb";
   block += L'\0';
+  std::string context = host.user.empty() ? host.host
+                                          : host.user + "@" + host.host;
+  context += ":" + std::to_string(host.port);
+  block += L"DESKTIDY_ASKPASS_CONTEXT=" + WidenUtf8(context);
+  block += L'\0';
   block += L'\0';
   return block;
+}
+
+std::wstring UserProfileDir() {
+  wchar_t buf[MAX_PATH * 2] = {};
+  const DWORD n = GetEnvironmentVariableW(
+      L"USERPROFILE", buf,
+      static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
+  if (n == 0 || n >= sizeof(buf) / sizeof(buf[0])) return {};
+  return buf;
 }
 
 }  // namespace
@@ -115,6 +184,7 @@ void SftpManager::Start(std::wstring sftp_exe, DoneFn on_done,
 }
 
 void SftpManager::Enqueue(SftpJob job) {
+  job.generation = cancel_generation_.load();
   {
     std::lock_guard<std::mutex> lk(mu_);
     queue_.push_back(std::move(job));
@@ -127,7 +197,17 @@ bool SftpManager::Busy() {
   return busy_ || !queue_.empty();
 }
 
+bool SftpManager::HasPendingForHost(const std::string& host_id) {
+  std::lock_guard<std::mutex> lk(mu_);
+  if (busy_ && current_host_id_ == host_id) return true;
+  for (const SftpJob& job : queue_) {
+    if (job.host_id == host_id) return true;
+  }
+  return false;
+}
+
 void SftpManager::CancelAll() {
+  cancel_generation_.fetch_add(1);  // 旧世代任务一律不再执行
   cancel_current_.store(true);
   // 排队任务直接以 cancelled 回报（不再逐个拉起 sftp 进程）；
   // 当前任务靠杀进程让工作线程等待立即返回，连接随之失效。
@@ -149,7 +229,11 @@ void SftpManager::CancelAll() {
       on_done_(std::move(result));
     }
   }
-  if (void* process = conn_process_.load()) {
+  // 杀 Job 整棵进程树（sftp 拉起的 ssh 一并终止）；无 Job
+  // 时退回杀 sftp 本体。
+  if (void* job = conn_job_.load()) {
+    TerminateJobObject(static_cast<HANDLE>(job), 1);
+  } else if (void* process = conn_process_.load()) {
     TerminateProcess(static_cast<HANDLE>(process), 1);
   }
 }
@@ -176,12 +260,26 @@ void SftpManager::WorkerLoop() {
       job = std::move(queue_.front());
       queue_.pop_front();
       busy_ = true;
+      current_host_id_ = job.host_id;
     }
     cancel_current_.store(false);
-    SftpResult result = Execute(job);
+    SftpResult result;
+    if (job.generation != cancel_generation_.load()) {
+      // 已被取消但工作线程先取走：不执行、不写命令，直接回报。
+      result.kind = job.kind;
+      result.id = job.id;
+      result.host_id = job.host_id;
+      result.cancelled = true;
+      result.error = Err("sftp_err_cancelled");
+      result.remote_path = job.remote_path;
+      result.local_path = job.local_path;
+    } else {
+      result = Execute(job);
+    }
     {
       std::lock_guard<std::mutex> lk(mu_);
       busy_ = false;
+      current_host_id_.clear();
     }
     if (on_done_) on_done_(std::move(result));
   }
@@ -190,14 +288,19 @@ void SftpManager::WorkerLoop() {
 
 void SftpManager::CloseConn() {
   conn_process_.store(nullptr);
+  conn_job_.store(nullptr);
   if (!conn_) return;
   conn_->dead.store(true);
   if (conn_->stdin_write) {
     CloseHandle(static_cast<HANDLE>(conn_->stdin_write));
     conn_->stdin_write = nullptr;
   }
-  if (conn_->process) {
+  if (conn_->job_object) {
+    TerminateJobObject(static_cast<HANDLE>(conn_->job_object), 1);
+  } else if (conn_->process) {
     TerminateProcess(static_cast<HANDLE>(conn_->process), 1);
+  }
+  if (conn_->process) {
     WaitForSingleObject(static_cast<HANDLE>(conn_->process), 3000);
   }
   if (conn_->out_reader.joinable()) conn_->out_reader.join();
@@ -208,7 +311,10 @@ void SftpManager::CloseConn() {
 }
 
 bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
-  if (conn_ && conn_->host_id == job.host_id && !conn_->dead.load()) {
+  const std::string fingerprint =
+      sshcore::HostConnectionFingerprint(job.host);
+  if (conn_ && conn_->host_id == job.host_id &&
+      conn_->fingerprint == fingerprint && !conn_->dead.load()) {
     // 进程还活着才复用（认证只做一次）。
     DWORD code = 0;
     if (GetExitCodeProcess(static_cast<HANDLE>(conn_->process), &code) &&
@@ -264,13 +370,14 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
   si.hStdOutput = out_write;
   si.hStdError = err_write;
   PROCESS_INFORMATION pi{};
-  std::wstring env = BuildEnvBlock();
+  std::wstring env = BuildEnvBlock(job.host);
+  const std::wstring cwd = UserProfileDir();
   std::vector<wchar_t> cmd(cmdline.begin(), cmdline.end());
   cmd.push_back(L'\0');
   const BOOL created = CreateProcessW(
       sftp_exe_.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-      CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env.data(), nullptr,
-      &si, &pi);
+      CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env.data(),
+      cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
   CloseHandle(in_read);
   CloseHandle(out_write);
   CloseHandle(err_write);
@@ -286,6 +393,7 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
 
   auto conn = std::make_unique<Conn>();
   conn->host_id = job.host_id;
+  conn->fingerprint = fingerprint;
   conn->process = pi.hProcess;
   conn->stdin_write = in_write;
   // Job 对象：deskTerm 崩溃/被杀时 sftp 不留孤儿。
@@ -316,7 +424,19 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
         pending.erase(0, pos + 1);
         {
           std::lock_guard<std::mutex> lk(raw->mu);
-          raw->out_lines.push_back(std::move(line));
+          // 总量封顶：排队行数/字节超限即标记溢出并丢弃后续
+          // 行，任务侧报错断连——远端海量输出（超大目录/横幅
+          // 灌注）不能把内存撑爆。5000 条列表远在封顶内。
+          if (raw->out_lines.size() >= 20000 ||
+              raw->out_bytes + line.size() > 8 * 1024 * 1024) {
+            raw->out_overflow = true;
+          } else {
+            raw->out_bytes += line.size() + 1;
+            if (sshcore::IsSftpVersionMarker(line)) {
+              raw->marker_ready = true;
+            }
+            raw->out_lines.push_back(std::move(line));
+          }
         }
         raw->cv.notify_all();
       }
@@ -340,6 +460,7 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
     CloseHandle(err_read);
   });
   conn_process_.store(conn->process);
+  conn_job_.store(conn->job_object);
   conn_ = std::move(conn);
   LogLineA("[sftp] connected process started host_id=%s",
            job.host_id.c_str());
@@ -362,6 +483,13 @@ bool SftpManager::RunCommands(const SftpJob& job,
     std::lock_guard<std::mutex> lk(conn_->mu);
     conn_->err_mark = conn_->err_tail.size();
     conn_->out_lines.clear();  // 上一轮残留（不应有）丢弃防串话
+    conn_->out_bytes = 0;
+    conn_->marker_ready = false;
+    conn_->out_overflow = false;
+  }
+  if (job.generation != cancel_generation_.load()) {
+    *error = Err("sftp_err_cancelled");
+    return false;  // 写命令前复查取消世代，防串话到下一任务
   }
   std::string payload;
   for (const std::string& c : commands) payload += c + "\n";
@@ -389,31 +517,39 @@ bool SftpManager::RunCommands(const SftpJob& job,
                                           : std::wstring();
   for (;;) {
     std::unique_lock<std::mutex> lk(conn_->mu);
+    // 增量标记：reader 收到 version 行即置 marker_ready，
+    // 等待谓词 O(1)，不再每轮全扫排队行（大列表 O(n^2)）。
     const bool ready = conn_->cv.wait_for(
         lk, std::chrono::milliseconds(250), [this] {
-          if (conn_->dead.load() || cancel_current_.load()) return true;
-          for (const std::string& line : conn_->out_lines) {
-            if (sshcore::IsSftpVersionMarker(line)) return true;
-          }
-          return false;
+          return conn_->dead.load() || cancel_current_.load() ||
+                 conn_->marker_ready || conn_->out_overflow;
         });
+    const bool overflow = conn_->out_overflow;
     // 取出标记前的全部行。
     bool marker = false;
     while (!conn_->out_lines.empty()) {
       std::string line = std::move(conn_->out_lines.front());
       conn_->out_lines.pop_front();
+      conn_->out_bytes -= std::min(conn_->out_bytes, line.size() + 1);
       if (sshcore::IsSftpVersionMarker(line)) {
         marker = true;
+        conn_->marker_ready = false;
         break;
       }
       out_lines->push_back(std::move(line));
     }
     lk.unlock();
+    if (overflow && !marker) {
+      *error = "远端输出过多，已断开连接，请缩小目录后重试";  // i18n-exempt: sftp status, no Tr key in this round
+      CancelAll();  // 分帧已不可信，杀连接防串话到下一任务
+      return false;
+    }
     if (marker) {
       conn_->authed = true;
       return true;
     }
-    if (cancel_current_.load()) {
+    if (cancel_current_.load() ||
+        job.generation != cancel_generation_.load()) {
       *error = Err("sftp_err_cancelled");
       return false;
     }
@@ -486,6 +622,10 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
         if (sshcore::ParseSftpPwdLine(line, &cwd)) result.cwd = cwd;
         sshcore::RemoteEntry entry;
         if (sshcore::ParseSftpLsLine(line, &entry)) {
+          if (result.entries.size() >= 5000) {
+            result.truncated = true;  // UI 明示只显示前 5000 条
+            continue;
+          }
           result.entries.push_back(std::move(entry));
         }
       }
@@ -521,15 +661,102 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
                                                   job.is_dir);
       if (!RunCommands(job, cmds, &lines, &error)) return finish(false);
       const std::string err_text = NewStderrSinceMark();
+      // 成功判定不只靠 stderr 关键词：ls 父目录核对实际效果
+      // （新建/改名后条目在、删除后条目不在），banner 噪声不
+      // 误判、静默失败不误报成功。
+      const std::string target = job.kind == SftpJob::Kind::Rename
+                                     ? job.remote_path2
+                                     : job.remote_path;
+      const std::string parent = sshcore::RemoteParent(target);
+      const std::string base = sshcore::RemoteBaseName(target);
+      std::vector<std::string> check;
+      std::string check_err;
+      bool present = false;
+      bool verified = false;
+      if (RunCommands(job, {"ls -la " + sshcore::SftpQuote(parent)},
+                      &check, &check_err)) {
+        verified = true;
+        for (const std::string& line : check) {
+          sshcore::RemoteEntry entry;
+          if (sshcore::ParseSftpLsLine(line, &entry) &&
+              entry.name == base) {
+            present = true;
+            break;
+          }
+        }
+      }
+      const bool want_present = job.kind != SftpJob::Kind::Remove;
+      // rename 目标预先存在时条目在场不等于改名成功，stderr
+      // 报错优先；mkdir 已存在/删除已不存在则目标状态已达成。
+      if (job.kind == SftpJob::Kind::Rename &&
+          StderrLooksLikeError(err_text)) {
+        result.error = SummarizeStderr(err_text);
+        return finish(false);
+      }
+      if (verified && present == want_present) return finish(true);
+      if (verified && present != want_present) {
+        result.error = SummarizeStderr(err_text);
+        if (result.error.empty()) {
+          result.error = "远端操作未生效，请刷新后重试";  // i18n-exempt: sftp status, no Tr key in this round
+        }
+        return finish(false);
+      }
+      // 核对本身失败（断线等）：退回 stderr 判定并明示未核对。
       if (StderrLooksLikeError(err_text)) {
         result.error = SummarizeStderr(err_text);
         return finish(false);
       }
-      return finish(true);
+      result.error = "远端操作结果未能核对，请刷新列表确认";  // i18n-exempt: sftp status, no Tr key in this round
+      return finish(false);
     }
     case SftpJob::Kind::Upload: {
+      bool resume = job.resume;
+      const std::wstring marker_path = job.local_path + L".desktidy-part";
+      const std::string local_mtime =
+          std::to_string(LocalFileMtime(job.local_path));
+      if (resume) {
+        // reput 前比对续传元数据（远端路径/大小/本机 mtime）+
+        // 远端部分大小，任一对不上不拼混合文件。
+        std::string meta_text;
+        sshcore::ResumeMeta meta;
+        bool meta_ok = ReadTextFile(marker_path, &meta_text) &&
+                       sshcore::ParseResumeMeta(meta_text, &meta) &&
+                       meta.remote_path == job.remote_path &&
+                       meta.total_size == job.total_size &&
+                       meta.remote_mtime == local_mtime;
+        long long remote_size = -1;
+        if (meta_ok) {
+          std::vector<std::string> check;
+          std::string check_err;
+          if (RunCommands(job,
+                          {"ls -l " + sshcore::SftpQuote(job.remote_path)},
+                          &check, &check_err)) {
+            for (const std::string& line : check) {
+              sshcore::RemoteEntry entry;
+              if (sshcore::ParseSftpLsLine(line, &entry)) {
+                remote_size = entry.size;
+                break;
+              }
+            }
+          }
+          meta_ok = remote_size > 0 && remote_size < job.total_size;
+        }
+        if (!meta_ok) {
+          if (!job.overwrite_confirmed) {
+            result.error =
+                "远端部分文件与本机文件对不上，已取消断点续传；"  // i18n-exempt: sftp status, no Tr key in this round
+                "确认覆盖后将整文件重新上传";  // i18n-exempt: sftp status
+            return finish(false);
+          }
+          resume = false;  // 已确认覆盖：整文件 put
+        }
+      }
+      // 写续传标记（失败/取消后凭它 reput；成功删除）。
+      WriteTextFile(marker_path,
+                    sshcore::SerializeResumeMeta(sshcore::ResumeMeta{
+                        job.remote_path, job.total_size, local_mtime}));
       const std::vector<std::string> cmds = sshcore::SftpUploadCommands(
-          NarrowUtf8(job.local_path), job.remote_path, job.resume);
+          NarrowUtf8(job.local_path), job.remote_path, resume);
       if (!RunCommands(job, cmds, &lines, &error)) return finish(false);
       const std::string err_text = NewStderrSinceMark();
       if (StderrLooksLikeError(err_text)) {
@@ -537,34 +764,92 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
                        Err("sftp_err_upload_partial");
         return finish(false);
       }
-      // 大小校验：ls -l 远端文件比对（防静默截断）。
+      // 大小校验：ls -l 远端文件比对（防静默截断）。校验本身
+      // 失败必须明示「已上传但校验失败」，不吞成成功。
       if (job.total_size > 0) {
         std::vector<std::string> check;
         std::string check_err;
+        bool found = false;
+        long long remote_size = -1;
         if (RunCommands(job,
                         {"ls -l " + sshcore::SftpQuote(job.remote_path)},
                         &check, &check_err)) {
           for (const std::string& line : check) {
             sshcore::RemoteEntry entry;
-            // ls -l <path> 的名称段是完整路径，解析器照常取 size。
             if (sshcore::ParseSftpLsLine(line, &entry)) {
-              if (entry.size != job.total_size) {
-                result.error = ErrFmt("sftp_err_upload_size",
-                                      std::to_wstring(entry.size),
-                                      std::to_wstring(job.total_size));
-                return finish(false);
-              }
+              found = true;
+              remote_size = entry.size;
               break;
             }
           }
         }
+        if (!found) {
+          result.error =
+              "文件已上传，但远端大小校验失败，请刷新列表确认";  // i18n-exempt: sftp status, no Tr key in this round
+          return finish(false);
+        }
+        if (remote_size != job.total_size) {
+          result.error = ErrFmt("sftp_err_upload_size",
+                                std::to_wstring(remote_size),
+                                std::to_wstring(job.total_size));
+          return finish(false);
+        }
       }
+      DeleteFileW(marker_path.c_str());
       return finish(true);
     }
     case SftpJob::Kind::Download: {
+      // 纵深防御：落盘名必须是已净化的单段名（调用方净化 +
+      // canonicalize 在目标目录内），含分隔符/非法字符/保留名
+      // 直接拒绝，绝不穿越覆盖。
+      const size_t slash = job.local_path.find_last_of(L"\\/");
+      const std::wstring base_w = slash == std::wstring::npos
+                                      ? job.local_path
+                                      : job.local_path.substr(slash + 1);
+      if (base_w.empty() ||
+          sshcore::SanitizeLocalFileName(NarrowUtf8(base_w)) !=
+              NarrowUtf8(base_w)) {
+        result.error = "本机落盘文件名不合法，已拒绝下载";  // i18n-exempt: sftp status, no Tr key in this round
+        return finish(false);
+      }
       const std::wstring part_path = job.local_path + L".part";
+      const std::wstring meta_path = part_path + L".meta";
+      bool resume = job.resume;
+      const long long part_size = LocalFileSize(part_path);
+      if (resume) {
+        std::string meta_text;
+        sshcore::ResumeMeta meta;
+        const bool meta_ok =
+            ReadTextFile(meta_path, &meta_text) &&
+            sshcore::ParseResumeMeta(meta_text, &meta) &&
+            sshcore::ResumeMetaMatches(meta, job.remote_path,
+                                       job.total_size, job.remote_mtime,
+                                       part_size);
+        if (!meta_ok) {
+          if (!job.overwrite_confirmed) {
+            result.error =
+                "本机 .part 部分文件与远端文件对不上，已取消断点"  // i18n-exempt: sftp status, no Tr key in this round
+                "续传；确认覆盖后将整文件重新下载";  // i18n-exempt: sftp status
+            return finish(false);
+          }
+          resume = false;
+          DeleteFileW(part_path.c_str());
+          DeleteFileW(meta_path.c_str());
+        }
+      }
+      if (!resume) {
+        // 全新下载：先删旧 .part 再写 meta。顺序反了的话，
+        // 写 meta 后进程被杀会留下「新 meta + 旧 .part」，
+        // 下次续传比对通过却拼出混合文件。
+        DeleteFileW(part_path.c_str());
+        DeleteFileW(meta_path.c_str());
+      }
+      WriteTextFile(meta_path,
+                    sshcore::SerializeResumeMeta(sshcore::ResumeMeta{
+                        job.remote_path, job.total_size,
+                        job.remote_mtime}));
       const std::vector<std::string> cmds = sshcore::SftpDownloadCommands(
-          job.remote_path, NarrowUtf8(part_path), job.resume);
+          job.remote_path, NarrowUtf8(part_path), resume);
       if (!RunCommands(job, cmds, &lines, &error)) return finish(false);
       const std::string err_text = NewStderrSinceMark();
       if (StderrLooksLikeError(err_text)) {
@@ -577,19 +862,22 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
         result.error = Err("sftp_err_no_local");
         return finish(false);
       }
+      // total_size=0 = 大小未知（链接目标等，ls 大小是链接路径
+      // 长度）：不按大小误判，落盘文件存在即成功。
       if (job.total_size > 0 && got != job.total_size) {
         result.error = ErrFmt("sftp_err_download_size",
                               std::to_wstring(got),
                               std::to_wstring(job.total_size));
         return finish(false);
       }
-      // .part 改名落位（覆盖同名由 UI 先确认）。
+      // .part 改名落位（覆盖同名由 UI 先按最终路径确认）。
       if (!MoveFileExW(part_path.c_str(), job.local_path.c_str(),
                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
         result.error = ErrFmt("sftp_err_rename_part",
                               std::to_wstring(GetLastError()), part_path);
         return finish(false);
       }
+      DeleteFileW(meta_path.c_str());
       return finish(true);
     }
   }

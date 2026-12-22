@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -57,6 +58,10 @@ struct SshHost {
   std::string startup_commands;
   bool startup_enabled = true;  // 关 = 保留命令但连接时不执行
   long long last_connected = 0;  // unix 秒，0 = 从未连接
+  // 编辑打戳（unix 秒，0 = 旧数据未记录）：同步合并按它裁决新旧，
+  // last_connected 只表示最近连接、绝不参与编辑新旧判定（连接
+  // 一次不能覆盖另一设备的新编辑）。保存主机时打戳。
+  long long updated_at = 0;
 };
 
 struct TermSettings {
@@ -82,13 +87,126 @@ struct CommonCommand {
   std::string id;       // 本地稳定 id（hex，创建时生成）
   std::string name;     // 显示名
   std::string command;  // 单行命令文本
+  long long updated_at = 0;  // 编辑打戳（unix 秒，0 = 旧数据）
+};
+
+// 删除墓碑：删主机/命令时留 {id, deleted_at}，随本地库与同步包
+// 传播，合并按时间裁决（墓碑新于对方 updated_at 才删），防已删
+// 条目被另一设备的旧包复活。保留 180 天后清理（见 ssh_sync 合并）。
+struct Tombstone {
+  std::string id;
+  long long deleted_at = 0;  // unix 秒
+  std::string kind;          // "host" | "command"（旧包无此字段=host）
 };
 
 struct StoreData {
   std::vector<SshHost> hosts;
   std::vector<CommonCommand> commands;
   TermSettings settings;
+  std::vector<Tombstone> tombstones;  // 旧库/旧包无字段 = 空
 };
+
+// 本地主机数上限：与同步包 kMaxHosts 同口径，保存时超限明示拒绝，
+// 不让本地攒到同步时才整包失败。
+constexpr size_t kMaxLocalHosts = 512;
+constexpr size_t kMaxTombstones = 2048;
+constexpr long long kTombstoneRetentionSec = 180LL * 24 * 3600;
+// 入站时间戳允许的时钟偏差：超过 now+300s 的 updated_at/deleted_at
+// 一律钳到 now+300s，伪造/时钟错乱的未来戳不能在合并裁决里
+// 永久压过真实编辑、也不能把墓碑保留期无限推后。
+constexpr long long kFutureTimestampSlackSec = 300;
+inline long long ClampFutureTimestamp(long long ts, long long now_sec) {
+  if (now_sec > 0 && ts > now_sec + kFutureTimestampSlackSec) {
+    return now_sec + kFutureTimestampSlackSec;
+  }
+  return ts;
+}
+
+// 同步包/本地库 id 字符集：主机/命令/墓碑 id 只允许
+// [A-Za-z0-9._-]{1,128}（本机生成为 hex，冲突副本带 -r 后缀，
+// 都在集内）；入站超集 id 整包拒绝，防 id 携带路径/控制字符
+// 进入后续拼接面。
+inline bool IsValidSyncId(const std::string& id) {
+  if (id.empty() || id.size() > 128) return false;
+  for (char c : id) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                    c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// 墓碑统一维护入口（删除路径与 Load/Save prune 共用，防墓碑
+// 只增不减攒过上限后整库/整包自锁）：同 kind+id 去重取
+// deleted_at 最大；丢弃超过 180 天的；仍超上限丢最旧并计数
+// 返回，调用方据此向用户明示（丢弃意味着极旧删除可能被
+// 另一设备的旧包复活，不能静默）。
+struct TombstonePruneResult {
+  int dropped_expired = 0;
+  int dropped_oldest = 0;  // 超上限丢弃（需 UI 明示）
+};
+inline TombstonePruneResult PruneTombstones(
+    std::vector<Tombstone>* tombs, long long now_sec) {
+  TombstonePruneResult result;
+  std::vector<Tombstone> deduped;
+  for (const Tombstone& t : *tombs) {
+    if (t.id.empty()) continue;
+    const std::string kind = t.kind.empty() ? "host" : t.kind;
+    bool merged = false;
+    for (Tombstone& d : deduped) {
+      if (d.kind == kind && d.id == t.id) {
+        d.deleted_at = std::max(d.deleted_at, t.deleted_at);
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      Tombstone copy = t;
+      copy.kind = kind;
+      deduped.push_back(std::move(copy));
+    }
+  }
+  if (now_sec > 0) {
+    const size_t before = deduped.size();
+    deduped.erase(
+        std::remove_if(deduped.begin(), deduped.end(),
+                       [now_sec](const Tombstone& t) {
+                         return t.deleted_at <
+                                now_sec - kTombstoneRetentionSec;
+                       }),
+        deduped.end());
+    result.dropped_expired =
+        static_cast<int>(before - deduped.size());
+  }
+  if (deduped.size() > kMaxTombstones) {
+    std::sort(deduped.begin(), deduped.end(),
+              [](const Tombstone& a, const Tombstone& b) {
+                return a.deleted_at < b.deleted_at;
+              });
+    const size_t drop = deduped.size() - kMaxTombstones;
+    result.dropped_oldest = static_cast<int>(drop);
+    deduped.erase(deduped.begin(),
+                  deduped.begin() + static_cast<long>(drop));
+  }
+  *tombs = std::move(deduped);
+  return result;
+}
+
+// 删除一条主机/命令时留墓碑的唯一入口：去重 + 过期清理 +
+// 超限丢最旧（返回值同 PruneTombstones，UI 据 dropped_oldest
+// 明示）。deleted_at 同样钳未来戳。
+inline TombstonePruneResult AddTombstone(std::vector<Tombstone>* tombs,
+                                         const std::string& kind,
+                                         const std::string& id,
+                                         long long deleted_at,
+                                         long long now_sec) {
+  if (!id.empty()) {
+    tombs->push_back(Tombstone{
+        id, ClampFutureTimestamp(deleted_at, now_sec), kind});
+  }
+  return PruneTombstones(tombs, now_sec);
+}
 
 // 有效预设：显式 preset 优先；旧数据（空/未知，如未来版本的新预设
 // 被旧构建读到）按旧字号映射最接近的一套——≥15 → soft（15px），
@@ -981,6 +1099,36 @@ inline void AppendCommonOptions(const SshHost& h, bool scp,
   AppendOption(argv, "PasswordAuthentication=yes");
   AppendOption(argv, "ChallengeResponseAuthentication=yes");
   AppendOption(argv, "NumberOfPasswordPrompts=3");
+  // ~/.ssh/config 叠加面钉死（B 档）：表单是唯一配置面，config
+  // 里能执行本地命令 / 改道连接 / 劫持转发的项一律关掉，防
+  // 一份被改过的 config 在用户点「连接」时悄悄执行命令或把
+  // 会话改道到攻击者机器。以下均为 OpenSSH 7.6 以前就有的
+  // 选项（Win10 1809 自带 7.7 起全认）；KnownHostsCommand
+  // (8.5+)/SecurityKeyProvider(8.2+) 等新项旧版不认会直接
+  // 报错退出，故不钉（见帮助手册明示）。代理/跳板只能填
+  // 表单跳板（-J），config 的 ProxyCommand/ProxyJump 不生效。
+  AppendOption(argv, "PermitLocalCommand=no");
+  AppendOption(argv, "ForwardX11=no");
+  AppendOption(argv, "ForwardX11Trusted=no");
+  AppendOption(argv, "ControlMaster=no");
+  // config 写 ClearAllForwardings=yes 会清掉表单 -L/-R/-D；
+  // 钉 no 保表单转发（config 自带转发仍会叠加，属 B 档接受面，
+  // 帮助手册已明示转发以表单为准、config 转发请勿混用）。
+  AppendOption(argv, "ClearAllForwardings=no");
+  AppendOption(argv, "CanonicalizeHostname=no");
+  if (!scp) {
+    // RemoteCommand 会在远端自动执行 config 指定的命令且
+    // 吞掉交互 shell；scp/sftp 不支持该项，只对 ssh 钉。
+    AppendOption(argv, "RemoteCommand=none");
+  }
+  if (h.jump.empty()) {
+    AppendOption(argv, "ProxyCommand=none");
+    AppendOption(argv, "ProxyJump=none");
+  } else {
+    // 表单跳板走 -J：只钉掉 config 的 ProxyCommand 防改道，
+    // 不钉 ProxyJump 以免与 -J 冲突误伤表单跳板。
+    AppendOption(argv, "ProxyCommand=none");
+  }
   const std::string auth_mode = EffectiveAuthMode(h);
   if (auth_mode == "password") {
     // 纯密码：不试任何私钥/agent/默认身份文件。否则加密私钥的
@@ -1003,6 +1151,9 @@ inline void AppendCommonOptions(const SshHost& h, bool scp,
       AppendOption(argv, "IdentitiesOnly=yes");
     }
     if (auth_mode == "key") {
+      // 指定私钥时不连 config 指定的 IdentityAgent（可能是
+      // 第三方 agent 套接字），只用表单这把钥 + 密码兜底。
+      AppendOption(argv, "IdentityAgent=none");
       // 私钥优先、密码兜底的顺序写死，不受配置 Preferred 影响。
       // agent/自动模式不写 Preferred，尊重用户配置（含 GSSAPI
       // 等其它方法），只靠上面几项保证密码回退可用。
@@ -1301,8 +1452,18 @@ inline bool ParseSftpPwdLine(const std::string& line, std::string* out) {
   return !out->empty();
 }
 
+// 版本标记锚定全行形态 "SFTP protocol version <数字>"：远端
+// 文件名/横幅伪造同前缀行（如 ls 输出里名为
+// "SFTP protocol version x" 的文件）不能提前截断命令分帧。
 inline bool IsSftpVersionMarker(const std::string& line) {
-  return line.rfind("SFTP protocol version ", 0) == 0;
+  const std::string prefix = "SFTP protocol version ";
+  if (line.rfind(prefix, 0) != 0 || line.size() == prefix.size()) {
+    return false;
+  }
+  for (size_t i = prefix.size(); i < line.size(); ++i) {
+    if (line[i] < '0' || line[i] > '9') return false;
+  }
+  return true;
 }
 
 // 批命令构建（每组末尾由调用方追加 "version" 标记行）。
@@ -1341,6 +1502,207 @@ inline std::vector<std::string> SftpDownloadCommands(
     bool resume) {
   return {std::string(resume ? "reget " : "get ") +
           SftpQuote(remote_path) + " " + SftpQuote(local_part_path)};
+}
+
+// ---------------------------------------------------------------------------
+// 本机落盘文件名净化（SFTP 下载）：远端文件名不可信，只取单段并
+// 替换 Windows 非法字符 \ / : * ? " < > | 与控制字符为 _，去掉
+// 尾点/尾空格（Windows 会静默剥掉，覆盖确认与实际落盘会不一致），
+// 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9，含带扩展名形态）
+// 前缀 _ 防写设备/ADS（冒号已替换）。结果恒为单段安全名；调用方
+// 仍须 canonicalize 校验最终路径在目标目录内（纵深防御）。
+// ---------------------------------------------------------------------------
+inline std::string SanitizeLocalFileName(const std::string& remote_name) {
+  size_t slash = remote_name.find_last_of("/\\");
+  std::string base = slash == std::string::npos
+                         ? remote_name
+                         : remote_name.substr(slash + 1);
+  std::string clean;
+  for (unsigned char c : base) {
+    if (c < 0x20 || c == 0x7F || c == '\\' || c == '/' || c == ':' ||
+        c == '*' || c == '?' || c == '"' || c == '<' || c == '>' ||
+        c == '|') {
+      clean += '_';
+    } else {
+      clean += static_cast<char>(c);
+    }
+  }
+  while (!clean.empty() &&
+         (clean.back() == '.' || clean.back() == ' ')) {
+    clean.pop_back();
+  }
+  while (!clean.empty() && clean.front() == ' ') clean.erase(clean.begin());
+  if (clean.empty() || clean == "." || clean == "..") clean = "download";
+  // 保留设备名：主干（首个点之前）大小写不敏感命中即前缀 _。
+  const std::string stem =
+      LowerAscii(clean.substr(0, clean.find('.')));
+  static const char* kReserved[] = {"con", "prn", "aux", "nul",
+                                    "com1", "com2", "com3", "com4",
+                                    "com5", "com6", "com7", "com8",
+                                    "com9", "lpt1", "lpt2", "lpt3",
+                                    "lpt4", "lpt5", "lpt6", "lpt7",
+                                    "lpt8", "lpt9"};
+  for (const char* r : kReserved) {
+    if (stem == r) {
+      clean = "_" + clean;
+      break;
+    }
+  }
+  // 长度封顶按 UTF-16 单元计（NTFS 单段 255 个 UTF-16 单元，
+  // .part/.meta 后缀还要占位，故封顶 240）：按字节封顶会让
+  // 多字节名被过度截断、或星平面字符（UTF-16 占 2 单元）
+  // 实际超限落盘失败。保留扩展名、不切断 UTF-8 码点。
+  auto utf16_units = [](const std::string& s) {
+    size_t units = 0;
+    for (size_t i = 0; i < s.size();) {
+      const unsigned char c = static_cast<unsigned char>(s[i]);
+      const size_t len = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+      units += len == 4 ? 2 : 1;
+      i += std::min(len, s.size() - i);
+    }
+    return units;
+  };
+  if (utf16_units(clean) > 240) {
+    const size_t dot = clean.rfind('.');
+    const std::string ext =
+        (dot != std::string::npos && clean.size() - dot <= 16)
+            ? clean.substr(dot)
+            : std::string();
+    const size_t budget = 240 - utf16_units(ext);
+    std::string stem;
+    size_t units = 0;
+    for (size_t i = 0; i < clean.size();) {
+      const unsigned char c = static_cast<unsigned char>(clean[i]);
+      const size_t len = std::min<size_t>(
+          c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4,
+          clean.size() - i);
+      const size_t u = len == 4 ? 2 : 1;
+      if (units + u > budget) break;
+      stem.append(clean, i, len);
+      units += u;
+      i += len;
+    }
+    clean = stem + ext;
+    while (!clean.empty() &&
+           (clean.back() == '.' || clean.back() == ' ')) {
+      clean.pop_back();
+    }
+    if (clean.empty()) clean = "download";
+  }
+  return clean;
+}
+
+// 连接指纹：SFTP 连接复用/重连快照新鲜度判定。任一关键字段变化
+// （地址/端口/用户/认证/私钥/跳板）指纹即变，旧连接不得复用。
+inline std::string HostConnectionFingerprint(const SshHost& h) {
+  return h.host + "\n" + std::to_string(h.port) + "\n" + h.user + "\n" +
+         EffectiveAuthMode(h) + "\n" + h.identity_file + "\n" + h.jump;
+}
+
+// 私钥内容头校验（采集上云前）：只认常见私钥 PEM/OpenSSH 头，
+// 防 identity_file 误指普通文件被当私钥加密上云/托管覆盖。
+inline bool LooksLikePrivateKey(const std::string& content) {
+  static const char* kHeaders[] = {
+      "-----BEGIN OPENSSH PRIVATE KEY-----",
+      "-----BEGIN RSA PRIVATE KEY-----",
+      "-----BEGIN EC PRIVATE KEY-----",
+      "-----BEGIN DSA PRIVATE KEY-----",
+      "-----BEGIN PRIVATE KEY-----",
+      "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+      "PuTTY-User-Key-File-",
+  };
+  // 允许文件头有少量空白/BOM，不全文件搜索（正文里出现不算）。
+  size_t pos = 0;
+  if (content.size() >= 3 &&
+      static_cast<unsigned char>(content[0]) == 0xEF &&
+      static_cast<unsigned char>(content[1]) == 0xBB &&
+      static_cast<unsigned char>(content[2]) == 0xBF) {
+    pos = 3;
+  }
+  while (pos < content.size() &&
+         (content[pos] == ' ' || content[pos] == '\t' ||
+          content[pos] == '\r' || content[pos] == '\n')) {
+    ++pos;
+  }
+  for (const char* header : kHeaders) {
+    const size_t len = std::string(header).size();
+    if (content.compare(pos, len, header) == 0) return true;
+  }
+  return false;
+}
+
+// 续传元数据标记：记录部分文件对应的远端路径/大小/mtime 文本，
+// 续传前逐项比对，对不上不得 reput/reget 拼混合文件（走整文件
+// 覆盖确认后 put/get）。序列化为单行 key=value（路径转义换行）。
+struct ResumeMeta {
+  std::string remote_path;
+  long long total_size = 0;
+  std::string remote_mtime;  // ls 文本原样（可空=未知）
+};
+inline std::string SerializeResumeMeta(const ResumeMeta& m) {
+  std::string path;
+  for (char c : m.remote_path) {
+    if (c == '\\') path += "\\\\";
+    else if (c == '\n') path += "\\n";
+    else if (c == '\r') path += "\\r";
+    else path += c;
+  }
+  return "v1\n" + path + "\n" + std::to_string(m.total_size) + "\n" +
+         m.remote_mtime + "\n";
+}
+inline bool ParseResumeMeta(const std::string& text, ResumeMeta* out) {
+  std::vector<std::string> lines;
+  size_t pos = 0;
+  while (pos <= text.size() && lines.size() < 5) {
+    const size_t nl = text.find('\n', pos);
+    lines.push_back(text.substr(
+        pos, nl == std::string::npos ? std::string::npos : nl - pos));
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
+  }
+  if (lines.size() < 4 || lines[0] != "v1") return false;
+  ResumeMeta m;
+  for (size_t i = 0; i < lines[1].size(); ++i) {
+    if (lines[1][i] == '\\' && i + 1 < lines[1].size()) {
+      const char n = lines[1][++i];
+      m.remote_path += n == 'n' ? '\n' : n == 'r' ? '\r' : n;
+    } else {
+      m.remote_path += lines[1][i];
+    }
+  }
+  try {
+    size_t used = 0;
+    m.total_size = std::stoll(lines[2], &used);
+    if (used != lines[2].size() || m.total_size < 0) return false;
+  } catch (...) {
+    return false;
+  }
+  m.remote_mtime = lines[3];
+  if (!m.remote_mtime.empty() && m.remote_mtime.back() == '\r') {
+    m.remote_mtime.pop_back();
+  }
+  if (out) *out = m;
+  return true;
+}
+// 续传判定：部分大小须在 (0,total) 内且元数据与当前目标一致；
+// total/mtime 未知（0/空，链接等）时不续传——大小未知拼文件
+// 无法校验，整文件重下更安全。
+inline bool ResumeMetaMatches(const ResumeMeta& m,
+                              const std::string& remote_path,
+                              long long total_size,
+                              const std::string& remote_mtime,
+                              long long part_size) {
+  if (total_size <= 0 || part_size <= 0 || part_size >= total_size) {
+    return false;
+  }
+  if (m.remote_path != remote_path || m.total_size != total_size) {
+    return false;
+  }
+  if (!m.remote_mtime.empty() && !remote_mtime.empty() &&
+      m.remote_mtime != remote_mtime) {
+    return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1527,7 +1889,14 @@ inline std::string JsonEscapeUtf8(const std::string& s) {
   return out;
 }
 
-inline std::string SerializeStore(const StoreData& data) {
+// now_sec=0 取墙钟。序列化前对墓碑副本做统一 prune（去重 +
+// 过期 + 超限丢最旧），保证落盘/上云的墓碑永远不超上限自锁；
+// 调用方内存态不变，下一次 Load 读到的即 prune 后结果。
+inline std::string SerializeStore(const StoreData& data,
+                                  long long now_sec = 0) {
+  if (now_sec == 0) now_sec = static_cast<long long>(std::time(nullptr));
+  std::vector<Tombstone> tombs = data.tombstones;
+  PruneTombstones(&tombs, now_sec);
   std::string out = "{\"version\":1,\"hosts\":[";
   bool first = true;
   for (const SshHost& h : data.hosts) {
@@ -1566,7 +1935,8 @@ inline std::string SerializeStore(const StoreData& data) {
     field("startup_commands", h.startup_commands);
     out += std::string("\"startup_enabled\":") +
            (h.startup_enabled ? "true" : "false") + ",";
-    out += "\"last_connected\":" + std::to_string(h.last_connected);
+    out += "\"last_connected\":" + std::to_string(h.last_connected) + ",";
+    out += "\"updated_at\":" + std::to_string(h.updated_at);
     out += "}";
   }
   out += "],\"commands\":[";
@@ -1576,7 +1946,18 @@ inline std::string SerializeStore(const StoreData& data) {
     first = false;
     out += "{\"id\":\"" + JsonEscapeUtf8(c.id) + "\",\"name\":\"" +
            JsonEscapeUtf8(c.name) + "\",\"command\":\"" +
-           JsonEscapeUtf8(c.command) + "\"}";
+           JsonEscapeUtf8(c.command) + "\",\"updated_at\":" +
+           std::to_string(c.updated_at) + "}";
+  }
+  out += "],\"tombstones\":[";
+  first = true;
+  for (const Tombstone& t : tombs) {
+    if (!first) out += ",";
+    first = false;
+    out += "{\"id\":\"" + JsonEscapeUtf8(t.id) +
+           "\",\"deleted_at\":" + std::to_string(t.deleted_at) +
+           ",\"kind\":\"" +
+           JsonEscapeUtf8(t.kind.empty() ? "host" : t.kind) + "\"}";
   }
   out += "],\"settings\":{";
   out += "\"preset\":\"" + EffectiveTermPreset(data.settings) + "\",";
@@ -1801,10 +2182,36 @@ inline bool GetString(const JsonValue& obj, const char* key,
   return true;
 }
 
+// 数值字段范围检查：JSON number 是 double，超范围/非整数直接
+// cast 是 UB（port=1e30 之类恶意包）。先验有限、整数、在界内。
+inline bool GetIntInRange(const JsonValue& obj, const char* key,
+                          long long lo, long long hi, long long* out) {
+  const JsonValue* v = obj.Find(key);
+  if (!v) return true;  // 缺字段 = 默认值
+  if (v->type != JsonValue::Type::Number) return false;
+  const double d = v->number;
+  if (!(d >= static_cast<double>(lo) && d <= static_cast<double>(hi))) {
+    return false;  // 含 NaN/Inf：比较恒假
+  }
+  const long long value = static_cast<long long>(d);
+  if (static_cast<double>(value) != d) return false;  // 非整数
+  *out = value;
+  return true;
+}
+
 }  // namespace detail
 
 // 严格解析存储 JSON。任何结构错误返回 false 且不改 *out。
-inline bool ParseStore(const std::string& json, StoreData* out) {
+// now_sec=0 取墙钟：入站 updated_at/deleted_at/last_connected
+// 超过 now+300s 钳制（见 ClampFutureTimestamp），墓碑 Load
+// prune（去重/过期/超限丢最旧）——旧版本攒出的超限墓碑库
+// 也能读进来自愈，不再整库拒绝自锁。had_tombstones 供同步层
+// 识别旧设备包（无墓碑字段）提示升级。
+inline bool ParseStore(const std::string& json, StoreData* out,
+                       long long now_sec = 0,
+                       bool* had_tombstones = nullptr) {
+  if (now_sec == 0) now_sec = static_cast<long long>(std::time(nullptr));
+  if (had_tombstones) *had_tombstones = false;
   detail::JsonParser parser{json.data(), json.data() + json.size(), 0};
   detail::JsonValue root;
   if (!parser.ParseValue(&root)) return false;
@@ -1815,6 +2222,7 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
   StoreData data;
   if (const detail::JsonValue* hosts = root.Find("hosts")) {
     if (hosts->type != detail::JsonValue::Type::Array) return false;
+    if (hosts->items.size() > 4096) return false;  // 入站封顶防灌爆
     for (const detail::JsonValue& item : hosts->items) {
       if (item.type != detail::JsonValue::Type::Object) return false;
       SshHost h;
@@ -1838,9 +2246,12 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
                              &h.startup_commands)) {
         return false;
       }
-      if (const detail::JsonValue* v = item.Find("port")) {
-        if (v->type != detail::JsonValue::Type::Number) return false;
-        h.port = static_cast<int>(v->number);
+      {
+        long long port = h.port;
+        if (!detail::GetIntInRange(item, "port", 1, 65535, &port)) {
+          return false;
+        }
+        h.port = static_cast<int>(port);
       }
       if (const detail::JsonValue* v = item.Find("agent_forward")) {
         if (v->type != detail::JsonValue::Type::Bool) return false;
@@ -1858,10 +2269,16 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
         if (v->type != detail::JsonValue::Type::Bool) return false;
         h.auto_reconnect = v->boolean;
       }
-      if (const detail::JsonValue* v = item.Find("last_connected")) {
-        if (v->type != detail::JsonValue::Type::Number) return false;
-        h.last_connected = static_cast<long long>(v->number);
+      // 时间戳界：0..2100 年，防 double cast UB 与伪造未来时间
+      // 在合并裁决里永久压过真实编辑。
+      if (!detail::GetIntInRange(item, "last_connected", 0, 4102444800LL,
+                                 &h.last_connected) ||
+          !detail::GetIntInRange(item, "updated_at", 0, 4102444800LL,
+                                 &h.updated_at)) {
+        return false;
       }
+      h.last_connected = ClampFutureTimestamp(h.last_connected, now_sec);
+      h.updated_at = ClampFutureTimestamp(h.updated_at, now_sec);
       data.hosts.push_back(std::move(h));
     }
   }
@@ -1873,12 +2290,39 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
       CommonCommand c;
       if (!detail::GetString(item, "id", &c.id) ||
           !detail::GetString(item, "name", &c.name) ||
-          !detail::GetString(item, "command", &c.command)) {
+          !detail::GetString(item, "command", &c.command) ||
+          !detail::GetIntInRange(item, "updated_at", 0, 4102444800LL,
+                                 &c.updated_at)) {
         return false;
       }
+      c.updated_at = ClampFutureTimestamp(c.updated_at, now_sec);
       data.commands.push_back(std::move(c));
     }
     if (!ValidateCommonCommands(data.commands).empty()) return false;
+  }
+  // tombstones 缺失 = 老库/老包，默认空兼容。
+  if (const detail::JsonValue* tombs = root.Find("tombstones")) {
+    if (had_tombstones) *had_tombstones = true;
+    if (tombs->type != detail::JsonValue::Type::Array) return false;
+    // 原始条目封顶防灌爆；超过 kMaxTombstones 不整库拒绝，
+    // 下方 PruneTombstones 去重/丢最旧自愈（防墓碑自锁）。
+    if (tombs->items.size() > 16384) return false;
+    for (const detail::JsonValue& item : tombs->items) {
+      if (item.type != detail::JsonValue::Type::Object) return false;
+      Tombstone t;
+      if (!detail::GetString(item, "id", &t.id) ||
+          !detail::GetString(item, "kind", &t.kind) ||
+          !detail::GetIntInRange(item, "deleted_at", 0, 4102444800LL,
+                                 &t.deleted_at)) {
+        return false;
+      }
+      if (t.id.empty() || t.id.size() > 128) return false;
+      if (t.kind.empty()) t.kind = "host";
+      if (t.kind != "host" && t.kind != "command") return false;
+      t.deleted_at = ClampFutureTimestamp(t.deleted_at, now_sec);
+      data.tombstones.push_back(std::move(t));
+    }
+    PruneTombstones(&data.tombstones, now_sec);
   }
   if (const detail::JsonValue* settings = root.Find("settings")) {
     if (settings->type != detail::JsonValue::Type::Object) return false;
@@ -1888,16 +2332,22 @@ inline bool ParseStore(const std::string& json, StoreData* out) {
                            &data.settings.font_family)) {
       return false;
     }
-    if (const detail::JsonValue* v = settings->Find("font_size")) {
-      if (v->type != detail::JsonValue::Type::Number) return false;
+    {
+      long long font_size = data.settings.font_size;
+      if (!detail::GetIntInRange(*settings, "font_size", 1, 200,
+                                 &font_size)) {
+        return false;
+      }
       data.settings.font_size =
-          std::max(10, std::min(24, static_cast<int>(v->number)));
+          std::max(10, std::min(24, static_cast<int>(font_size)));
     }
     auto get_int = [&](const char* key, int* out) {
-      const detail::JsonValue* v = settings->Find(key);
-      if (!v) return true;
-      if (v->type != detail::JsonValue::Type::Number) return false;
-      *out = static_cast<int>(v->number);
+      long long value = *out;
+      if (!detail::GetIntInRange(*settings, key, -100000, 100000,
+                                 &value)) {
+        return false;
+      }
+      *out = static_cast<int>(value);
       return true;
     };
     if (!get_int("win_x", &data.settings.win_x) ||
@@ -1936,7 +2386,9 @@ inline bool ParseCommonCommandsJson(const std::string& json,
     CommonCommand c;
     if (!detail::GetString(item, "id", &c.id) ||
         !detail::GetString(item, "name", &c.name) ||
-        !detail::GetString(item, "command", &c.command)) {
+        !detail::GetString(item, "command", &c.command) ||
+        !detail::GetIntInRange(item, "updated_at", 0, 4102444800LL,
+                               &c.updated_at)) {
       if (err) *err = "常用命令数据不合法";  // i18n-exempt: pure-logic error, core has no i18n dep
       return false;
     }

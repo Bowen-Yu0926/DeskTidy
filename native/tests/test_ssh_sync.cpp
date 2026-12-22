@@ -365,9 +365,11 @@ void TestMergeBundles() {
   extra.host = "db.example.com";
   remote.store.hosts.push_back(extra);
   const Bundle merged = MergeBundles(local, remote, kDeviceB);
-  Check(merged.store.hosts.size() == 2, "merge hosts union");
+  // 同 id 内容不同且 updated_at 均未记录（无法判定）：保留两份
+  // （本地 + 远端 (cloud) 份）+ 远端独有 = 3，不静默覆盖。
+  Check(merged.store.hosts.size() == 3, "merge hosts union keep both");
   // 同名不同钥（同源文件名、不同内容 → MakeBundleKeyName 哈希后缀不同，
-  // 故两把钥都在）；同 id 主机取 last_connected 较新（平局取本地）。
+  // 故两把钥都在）。
   Check(merged.keys.size() == 2, "merge keys both kept");
   std::string err;
   Check(ValidateBundle(merged, &err), "merged bundle valid");
@@ -546,12 +548,12 @@ void TestEngineConflict(ICrypto* crypto) {
             SyncError::Ok,
         "merge resolve ok");
   Check(engine_b.state() == SyncState::Synced, "synced after merge");
-  Check(dev_b.applied.store.hosts.size() == 2, "merged hosts applied");
+  Check(dev_b.applied.store.hosts.size() == 3, "merged hosts applied");
   Check(dev_b.applied.keys.size() == 2, "merged keys both kept");
 
   // 设备 A 再同步：远端支配 → 拉取合并结果
   Check(engine_a.SyncNow(30000) == SyncError::Ok, "device A pulls merged");
-  Check(dev_a.applied.store.hosts.size() == 2, "device A got merged hosts");
+  Check(dev_a.applied.store.hosts.size() == 3, "device A got merged hosts");
   Check(dev_a.applied.keys.size() == 2, "device A got both keys");
 }
 
@@ -893,6 +895,251 @@ void TestKeyCloudAutoSync(ICrypto* crypto) {
         "dirty-only stock state not migrated");
 }
 
+void TestAudit6Sync(ICrypto* crypto) {
+  std::string err;
+  // ValidateBundle 入站整机校验
+  Bundle dup = SampleBundle("h", kFakeKeyA);
+  dup.store.hosts.push_back(dup.store.hosts[0]);
+  Check(!ValidateBundle(dup, &err), "bundle duplicate host id rejected");
+  Bundle empty_id = SampleBundle("h", kFakeKeyA);
+  empty_id.store.hosts[0].id.clear();
+  Check(!ValidateBundle(empty_id, &err), "bundle empty host id rejected");
+  Bundle bad_auth = SampleBundle("h", kFakeKeyA);
+  bad_auth.store.hosts[0].auth_mode = "kerberos";
+  Check(!ValidateBundle(bad_auth, &err), "bundle bad auth rejected");
+  Bundle bad_jump = SampleBundle("h", kFakeKeyA);
+  bad_jump.store.hosts[0].jump = "jump host;rm";
+  Check(!ValidateBundle(bad_jump, &err), "bundle bad jump rejected");
+  Bundle bad_fwd = SampleBundle("h", kFakeKeyA);
+  bad_fwd.store.hosts[0].local_forwards = "not-a-forward";
+  Check(!ValidateBundle(bad_fwd, &err), "bundle bad forward rejected");
+  Bundle long_name = SampleBundle(std::string(500, 'x'), kFakeKeyA);
+  Check(!ValidateBundle(long_name, &err), "bundle long name rejected");
+  Bundle not_key = SampleBundle("h", "just some text, not a key");
+  Check(!ValidateBundle(not_key, &err), "bundle non-key content rejected");
+
+  // updated_at 裁决：编辑较新胜，last_connected 不参与
+  Bundle local = SampleBundle("本地新编辑", kFakeKeyA);
+  local.store.hosts[0].updated_at = 2000;
+  local.store.hosts[0].last_connected = 1000;
+  Bundle remote = SampleBundle("远端旧编辑", kFakeKeyA);
+  remote.store.hosts[0].updated_at = 1000;
+  remote.store.hosts[0].last_connected = 999999;
+  Bundle merged = MergeBundles(local, remote, kDeviceB, nullptr, 3000);
+  Check(merged.store.hosts.size() == 1 &&
+            merged.store.hosts[0].name == "本地新编辑",
+        "merge updated_at wins over last_connected");
+  // 墓碑：删除新于编辑 → 不复活；编辑新于删除 → 保留
+  Bundle deleter = SampleBundle("h", kFakeKeyA);
+  deleter.store.hosts.clear();
+  deleter.store.tombstones.push_back(
+      sshcore::Tombstone{local.store.hosts[0].id, 2500, "host"});
+  Bundle after_delete =
+      MergeBundles(local, deleter, kDeviceB, nullptr, 3000);
+  Check(after_delete.store.hosts.empty() &&
+            after_delete.store.tombstones.size() == 1,
+        "tombstone deletes older host");
+  Bundle editor = SampleBundle("删除后新编辑", kFakeKeyA);
+  editor.store.hosts[0].updated_at = 2600;
+  Bundle after_edit =
+      MergeBundles(editor, deleter, kDeviceB, nullptr, 3000);
+  Check(after_edit.store.hosts.size() == 1 &&
+            after_edit.store.tombstones.empty(),
+        "newer edit supersedes tombstone");
+  // 命令墓碑
+  Bundle cmd_local = SampleBundle("h", kFakeKeyA);
+  cmd_local.store.commands = {{"c1", "n", "ls", 1000}};
+  Bundle cmd_remote = SampleBundle("h", kFakeKeyA);
+  cmd_remote.store.tombstones.push_back(
+      sshcore::Tombstone{"c1", 2000, "command"});
+  Bundle cmd_merged =
+      MergeBundles(cmd_local, cmd_remote, kDeviceB, nullptr, 3000);
+  Check(cmd_merged.store.commands.empty(),
+        "command tombstone deletes");
+  // 合并超限明示不静默丢
+  Bundle many_local = SampleBundle("h", kFakeKeyA);
+  Bundle many_remote = SampleBundle("h", kFakeKeyA);
+  for (int i = 0; i < 600; ++i) {
+    sshcore::SshHost extra;
+    extra.id = "host-" + std::to_string(i);
+    extra.name = "h" + std::to_string(i);
+    extra.host = "example.com";
+    extra.auth_mode = "agent";
+    many_remote.store.hosts.push_back(extra);
+  }
+  std::string note;
+  Bundle many = MergeBundles(many_local, many_remote, kDeviceB, &note,
+                             3000);
+  Check(many.store.hosts.size() > kMaxHosts && !note.empty(),
+        "merge over limit noted not dropped");
+  Check(!ValidateBundle(many, &err), "merge over limit invalid");
+
+  // 改口令响应丢失：pending 持久化 + 旧口令不覆盖 + 新口令恢复
+  struct LoseResponseServer : FakeServer {
+    bool lose_next_upload = false;
+    SyncError Upload(const std::string& env,
+                     const std::string& base_revision,
+                     RemoteMeta* meta_out) override {
+      const SyncError e = FakeServer::Upload(env, base_revision, meta_out);
+      if (e == SyncError::Ok && lose_next_upload) {
+        lose_next_upload = false;
+        return SyncError::Network;  // 已落云但响应丢失
+      }
+      return e;
+    }
+  };
+  LoseResponseServer server;
+  FakeDevice dev;
+  dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                    dev.Persist(), dev.ConflictCopy());
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+  engine.SetConfig(cfg);
+  engine.RestoreState(DeviceState(kDeviceA));
+  engine.Unlock(kPassphrase);
+  engine.NotifyLocalChanged(1000);
+  Check(engine.Tick(10000) == SyncError::Ok, "pending test initial sync");
+  const int uploads_before = server.upload_count;
+  server.lose_next_upload = true;
+  Check(engine.ChangePassphrase("brand new passphrase 42", 20000) !=
+            SyncError::Ok,
+        "change passphrase response lost fails");
+  Check(dev.persisted.passphrase_change_pending,
+        "passphrase change pending persisted");
+  // 旧口令自动同步：核对发现云端已是新口令信封，停同步不覆盖
+  Check(engine.SyncNow(30000) == SyncError::Locked,
+        "old passphrase does not overwrite new envelope");
+  Check(server.upload_count == uploads_before + 1,
+        "no overwrite upload after lost response");
+  // 新口令解锁后核对通过、pending 清除、同步恢复
+  engine.Lock();
+  engine.Unlock("brand new passphrase 42");
+  Check(engine.SyncNow(40000) == SyncError::Ok,
+        "new passphrase reconciles and syncs");
+  Check(!dev.persisted.passphrase_change_pending,
+        "pending cleared after reconcile");
+  // pending 序列化往返
+  PersistedState ps;
+  ps.passphrase_change_pending = true;
+  PersistedState ps_back;
+  Check(ParsePersistedState(SerializePersistedState(ps), &ps_back) &&
+            ps_back.passphrase_change_pending,
+        "pending state roundtrip");
+}
+
+void TestAudit7Sync(ICrypto* crypto) {
+  std::string err;
+  // 相差 <120s 内容不同按平局保留两份；(cloud) 副本内容
+  // 去重，重复合并同一远端不再增殖。
+  Bundle local = SampleBundle("本地", kFakeKeyA);
+  local.store.hosts[0].updated_at = 10000;
+  Bundle remote = SampleBundle("远端", kFakeKeyA);
+  remote.store.hosts[0].updated_at = 10060;  // 相差 60s
+  Bundle merged = MergeBundles(local, remote, kDeviceB, nullptr, 20000);
+  Check(merged.store.hosts.size() == 2,
+        "near-tie edit keeps both copies");
+  Bundle merged2 = MergeBundles(merged, remote, kDeviceB, nullptr,
+                                20000);
+  Check(merged2.store.hosts.size() == 2,
+        "cloud copy dedup no proliferation");
+  // 入站 id 字符集
+  Bundle bad_id = SampleBundle("h", kFakeKeyA);
+  bad_id.store.hosts[0].id = "a/b";
+  Check(!ValidateBundle(bad_id, &err), "bundle bad host id charset");
+  // 非 key 模式 identity 残留：规范化清掉不拒包；墓碑去重
+  Bundle stale = SampleBundle("h", kFakeKeyA);
+  stale.store.hosts[0].auth_mode = "password";
+  stale.store.hosts[0].identity_file = "managed:old";
+  stale.keys.clear();
+  stale.store.tombstones = {{"t1", 100, "host"}, {"t1", 200, "host"}};
+  Check(!ValidateBundle(stale, &err),
+        "duplicate tombstone rejected pre-normalize");
+  NormalizeBundle(&stale);
+  Check(stale.store.hosts[0].identity_file.empty() &&
+            stale.store.tombstones.size() == 1 &&
+            stale.store.tombstones[0].deleted_at == 200 &&
+            ValidateBundle(stale, &err),
+        "normalize clears stale identity and dedups tombstones");
+  // pending_upload_vv 序列化往返
+  PersistedState ps;
+  ps.passphrase_change_pending = true;
+  ps.pending_upload_vv = {{kDeviceA, 7}};
+  PersistedState ps_back;
+  Check(ParsePersistedState(SerializePersistedState(ps), &ps_back) &&
+            ps_back.pending_upload_vv.size() == 1 &&
+            ps_back.pending_upload_vv[kDeviceA] == 7,
+        "pending upload vv roundtrip");
+  // 改口令响应丢失后他端上传：reconcile 转冲突不覆盖
+  struct LoseServer : FakeServer {
+    bool lose_next_upload = false;
+    SyncError Upload(const std::string& env,
+                     const std::string& base_revision,
+                     RemoteMeta* meta_out) override {
+      const SyncError e = FakeServer::Upload(env, base_revision, meta_out);
+      if (e == SyncError::Ok && lose_next_upload) {
+        lose_next_upload = false;
+        return SyncError::Network;
+      }
+      return e;
+    }
+  };
+  LoseServer server;
+  FakeDevice dev;
+  dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                    dev.Persist(), dev.ConflictCopy());
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+  engine.SetConfig(cfg);
+  engine.RestoreState(DeviceState(kDeviceA));
+  engine.Unlock(kPassphrase);
+  engine.NotifyLocalChanged(1000);
+  Check(engine.Tick(10000) == SyncError::Ok, "audit7 initial sync");
+  server.lose_next_upload = true;
+  Check(engine.ChangePassphrase("brand new passphrase 42", 20000) !=
+            SyncError::Ok,
+        "audit7 change passphrase response lost");
+  Check(!dev.persisted.pending_upload_vv.empty(),
+        "pending upload vv persisted");
+  // 他端在改口令期间上传了自己的信封（vv 与 pending 不同）
+  EnvelopeMeta other_meta;
+  other_meta.device_id = kDeviceB;
+  other_meta.vv = {{kDeviceB, 5}};
+  other_meta.kdf = FastKdf();
+  std::string other_env;
+  Check(EncryptBundle(SampleBundle("他端", kFakeKeyB), kPassphrase,
+                      other_meta, crypto, &other_env, &err) ==
+            SyncError::Ok,
+        "other device envelope built");
+  server.envelope = other_env;
+  server.revision = "rev-other";
+  const int uploads_before = server.upload_count;
+  engine.SyncNow(30000);
+  Check(engine.state() == SyncState::Conflict &&
+            server.upload_count == uploads_before &&
+            server.envelope == other_env,
+        "reconcile other-device upload goes conflict no overwrite");
+  // base_url 换源：needs_reconfirm + 清 base_revision/vv
+  FakeServer server2;
+  FakeDevice dev2;
+  dev2.local = SampleBundle("h", kFakeKeyA);
+  SyncEngine engine2(crypto, &server2, dev2.Collect(), dev2.Apply(),
+                     dev2.Persist(), dev2.ConflictCopy());
+  engine2.SetConfig(cfg);
+  PersistedState st = DeviceState(kDeviceA);
+  st.base_url = "https://old.example.com";
+  st.base_revision = "rev-1";
+  st.vv = {{kDeviceA, 3}};
+  engine2.RestoreState(st);
+  engine2.UpdateBaseUrl("https://new.example.com");
+  Check(engine2.persisted().needs_reconfirm &&
+            engine2.persisted().base_revision.empty() &&
+            engine2.persisted().vv.empty() &&
+            !engine2.persisted().enabled,
+        "base url change requires reconfirm");
+}
+
 }  // namespace
 
 int main() {
@@ -907,6 +1154,8 @@ int main() {
   TestVerifyRemotePassphrase(crypto.get());
   TestAccountBinding(crypto.get());
   TestKeyCloudAutoSync(crypto.get());
+  TestAudit6Sync(crypto.get());
+  TestAudit7Sync(crypto.get());
   std::printf("test_ssh_sync: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

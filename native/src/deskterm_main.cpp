@@ -13,6 +13,7 @@
 #include <Windows.h>
 #include <ole2.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include <string>
 
@@ -218,10 +219,82 @@ bool CreateMsgWindow(HINSTANCE instance) {
 // ---------------------------------------------------------------------------
 struct AskpassState {
   std::wstring prompt;
+  std::wstring context;  // user@host:port（环境注入，非机密）
   std::wstring answer;
   bool accepted = false;
   HWND edit = nullptr;
 };
+
+// 仅锚定的主机指纹确认形态不掩码：OpenSSH 固定文案
+// "The authenticity of host '...' can't be established.\n
+//  <TYPE> key fingerprint is SHA256:...\n
+//  Are you sure you want to continue connecting
+//  (yes/no/[fingerprint])? "
+// 其余一切提示（密码/口令/通用 yes/no）默认掩码——提示文本
+// 来自服务器侧，含 "yes/no" 字样不能成为关掩码的开关。
+bool IsFingerprintConfirmPrompt(const std::wstring& prompt) {
+  if (prompt.rfind(L"The authenticity of host ", 0) != 0) return false;
+  if (prompt.find(L"can't be established.") == std::wstring::npos) {
+    return false;
+  }
+  const size_t fp = prompt.find(L" key fingerprint is ");
+  if (fp == std::wstring::npos) return false;
+  const std::wstring rest = prompt.substr(fp);
+  const bool has_hash =
+      rest.find(L"SHA256:") != std::wstring::npos ||
+      rest.find(L"MD5:") != std::wstring::npos;
+  const bool has_question =
+      prompt.find(L"Are you sure you want to continue connecting "
+                  L"(yes/no/[fingerprint])?") != std::wstring::npos;
+  return has_hash && has_question;
+}
+
+// 来源父进程校验：askpass 只应由系统 OpenSSH 的
+// ssh/sftp/scp.exe 拉起（deskTerm 只启动 System32\OpenSSH
+// 下的二进制）。其它进程伪造 --askpass 弹窗骗密码时拒绝
+// 展示输入框。校验失败（取不到父进程信息）同样拒绝——
+// 同用户进程 QueryLimitedInformation 本应可读。
+bool AskpassParentIsOpenSsh() {
+  const DWORD self_pid = GetCurrentProcessId();
+  DWORD parent_pid = 0;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return false;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  if (Process32FirstW(snap, &entry)) {
+    do {
+      if (entry.th32ProcessID == self_pid) {
+        parent_pid = entry.th32ParentProcessID;
+        break;
+      }
+    } while (Process32NextW(snap, &entry));
+  }
+  CloseHandle(snap);
+  if (parent_pid == 0) return false;
+  HANDLE parent = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                              parent_pid);
+  if (!parent) return false;
+  wchar_t path[MAX_PATH * 2] = {};
+  DWORD size = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
+  const bool ok = QueryFullProcessImageNameW(parent, 0, path, &size) != FALSE;
+  CloseHandle(parent);
+  if (!ok) return false;
+  std::wstring image(path, size);
+  wchar_t system_dir[MAX_PATH] = {};
+  const UINT sys_n = GetSystemDirectoryW(system_dir, MAX_PATH);
+  if (sys_n == 0 || sys_n >= MAX_PATH) return false;
+  const std::wstring expected_dir =
+      std::wstring(system_dir, sys_n) + L"\\OpenSSH\\";
+  if (image.size() <= expected_dir.size() ||
+      _wcsnicmp(image.c_str(), expected_dir.c_str(),
+                expected_dir.size()) != 0) {
+    return false;
+  }
+  const std::wstring leaf = image.substr(expected_dir.size());
+  return _wcsicmp(leaf.c_str(), L"ssh.exe") == 0 ||
+         _wcsicmp(leaf.c_str(), L"sftp.exe") == 0 ||
+         _wcsicmp(leaf.c_str(), L"scp.exe") == 0;
+}
 
 LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
                              LPARAM lparam) {
@@ -233,24 +306,42 @@ LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
       state = static_cast<AskpassState*>(cs->lpCreateParams);
       SetWindowLongPtrW(hwnd, GWLP_USERDATA,
                         reinterpret_cast<LONG_PTR>(state));
-      const bool confirm =
-          state->prompt.find(L"yes/no") != std::wstring::npos ||
-          state->prompt.find(L"fingerprint") != std::wstring::npos;
+      const bool confirm = IsFingerprintConfirmPrompt(state->prompt);
+      int y = 14;
+      if (!state->context.empty()) {
+        const std::wstring line = L"连接：" + state->context;  // i18n-exempt: askpass dialog, no Tr key in this round
+        CreateWindowExW(0, L"STATIC", line.c_str(),
+                        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+                        16, y, 408, 20, hwnd, nullptr, cs->hInstance,
+                        nullptr);
+        y += 24;
+      }
+      // 指纹确认全文展示：静态区加高自动换行，指纹不截断。
       CreateWindowExW(0, L"STATIC", state->prompt.c_str(),
-                      WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 16, 14, 408, 64,
-                      hwnd, nullptr, cs->hInstance, nullptr);
+                      WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+                      16, y, 408, 96, hwnd, nullptr, cs->hInstance,
+                      nullptr);
+      y += 102;
       state->edit = CreateWindowExW(
           WS_EX_CLIENTEDGE, L"EDIT", L"",
           WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL |
               (confirm ? 0 : ES_PASSWORD),
-          16, 84, 408, 26, hwnd, reinterpret_cast<HMENU>(101),
+          16, y, 408, 26, hwnd, reinterpret_cast<HMENU>(101),
           cs->hInstance, nullptr);
+      // 答案上限 4096 字符明示（见下方静态行与 OK 校验），
+      // 不再 1024 静默截断把长口令截成错误密码。
+      SendMessageW(state->edit, EM_LIMITTEXT, 4096, 0);
+      y += 32;
+      CreateWindowExW(0, L"STATIC", L"最多输入 4096 个字符。",  // i18n-exempt: askpass dialog, no Tr key in this round
+                      WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+                      16, y, 200, 18, hwnd, nullptr, cs->hInstance,
+                      nullptr);
       CreateWindowExW(0, L"BUTTON", Tr("askpass_ok").c_str(),
                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                      248, 122, 84, 30, hwnd,
+                      248, y, 84, 30, hwnd,
                       reinterpret_cast<HMENU>(IDOK), cs->hInstance, nullptr);
       CreateWindowExW(0, L"BUTTON", Tr("askpass_cancel").c_str(),
-                      WS_CHILD | WS_VISIBLE | WS_TABSTOP, 340, 122, 84, 30,
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP, 340, y, 84, 30,
                       hwnd, reinterpret_cast<HMENU>(IDCANCEL),
                       cs->hInstance, nullptr);
       SetFocus(state->edit);
@@ -258,8 +349,18 @@ LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     case WM_COMMAND:
       if (LOWORD(wparam) == IDOK && state) {
-        wchar_t buf[1024] = {};
-        GetWindowTextW(state->edit, buf, 1024);
+        if (GetWindowTextLengthW(state->edit) >= 4096) {
+          // 触顶可能已被截断：明示并留在弹窗，不把截断的
+          // 口令当完整答案提交。
+          MessageBoxW(hwnd,
+                      L"输入已达到 4096 个字符上限，超出部分未被"  // i18n-exempt: askpass dialog, no Tr key in this round
+                      L"输入。请缩短后重试，或取消。",  // i18n-exempt: askpass dialog, no Tr key in this round
+                      Tr("askpass_title").c_str(),
+                      MB_OK | MB_ICONWARNING);
+          return 0;
+        }
+        wchar_t buf[4097] = {};
+        GetWindowTextW(state->edit, buf, 4097);
         state->answer = buf;
         SecureZeroMemory(buf, sizeof(buf));
         state->accepted = true;
@@ -282,8 +383,28 @@ LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
 }
 
 int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
+  if (!AskpassParentIsOpenSsh()) {
+    MessageBoxW(nullptr,
+                L"已拒绝显示密码输入框：调用来源不是系统 OpenSSH"  // i18n-exempt: askpass dialog, no Tr key in this round
+                L"（ssh/sftp/scp）。如非本人操作，请勿输入密码。",  // i18n-exempt: askpass dialog, no Tr key in this round
+                Tr("askpass_title").c_str(), MB_OK | MB_ICONWARNING);
+    return 1;
+  }
   AskpassState state;
   state.prompt = prompt;
+  {
+    wchar_t ctx[256] = {};
+    const DWORD n = GetEnvironmentVariableW(
+        L"DESKTIDY_ASKPASS_CONTEXT", ctx,
+        static_cast<DWORD>(sizeof(ctx) / sizeof(ctx[0])));
+    if (n > 0 && n < sizeof(ctx) / sizeof(ctx[0])) {
+      state.context.assign(ctx, n);
+      // 上下文只展示：剥控制字符防伪造多行提示。
+      for (wchar_t& c : state.context) {
+        if (c < 0x20 || c == 0x7F) c = L' ';
+      }
+    }
+  }
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = AskpassProc;
@@ -294,7 +415,7 @@ int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
   RegisterClassExW(&wc);
   RECT work{};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-  const int w = 456, h = 196;
+  const int w = 456, h = 268;
   HWND hwnd = CreateWindowExW(
       WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, wc.lpszClassName,
       Tr("askpass_title").c_str(), WS_POPUP | WS_CAPTION | WS_SYSMENU,
