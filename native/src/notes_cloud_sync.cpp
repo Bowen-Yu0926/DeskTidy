@@ -915,24 +915,25 @@ void PersistPushPendingLocked() {
   for (const auto& kv : g_push_queue) {
     snapshot[kv.first] = kv.second;  // queued edits are newer than in-flight
   }
-  // v2 format binds every body to its owner account. The pre-v2 format had
-  // no account field; LoadPushPending discards it rather than guess an owner
-  // (guessing is exactly how A's body got uploaded under B's session).
+  // v3 format: items array keyed by (account, note_id) — the same
+  // note id under two accounts coexists. v2 (object keyed by id
+  // only) is still readable; pre-v2 had no account field and
+  // LoadPushPending discards it rather than guess an owner.
   std::ostringstream out;
-  out << "{\"v\":2,\"items\":{";
+  out << "{\"v\":3,\"items\":[";
   bool first = true;
   for (const auto& kv : snapshot) {
     if (!first) {
       out << ",";
     }
     first = false;
-    out << "\"" << kv.first << "\":{\"account\":\""
+    out << "{\"id\":" << kv.first.note_id << ",\"account\":\""
         << Esc(Narrow(kv.second.account)) << "\",\"base\":\""
         << Esc(Narrow(kv.second.base_hash)) << "\",\"title\":\""
         << Esc(Narrow(kv.second.title)) << "\",\"body\":\""
         << Esc(Narrow(kv.second.body)) << "\"}";
   }
-  out << "}}";
+  out << "]}";
   if (AtomicWriteUtf8File(PushPendingPath(), out.str(), true, false,
                           /*bak_requires_valid_json=*/true)) {
     g_push_pending_guard.MarkSaved();
@@ -953,7 +954,8 @@ void LoadPushPending() {
   // the cloud (older version) / local file, so this loses at most the last
   // un-uploaded edit, never cross-writes it into another account.
   // 精确前缀判定（正文里出现 "v":2 字样不能把旧格式误判为 v2）。
-  if (json.rfind("{\"v\":2,\"items\":{", 0) != 0) {
+  const bool is_v3 = json.rfind("{\"v\":3,\"items\":[", 0) == 0;
+  if (!is_v3 && json.rfind("{\"v\":2,\"items\":{", 0) != 0) {
     LogLineA("[notes] discarding legacy push queue without account binding "
              "(%zu bytes); entries will not be uploaded",
              json.size());
@@ -966,7 +968,7 @@ void LoadPushPending() {
   if (items_at == std::string::npos) {
     return;
   }
-  size_t pos = json.find('{', items_at);
+  size_t pos = json.find(is_v3 ? '[' : '{', items_at);
   if (pos == std::string::npos) {
     return;
   }
@@ -980,35 +982,37 @@ void LoadPushPending() {
   };
   for (;;) {
     skip_ws(&pos);
-    if (pos >= json.size() || json[pos] == '}') {
+    if (pos >= json.size() || json[pos] == '}' || json[pos] == ']') {
       break;
     }
-    if (json[pos] != '"') {
-      break;  // malformed top-level key; don't guess and corrupt recovery
-    }
-    // Parse the top-level key while respecting escaped quotes/backslashes.
-    ++pos;
-    std::string token;
-    while (pos < json.size()) {
-      if (json[pos] == '\\' && pos + 1 < json.size()) {
-        token.push_back(json[pos++]);
-        token.push_back(json[pos++]);
-        continue;
+    std::string token;  // v2: top-level key is the note id; v3: id in object
+    if (!is_v3) {
+      if (json[pos] != '"') {
+        break;  // malformed top-level key; don't guess and corrupt recovery
       }
-      if (json[pos] == '"') {
+      // Parse the top-level key while respecting escaped quotes/backslashes.
+      ++pos;
+      while (pos < json.size()) {
+        if (json[pos] == '\\' && pos + 1 < json.size()) {
+          token.push_back(json[pos++]);
+          token.push_back(json[pos++]);
+          continue;
+        }
+        if (json[pos] == '"') {
+          break;
+        }
+        token.push_back(json[pos++]);
+      }
+      if (pos >= json.size() || json[pos] != '"') {
         break;
       }
-      token.push_back(json[pos++]);
+      ++pos;
+      skip_ws(&pos);
+      if (pos >= json.size() || json[pos++] != ':') {
+        break;
+      }
+      skip_ws(&pos);
     }
-    if (pos >= json.size() || json[pos] != '"') {
-      break;
-    }
-    ++pos;
-    skip_ws(&pos);
-    if (pos >= json.size() || json[pos++] != ':') {
-      break;
-    }
-    skip_ws(&pos);
     if (pos >= json.size() || json[pos] != '{') {
       break;
     }
@@ -1035,11 +1039,19 @@ void LoadPushPending() {
       break;
     }
     const size_t obj_end = pos;
-    const bool is_number =
-        !token.empty() && token.size() <= 10 &&
-        token.find_first_not_of("0123456789") == std::string::npos;
-    const int id = is_number ? std::atoi(token.c_str()) : 0;
-    if (id > 0 && g_push_queue.count(id) == 0) {
+    int id = 0;
+    if (is_v3) {
+      const size_t id_at = json.find("\"id\":", obj_start);
+      if (id_at != std::string::npos && id_at < obj_end) {
+        id = std::atoi(json.c_str() + id_at + 5);
+      }
+    } else {
+      const bool is_number =
+          !token.empty() && token.size() <= 10 &&
+          token.find_first_not_of("0123456789") == std::string::npos;
+      id = is_number ? std::atoi(token.c_str()) : 0;
+    }
+    if (id > 0) {
       NoteCloudPushItem item;
       item.account = NoteCloudNormalizeAccount(
           JsonStringAfter(json, obj_start, obj_end, "account"));
@@ -1050,7 +1062,10 @@ void LoadPushPending() {
       // are recovered so the isolation is visible in logs, but TakeAll will
       // never hand them out. Foreign-account entries likewise wait for
       // their own account (or an explicit logout, which clears all).
-      g_push_queue.emplace(id, std::move(item));
+      const NoteCloudPushKey key{item.account, id};
+      if (g_push_queue.count(key) == 0) {
+        g_push_queue.emplace(key, std::move(item));
+      }
     }
   }
 }
@@ -1089,16 +1104,10 @@ void NoteCloudPushEnqueueImpl(int note_id, const std::wstring& title,
   }
   {
     std::lock_guard<std::mutex> lock(g_push_mutex);
-    // Latest-wins only within the same owner: a foreign account's pending
-    // body for the same note id must not be silently replaced (or adopted).
-    auto it = g_push_queue.find(note_id);
-    if (it != g_push_queue.end() && it->second.account != item.account &&
-        !it->second.account.empty()) {
-      LogLineA("[notes] push for note %d kept isolated: queued body belongs "
-               "to another account",
-               note_id);
-      return;
-    }
+    // 键含归属账号：同 id 异账号条目并存隔离，latest-wins 只在
+    // 同 (account, note_id) 内发生，互不覆盖/收养。
+    const NoteCloudPushKey key{item.account, note_id};
+    auto it = g_push_queue.find(key);
     // Keep the original conflict base across an edit chain: the newest body
     // is still based on the same cloud version the first edit saw, so a
     // queued (not yet uploaded) entry's base wins over a later save's
@@ -1108,13 +1117,12 @@ void NoteCloudPushEnqueueImpl(int note_id, const std::wstring& title,
       item.base_hash = it->second.base_hash;
     }
     if (item.base_hash.empty()) {
-      auto it_i = g_push_inflight.find(note_id);
-      if (it_i != g_push_inflight.end() &&
-          it_i->second.account == item.account) {
+      auto it_i = g_push_inflight.find(key);
+      if (it_i != g_push_inflight.end()) {
         item.base_hash = it_i->second.base_hash;
       }
     }
-    g_push_queue[note_id] = std::move(item);
+    g_push_queue[key] = std::move(item);
     // A new edit must be able to wake an idle worker. The retry wait below
     // only wakes on g_push_wake (never on the queue), so a freshly-enqueued
     // batch would otherwise sit until the next notify or the 1h timeout.
@@ -1273,7 +1281,13 @@ bool NoteCloudPushHasPending(int note_id) {
     return false;
   }
   std::lock_guard<std::mutex> lock(g_push_mutex);
-  return g_push_queue.count(note_id) > 0 || g_push_inflight.count(note_id) > 0;
+  for (const auto& kv : g_push_queue) {
+    if (kv.first.note_id == note_id) return true;
+  }
+  for (const auto& kv : g_push_inflight) {
+    if (kv.first.note_id == note_id) return true;
+  }
+  return false;
 }
 
 bool NoteCloudPushHasPendingForCurrent(int note_id) {
@@ -1285,12 +1299,8 @@ bool NoteCloudPushHasPendingForCurrent(int note_id) {
     return false;
   }
   std::lock_guard<std::mutex> lock(g_push_mutex);
-  auto q = g_push_queue.find(note_id);
-  if (q != g_push_queue.end() && q->second.account == current) {
-    return true;
-  }
-  auto i = g_push_inflight.find(note_id);
-  return i != g_push_inflight.end() && i->second.account == current;
+  const NoteCloudPushKey key{current, note_id};
+  return g_push_queue.count(key) > 0 || g_push_inflight.count(key) > 0;
 }
 
 bool NoteCloudPushUpdatePendingTitle(
@@ -1305,25 +1315,24 @@ bool NoteCloudPushUpdatePendingTitle(
   bool updated = false;
   {
     std::lock_guard<std::mutex> lock(g_push_mutex);
-    auto it_q = g_push_queue.find(note_id);
-    if (it_q != g_push_queue.end() && it_q->second.account == current &&
-        !current.empty()) {
+    const NoteCloudPushKey key{current, note_id};
+    auto it_q = g_push_queue.find(key);
+    if (it_q != g_push_queue.end() && !current.empty()) {
       it_q->second.title = new_title;
       if (body_rewriter) {
         it_q->second.body = body_rewriter(it_q->second.body, new_title);
       }
       updated = true;
     } else {
-      auto it_i = g_push_inflight.find(note_id);
-      if (it_i != g_push_inflight.end() && it_i->second.account == current &&
-          !current.empty()) {
+      auto it_i = g_push_inflight.find(key);
+      if (it_i != g_push_inflight.end() && !current.empty()) {
         // 正在上传旧标题批次：将新标题+最新正文再排入队列，确保新标题覆盖旧提交。
         NoteCloudPushItem next = it_i->second;
         next.title = new_title;
         if (body_rewriter) {
           next.body = body_rewriter(next.body, new_title);
         }
-        g_push_queue[note_id] = std::move(next);
+        g_push_queue[key] = std::move(next);
         updated = true;
       }
     }
@@ -1342,9 +1351,11 @@ void NoteCloudPushDrop(int note_id) {
   if (note_id <= 0) {
     return;
   }
+  // 只删当前账号的条目：同 id 异账号隔离条目不受影响。
+  const NoteCloudPushKey key{NoteCloudCurrentAccount(), note_id};
   std::lock_guard<std::mutex> lock(g_push_mutex);
-  const bool erased_q = g_push_queue.erase(note_id) > 0;
-  const bool erased_i = g_push_inflight.erase(note_id) > 0;
+  const bool erased_q = g_push_queue.erase(key) > 0;
+  const bool erased_i = g_push_inflight.erase(key) > 0;
   if (erased_q || erased_i) {
     PersistPushPendingLocked();
   }

@@ -106,7 +106,20 @@ struct NoteCloudPushItem {
            base_hash == o.base_hash;
   }
 };
-using NoteCloudPushBatch = std::map<int, NoteCloudPushItem>;
+// 队列键 = (归属账号, note_id)：同 id 在不同账号下是不同笔记，
+// 两账号待推正文可并存隔离，互不覆盖/误丢。
+struct NoteCloudPushKey {
+  std::wstring account;  // 规范化归属账号；空 = 无归属隔离
+  int note_id = 0;
+  bool operator<(const NoteCloudPushKey& o) const {
+    if (account != o.account) return account < o.account;
+    return note_id < o.note_id;
+  }
+  bool operator==(const NoteCloudPushKey& o) const {
+    return account == o.account && note_id == o.note_id;
+  }
+};
+using NoteCloudPushBatch = std::map<NoteCloudPushKey, NoteCloudPushItem>;
 
 // Normalised account identity used for queue/cache binding (trimmed,
 // case-folded login). Empty when logged out / unknown.

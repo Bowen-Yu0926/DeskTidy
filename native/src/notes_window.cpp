@@ -48,6 +48,7 @@
 #include <cstring>
 #include <cwctype>
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -201,6 +202,59 @@ std::wstring AccountStatusLabel() {
   return TrFmt(VaultHttpHasMasterKey() ? "account_status_unlocked"
                                        : "account_status_locked",
                VaultHttpSessionLogin());
+}
+
+// online:// 页签归属复合键（F2-10）：同一 login 在不同 api_base
+// （自建/测试后端）下是不同账号体系，online id 更是各算各的，
+// 只按 account 恢复会把 A 主机的页签在 B 主机同名账号下打开。
+// 旧格式 owner 只有 account（无 '|'）：兼容为「任意主机同账号」，
+// 恢复/Persist 时升级为复合键，异主时原样保留不洗白。
+std::wstring OnlineOwnerKeyFor(const std::wstring& account) {
+  const std::wstring acct = NoteCloudNormalizeAccount(account);
+  if (acct.empty()) {
+    return {};
+  }
+  std::wstring base = VaultHttpGetApiBase();
+  for (auto& c : base) {
+    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+  }
+  return base + L"|" + acct;
+}
+
+std::wstring CurrentOnlineOwnerKey() {
+  return OnlineOwnerKeyFor(NoteCloudCurrentAccount());
+}
+
+bool OnlineOwnerMatchesCurrent(const std::wstring& owner) {
+  if (owner.empty()) {
+    return false;
+  }
+  const std::wstring current = CurrentOnlineOwnerKey();
+  if (current.empty()) {
+    return false;
+  }
+  if (owner.find(L'|') != std::wstring::npos) {
+    return owner == current;
+  }
+  return NoteCloudNormalizeAccount(owner) == NoteCloudCurrentAccount();
+}
+
+// 账号子目录名：规范化登录名 FNV-1a 哈希（不落明文账号名）。
+std::wstring AccountHashLeaf(const std::wstring& account) {
+  const std::wstring acct = NoteCloudNormalizeAccount(account);
+  if (acct.empty()) {
+    return {};
+  }
+  uint64_t hash = 1469598103934665603ULL;
+  for (wchar_t c : acct) {
+    hash ^= static_cast<uint64_t>(static_cast<uint16_t>(c));
+    hash *= 1099511628211ULL;
+    hash ^= static_cast<uint64_t>(static_cast<uint16_t>(c) >> 8);
+    hash *= 1099511628211ULL;
+  }
+  wchar_t leaf[40];
+  swprintf_s(leaf, L"acct_%016llx", static_cast<unsigned long long>(hash));
+  return leaf;
 }
 
 std::wstring JsonEscLib(const std::wstring& s) {
@@ -1432,6 +1486,26 @@ bool NotesWindow::Create(HINSTANCE instance) {
       36, hwnd_,
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSidebarAccountId)), instance,
       nullptr);
+  // 账号条全文 tooltip（F2-13）：长账号名被 DT_END_ELLIPSIS 截断
+  // 时悬停看全；文本在 RefreshAccountChrome 按三态更新。
+  if (sidebar_account_) {
+    account_tooltip_ = CreateWindowExW(
+        WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd_, nullptr,
+        instance, nullptr);
+    if (account_tooltip_) {
+      TOOLINFOW ti{};
+      ti.cbSize = sizeof(ti);
+      ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+      ti.hwnd = hwnd_;
+      ti.uId = reinterpret_cast<UINT_PTR>(sidebar_account_);
+      ti.lpszText = const_cast<wchar_t*>(L"");
+      SendMessageW(account_tooltip_, TTM_ADDTOOLW, 0,
+                   reinterpret_cast<LPARAM>(&ti));
+      SendMessageW(account_tooltip_, TTM_SETMAXTIPWIDTH, 0, 420);
+    }
+  }
   sidebar_ = CreateWindowExW(
       0, WC_TREEVIEWW, Tr("a11y_notes_list").c_str(),
       // Fallback rail (WebView unavailable): guide lines so hierarchy reads
@@ -1835,21 +1909,39 @@ bool NotesWindow::Create(HINSTANCE instance) {
       tab_index_ = new_index;
     }
   }
-  // 未登录启动不恢复 online:// 页签：不渲染占位/旧标题、不给云标，
-  // 页签本体延期保留（PersistTabs 并回会话、登录后插回），本地页签照常。
-  // 已登录路径完全不受影响。
-  if (!VaultHttpLoggedIn() && !tab_paths_.empty()) {
+  // online:// 页签仅在归属账号登录时恢复（B-P1-7）：未登录、异账号
+  // 登录、或旧格式无归属时都不渲染占位/旧标题、不给云标，页签本体
+  // 延期保留（PersistTabs 并回会话含 owner、同账号登录后插回），
+  // 本地页签照常。同 id 在异账号下是另一篇笔记，绝不串号恢复。
+  EnsureTabStates();
+  auto online_tab_restorable = [&](size_t i) {
+    return IsOnlineNotePath(tab_paths_[i]) && i < tab_states_.size() &&
+           OnlineOwnerMatchesCurrent(tab_states_[i].online_owner);
+  };
+  bool has_deferred_online = false;
+  for (size_t i = 0; i < tab_paths_.size(); ++i) {
+    if (IsOnlineNotePath(tab_paths_[i]) && !online_tab_restorable(i)) {
+      has_deferred_online = true;
+      break;
+    }
+  }
+  if (has_deferred_online) {
     EnsureTabStates();
     std::vector<std::wstring> kept_paths;
     std::vector<TabState> kept_states;
     int kept_index = 0;
     bool current_kept = false;
     for (size_t i = 0; i < tab_paths_.size(); ++i) {
-      if (IsOnlineNotePath(tab_paths_[i])) {
+      if (IsOnlineNotePath(tab_paths_[i]) && !online_tab_restorable(i)) {
         DeferredOnlineTab deferred;
         deferred.path = tab_paths_[i];
         deferred.state = i < tab_states_.size() ? tab_states_[i] : TabState{};
         deferred.index = i;
+        deferred.owner = deferred.state.online_owner;
+        deferred.deferred_since = deferred.state.deferred_since;
+        if (deferred.deferred_since <= 0) {
+          deferred.deferred_since = NoteCloudUnixNow();
+        }
         deferred_online_tabs_.push_back(std::move(deferred));
         continue;
       }
@@ -1875,6 +1967,7 @@ bool NotesWindow::Create(HINSTANCE instance) {
       }
     }
   }
+  PruneDeferredOnlineTabs();
   LoadAndSweepCloudSync();
   // Recover online-note bodies that were queued for upload but never sent
   // before the previous run exited (offline / not logged in). The queue is
@@ -3145,6 +3238,17 @@ void NotesWindow::SyncMdMenuState() {
 
 void NotesWindow::RefreshAccountChrome() {
   const bool logged_in = VaultHttpLoggedIn();
+  if (account_tooltip_ && sidebar_account_) {
+    account_tooltip_text_ = AccountStatusLabel();
+    TOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_IDISHWND;
+    ti.hwnd = hwnd_;
+    ti.uId = reinterpret_cast<UINT_PTR>(sidebar_account_);
+    ti.lpszText = account_tooltip_text_.data();
+    SendMessageW(account_tooltip_, TTM_UPDATETIPTEXTW, 0,
+                 reinterpret_cast<LPARAM>(&ti));
+  }
   const bool changed =
       !account_chrome_init_ || account_chrome_logged_in_ != logged_in;
   account_chrome_init_ = true;
@@ -3225,7 +3329,55 @@ void NotesWindow::RefreshAccountChrome() {
   UpdateStatusBar();
 }
 
+void NotesWindow::PruneDeferredOnlineTabs() {
+  // 延期不是无限期保留（F2-10）：30 天未等到归属账号登录的页签
+  // 丢弃（正文在云端，页签只是入口）；总量上限 24，超限丢最旧。
+  constexpr long long kDeferredMaxAgeSec = 30LL * 24 * 3600;
+  constexpr size_t kDeferredMaxCount = 24;
+  const long long now = NoteCloudUnixNow();
+  size_t dropped = 0;
+  deferred_online_tabs_.erase(
+      std::remove_if(deferred_online_tabs_.begin(),
+                     deferred_online_tabs_.end(),
+                     [&](const DeferredOnlineTab& d) {
+                       const bool expired =
+                           d.deferred_since > 0 &&
+                           now - d.deferred_since > kDeferredMaxAgeSec;
+                       if (expired) ++dropped;
+                       return expired;
+                     }),
+      deferred_online_tabs_.end());
+  if (deferred_online_tabs_.size() > kDeferredMaxCount) {
+    std::stable_sort(deferred_online_tabs_.begin(),
+                     deferred_online_tabs_.end(),
+                     [](const DeferredOnlineTab& a,
+                        const DeferredOnlineTab& b) {
+                       return a.deferred_since < b.deferred_since;
+                     });
+    dropped += deferred_online_tabs_.size() - kDeferredMaxCount;
+    deferred_online_tabs_.erase(
+        deferred_online_tabs_.begin(),
+        deferred_online_tabs_.begin() +
+            static_cast<ptrdiff_t>(deferred_online_tabs_.size() -
+                                   kDeferredMaxCount));
+    std::stable_sort(deferred_online_tabs_.begin(),
+                     deferred_online_tabs_.end(),
+                     [](const DeferredOnlineTab& a,
+                        const DeferredOnlineTab& b) {
+                       return a.index < b.index;
+                     });
+  }
+  if (dropped > 0) {
+    LogLineA("[notes] pruned %zu expired/overflow deferred online tab(s)",
+             dropped);
+    if (hwnd_) {
+      SchedulePersistTabs();  // 无窗时 PersistTabs 自身会写出清理后状态
+    }
+  }
+}
+
 void NotesWindow::RestoreDeferredOnlineTabs() {
+  PruneDeferredOnlineTabs();
   if (deferred_online_tabs_.empty() || !VaultHttpLoggedIn()) {
     return;
   }
@@ -3233,6 +3385,13 @@ void NotesWindow::RestoreDeferredOnlineTabs() {
   std::vector<DeferredOnlineTab> remaining;
   bool restored = false;
   for (auto& deferred : deferred_online_tabs_) {
+    // 仅同主机同账号恢复（B-P1-7/F2-10）：异主/无归属延期页签
+    // 继续保留，等归属账号登录；绝不把 A 的 online id 在 B 会话
+    // （或同名账号的另一主机）下打开。
+    if (!OnlineOwnerMatchesCurrent(deferred.owner)) {
+      remaining.push_back(std::move(deferred));
+      continue;
+    }
     const std::wstring key = NormalizePathKey(deferred.path);
     bool already_open = false;
     for (const auto& tp : tab_paths_) {
@@ -3250,6 +3409,8 @@ void NotesWindow::RestoreDeferredOnlineTabs() {
       remaining.push_back(std::move(deferred));
       continue;
     }
+    deferred.state.online_owner = CurrentOnlineOwnerKey();
+    deferred.state.deferred_since = 0;
     const size_t at = (std::min)(deferred.index, tab_paths_.size());
     tab_paths_.insert(tab_paths_.begin() + static_cast<ptrdiff_t>(at),
                       deferred.path);
@@ -3578,6 +3739,7 @@ void NotesWindow::Show() {
   }
   DetachOverlayFromDesktop(hwnd_);
   ShowWindow(hwnd_, SW_SHOW);
+  UpdateStatusBar();
 }
 
 void NotesWindow::OpenPaths(const std::vector<std::wstring>& paths) {
@@ -4874,13 +5036,31 @@ void NotesWindow::PersistTabs() {
   // 未登录启动被延期的 online:// 页签并回持久化会话（原位置），否则一次
   // 本地编辑触发的 PersistTabs 就会把在线页签从会话里抹掉。当前页序号
   // 按合并后的位置写，重启已登录时焦点仍落回同一本地页。
+  PruneDeferredOnlineTabs();
   std::vector<std::wstring> merged_paths = tab_paths_;
   std::vector<std::wstring> merged_titles;
+  std::vector<std::wstring> merged_owners;
+  std::vector<long long> merged_since;
   merged_titles.reserve(tab_paths_.size());
+  merged_owners.reserve(tab_paths_.size());
+  merged_since.reserve(tab_paths_.size());
+  // owner 不洗白（F2-10）：已记录归属的在线页签只在归属与当前
+  // 会话一致时升级为复合键；异主原样保留，绝不因当前登录账号
+  // 不同就改记为当前账号。无归属的在线页签（本会话新建/打开）
+  // 才记当前复合键。
+  const std::wstring current_owner = CurrentOnlineOwnerKey();
   for (size_t i = 0; i < tab_paths_.size(); ++i) {
     merged_titles.push_back(i < tab_states_.size()
                                 ? tab_states_[i].title_hint
                                 : std::wstring());
+    std::wstring owner =
+        i < tab_states_.size() ? tab_states_[i].online_owner : std::wstring();
+    if (IsOnlineNotePath(tab_paths_[i]) && !current_owner.empty() &&
+        (owner.empty() || OnlineOwnerMatchesCurrent(owner))) {
+      owner = current_owner;
+    }
+    merged_owners.push_back(owner);
+    merged_since.push_back(0);
   }
   int merged_current = tab_index_;
   for (const auto& deferred : deferred_online_tabs_) {
@@ -4900,6 +5080,10 @@ void NotesWindow::PersistTabs() {
                         deferred.path);
     merged_titles.insert(merged_titles.begin() + static_cast<ptrdiff_t>(at),
                          deferred.state.title_hint);
+    merged_owners.insert(merged_owners.begin() + static_cast<ptrdiff_t>(at),
+                         deferred.owner);
+    merged_since.insert(merged_since.begin() + static_cast<ptrdiff_t>(at),
+                        deferred.deferred_since);
     if (static_cast<int>(at) <= merged_current) {
       ++merged_current;
     }
@@ -4914,6 +5098,15 @@ void NotesWindow::PersistTabs() {
     // Always emit title (even "") so clearing a heading drops the stale hint.
     out << ", \"title\": \""
         << EscapeJson(NarrowUtf8(merged_titles[i])) << "\"";
+    if (IsOnlineNotePath(merged_paths[i]) && i < merged_owners.size() &&
+        !merged_owners[i].empty()) {
+      out << ", \"owner\": \""
+          << EscapeJson(NarrowUtf8(merged_owners[i])) << "\"";
+    }
+    if (IsOnlineNotePath(merged_paths[i]) && i < merged_since.size() &&
+        merged_since[i] > 0) {
+      out << ", \"deferred_since\": " << merged_since[i];
+    }
     out << "}";
     if (i + 1 < merged_paths.size()) {
       out << ",";
@@ -5144,6 +5337,8 @@ void NotesWindow::LoadTabSession() {
   };
   // Tabs: accept legacy string entries or {"path","title"} objects.
   std::vector<std::wstring> session_titles;
+  std::vector<std::wstring> session_owners;  // online:// 归属（B-P1-7）
+  std::vector<long long> session_since;
   {
     const size_t key_pos = json.find("\"tabs\"");
     if (key_pos != std::string::npos) {
@@ -5168,6 +5363,7 @@ void NotesWindow::LoadTabSession() {
             pos = end + 1;
             std::string path_u8;
             std::string title_u8;
+            std::string owner_u8;
             auto field = [&](const char* name, std::string* dest) {
               const std::string needle = std::string("\"") + name + "\"";
               const size_t kp = obj.find(needle);
@@ -5190,9 +5386,26 @@ void NotesWindow::LoadTabSession() {
             };
             field("path", &path_u8);
             field("title", &title_u8);
+            field("owner", &owner_u8);
+            long long since = 0;
+            {
+              const std::string needle = "\"deferred_since\"";
+              const size_t kp = obj.find(needle);
+              if (kp != std::string::npos) {
+                const size_t colon = obj.find(':', kp + needle.size());
+                if (colon != std::string::npos) {
+                  since = atoll(obj.c_str() + colon + 1);
+                }
+              }
+            }
             if (looks_like_path(path_u8)) {
               tab_paths_.push_back(WidenUtf8(path_u8));
               session_titles.push_back(WidenUtf8(title_u8));
+              // owner 复合键含 api_base：只做小写/去空白规范化，
+              // 与 OnlineOwnerKeyFor 的口径一致。
+              session_owners.push_back(
+                  NoteCloudNormalizeAccount(WidenUtf8(owner_u8)));
+              session_since.push_back(since);
             }
           } else if (json[pos] == '"') {
             const size_t q1 = pos;
@@ -5206,6 +5419,8 @@ void NotesWindow::LoadTabSession() {
             if (looks_like_path(unescaped)) {
               tab_paths_.push_back(WidenUtf8(unescaped));
               session_titles.push_back(L"");
+              session_owners.push_back(L"");  // 旧格式无归属
+              session_since.push_back(0);
             }
           } else {
             break;
@@ -5227,6 +5442,8 @@ void NotesWindow::LoadTabSession() {
   {
     std::vector<std::wstring> alive;
     std::vector<std::wstring> alive_titles;
+    std::vector<std::wstring> alive_owners;
+    std::vector<long long> alive_since;
     alive.reserve(tab_paths_.size());
     alive_titles.reserve(tab_paths_.size());
     int new_tab_index = 0;
@@ -5241,10 +5458,16 @@ void NotesWindow::LoadTabSession() {
         alive.push_back(tab_paths_[i]);
         alive_titles.push_back(i < session_titles.size() ? session_titles[i]
                                                          : L"");
+        alive_owners.push_back(i < session_owners.size() ? session_owners[i]
+                                                         : L"");
+        alive_since.push_back(i < session_since.size() ? session_since[i]
+                                                       : 0);
       }
     }
     tab_paths_ = std::move(alive);
     session_titles = std::move(alive_titles);
+    session_owners = std::move(alive_owners);
+    session_since = std::move(alive_since);
     tab_index_ = new_tab_index;
   }
   // Match Python _restore_session: merge recent library notes so files saved
@@ -5302,6 +5525,8 @@ void NotesWindow::LoadTabSession() {
       if (!already(r.path)) {
         tab_paths_.push_back(r.path);
         session_titles.push_back(L"");
+        session_owners.push_back(L"");
+        session_since.push_back(0);
       }
     }
   }
@@ -5333,6 +5558,12 @@ void NotesWindow::LoadTabSession() {
   for (size_t i = 0; i < tab_states_.size(); ++i) {
     if (i < session_titles.size() && !session_titles[i].empty()) {
       tab_states_[i].title_hint = session_titles[i];
+    }
+    if (i < session_owners.size()) {
+      tab_states_[i].online_owner = session_owners[i];
+    }
+    if (i < session_since.size()) {
+      tab_states_[i].deferred_since = session_since[i];
     }
   }
   if (healed) {
@@ -5703,6 +5934,95 @@ std::wstring SanitizeNoteFileStem(const std::wstring& title) {
 
 }  // namespace
 
+bool NotesWindow::RescueDirtyOnlineTab(const std::wstring& old_account) {
+  // B-P1-8：被动登出/换号（或本地登出）关在线页签前，当前页未保存
+  // 编辑另存本地恢复副本并明示，绝不静默丢弃。后台页签切换时已
+  // Save 入队（SwitchToTab），dirty 只可能在当前页。
+  // 恢复副本落在笔记库「云笔记恢复」目录（用户可见的本地文件），
+  // 不进推送队列——显式登出会清队列，副本不受影响；正文归属靠
+  // 文件名、副本头部注明与 toast 明示，不会被任何账号自动上传。
+  if (!dirty_ || !IsOnlineNotePath(path_)) {
+    return false;
+  }
+  const int note_id = OnlineNoteIdFromPath(path_);
+  if (note_id <= 0 || pending_online_load_ids_.count(note_id) != 0 ||
+      online_load_failed_ids_.count(note_id) != 0) {
+    return false;  // 占位正文不是用户编辑，不救
+  }
+  // WYSIWYG 最后输入可能还在页面里：先拉回缓存再取正文；拉取失败
+  // 退回缓存正文（至多缺最后几字，仍优于整篇丢弃）。
+  SyncFromWysiwyg();
+  const std::wstring body = CurrentPlainText();
+  std::wstring title = NativeTitleText();
+  if (title.empty()) {
+    title = Tr("note_untitled");
+  }
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  wchar_t stamp[32];
+  swprintf_s(stamp, L"%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth,
+             st.wDay, st.wHour, st.wMinute, st.wSecond);
+  // 副本头部注明来源账号 + note_id + 保留策略（F2-4）；空正文
+  // （用户删光）也留说明副本（F2-2），不静默当无事发生。
+  const std::wstring account_label =
+      old_account.empty() ? Tr("account_status_signed_out") : old_account;
+  std::wstring content = TrFmt("note_recovery_header", account_label,
+                               std::to_wstring(note_id), stamp);
+  content += body.empty() ? Tr("note_recovery_empty_body") : body;
+  std::wstring stem = SanitizeNoteFileStem(title);
+  if (stem.empty()) {
+    stem = Tr("note_untitled");
+  }
+  auto unique_path = [&](const std::wstring& dir) {
+    for (int n = 0; n < 1000; ++n) {
+      std::wstring name = stem + Tr("note_recovery_suffix") + stamp;
+      if (n > 0) {
+        name += L"-" + std::to_wstring(n);
+      }
+      name += Tr("note_recovery_suffix_close") + L".md";
+      const std::wstring candidate = JoinPath(dir, name);
+      if (GetFileAttributesW(candidate.c_str()) ==
+          INVALID_FILE_ATTRIBUTES) {
+        return candidate;
+      }
+    }
+    return std::wstring();
+  };
+  const std::wstring dir =
+      JoinPath(NotesLibraryDir(true), Tr("note_recovery_dir"));
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring path = unique_path(dir);
+  if (!path.empty() &&
+      AtomicWriteUtf8File(path, NarrowUtf8(content), false)) {
+    LogLineA("[notes] dirty online tab rescued to local recovery copy "
+             "(note %d, account %s)",
+             note_id, old_account.empty() ? "unknown" : "bound");
+    ShowToast(TrFmt("toast_online_dirty_rescued", FileBaseName(path)));
+    return true;
+  }
+  // 主目录写失败不静默（F2-2）：兜底写 NativeDataDir 下
+  // restrict-owner 临时副本并 toast 明示完整路径；两处都失败
+  // 同样 toast 明示，绝不只留一行日志。
+  LogLineA("[notes] dirty online tab rescue to library failed (note %d), "
+           "trying data-dir fallback",
+           note_id);
+  const std::wstring fallback_dir =
+      JoinPath(NativeDataDir(), L"note_recovery_fallback");
+  CreateDirectoryW(fallback_dir.c_str(), nullptr);
+  const std::wstring fallback_path = unique_path(fallback_dir);
+  if (!fallback_path.empty() &&
+      AtomicWriteUtf8File(fallback_path, NarrowUtf8(content), false,
+                          /*restrict_owner=*/true)) {
+    ShowToast(TrFmt("toast_online_dirty_rescue_fallback", fallback_path));
+    return true;
+  }
+  LogLineA("[notes] dirty online tab rescue failed everywhere (note %d)",
+           note_id);
+  ShowToast(Tr("toast_online_dirty_rescue_failed"));
+  return false;
+}
+
+
 void NotesWindow::ScheduleSyncFilenameToTitle() {
   if (!hwnd_) {
     SyncFilenameToTitle();
@@ -5931,31 +6251,49 @@ std::wstring OnlineDiskCacheDir() {
 // 磁盘缓存按账号隔离：子目录名是规范化登录名的 FNV-1a 哈希（不落明文
 // 账号名、不用担心登录名里的路径字符）。未登录返回空 → 读写一律拒绝，
 // 登出后打开 DeskNote 看不到旧缓存正文，换号也读不到上一账号的缓存。
-std::wstring OnlineDiskCacheAccountDir() {
-  const std::wstring account = NoteCloudCurrentAccount();
-  if (account.empty()) {
+std::wstring OnlineDiskCacheAccountDirFor(const std::wstring& account) {
+  const std::wstring leaf = AccountHashLeaf(account);
+  if (leaf.empty()) {
     return {};
   }
-  uint64_t hash = 1469598103934665603ULL;
-  for (wchar_t c : account) {
-    hash ^= static_cast<uint64_t>(static_cast<uint16_t>(c));
-    hash *= 1099511628211ULL;
-    hash ^= static_cast<uint64_t>(static_cast<uint16_t>(c) >> 8);
-    hash *= 1099511628211ULL;
-  }
-  wchar_t leaf[40];
-  swprintf_s(leaf, L"acct_%016llx", static_cast<unsigned long long>(hash));
   const std::wstring dir = JoinPath(OnlineDiskCacheDir(), leaf);
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir;
 }
 
-std::wstring OnlineDiskCachePath(int note_id) {
-  const std::wstring dir = OnlineDiskCacheAccountDir();
+std::wstring OnlineDiskCacheAccountDir() {
+  return OnlineDiskCacheAccountDirFor(NoteCloudCurrentAccount());
+}
+
+std::wstring OnlineDiskCachePathFor(int note_id,
+                                    const std::wstring& account) {
+  const std::wstring dir = OnlineDiskCacheAccountDirFor(account);
   if (dir.empty()) {
     return {};
   }
   return JoinPath(dir, L"note_" + std::to_wstring(note_id) + L".md");
+}
+
+std::wstring OnlineDiskCachePath(int note_id) {
+  return OnlineDiskCachePathFor(note_id, NoteCloudCurrentAccount());
+}
+
+// 在线笔记图片分账号目录（F2-14）：云笔记/<acct_hash>/ 为该账号
+// 在线页签的 NoteBaseDir，assets/ 落其下；旧共享 云笔记/assets
+// 只读兜底（Materialize 时拷入账号目录，永不向旧目录写/删）。
+// 未登录返回旧云笔记根（占位正文无图可渲，Materialize 亦被登录
+// 态拦截），不新建无主目录。
+std::wstring OnlineAssetsBaseDirFor(const std::wstring& account) {
+  const std::wstring cloud_dir =
+      JoinPath(NotesLibraryDir(true), L"云笔记");
+  CreateDirectoryW(cloud_dir.c_str(), nullptr);
+  const std::wstring leaf = AccountHashLeaf(account);
+  if (leaf.empty()) {
+    return cloud_dir;
+  }
+  const std::wstring dir = JoinPath(cloud_dir, leaf);
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir;
 }
 
 bool ReadOnlineDiskCache(int note_id, std::wstring* out_body) {
@@ -5981,12 +6319,24 @@ bool ReadOnlineDiskCache(int note_id, std::wstring* out_body) {
 }
 
 void WriteOnlineDiskCache(int note_id, const std::wstring& body,
-                          bool only_if_missing = false) {
+                          bool only_if_missing = false,
+                          const std::wstring& expected_account = {}) {
   if (note_id <= 0 || body.empty() || !VaultHttpLoggedIn()) {
     return;
   }
+  // 后台预取等异步正文必须绑归属账号（B-P1-2/F2-10）：先核当前
+  // 账号仍是期望账号（登出/换号后不复活已清理的缓存），目录再按
+  // 期望账号算——校验与算路径之间换号也不会落进新账号目录。
+  if (!expected_account.empty() &&
+      NoteCloudCurrentAccount() !=
+          NoteCloudNormalizeAccount(expected_account)) {
+    return;
+  }
   std::lock_guard<std::mutex> lk(g_online_cache_mu);
-  const std::wstring path = OnlineDiskCachePath(note_id);
+  const std::wstring path =
+      expected_account.empty()
+          ? OnlineDiskCachePath(note_id)
+          : OnlineDiskCachePathFor(note_id, expected_account);
   if (path.empty()) {
     return;
   }
@@ -6052,12 +6402,29 @@ void ClearAllOnlineDiskCache() {
   PurgeLegacyOnlineCacheInLibrary();
 }
 
+// WM_APP+89 载荷：正文 + 发起时的期望会话，UI 应用前双校验。
+struct OnlineLoadResult {
+  VaultHttpNote note;
+  VaultExpectedSession expected;
+};
+
 void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
                                  const std::wstring& body,
-                                 const std::wstring& dest_assets) {
+                                 const VaultExpectedSession& expected) {
   if (body.empty()) {
     return;
   }
+  // 图片拉取绑期望会话（F2-1）：正文属于哪个账号，图片就只在该
+  // 账号会话下取、只落该账号目录；入口时已换号直接放弃。
+  if (!expected.enabled || expected.account.empty() ||
+      NoteCloudCurrentAccount() !=
+          NoteCloudNormalizeAccount(expected.account)) {
+    return;
+  }
+  const std::wstring dest_assets = JoinPath(
+      OnlineAssetsBaseDirFor(expected.account), L"assets");
+  const std::wstring legacy_assets = JoinPath(
+      JoinPath(NotesLibraryDir(true), L"云笔记"), L"assets");
   // Collect referenced asset filenames (assets/<name>, deduplicated, ?/# stripped).
   std::vector<std::wstring> wanted;
   std::set<std::wstring> seen_leaf;
@@ -6102,6 +6469,15 @@ void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
     if (GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
       continue;  // already present
     }
+    // 旧共享目录只读兜底（F2-14）：命中只拷入账号目录，不写不删
+    // 旧目录；云端拉取的新图一律只进账号目录。
+    if (_wcsicmp(legacy_assets.c_str(), dest_assets.c_str()) != 0) {
+      const std::wstring legacy = JoinPath(legacy_assets, leaf);
+      if (GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES &&
+          CopyFileW(legacy.c_str(), dest.c_str(), FALSE)) {
+        continue;
+      }
+    }
     bool found_local = false;
     for (const std::wstring& dir : dirs) {
       if (_wcsicmp(dir.c_str(), dest_assets.c_str()) == 0) {
@@ -6124,7 +6500,8 @@ void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
   }
   // 多图并发拉取（最多 3 路并发），显著缩短含多张图片的云笔记首次渲染耗时。
   if (!to_fetch.empty() && hwnd && VaultHttpLoggedIn()) {
-    std::thread([hwnd, note_id, to_fetch = std::move(to_fetch)]() {
+    std::thread([hwnd, note_id, expected,
+                 to_fetch = std::move(to_fetch)]() {
       const size_t total = to_fetch.size();
       const size_t workers = (std::min)(static_cast<size_t>(3), total);
       std::atomic<size_t> next_idx{0};
@@ -6137,8 +6514,18 @@ void MaterializeOnlineNoteAssets(HWND hwnd, int note_id,
           }
           const auto& lf = to_fetch[idx];
           std::vector<BYTE> bytes;
-          if (!VaultHttpGetNoteAsset(note_id, lf.first, &bytes) ||
+          // 带 expected 发请求：取 token 同一快照复核，换号不发。
+          if (!VaultHttpGetNoteAsset(note_id, lf.first, &bytes, expected,
+                                     nullptr) ||
               bytes.empty()) {
+            continue;
+          }
+          // 写盘前复核（F2-1）：在途期间登出/换号则丢弃，不把旧
+          // 账号图片落进任何目录（目标虽已按期望账号算，登出清理
+          // 后复活账号目录同样不允许）。
+          if (VaultHttpSessionGeneration() != expected.generation ||
+              NoteCloudCurrentAccount() !=
+                  NoteCloudNormalizeAccount(expected.account)) {
             continue;
           }
           const std::wstring part =
@@ -7574,24 +7961,35 @@ void NotesWindow::Load() {
           pending_online_load_ids_.insert(id);
         }
         fetching_cloud = true;
-        const uint64_t session_gen = VaultHttpSessionGeneration();
+        // 单篇加载绑期望会话（F2-1）：代次+账号原子捕获，请求内部
+        // 在取 token 的同一快照复核；结果经 WM_APP+89 回 UI 时再
+        // 双校验（代次+账号），在途换号的正文绝不应用。
+        const VaultExpectedSession expected =
+            VaultHttpCaptureExpectedSession();
         const uint64_t req_local_ver = GetOnlineNoteLocalVer(id);
-        std::thread([hwnd = hwnd_, id, session_gen, req_local_ver]() {
-          auto* n = new VaultHttpNote;
-          const bool ok = VaultHttpGetNote(id, n);
-          if (n->id <= 0) {
-            n->id = id;
+        std::thread([hwnd = hwnd_, id, expected, req_local_ver]() {
+          auto* res = new OnlineLoadResult;
+          res->expected = expected;
+          const bool ok =
+              VaultHttpGetNote(id, &res->note, expected, nullptr);
+          if (res->note.id <= 0) {
+            res->note.id = id;
           }
-          // 跨账号登出/重新登录或期间本地已保存新版：直接丢弃过期的在途响应。
-          if (VaultHttpSessionGeneration() != session_gen) {
-            delete n;
+          if (VaultHttpSessionGeneration() != expected.generation ||
+              NoteCloudCurrentAccount() !=
+                  NoteCloudNormalizeAccount(expected.account)) {
+            delete res;
+            if (hwnd && IsWindow(hwnd)) {
+              PostMessageW(hwnd, WM_APP + 89, 2,
+                           static_cast<LPARAM>(id));
+            }
             return;
           }
           if (GetOnlineNoteLocalVer(id) != req_local_ver) {
             // Newer local body arrived while fetching (e.g. sync refresh):
             // drop this response but still tell the UI to release the pending
             // guard, otherwise the note stays "loading" and can never be saved.
-            delete n;
+            delete res;
             if (hwnd && IsWindow(hwnd)) {
               PostMessageW(hwnd, WM_APP + 89, 2,
                            static_cast<LPARAM>(id));
@@ -7599,8 +7997,8 @@ void NotesWindow::Load() {
             return;
           }
           if (!PostMessageW(hwnd, WM_APP + 89, ok ? 1 : 0,
-                            reinterpret_cast<LPARAM>(n))) {
-            delete n;
+                            reinterpret_cast<LPARAM>(res))) {
+            delete res;
           }
         }).detach();
       } else if (!has_local_body) {
@@ -7613,11 +8011,10 @@ void NotesWindow::Load() {
     }
     wide = ReconcileOnlineMarkdownTitle(wide, title);
     // 仅在已有正文时解析图片资产，避免空占位符白跑一次目录扫描。
-    if (has_local_body) {
+    if (has_local_body && VaultHttpLoggedIn()) {
       const int online_id = OnlineNoteIdFromPath(path_);
-      MaterializeOnlineNoteAssets(
-          hwnd_, online_id, wide,
-          JoinPath(JoinPath(NotesLibraryDir(true), L"云笔记"), L"assets"));
+      MaterializeOnlineNoteAssets(hwnd_, online_id, wide,
+                                  VaultHttpCaptureExpectedSession());
     }
     text_enc_ = TextFileEncoding::Utf8;
     SetWindowTextW(edit_, wide.c_str());
@@ -8580,6 +8977,7 @@ void NotesWindow::UpdateStatusBar() {
   }
   // Tri-state: 已修改 / 已保存·待同步 / 已保存·已同步 / 已保存 (local only).
   // 已保存 must never imply the cloud copy is current while a push is queued.
+  bool status_volatile = dirty_ || !pending_online_load_ids_.empty();
   std::wstring state = dirty_ ? L"已修改" : L"已保存";
   if (!dirty_) {
     int sync_id = 0;
@@ -8591,8 +8989,9 @@ void NotesWindow::UpdateStatusBar() {
       sync_id = L->note_id;
     }
     if (sync_id > 0) {
-      state += NoteCloudPushHasPendingForCurrent(sync_id) ? L" · 待同步"
-                                                           : L" · 已同步";
+      const bool pending = NoteCloudPushHasPendingForCurrent(sync_id);
+      status_volatile = status_volatile || pending;
+      state += pending ? L" · 待同步" : L" · 已同步";
     } else if (!path_.empty() && !IsOnlineNotePath(path_)) {
       if (const auto* L = FindNoteCloudLink(cloud_sync_, path_);
           L && L->sync && L->note_id > 0 && !L->account.empty() &&
@@ -8643,6 +9042,18 @@ void NotesWindow::UpdateStatusBar() {
   GetWindowTextW(status_, prev, 640);
   if (wcscmp(prev, line_buf) != 0) {
     SetWindowTextW(status_, line_buf);
+  }
+  // 事件驱动停表（F2-16）：仅状态会自行变化的窗口期（dirty 待
+  // 自动保存 / 在线加载中 / 推送待同步）保留 800ms 周期复核，
+  // 其余 KillTimer；光标/选区/编辑/保存/推送完成/会话广播都有
+  // 事件路径调用本函数或重设定时器。漏更新风险：无事件的外部
+  // 变化（如文件被外部改名）状态栏路径不刷新，下一次交互即恢复。
+  if (hwnd_) {
+    if (status_volatile && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+      SetTimer(hwnd_, kStatusTimer, 800, nullptr);
+    } else if (!status_volatile) {
+      KillTimer(hwnd_, kStatusTimer);
+    }
   }
 }
 
@@ -10607,9 +11018,9 @@ std::wstring NotesWindow::NoteBaseDir() const {
   // base there instead of "online:/" (which does not exist → every relative
   // image 404s and silently fails to display).
   if (IsOnlineNotePath(path_)) {
-    const std::wstring cloud_dir = JoinPath(NotesLibraryDir(true), L"云笔记");
-    CreateDirectoryW(cloud_dir.c_str(), nullptr);
-    return cloud_dir;
+    // 分账号目录（F2-14）：assets/ 相对引用只解析到当前账号子
+    // 目录，换号后旧账号图片不再被新账号同名引用命中。
+    return OnlineAssetsBaseDirFor(NoteCloudCurrentAccount());
   }
   const std::wstring d = DirOfPath(path_);
   if (d.empty() || d == L".") {
@@ -13561,6 +13972,9 @@ bool NotesWindow::ShowAccountLoginDialog() {
     std::wstring reply;  // pending reply JSON for the UI thread
     bool close = false;
     bool ok = false;
+    // 成功 reply 已发、等页面落盘记住账号后 ack 再关窗（F2-6）；
+    // ack 不来时兜底线程超时关窗，不挂死对话框。
+    bool awaiting_remember_ack = false;
   };
   auto auth = std::make_shared<AuthState>();
   // Deferred op id for this dialog only — each dialog owns its on_deferred.
@@ -13600,6 +14014,14 @@ bool NotesWindow::ShowAccountLoginDialog() {
         }
       }
       return false;
+    }
+    if (id == L"remember_ack") {
+      std::lock_guard<std::mutex> lk(auth->mu);
+      if (!auth->awaiting_remember_ack) {
+        return false;  // 陈旧 ack 不关窗
+      }
+      auth->awaiting_remember_ack = false;
+      return true;
     }
     if (id == L"cancel") {
       // Busy (login in flight): closing now would strand the worker result
@@ -13661,7 +14083,9 @@ bool NotesWindow::ShowAccountLoginDialog() {
                     ? "login_err_network"
                     : (lerr == VaultLoginError::Empty
                            ? "login_err_empty"
-                           : "login_err_credentials"));
+                           : (lerr == VaultLoginError::SessionChanged
+                                  ? "login_err_session_changed"
+                                  : "login_err_credentials")));
             reply = std::wstring(L"{\"type\":\"result\",\"ok\":false,"
                                  L"\"error\":\"") +
                     MistJsonEscape(reason) + L"\"}";
@@ -13686,7 +14110,10 @@ bool NotesWindow::ShowAccountLoginDialog() {
           pass.clear();
         }
         if (ok) {
-          reply = L"{\"type\":\"result\",\"ok\":true}";
+          // 回填实际登录账号：页面成功后才落盘「记住账号」，
+          // 浏览器登录记授权账号而非输入框旧值。
+          reply = std::wstring(L"{\"type\":\"result\",\"ok\":true,\"login\":\"") +
+                  MistJsonEscape(VaultHttpSessionLogin()) + L"\"}";
           close_after = true;
         }
         {
@@ -13724,7 +14151,11 @@ bool NotesWindow::ShowAccountLoginDialog() {
         const bool ok = VaultHttpBrowserHandoffLogin(&err);
         std::wstring reply;
         if (ok) {
-          reply = L"{\"type\":\"result\",\"ok\":true}";
+          // 浏览器登录 reply 带实际授权账号（F2-6）：页面据此落盘
+          // 记住账号，空 login 时页面不落盘也不清旧值。
+          reply = std::wstring(
+                      L"{\"type\":\"result\",\"ok\":true,\"login\":\"") +
+                  MistJsonEscape(VaultHttpSessionLogin()) + L"\"}";
         } else {
           const std::wstring msg =
               err.empty() ? Tr("login_browser_failed_cancel") : err;
@@ -13766,7 +14197,25 @@ bool NotesWindow::ShowAccountLoginDialog() {
       MistWebDialogPostJson(&dlg, reply);
     }
     if (close_after) {
-      MistWebDialogClose(&dlg);
+      // 页面 ack 后关窗（F2-6）：立即关窗会与页面 localStorage
+      // 落盘竞态，记住账号可能丢失。800ms 无 ack 兜底关窗。
+      {
+        std::lock_guard<std::mutex> lk(auth->mu);
+        auth->awaiting_remember_ack = true;
+      }
+      HWND hwnd = dlg.hwnd;
+      std::thread([auth, hwnd]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        bool still_waiting = false;
+        {
+          std::lock_guard<std::mutex> lk(auth->mu);
+          still_waiting = auth->awaiting_remember_ack;
+          auth->awaiting_remember_ack = false;
+        }
+        if (still_waiting && hwnd && IsWindow(hwnd)) {
+          PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+      }).detach();
     }
   };
 
@@ -13795,6 +14244,9 @@ void NotesWindow::EnsureLibraryCloudLogin() {
       last_session_init_ = true;
       last_session_logged_in_ = true;
       last_session_login_ = VaultHttpSessionLogin();
+      last_session_fingerprint_init_ = true;
+      last_session_fingerprint_ = VaultHttpSessionFileFingerprint();
+      ++session_epoch_;  // 本地登录同样作废在途旧结果（B-P1-2）
       ShowToast(TrFmt(VaultHttpHasMasterKey()
                           ? "toast_account_signed_in_unlocked"
                           : "toast_account_signed_in_locked",
@@ -14012,6 +14464,40 @@ namespace {
 constexpr UINT kMsgCloudPushFailed = WM_APP + 87;
 // Cloud delete failed after the local row/tab was already removed.
 constexpr UINT kMsgCloudDeleteFailed = WM_APP + 94;
+// Push batch committed: status 待同步→已同步 event refresh (F2-16).
+constexpr UINT kMsgCloudPushDone = WM_APP + 99;
+
+// 冲突副本确定性 client_uid（F2-14）：同一账号/笔记/标题/冲突
+// 基线/本地正文恒定同一 uid。服务端 CreateNote 是否按 client_uid
+// 去重在代码内无协议注释可证，故不单靠它：创建前先 ListNotes
+// 按 uid 查重（见 worker），uid 只是查重键 + 服务端若去重的双保险。
+std::wstring ConflictCopyClientUid(const std::wstring& account, int note_id,
+                                   const std::wstring& title,
+                                   const std::wstring& base_hash,
+                                   const std::wstring& ours_fp) {
+  const std::wstring seed = account + L"|" + std::to_wstring(note_id) +
+                            L"|" + title + L"|" + base_hash + L"|" +
+                            ours_fp;
+  auto fnv = [&seed](uint64_t hash) {
+    for (wchar_t c : seed) {
+      hash ^= static_cast<uint64_t>(static_cast<uint16_t>(c));
+      hash *= 1099511628211ULL;
+      hash ^= static_cast<uint64_t>(static_cast<uint16_t>(c) >> 8);
+      hash *= 1099511628211ULL;
+    }
+    return hash;
+  };
+  const uint64_t h1 = fnv(1469598103934665603ULL);
+  const uint64_t h2 = fnv(1099511628211ULL ^ 0x9e3779b97f4a7c15ULL);
+  wchar_t buf[40];
+  swprintf_s(buf, L"%08llx-%04llx-5%03llx-%04llx-%012llx",
+             static_cast<unsigned long long>(h1 >> 32),
+             static_cast<unsigned long long>((h1 >> 16) & 0xffff),
+             static_cast<unsigned long long>(h1 & 0xfff),
+             static_cast<unsigned long long>(0x8000 | ((h2 >> 48) & 0x3fff)),
+             static_cast<unsigned long long>(h2 & 0xffffffffffffULL));
+  return buf;
+}
 // Backoff before retrying a failed batch. The queue keeps the latest body per
 // note, so a retry never resurrects stale content.
 constexpr unsigned kCloudPushRetryMs = 5000;
@@ -14027,13 +14513,14 @@ constexpr unsigned kCloudPushRetryMaxMs = 60000;
 // still queued must survive, so eviction skips those and drops the oldest
 // others (std::map keeps ids ascending, not LRU, but the working set is tiny).
 void NotesWindow::RememberOnlineBody(int note_id, const std::wstring& title,
-                                    const std::wstring& body) {
+                                    const std::wstring& body,
+                                    const std::wstring& expected_account) {
   if (note_id <= 0) {
     return;
   }
   online_body_cache_[note_id] = OnlineBodyCache{title, body};
   BumpOnlineNoteLocalVer(note_id);
-  WriteOnlineDiskCache(note_id, body);
+  WriteOnlineDiskCache(note_id, body, false, expected_account);
   constexpr size_t kMaxBodies = 24;
   if (online_body_cache_.size() <= kMaxBodies) {
     return;
@@ -14184,8 +14671,8 @@ void NotesWindow::EnsureCloudPushWorker() {
         VaultRequestError get_err = VaultRequestError::None;
         if (!kv.second.base_hash.empty()) {
           VaultHttpNote remote;
-          if (!VaultHttpGetNote(kv.first, &remote, expected, &get_err) ||
-              remote.id != kv.first) {
+          if (!VaultHttpGetNote(kv.first.note_id, &remote, expected, &get_err) ||
+              remote.id != kv.first.note_id) {
             // 冲突预检失败绝不穿透 PUT 覆写远端：按会话异常隔离回队，其余进失败退避重试
             if (get_err == VaultRequestError::SessionMismatch ||
                 get_err == VaultRequestError::NotLoggedIn) {
@@ -14195,7 +14682,7 @@ void NotesWindow::EnsureCloudPushWorker() {
             }
             continue;
           }
-          if (remote.id == kv.first) {
+          if (remote.id == kv.first.note_id) {
             const std::wstring remote_fp =
                 NoteCloudBodyFingerprint(remote.body);
             const std::wstring ours_fp =
@@ -14204,14 +14691,45 @@ void NotesWindow::EnsureCloudPushWorker() {
               VaultHttpNote copy;
               const std::wstring copy_title =
                   kv.second.title + L"（冲突副本）";
+              const std::wstring copy_uid = ConflictCopyClientUid(
+                  kv.second.account, kv.first.note_id, kv.second.title,
+                  kv.second.base_hash, ours_fp);
               VaultRequestError copy_err = VaultRequestError::None;
-              if (VaultHttpCreateNote(copy_title, kv.second.body, &copy,
-                                      expected, &copy_err) &&
-                  copy.id > 0) {
+              // 幂等（F2-14）：上次 CreateNote 可能已在服务端成功
+              // 但响应丢失/进程退出，重试前按确定性 uid 查重，
+              // 已有副本直接视为完成，绝不重复制造。查重失败
+              // （含会话变化）不盲创，按 copy_err 分类回队。
+              bool copy_done = false;
+              {
+                std::vector<VaultHttpNote> existing;
+                if (VaultHttpListNotes(&existing, expected, &copy_err)) {
+                  for (const auto& e : existing) {
+                    if (!e.client_uid.empty() &&
+                        _wcsicmp(e.client_uid.c_str(), copy_uid.c_str()) ==
+                            0) {
+                      copy = e;
+                      copy_done = copy.id > 0;
+                      break;
+                    }
+                  }
+                } else {
+                  if (copy_err == VaultRequestError::SessionMismatch ||
+                      copy_err == VaultRequestError::NotLoggedIn) {
+                    deferred_batch.emplace(kv.first, kv.second);
+                  } else {
+                    failed_batch.emplace(kv.first, kv.second);
+                  }
+                  continue;
+                }
+              }
+              if (copy_done ||
+                  (VaultHttpCreateNote(copy_title, kv.second.body, &copy,
+                                       expected, &copy_err, copy_uid) &&
+                   copy.id > 0)) {
                 ok_batch.emplace(kv.first, kv.second);
                 LogLineA("[notes] cloud conflict on note %d: remote kept, "
                          "local saved as conflict copy %d",
-                         kv.first, copy.id);
+                         kv.first.note_id, copy.id);
                 HWND hwnd =
                     g_cloud_push_notify_hwnd.load(std::memory_order_acquire);
                 if (hwnd && IsWindow(hwnd)) {
@@ -14234,7 +14752,7 @@ void NotesWindow::EnsureCloudPushWorker() {
         VaultHttpNote updated;
         int status = 0;
         VaultRequestError upd_err = VaultRequestError::None;
-        if (VaultHttpUpdateNote(kv.first, kv.second.title, kv.second.body,
+        if (VaultHttpUpdateNote(kv.first.note_id, kv.second.title, kv.second.body,
                                 &updated, expected, &upd_err, &status)) {
           ok_batch.emplace(kv.first, kv.second);
         } else if (upd_err == VaultRequestError::SessionMismatch ||
@@ -14243,7 +14761,7 @@ void NotesWindow::EnsureCloudPushWorker() {
           // 不计失败、不进永久失败、不触发 401 清理。
           deferred_batch.emplace(kv.first, kv.second);
         } else if (status == 413 || status == 404) {
-          permanent_fail.push_back(kv.first);
+          permanent_fail.push_back(kv.first.note_id);
         } else {
           if (status == 401) {
             auth_expired = true;
@@ -14270,14 +14788,20 @@ void NotesWindow::EnsureCloudPushWorker() {
         // Drop the committed bodies from the on-disk pending mirror so a later
         // crash recovery does not re-upload them.
         NoteCloudPushCommitBatch(ok_batch);
+        HWND hwnd = g_cloud_push_notify_hwnd.load(std::memory_order_acquire);
+        if (hwnd && IsWindow(hwnd)) {
+          PostMessageW(hwnd, kMsgCloudPushDone, 0, 0);
+        }
       }
       if (!permanent_fail.empty()) {
         // Drop permanently-rejected bodies from the disk mirror too.
         NoteCloudPushBatch perm;
         for (int id : permanent_fail) {
-          auto it = batch.find(id);
-          if (it != batch.end()) {
-            perm.emplace(id, it->second);
+          for (const auto& kv : batch) {
+            if (kv.first.note_id == id) {
+              perm.emplace(kv.first, kv.second);
+              break;
+            }
           }
         }
         NoteCloudPushCommitBatch(perm);  // erases inflight; drops from snapshot
@@ -14368,6 +14892,17 @@ void NotesWindow::UpdateLibraryRailTitleOnly(const std::wstring& path) {
   library_web_.EvalScript(script);
 }
 
+namespace {
+// 资料库列表 worker→UI 载荷（WM_APP+85）：结果绑定期望会话与本地
+// 代次，应用前双校验（B-P1-2）。
+struct LibraryListResult {
+  bool ok = false;
+  std::vector<VaultHttpNote> notes;
+  VaultExpectedSession expected;
+  uint64_t epoch = 0;
+};
+}  // namespace
+
 void NotesWindow::EnsureLibraryListFetch() {
   if (!VaultHttpLoggedIn()) {
     return;  // 未登录不拉云端列表，省空转线程
@@ -14385,24 +14920,24 @@ void NotesWindow::EnsureLibraryListFetch() {
   }
   library_list_busy_ = true;
   library_list_busy_since_ = GetTickCount64();
-  // VaultHttp* is cookie-mutex guarded and safe off-thread. Only hwnd is
-  // captured (no `this`): if the window dies before completion, PostMessage
+  // 捕获期望会话（代次+账号原子快照）与本地代次：请求内部按期望
+  // 复核 token，兄弟进程换号不递增本进程代次、靠账号比对中止；
+  // 结果应用前再核本地代次+账号（B-P1-2）。Only hwnd is captured
+  // (no `this`): if the window dies before completion, PostMessage
   // fails and the payload is freed here.
-  const uint64_t list_session_gen = VaultHttpSessionGeneration();
-  std::thread([hwnd = hwnd_, list_session_gen]() {
-    std::vector<VaultHttpNote> remote;
-    const bool ok = VaultHttpListNotes(&remote);
-    if (VaultHttpSessionGeneration() != list_session_gen) {
-      // Session changed mid-flight (logout / re-login). Still ping the UI so
-      // library_list_busy_ is cleared now instead of after the 2-minute stale
-      // timeout; the handler re-fetches if a refresh is pending.
-      PostMessageW(hwnd, WM_APP + 85, 0, 0);
-      return;
-    }
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+  const uint64_t epoch = session_epoch_;
+  std::thread([hwnd = hwnd_, expected, epoch]() {
+    auto* res = new LibraryListResult();
+    res->expected = expected;
+    res->epoch = epoch;
+    VaultRequestError err = VaultRequestError::None;
+    res->ok = VaultHttpListNotes(&res->notes, expected, &err);
     std::vector<int> prefetch_ids;
-    if (ok && !remote.empty()) {
+    if (res->ok && !res->notes.empty() &&
+        NoteCloudCurrentAccount() == expected.account) {
       // 收集最近 6 篇尚未命中本地磁盘缓存的云笔记，在列表返回后低优先级静默预取。
-      for (const auto& item : remote) {
+      for (const auto& item : res->notes) {
         if (item.id <= 0) continue;
         const std::wstring cache_p = OnlineDiskCachePath(item.id);
         if (GetFileAttributesW(cache_p.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -14411,30 +14946,25 @@ void NotesWindow::EnsureLibraryListFetch() {
         }
       }
     }
-    auto* res =
-        new std::pair<bool, std::vector<VaultHttpNote>>(ok, std::move(remote));
-    if (!PostMessageW(hwnd, WM_APP + 85,
-                      static_cast<WPARAM>(list_session_gen),
+    if (!PostMessageW(hwnd, WM_APP + 85, 0,
                       reinterpret_cast<LPARAM>(res))) {
       delete res;
       return;
     }
     // 后台低优先级预取热点云笔记正文落盘，让后续点击瞬间打开。
+    // 请求与落盘都绑定期望账号，换号即停、绝不串号落盘。
     if (!prefetch_ids.empty() && IsWindow(hwnd)) {
       SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
       for (int pid : prefetch_ids) {
-        if (!IsWindow(hwnd) || !VaultHttpLoggedIn() ||
-            VaultHttpSessionGeneration() != list_session_gen) {
+        if (!IsWindow(hwnd) ||
+            NoteCloudCurrentAccount() != expected.account) {
           break;
         }
         VaultHttpNote n{};
-        if (VaultHttpGetNote(pid, &n) && n.id > 0) {
-          if (VaultHttpSessionGeneration() != list_session_gen) {
-            break;
-          }
+        if (VaultHttpGetNote(pid, &n, expected, nullptr) && n.id > 0) {
           const std::wstring wide =
               ReconcileOnlineMarkdownTitle(n.body, n.title);
-          WriteOnlineDiskCache(n.id, wide, true);
+          WriteOnlineDiskCache(n.id, wide, true, expected.account);
         }
       }
     }
@@ -15462,7 +15992,9 @@ void NotesWindow::ConvertPathToLocal(const std::wstring& path, int note_id) {
       body = cit->second.body;
       title = cit->second.title.empty() ? title : cit->second.title;
       have_body = true;
-    } else if (id > 0 && VaultHttpLoggedIn() && VaultHttpGetNote(id, &n) &&
+    } else if (id > 0 && VaultHttpLoggedIn() &&
+               VaultHttpGetNote(id, &n, VaultHttpCaptureExpectedSession(),
+                                nullptr) &&
                !n.body.empty()) {
       title = n.title.empty() ? title : n.title;
       body = n.body;
@@ -15986,6 +16518,10 @@ struct SyncCloudResult {
   bool list_ok = false;
   std::vector<VaultHttpNote> list;
   std::vector<SyncCloudBody> bodies;
+  // 结果绑定期望会话与本地代次，应用前双校验（B-P1-2）：换号后
+  // 旧账号正文绝不落盘覆盖新账号同 id 本地文件/在线页签。
+  VaultExpectedSession expected;
+  uint64_t epoch = 0;
 };
 }  // namespace
 
@@ -16028,22 +16564,20 @@ void NotesWindow::SyncRefreshFromCloud() {
   }
   sync_cloud_busy_ = true;
   sync_cloud_busy_since_ = GetTickCount64();
-  const uint64_t session_gen = VaultHttpSessionGeneration();
+  const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
+  const uint64_t epoch = session_epoch_;
   // Only hwnd captured (no `this`); result marshalled via WM_APP+86.
-  std::thread([hwnd = hwnd_, session_gen, links = std::move(links), online_ids = std::move(online_ids)]() {
+  std::thread([hwnd = hwnd_, expected, epoch, links = std::move(links), online_ids = std::move(online_ids)]() {
     auto* res = new SyncCloudResult();
-    res->list_ok = VaultHttpListNotes(&res->list);
-    if (VaultHttpSessionGeneration() != session_gen) {
-      delete res;
-      // Clear sync_cloud_busy_ on the UI thread right away (otherwise it stays
-      // latched for the 3-minute stale timeout and blocks the next sync).
-      PostMessageW(hwnd, WM_APP + 86, 0, 0);
-      return;
-    }
+    res->expected = expected;
+    res->epoch = epoch;
+    // 请求绑定期望会话：校验与取 token 之间换号也不发旧请求（B-P1-2）。
+    res->list_ok = VaultHttpListNotes(&res->list, expected, nullptr);
     if (res->list_ok) {
       for (const auto& L : links) {
         VaultHttpNote n;
-        if (VaultHttpGetNote(L.note_id, &n) && n.id == L.note_id) {
+        if (VaultHttpGetNote(L.note_id, &n, expected, nullptr) &&
+            n.id == L.note_id) {
           SyncCloudBody b;
           b.path = L.path;
           b.note_id = L.note_id;
@@ -16068,7 +16602,7 @@ void NotesWindow::SyncRefreshFromCloud() {
       }
       for (int oid : online_ids) {
         VaultHttpNote n;
-        if (VaultHttpGetNote(oid, &n)) {
+        if (VaultHttpGetNote(oid, &n, expected, nullptr)) {
           SyncCloudBody b;
           b.path = OnlineNotePathFromId(oid);
           b.note_id = oid;
@@ -16080,8 +16614,8 @@ void NotesWindow::SyncRefreshFromCloud() {
       }
     }
     // 即使期间会话已切换，也必须投递 WM_APP+86 让 UI 线程复位 sync_cloud_busy_；
-    // WM_APP+86 内部会对比 session_gen 丢弃过期数据。
-    if (!PostMessageW(hwnd, WM_APP + 86, static_cast<WPARAM>(session_gen),
+    // WM_APP+86 内部核对期望账号+本地代次丢弃过期数据（B-P1-2）。
+    if (!PostMessageW(hwnd, WM_APP + 86, 0,
                       reinterpret_cast<LPARAM>(res))) {
       delete res;
     }
@@ -18582,8 +19116,10 @@ LRESULT CALLBACK NotesWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
 LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   // 登出/换号统一关闭全部旧账号 online:// 标签页（含后台标签页），
   // 防止私密正文滞留屏幕或换号后自动保存串号上传。跨进程广播与
-  // 本地退出共用同一逻辑；当前页先清 dirty，关闭不触发保存。
-  auto close_online_tabs = [this]() {
+  // 本地退出共用同一逻辑；关前先救援当前页 dirty 正文（B-P1-8），
+  // 再清 dirty 使关闭不触发保存。
+  auto close_online_tabs = [this](const std::wstring& old_account) {
+    RescueDirtyOnlineTab(old_account);
     for (int i = static_cast<int>(tab_paths_.size()) - 1; i >= 0; --i) {
       if (IsOnlineNotePath(tab_paths_[static_cast<size_t>(i)])) {
         if (i == tab_index_) {
@@ -18602,34 +19138,67 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
   const UINT shared_session_msg = VaultHttpSharedSessionMessage();
   if (shared_session_msg != 0 && msg == shared_session_msg) {
     if (static_cast<DWORD>(wparam) != GetCurrentProcessId()) {
-      // 来自 DeskTidy 等同源程序的登录/登出/刷新广播：
-      // 区分「同账号 token 轮换/写主密钥」与「登出/换号」，
-      // 同账号刷新绝不关闭或丢弃正在编辑的在线笔记！
+      // 广播伪造缓解①（F2-14）：会话文件指纹与上次已处理广播相同
+      // = 文件未变，重复/伪造广播直接 no-op；状态一律以文件现值
+      // 为准，不信任广播的种类字段。
+      const uint64_t fingerprint = VaultHttpSessionFileFingerprint();
+      if (last_session_fingerprint_init_ &&
+          fingerprint == last_session_fingerprint_) {
+        return 0;
+      }
+      last_session_fingerprint_init_ = true;
+      last_session_fingerprint_ = fingerprint;
+      VaultHttpInvalidateSessionCache();
+      // 以本地已知状态判真跃迁，重复广播（已登出时再收到登出）
+      // 不重复清队列/关页签。
       const bool now_logged_in = VaultHttpLoggedIn();
       const std::wstring now_login =
           now_logged_in ? VaultHttpSessionLogin() : std::wstring();
-      const bool account_changed =
-          !now_logged_in ||
-          (last_session_init_ &&
-           (!last_session_logged_in_ ||
-            _wcsicmp(now_login.c_str(), last_session_login_.c_str()) != 0));
-      // 被动登出/换号 toast 只在「此前确有登录账号」时发：
-      // 此前未登录、别处新登录不算登出/换号；同账号轮换不 toast。
       const bool was_logged_in = last_session_init_ && last_session_logged_in_;
+      const std::wstring prev_account =
+          was_logged_in ? NoteCloudNormalizeAccount(last_session_login_)
+                        : std::wstring();
+      const std::wstring now_account =
+          now_logged_in ? NoteCloudNormalizeAccount(now_login)
+                        : std::wstring();
+      // 账号比较规范化（大小写不敏感）：A→a 不是换号。
+      const bool account_changed =
+          (was_logged_in != now_logged_in) ||
+          (was_logged_in && now_logged_in && prev_account != now_account);
+      // 非身份变更（主密钥落盘/key_check 回写/token 轮换等，B-P1-1）：
+      // 轻量刷新 UI（账号条/文件菜单/状态栏/侧栏账号），绝不关
+      // 页签、清隔离队列、清主密钥（F2-5）。但种类字段不可信：
+      // 文件现值显示账号已变时按身份变更处理，不被 metadata 短路。
+      if (lparam == kVaultSessionChangeMetadata && !account_changed) {
+        last_session_init_ = true;
+        last_session_logged_in_ = now_logged_in;
+        last_session_login_ = now_login;
+        RefreshAccountChrome();
+        if (sidebar_account_) {
+          InvalidateRect(sidebar_account_, nullptr, TRUE);
+        }
+        if (sidebar_visible_) {
+          ScheduleLibraryRailPush();
+        }
+        UpdateStatusBar();
+        return 0;
+      }
       last_session_init_ = true;
       last_session_logged_in_ = now_logged_in;
       last_session_login_ = now_login;
-
-      VaultHttpClearMasterKey();
       if (account_changed) {
+        ++session_epoch_;  // 在途列表/同步结果作废（B-P1-2）
+      }
+      // 同账号重登录（新 token/可能新密码）也要清内存主密钥；
+      // 元数据广播已在上面短路，不会走到这里。
+      VaultHttpClearMasterKey();
+      if (account_changed && was_logged_in) {
         // 旧账号刚删除云笔记的正文不跨登出/换号保留。
         last_deleted_cloud_ = DeletedCloudNote{};
-        close_online_tabs();
-        if (was_logged_in) {
-          ShowToast(now_logged_in
-                        ? TrFmt("toast_account_switched", now_login)
-                        : Tr("toast_account_signed_out_elsewhere"));
-        }
+        close_online_tabs(prev_account);
+        ShowToast(now_logged_in
+                      ? TrFmt("toast_account_switched", now_login)
+                      : Tr("toast_account_signed_out_elsewhere"));
       }
       if (now_logged_in) {
         if (account_changed) {
@@ -18646,9 +19215,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         }
         EnsureCloudPushWorker();
         NoteCloudNotifyPushWorker();
-        // 别处登录同样恢复启动时延期的 online:// 页签。
+        // 别处登录同样恢复启动时延期的 online:// 页签（仅同账号）。
         RestoreDeferredOnlineTabs();
-      } else {
+      } else if (account_changed) {
+        // 只有已登录→未登录真跃迁才清推送队列与磁盘缓存（B-P1-1）。
         NoteCloudPushClearAll();
         ClearAllOnlineDiskCache();
         library_online_cache_.clear();
@@ -18699,7 +19269,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         DeleteObject(pen);
         SetBkMode(hdc, TRANSPARENT);
         if (ui_font_) SelectObject(hdc, ui_font_);
-        // 三态统一文案；过长由 DT_END_ELLIPSIS 截断（本按钮无 tooltip 机制）。
+        // 三态统一文案；过长由 DT_END_ELLIPSIS 截断，全文见 tooltip。
         const bool unlocked = logged_in && VaultHttpHasMasterKey();
         const std::wstring label =
             (logged_in ? L"● " : L"○ ") + AccountStatusLabel();
@@ -19339,15 +19909,42 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           const std::wstring name = VaultHttpSessionLogin();
           const std::wstring account_msg =
               TrFmt("account_logout_confirm_body", name);
+          const std::wstring logout_label = Tr("account_logout_button");
           if (MistConfirm(hwnd_, Tr("account_logout_confirm_title").c_str(),
-                          account_msg.c_str(), MistMsgTone::Warn)) {
-            VaultHttpLogout();
-            // 与跨进程登出一致：关全部 online:// 标签页，不留旧账号正文。
-            close_online_tabs();
+                          account_msg.c_str(), MistMsgTone::Warn, false,
+                          {logout_label.c_str()})) {
+            // 关页签（含 dirty 救援 B-P1-8）先于登出：救援副本与
+            // 页签 owner 都按旧账号落盘，再清共享会话。
+            close_online_tabs(NoteCloudNormalizeAccount(name));
+            ++session_epoch_;
+            // 期望账号登出（F2-15）：确认期间换号/锁不可用时不删
+            // 新会话，也不清新账号队列/缓存，只按现值刷新。
+            if (!VaultHttpLogoutExpected(name)) {
+              const bool now_in = VaultHttpLoggedIn();
+              const std::wstring now_name =
+                  now_in ? VaultHttpSessionLogin() : std::wstring();
+              last_session_init_ = true;
+              last_session_logged_in_ = now_in;
+              last_session_login_ = now_name;
+              last_session_fingerprint_init_ = true;
+              last_session_fingerprint_ = VaultHttpSessionFileFingerprint();
+              if (sidebar_account_) {
+                InvalidateRect(sidebar_account_, nullptr, TRUE);
+              }
+              PushLibraryRailState(now_in);
+              RefreshAccountChrome();
+              ShowToast(now_in && NoteCloudNormalizeAccount(now_name) !=
+                                          NoteCloudNormalizeAccount(name)
+                            ? TrFmt("toast_account_switched", now_name)
+                            : Tr("toast_logout_failed"));
+              return 0;
+            }
             last_deleted_cloud_ = DeletedCloudNote{};
             last_session_init_ = true;
             last_session_logged_in_ = false;
             last_session_login_.clear();
+            last_session_fingerprint_init_ = true;
+            last_session_fingerprint_ = VaultHttpSessionFileFingerprint();
             // 手动退出仍清推送队列（与 401 过期保留队列相区别）。
             NoteCloudPushClearAll();
             ClearAllOnlineDiskCache();
@@ -19573,6 +20170,9 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     case WM_SIZE:
       LayoutClient();
+      if (wparam != SIZE_MINIMIZED) {
+        UpdateStatusBar();  // 停表后恢复显示的刷新入口（F2-16）
+      }
       return 0;
     case WM_GETMINMAXINFO: {
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -19619,25 +20219,28 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_APP + 85: {
       // Cloud list fetch done (EnsureLibraryListFetch). Apply on UI thread.
-      auto* res = reinterpret_cast<
-          std::pair<bool, std::vector<VaultHttpNote>>*>(lparam);
+      auto* res = reinterpret_cast<LibraryListResult*>(lparam);
       library_list_busy_ = false;
       bool refreshed = false;
+      const std::wstring list_expected_account =
+          res ? res->expected.account : std::wstring();
       if (res) {
+        // 应用前双校验（B-P1-2）：本地代次（广播账号变化递增）+
+        // 期望账号与当前会话一致，旧账号列表绝不应用到新账号。
         const bool session_stale =
-            !VaultHttpLoggedIn() ||
-            (wparam != 0 &&
-             wparam != static_cast<WPARAM>(VaultHttpSessionGeneration()));
+            res->epoch != session_epoch_ || !VaultHttpLoggedIn() ||
+            NoteCloudCurrentAccount() != res->expected.account;
         if (session_stale) {
           delete res;
           res = nullptr;
+          library_list_refresh_pending_ = VaultHttpLoggedIn();
         }
       }
       if (res) {
-        if (res->first) {
+        if (res->ok) {
           library_online_cache_.clear();
-          library_online_cache_.reserve(res->second.size());
-          for (const auto& n : res->second) {
+          library_online_cache_.reserve(res->notes.size());
+          for (const auto& n : res->notes) {
             LibraryOnlineItem it;
             it.id = n.id;
             it.client_uid = n.client_uid;
@@ -19645,7 +20248,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
             it.updated_at = n.updated_at;
             library_online_cache_.push_back(std::move(it));
           }
-          ReconcileCloudLinksWithRemote(res->second);
+          ReconcileCloudLinksWithRemote(res->notes);
           library_online_stale_ = false;
           library_list_loaded_once_ = true;
           refreshed = true;
@@ -19680,7 +20283,8 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
                 ReconcileOnlineMarkdownTitle(it_b->second.body, item.title);
             if (fixed != it_b->second.body) {
               it_b->second.body = fixed;
-              WriteOnlineDiskCache(item.id, fixed);
+              WriteOnlineDiskCache(item.id, fixed, false,
+                                   list_expected_account);
             }
           }
           const std::wstring norm_p =
@@ -19815,8 +20419,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (!res) {
         return 0;
       }
-      if (wparam != 0 &&
-          wparam != static_cast<WPARAM>(VaultHttpSessionGeneration())) {
+      // 应用前双校验（B-P1-2）：代次+账号不一致整批丢弃，旧账号
+      // 正文绝不落盘覆盖新账号同 id 文件/页签，也不误报同步失败。
+      if (res->epoch != session_epoch_ || !VaultHttpLoggedIn() ||
+          NoteCloudCurrentAccount() != res->expected.account) {
         delete res;
         return 0;
       }
@@ -19951,13 +20557,13 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       RebuildSidebar();
       PushLibraryRailState(false);
       if (status_) {
-        std::wstring msg =
+        std::wstring status_msg =
             L"已从云端同步 " + std::to_wstring(updated) + L" 个文件";
         if (skipped_conflict > 0) {
-          msg += L"；" + std::to_wstring(skipped_conflict) +
-                 L" 个因本地有未同步修改而保留本地版本";
+          status_msg += L"；" + std::to_wstring(skipped_conflict) +
+                        L" 个因本地有未同步修改而保留本地版本";
         }
-        SetWindowTextW(status_, msg.c_str());
+        SetWindowTextW(status_, status_msg.c_str());
       }
       return 0;
     }
@@ -19966,12 +20572,18 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       // 统一 toast 引导重新登录，并把三态展示刷回未登录。
       // 若期间已重新登录（过期回调与新登录竞态），不误报。
       if (!VaultHttpLoggedIn()) {
+        const std::wstring prev_account =
+            last_session_logged_in_
+                ? NoteCloudNormalizeAccount(last_session_login_)
+                : std::wstring();
         last_session_init_ = true;
         last_session_logged_in_ = false;
         last_session_login_.clear();
-        // 与跨进程登出同口径：关在线页签、清在线缓存，不留旧账号正文
-        // （本进程触发的 401 广播会被自身 PID 过滤，不会走广播路径）。
-        close_online_tabs();
+        ++session_epoch_;
+        // 与跨进程登出同口径：关在线页签（dirty 先救援）、清在线
+        // 缓存，不留旧账号正文（本进程触发的 401 广播会被自身 PID
+        // 过滤，不会走广播路径）。
+        close_online_tabs(prev_account);
         last_deleted_cloud_ = DeletedCloudNote{};
         // 401 不清推送队列（与 worker 注释统一）：条目已按账号隔离，
         // 重新登录原账号后自动续传；手动退出才清队列。
@@ -19989,6 +20601,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         RefreshAccountChrome();
         ShowToast(Tr("toast_account_session_expired"));
       }
+      return 0;
+    }
+    case kMsgCloudPushDone: {
+      UpdateStatusBar();  // 待同步→已同步，事件驱动不再靠周期 tick
       return 0;
     }
     case kMsgCloudPushFailed: {
@@ -20096,11 +20712,22 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
       }
-      std::unique_ptr<VaultHttpNote> n(reinterpret_cast<VaultHttpNote*>(lparam));
-      if (!n || n->id <= 0) {
+      std::unique_ptr<OnlineLoadResult> res(
+          reinterpret_cast<OnlineLoadResult*>(lparam));
+      if (!res || res->note.id <= 0) {
         return 0;
       }
+      VaultHttpNote* n = &res->note;
       pending_online_load_ids_.erase(n->id);
+      // 应用前双校验（F2-1）：worker 已查过一次，投递到 UI 处理
+      // 之间仍可能登出/换号；代次或账号任一不一致整篇丢弃，
+      // 不写缓存、不渲染、不拉图片。
+      if (!VaultHttpLoggedIn() ||
+          VaultHttpSessionGeneration() != res->expected.generation ||
+          NoteCloudCurrentAccount() !=
+              NoteCloudNormalizeAccount(res->expected.account)) {
+        return 0;
+      }
       if (wparam == 0) {
         // 若已有本地磁盘缓存则不阻止保存，仅轻提示当前为离线缓存。
         const bool has_cached = online_body_cache_.count(n->id) > 0;
@@ -20171,12 +20798,10 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         // 用户已在本地缓存基础上做了编辑，不覆盖内存/磁盘缓存与编辑器。
         return 0;
       }
-      RememberOnlineBody(n->id, effective_title, wide);
+      RememberOnlineBody(n->id, effective_title, wide, res->expected.account);
       // Cloud bodies reference assets/... but the binaries never left the
       // local library. Gather them before the WebView renders this body.
-      MaterializeOnlineNoteAssets(
-          hwnd_, n->id, wide,
-          JoinPath(JoinPath(NotesLibraryDir(true), L"云笔记"), L"assets"));
+      MaterializeOnlineNoteAssets(hwnd_, n->id, wide, res->expected);
       if (!is_active_note) {
         return 0;
       }
@@ -20262,13 +20887,14 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
       }
       if (wparam == kStatusTimer) {
-        // Skip the periodic full-text re-read/count while hidden or minimized;
-        // the timer stays scheduled (cheap) so restore never misses an update.
+        // 事件驱动（F2-16）：UpdateStatusBar 末尾按 volatile 窗口
+        // 自行重设 800ms 或 KillTimer，这里不再无条件续表。隐藏/
+        // 最小化时不更新也不续表，恢复显示的事件路径会刷新。
         if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
           UpdateStatusBar();
+        } else {
+          KillTimer(hwnd_, kStatusTimer);
         }
-        // Keep periodic refresh at the steadier cadence.
-        SetTimer(hwnd_, kStatusTimer, 800, nullptr);
         return 0;
       }
       if (wparam == kPersistTabsTimer) {

@@ -9,6 +9,7 @@
 #include <Windows.h>
 #include <CommCtrl.h>
 
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <set>
@@ -78,6 +79,12 @@ class NotesWindow {
     // it must never hold a display-only fallback that Compose would write
     // back into the document as a forced "# filename" (AUDIT2/3).
     std::wstring title_hint;
+    // online:// 页签的归属复合键 api_base|account（F2-10，旧格式
+    // 仅 account 兼容读）：持久化进 notes_tabs.json，恢复时仅同
+    // 主机同账号才打开；空 = 无归属，不在任何账号下自动恢复。
+    // 本地页签恒为空。
+    std::wstring online_owner;
+    long long deferred_since = 0;  // online 延期起始 unix 秒（F2-10）
     // ATX level of the document's leading heading (1-6); preserved on save
     // so a "## Title" note is not downgraded to H1. Reset to 1 when the
     // title is cleared (a newly typed title is a fresh H1).
@@ -217,6 +224,12 @@ class NotesWindow {
   void RefreshAccountChrome();
   // 启动未登录时被延期的 online:// 页签：登录后插回原位置（不抢焦点）。
   void RestoreDeferredOnlineTabs();
+  // 延期页签过期（30 天）/上限（24）清理（F2-10）。
+  void PruneDeferredOnlineTabs();
+  // 被动登出/换号/本地登出关在线页签前：当前页 dirty 正文另存本地
+  // 恢复副本并 toast 明示（B-P1-8），绝不静默丢弃。old_account 为
+  // 关闭前归属账号（规范化）。返回是否救回了一份。
+  bool RescueDirtyOnlineTab(const std::wstring& old_account);
   void SetSaveEncoding(TextFileEncoding enc);
   void CopyPathToClipboard(const std::wstring& path);
   void ToggleToast();
@@ -448,6 +461,8 @@ class NotesWindow {
   HWND sidebar_new_ = nullptr;
   HWND sidebar_refresh_ = nullptr;
   HWND sidebar_account_ = nullptr;  // bottom strip: "登录/注册" or username
+  HWND account_tooltip_ = nullptr;  // 账号条全文 tooltip（长账号截断时）
+  std::wstring account_tooltip_text_;
   void OpenOnlineNotes(bool create_new);
   void EnsureLibraryRail();
   // refresh_online: hit network for cloud list (refresh / login / CRUD).
@@ -512,6 +527,8 @@ class NotesWindow {
     std::wstring path;
     TabState state;
     size_t index = 0;
+    std::wstring owner;  // api_base|account 复合归属键（F2-10）
+    long long deferred_since = 0;  // 首次延期 unix 秒，过期清理用
   };
   std::vector<DeferredOnlineTab> deferred_online_tabs_;
   HFONT font_ = nullptr;
@@ -561,6 +578,15 @@ class NotesWindow {
   std::wstring last_session_login_;
   bool last_session_logged_in_ = false;
   bool last_session_init_ = false;
+  // 上次已处理广播时的会话文件指纹（F2-14①）：文件未变的重复/伪造
+  // 广播 no-op。init=false 时首条广播照常处理。
+  uint64_t last_session_fingerprint_ = 0;
+  bool last_session_fingerprint_init_ = false;
+  // 本地会话代次（B-P1-2）：广播/本地登录登出/401 发现账号变化时
+  // 递增。VaultHttpSessionGeneration 是进程内计数、兄弟进程换号不
+  // 递增，后台列表/同步结果应用前必须同时核对本代次与期望账号，
+  // 旧账号正文绝不落盘覆盖新账号同 id 笔记。
+  uint64_t session_epoch_ = 1;
   // Sized to findguard::kMaxFindChars + NUL. Longer dialog input is
   // rejected with a status message, never silently truncated (AUDIT2/3:
   // a truncated needle widens replace-all's blast radius).
@@ -668,7 +694,8 @@ class NotesWindow {
   std::map<int, OnlineBodyCache> online_body_cache_;
   // Writes into online_body_cache_ with a size cap (see the definition).
   void RememberOnlineBody(int note_id, const std::wstring& title,
-                          const std::wstring& body);
+                          const std::wstring& body,
+                          const std::wstring& expected_account = {});
   NoteCloudSyncStore cloud_sync_;
   // Cloud list / refresh fetches run on worker threads; WM_APP+85 (list) and
   // WM_APP+86 (refresh) apply results back on the UI thread. The busy flags
