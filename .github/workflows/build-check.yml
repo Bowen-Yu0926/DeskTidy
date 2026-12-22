@@ -48,6 +48,93 @@ jobs:
             throw 'WebView CSP check failed — run scripts/check_webview_csp.py --write and commit the refreshed hashes'
           }
 
+      - name: Version surfaces and FFmpeg pin freshness
+        shell: python
+        run: |
+          # AUDIT7 F3: desknote/deskterm .rc + update_check fallbacks
+          # drifted to 5.0.9 while VERSION said 5.0.10 — nothing
+          # checked. Every surface bump_version.py syncs must equal
+          # VERSION here, so drift fails the push, not the release.
+          # The pinned FFmpeg autobuild is kept upstream for ~2
+          # years; warn past 18 months, fail past 22 so the pin is
+          # refreshed before the download URL rots.
+          import datetime, pathlib, re, sys
+          root = pathlib.Path('.')
+          version = (root / 'VERSION').read_text(encoding='utf-8').strip()
+          ver = r'(\d+\.\d+\.\d+)'
+          surfaces = [
+              ('installer/DeskTidy.iss',
+               [rf'#define MyAppVersion "{ver}"']),
+              ('native/src/version.rc',
+               [r'FILEVERSION (\d+),(\d+),(\d+),0',
+                rf'VALUE "FileVersion", "{ver}"',
+                rf'VALUE "ProductVersion", "{ver}"']),
+              ('native/src/desknote_version.rc',
+               [r'FILEVERSION (\d+),(\d+),(\d+),0',
+                rf'VALUE "FileVersion", "{ver}"',
+                rf'VALUE "ProductVersion", "{ver}"']),
+              ('native/src/deskterm_version.rc',
+               [r'FILEVERSION (\d+),(\d+),(\d+),0',
+                rf'VALUE "FileVersion", "{ver}"',
+                rf'VALUE "ProductVersion", "{ver}"']),
+              ('README.md',
+               [rf'badge/version-{ver}-blue', rf'当前版本 \*\*{ver}\*\*']),
+              ('docs/desktidy.html',
+               [rf'当前 {ver}。', rf'· v{ver}</p>', rf'chip">v{ver}</span>',
+                rf'DeskTidy_Setup_{ver}\.exe', rf'助手 · v{ver}</div>']),
+              ('docs/desknote.html',
+               [rf'当前 {ver}。', rf'version-badge">v{ver}</span>',
+                rf'分开）· v{ver}</div>']),
+          ]
+          problems = []
+          for rel, patterns in surfaces:
+              text = (root / rel).read_text(encoding='utf-8')
+              for pat in patterns:
+                  m = re.search(pat, text)
+                  if not m:
+                      problems.append(f'{rel}: pattern not found: {pat}')
+                      continue
+                  found = '.'.join(m.groups())
+                  if found != version:
+                      problems.append(
+                          f'{rel}: {found} != VERSION {version} ({pat})')
+          # update_check compile-time fallbacks (0.0.0 is the
+          # no-module-path sentinel, not a version surface).
+          uc = (root / 'native/src/update_check.cpp').read_text(
+              encoding='utf-8')
+          for found in re.findall(r'return L"(\d+\.\d+\.\d+)";', uc):
+              if found != '0.0.0' and found != version:
+                  problems.append(
+                      f'native/src/update_check.cpp: fallback {found} '
+                      f'!= VERSION {version}')
+          if problems:
+              for p in problems:
+                  print(f'::error::{p}')
+              print('Run: python scripts/bump_version.py')
+              sys.exit(1)
+          print(f'all version surfaces == {version}')
+
+          ff = (root / 'native/src/ffmpeg_fetch.cpp').read_text(
+              encoding='utf-8')
+          m = re.search(r'autobuild-(\d{4})-(\d{2})-(\d{2})-', ff)
+          if not m:
+              print('::error::ffmpeg_fetch.cpp: pinned autobuild date '
+                    'not found')
+              sys.exit(1)
+          pinned = datetime.date(int(m.group(1)), int(m.group(2)),
+                                 int(m.group(3)))
+          age_months = (datetime.date.today() - pinned).days / 30.44
+          print(f'pinned FFmpeg autobuild {pinned}, '
+                f'age {age_months:.1f} months')
+          if age_months > 22:
+              print('::error::pinned FFmpeg build is over 22 months '
+                    'old; upstream deletes month-end autobuilds after '
+                    '~2 years — refresh URL+SHA256 in ffmpeg_fetch.cpp')
+              sys.exit(1)
+          if age_months > 18:
+              print('::warning::pinned FFmpeg build is over 18 months '
+                    'old; plan a pin refresh (URL+SHA256 together)')
+
       - name: Prepare Visual Studio 2022 C++ toolchain
         shell: pwsh
         run: |

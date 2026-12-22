@@ -558,6 +558,7 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
 <ul>
 <li><strong>指纹确认不绕过</strong>：首次连接走系统 OpenSSH 的 known_hosts 机制，请核对服务器指纹后再确认；配置页可查看 / 删除已记录的主机指纹（服务器重装后指纹变化时用，删前务必核对真实指纹）。</li>
 <li><strong>主机列表本机加密</strong>：经 Windows DPAPI 加密保存在这台电脑上，仅当前用户可读。</li>
+<li><strong>表单是唯一配置面</strong>：连接参数以主机表单为准。<code>~/.ssh/config</code> 里能执行本地命令、改道连接或劫持转发的设置（<code>ProxyCommand</code> / <code>ProxyJump</code> / <code>LocalCommand</code> / <code>RemoteCommand</code> / X11 转发 / 连接复用等）在 DeskTerm 里一律不生效——<strong>需要代理或跳板时，请改填表单的「跳板机」</strong>，不要写在 config 里；转发也请填表单，不要与 config 里的转发混用。私钥模式下 config 指定的 agent 套接字同样不生效，只用表单选的那把私钥。</li>
 </ul>
 
 <h3>私钥加密同步（换电脑不用再找密钥文件）</h3>
@@ -589,7 +590,7 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
 <h3>跳板、端口转发与保活</h3>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>功能</th><th>作用</th></tr>
-<tr><td>跳板机</td><td>经一台已有主机中转连接内网服务器，配置页从主机列表选即可，也可手工填跳板链。</td></tr>
+<tr><td>跳板机</td><td>经一台已有主机中转连接内网服务器，配置页从主机列表选即可，也可手工填跳板链。代理/跳板只能填这里，<code>~/.ssh/config</code> 里的 <code>ProxyCommand</code> / <code>ProxyJump</code> 在 DeskTerm 里不生效。</td></tr>
 <tr><td>端口转发</td><td>本地转发 -L（把服务器端口映射到本机）、远程转发 -R、动态 SOCKS -D（本机代理走服务器出口）；转发失败会明确报错，不假装连接成功。</td></tr>
 <tr><td>保活预设</td><td>标准 / 弱网 / 关闭三档，弱网下更勤地发保活包防断线。</td></tr>
 <tr><td>测试连接</td><td>配置页底栏测主机端口是否可达与延迟，不做登录、不碰密码。</td></tr>

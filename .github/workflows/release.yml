@@ -94,6 +94,14 @@ jobs:
             }
           }
 
+          # Unconditional version-surface sync (AUDIT7 F3): desknote/
+          # deskterm .rc and the update_check fallbacks drifted a
+          # patch behind VERSION because sync only ran on bump/tag
+          # mismatch. Always sync every surface to VERSION before
+          # building, whatever path resolved the version above.
+          python scripts/bump_version.py
+          if ($LASTEXITCODE -ne 0) { throw 'bump_version.py sync failed' }
+
           "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "release version: $version"
 

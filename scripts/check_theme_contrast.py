@@ -21,6 +21,9 @@ Gates (exit 1 on failure):
   * fence title panel-only >= 4.5, except liquid_glass whose extreme
     transparency is a settled design identity; there the halo
     neighbourhood must reach >= 4.5 instead
+  * primary button fill (white text) >= 4.5: every preset accent run
+    through PrimaryAccent, both ui_theme palette accents (no-preset
+    branch), and the login dialogs' :root --primary fallback
 
     python3 scripts/check_theme_contrast.py
 """
@@ -105,6 +108,60 @@ def blend(a, b, t):
     return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
+def primary_accent(accent):
+    # Mirror of theme_surface::PrimaryAccent (step 2..90 blend to black).
+    white = (255, 255, 255)
+    if contrast(white, accent) >= 4.5:
+        return accent
+    for step in range(2, 92, 2):
+        c = blend(accent, (0, 0, 0), step / 100.0)
+        if contrast(white, c) >= 4.5:
+            return c
+    return blend(accent, (0, 0, 0), 0.9)
+
+
+def hex_rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def primary_failures(presets):
+    failures = []
+    white = (255, 255, 255)
+    for p in presets:
+        fill = primary_accent(p["accent"])
+        ratio = contrast(white, fill)
+        print(f"primary {p['id']:<14} fill #{fill[0]:02X}{fill[1]:02X}"
+              f"{fill[2]:02X} white {ratio:.2f}")
+        if ratio < 4.5:
+            failures.append(f"{p['id']} primary white {ratio:.2f} < 4.5")
+    # ui_theme no-preset branch must derive primary via PrimaryAccent,
+    # never assign the raw palette primary (obsidian/mica accents).
+    ui = (ROOT / "native" / "src" / "ui_theme.cpp").read_text(
+        encoding="utf-8")
+    if 'out["primary"] = p.primary' in ui:
+        failures.append("ui_theme no-preset primary uses raw palette colour")
+    for name, accent in (("obsidian", "7AA2F7"), ("mica", "4F7EC4")):
+        fill = primary_accent(hex_rgb(accent))
+        ratio = contrast(white, fill)
+        print(f"primary ui-{name:<11} fill #{fill[0]:02X}{fill[1]:02X}"
+              f"{fill[2]:02X} white {ratio:.2f}")
+        if ratio < 4.5:
+            failures.append(f"ui_theme {name} primary white {ratio:.2f} < 4.5")
+    for rel in ("native/assets/dialogs/account_login.html",
+                "native/assets/dialogs/totp_account.html"):
+        html = (ROOT / rel).read_text(encoding="utf-8")
+        m = re.search(r"--primary:\s*#([0-9A-Fa-f]{6})", html)
+        if not m:
+            failures.append(f"{rel}: no :root --primary fallback found")
+            continue
+        ratio = contrast(white, hex_rgb(m.group(1)))
+        print(f"primary {rel.split('/')[-1]:<22} fallback "
+              f"#{m.group(1).upper()} white {ratio:.2f}")
+        if ratio < 4.5:
+            failures.append(f"{rel} --primary white {ratio:.2f} < 4.5")
+    return failures
+
+
 def halo_alpha(alpha_mid):
     if alpha_mid <= 60:
         return 128
@@ -156,6 +213,7 @@ def main():
                     f"liquid_glass halo neighbourhood {halo:.2f} < 4.5")
         elif fence < 4.5:
             failures.append(f"{p['id']} fence title {fence:.2f} < 4.5")
+    failures.extend(primary_failures(presets))
     if failures:
         for f in failures:
             print("FAIL:", f)
