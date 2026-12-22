@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <new>
 #include <fstream>
 #include <sstream>
@@ -221,7 +222,7 @@ PetMotion ComputePetMotion(const std::wstring& character,
 
 // v2 layer B — breathing micro-scale, quantized to 0.5% steps and returned
 // as per-mille (1000 = 1.0). Quantization is the whole point: the display
-// size only changes a few times per breath cycle, so the EnsureScaledCels
+// size only changes a few times per breath cycle, so the scaled-cel cache
 // cache rebuilds at step boundaries instead of every frame (a continuous
 // scale would re-run the GDI+ bicubic resize on every Present). Callers
 // draw the scaled cel bottom-anchored inside the unchanged window buffer,
@@ -915,6 +916,12 @@ void PetWindow::ClearFrames() {
   active_pose_files_.clear();
   decoded_cel_count_ = 0;
   predecode_cursor_ = 0;
+  // Pose change retries bad cels (AUDIT7 F3): marks are per-pose-entry,
+  // never carried through the pose cache.
+  cel_failed_.clear();
+  cel_failed_stamp_.clear();
+  cel_failed_count_ = 0;
+  last_good_frame_i_ = -1;
   sprite_pargb_flip_.clear();
   present_content_valid_ = false;
   ++mask_gen_counter_;
@@ -1021,9 +1028,13 @@ bool PetWindow::RestorePoseCache(const std::wstring& pose) {
   // the entry, so it cannot drift from reality.
   active_pose_files_ = std::move(entry.files);
   decoded_cel_count_ = 0;
-  for (const auto& cel : frames_pargb_) {
-    if (!cel.empty()) {
+  last_good_frame_i_ = -1;
+  for (size_t i = 0; i < frames_pargb_.size(); ++i) {
+    if (!frames_pargb_[i].empty()) {
       ++decoded_cel_count_;
+      if (last_good_frame_i_ < 0) {
+        last_good_frame_i_ = static_cast<int>(i);
+      }
     }
   }
   predecode_cursor_ = 0;
@@ -2023,9 +2034,14 @@ void PetWindow::SetPose(const std::wstring& pose) {
     if (!EnsureDecodedCel(first_idx)) {
       for (size_t i = 0; i < active_pose_files_.size(); ++i) {
         if (i != first_idx && EnsureDecodedCel(i)) {
+          // Seed the last-good frame so a bad first cel holds this
+          // frame instead of the placeholder (AUDIT7 F3).
+          last_good_frame_i_ = static_cast<int>(i);
           break;
         }
       }
+    } else {
+      last_good_frame_i_ = static_cast<int>(first_idx);
     }
   }  // if (!restored)
   if (pose == L"enter" && enter_reverse_ && !frames_.empty()) {
@@ -5308,6 +5324,43 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
   if (idx >= active_pose_files_.size() || active_pose_files_[idx].empty()) {
     return false;
   }
+  // Bad-cel mark (AUDIT7 F3): a deterministically failing cel is not
+  // retried until its file changes (mtime/size fingerprint) or the
+  // pose changes. Without this, Predecode re-attempted (and
+  // re-logged) the same corrupt file on every scan wrap forever.
+  auto file_stamp = [this, idx]() -> uint64_t {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(active_pose_files_[idx].c_str(),
+                              GetFileExInfoStandard, &fad)) {
+      return 0;
+    }
+    const uint64_t mtime =
+        (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+        fad.ftLastWriteTime.dwLowDateTime;
+    const uint64_t size =
+        (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    return mtime ^ (size * 2654435761ull);
+  };
+  if (cel_failed_.size() != frames_pargb_.size()) {
+    cel_failed_.assign(frames_pargb_.size(), 0);
+    cel_failed_stamp_.assign(frames_pargb_.size(), 0);
+    cel_failed_count_ = 0;
+  }
+  if (cel_failed_[idx]) {
+    if (file_stamp() == cel_failed_stamp_[idx]) {
+      return false;
+    }
+    cel_failed_[idx] = 0;  // file changed on disk: retry below
+    --cel_failed_count_;
+  }
+  auto mark_failed = [this, idx, &file_stamp]() {
+    if (!cel_failed_[idx]) {
+      cel_failed_[idx] = 1;
+      cel_failed_stamp_[idx] = file_stamp();
+      ++cel_failed_count_;
+    }
+    return false;
+  };
   // Validate before decode (AUDIT3: no size limits at all — GDI+
   // allocated the full source bitmap, then bad_alloc terminated the
   // process). PNG dimensions come from the header; the file-size cap
@@ -5316,19 +5369,20 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
   if (!SourceProbeOk(probe)) {
     LogLine(L"[pet] cel rejected (oversize %dx%d) %s", probe.w, probe.h,
             active_pose_files_[idx].c_str());
-    return false;
+    return mark_failed();
   }
   EnsureGdiplus();
   Gdiplus::Bitmap src(active_pose_files_[idx].c_str());
   if (src.GetLastStatus() != Gdiplus::Ok) {
-    return false;
+    LogLine(L"[pet] cel decode failed %s", active_pose_files_[idx].c_str());
+    return mark_failed();
   }
   int w = static_cast<int>(src.GetWidth());
   int h = static_cast<int>(src.GetHeight());
   if (!petguard::SourceImageOk(w, h, probe.file_bytes)) {
     LogLine(L"[pet] cel rejected (dims %dx%d) %s", w, h,
             active_pose_files_[idx].c_str());
-    return false;
+    return mark_failed();
   }
   if (!IsPixelArtCharacter(character_)) {
     // Per-character constant factor: every pose of this character scales
@@ -5362,7 +5416,7 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
       FitContainBottomCenter(w, h, canvas_w, canvas_h, /*allow_upscale=*/false);
   Gdiplus::Bitmap scaled(canvas_w, canvas_h, PixelFormat32bppPARGB);
   if (scaled.GetLastStatus() != Gdiplus::Ok) {
-    return false;
+    return false;  // allocation-class failure: retry next time
   }
   {
     Gdiplus::Graphics g(&scaled);
@@ -5379,7 +5433,7 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
   }  // destroy Graphics before LockBits
   std::vector<BYTE> pargb;
   if (!ExtractPargb(scaled, canvas_w, canvas_h, &pargb, nullptr)) {
-    return false;
+    return false;  // allocation-class failure: retry next time
   }
   try {
     frames_pargb_[idx] = std::move(pargb);
@@ -5407,6 +5461,14 @@ bool PetWindow::EnsureDecodedCel(size_t idx) {
                 pose_.c_str(), frames_pargb_.size(), allowed);
         frames_pargb_.resize(allowed);
         frames_.resize(allowed);
+        if (cel_failed_.size() > allowed) {
+          cel_failed_.resize(allowed);
+          cel_failed_stamp_.resize(allowed);
+          cel_failed_count_ = 0;
+          for (char f : cel_failed_) {
+            if (f) ++cel_failed_count_;
+          }
+        }
         if (active_pose_files_.size() > allowed) {
           active_pose_files_.resize(allowed);
         }
@@ -5445,8 +5507,8 @@ void PetWindow::PredecodeNextCels(int budget_ms) {
       n >= 12 && scaled_buf_w_ == ScaledW() && scaled_buf_h_ == ScaledH() &&
       scaled_cels_.size() == n &&
       !(scaled_buf_w_ == sprite_w_ && scaled_buf_h_ == sprite_h_);
-  if (decoded_cel_count_ >= n && !warm_scaled) {
-    return;
+  if (decoded_cel_count_ + cel_failed_count_ >= n && !warm_scaled) {
+    return;  // every cel is decoded or marked bad (AUDIT7 F3)
   }
   if (decoded_cel_count_ < n && active_pose_files_.empty()) {
     return;
@@ -5474,7 +5536,9 @@ void PetWindow::PredecodeNextCels(int budget_ms) {
   const size_t scan_from = first;
   for (size_t step = 0; step < n; ++step) {
     const size_t idx = (scan_from + step) % n;
-    const bool need_decode = frames_pargb_[idx].empty();
+    const bool need_decode =
+        frames_pargb_[idx].empty() &&
+        !(idx < cel_failed_.size() && cel_failed_[idx]);
     const bool need_scaled =
         warm_scaled && scaled_cels_[idx].empty() &&
         (idx >= scaled_alias_.size() || !scaled_alias_[idx]);
@@ -5492,10 +5556,10 @@ void PetWindow::PredecodeNextCels(int budget_ms) {
       }
     }
     if (need_decode && !EnsureDecodedCel(idx)) {
-      // Undecodable cel (missing/corrupt file): leave the slot empty
-      // (Present's fallback stays identical) and advance the cursor
-      // past it so one bad file cannot eat every tick's budget
-      // retrying; it is retried when the scan wraps back to it.
+      // Undecodable cel: EnsureDecodedCel marks deterministic
+      // failures (AUDIT7 F3) and the scan skips marked slots, so one
+      // bad file cannot eat every tick's budget retrying. It is
+      // retried when the file changes or the pose is re-entered.
       predecode_cursor_ = (idx + 1) % n;
       continue;
     }
@@ -5719,22 +5783,6 @@ const std::vector<BYTE>* PetWindow::GetScaledCelPtr(int idx, int w, int h) {
     EnforceMemoryBudget(idx);
   }
   return &slot;
-}
-
-bool PetWindow::EnsureScaledCels(int w, int h) {
-  if (w <= 0 || h <= 0 || frames_pargb_.empty()) {
-    return false;
-  }
-  if (!GetScaledCelPtr(frame_i_, w, h)) {
-    return false;
-  }
-  const int next_i = CrossfadeActive() ? CrossfadeNextIndex() : -1;
-  if (next_i >= 0 && next_i != frame_i_) {
-    if (!GetScaledCelPtr(next_i, w, h)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 float PetWindow::PoseTransFrac() const {
@@ -6101,17 +6149,86 @@ void PetWindow::SampleCelJitter(bool frame_changed) {
   }
 }
 
+bool PetWindow::SampleOcclusion() const {
+  // Internal kill switch (AUDIT7 F3): DESKTIDY_PET_OCCLUSION=0
+  // reverts to the old IsAppsForegroundQuiet proxy without a rebuild,
+  // in case the Z-walk misjudges some desktop configuration.
+  static const bool enabled = [] {
+    wchar_t v[8] = {};
+    const DWORD n = GetEnvironmentVariableW(L"DESKTIDY_PET_OCCLUSION", v,
+                                            static_cast<DWORD>(std::size(v)));
+    return !(n == 1 && v[0] == L'0');
+  }();
+  if (!enabled || !hwnd_ || !IsWindowVisible(hwnd_)) {
+    occ_known_ = false;
+    return false;
+  }
+  // Targets: pet window (includes the bubble band when grown) plus
+  // the visible cluster windows — the composition the user sees.
+  std::vector<RECT> targets;
+  RECT rc{};
+  if (GetWindowRect(hwnd_, &rc)) {
+    targets.push_back(rc);
+  }
+  if (pages_ && IsWindowVisible(pages_) && GetWindowRect(pages_, &rc)) {
+    targets.push_back(rc);
+  }
+  if (menu_ && IsWindowVisible(menu_) && GetWindowRect(menu_, &rc)) {
+    targets.push_back(rc);
+  }
+  if (targets.empty()) {
+    occ_known_ = false;
+    return false;
+  }
+  RECT bbox = targets[0];
+  for (const RECT& r : targets) {
+    bbox.left = (std::min)(bbox.left, r.left);
+    bbox.top = (std::min)(bbox.top, r.top);
+    bbox.right = (std::max)(bbox.right, r.right);
+    bbox.bottom = (std::max)(bbox.bottom, r.bottom);
+  }
+  const ULONGLONG now = GetTickCount64();
+  const HWND fg = GetForegroundWindow();
+  const bool fresh =
+      occ_known_ && now - occ_sample_tick_ < 500 && fg == occ_sample_fg_ &&
+      bbox.left == occ_sample_bbox_.left &&
+      bbox.top == occ_sample_bbox_.top &&
+      bbox.right == occ_sample_bbox_.right &&
+      bbox.bottom == occ_sample_bbox_.bottom;
+  if (fresh) {
+    return true;
+  }
+  double ratio = 0.0;
+  if (!QueryPetOcclusionRatio(hwnd_, targets, &ratio)) {
+    // API failure / caps exceeded: fall back to the foreground proxy
+    // and reset the tracker so a later good sample starts clean.
+    occ_known_ = false;
+    occ_tracker_.Reset();
+    return false;
+  }
+  occ_tracker_.Update(ratio);
+  occ_known_ = true;
+  occ_sample_tick_ = now;
+  occ_sample_fg_ = fg;
+  occ_sample_bbox_ = bbox;
+  return true;
+}
+
+bool PetWindow::DeepOccluded() const {
+  return SampleOcclusion() &&
+         occ_tracker_.band == pettick::OcclusionBand::kDeep;
+}
+
 int PetWindow::WantedTickMs() const {
-  // Cadence decision is pure logic (pet_tick_guard.h, AUDIT5 P1): when a
-  // normal app owns the foreground the pet sits in the desktop band
-  // behind it, so the regular cel loop drops 33ms -> 250ms and a static
-  // pose 250ms -> 1000ms instead of waking 30x/s for an unseen surface.
-  // Drag/fall/dissolve/crossfade/hearts keep 16ms (transient, user-caused;
-  // physics dt is clamped, so throttling would slow the motion itself).
-  // The animation clocks integrate QPC/elapsed time, so the throttled
-  // loop resumes on-phase when the desktop returns — no frame drift.
-  // IsAppsForegroundQuiet() is only consulted when it can change the
-  // answer (visible, not dragging/suspended/high-rate).
+  // Cadence decision is pure logic (pet_tick_guard.h; AUDIT5 P1,
+  // AUDIT7 F3 real occlusion): >=98% covered deep-throttles to
+  // 1000ms, 50-98% to 250ms, <50% stays 33ms even under a foreground
+  // app. Drag/fall/dissolve/crossfade/hearts keep 16ms (transient,
+  // user-caused; physics dt is clamped, so throttling would slow the
+  // motion itself). The animation clocks integrate QPC/elapsed time,
+  // so the throttled loop resumes on-phase when the desktop returns —
+  // no frame drift. Occlusion/proxy are only consulted when they can
+  // change the answer (visible, not dragging/suspended/high-rate).
   pettick::Inputs in;
   in.visible = hwnd_ && IsWindowVisible(hwnd_);
   in.dragging = dragging_;
@@ -6125,10 +6242,17 @@ int PetWindow::WantedTickMs() const {
   in.interactive_animation = BubbleVisible() || DockAnimInProgress();
   in.animated = frames_pargb_.size() > 1 ||
                 PoseNeedsLivePaint(character_, pose_) || OverlayActive();
-  in.apps_foreground_quiet = in.visible && !in.dragging &&
-                             !in.game_suspended && !in.high_rate_motion &&
-                             !in.interactive_animation &&
-                             IsAppsForegroundQuiet();
+  // Real occlusion first (AUDIT7 F3): a small foreground app in the
+  // opposite corner no longer throttles a fully visible pet, and a
+  // fully covered pet deep-throttles to 1000ms. The foreground proxy
+  // remains the fallback when no sample is available.
+  const bool can_throttle = in.visible && !in.dragging &&
+                            !in.game_suspended && !in.high_rate_motion &&
+                            !in.interactive_animation;
+  in.occlusion_known = can_throttle && SampleOcclusion();
+  in.occlusion = occ_tracker_.band;
+  in.apps_foreground_quiet =
+      can_throttle && !in.occlusion_known && IsAppsForegroundQuiet();
   return pettick::WantedTickMs(in);
 }
 
@@ -6284,10 +6408,22 @@ void PetWindow::Tick() {
   SampleCelJitter(frame_changed);
   FinishEnterSeq(now);
   StepPhysics(elapsed);
+  // Deep occlusion (AUDIT7 F3, >=98% covered, hysteresis-confirmed):
+  // skip Predecode and Present — nobody can see the surface, and the
+  // animation clocks integrate elapsed time so playback resumes
+  // on-phase when uncovered. Interactive/transient motion (bubble,
+  // dock animation, hearts, dissolve/crossfade) is exempt, matching
+  // WantedTickMs. AdvanceFrames/StepPhysics above still run so pose
+  // state machines (enter/rest timing) cannot stall behind a window.
+  const bool deep_occluded =
+      hearts_.empty() && !trans_active_ && !CrossfadeActive() &&
+      !BubbleVisible() && !DockAnimInProgress() && DeepOccluded();
   // Progressively pre-decode upcoming cels within a 4ms/tick budget so
   // the pack warms up ahead of playback without stacking decode+scale
   // work onto the UI thread (audit #22).
-  PredecodeNextCels(4);
+  if (!deep_occluded) {
+    PredecodeNextCels(4);
+  }
 
   if (chrome_dirty_) {
     PlacePages();
@@ -6331,10 +6467,11 @@ void PetWindow::Tick() {
   // The bubble's 180ms pop-in animates even when the cel itself is still.
   const bool bubble_present =
       BubbleVisible() && (now - bubble_show_tick_) < 200;
-  bool need_present = present_dirty_ || frame_changed || hearts_active ||
-                      had_hearts || crossfade_present || trans_present ||
-                      OverlayActive() || bubble_present;
-  if (!need_present && live_fx) {
+  bool need_present = !deep_occluded &&
+                      (present_dirty_ || frame_changed || hearts_active ||
+                       had_hearts || crossfade_present || trans_present ||
+                       OverlayActive() || bubble_present);
+  if (!need_present && !deep_occluded && live_fx) {
     // Cached-cel Presents are cheap now: standing poses update bob/breath
     // at tick rate; sleep/lie go through the GDI+ Zzz path, so 100ms is
     // enough there.
@@ -6365,7 +6502,9 @@ void PetWindow::Tick() {
       last_soft_present_ms_ = now;
     }
   }
-  present_dirty_ = false;
+  // A dirty flag raised while deep-occluded (theme/size change) must
+  // survive until the first uncovered tick presents it.
+  present_dirty_ = deep_occluded && present_dirty_;
 }
 
 LRESULT CALLBACK PetWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam,
@@ -6625,6 +6764,17 @@ void PetWindow::Paint(HDC hdc) {
     const auto& cel = frames_pargb_[static_cast<size_t>(idx)];
     if (static_cast<int>(cel.size()) >= bw * bh * 4) {
       pargb = cel.data();
+      last_good_frame_i_ = idx;
+    } else if (last_good_frame_i_ >= 0 &&
+               last_good_frame_i_ <
+                   static_cast<int>(frames_pargb_.size())) {
+      // Bad cel: hold the last good frame (AUDIT7 F3), same as the
+      // fast Present path, instead of the placeholder blob.
+      const auto& good =
+          frames_pargb_[static_cast<size_t>(last_good_frame_i_)];
+      if (static_cast<int>(good.size()) >= bw * bh * 4) {
+        pargb = good.data();
+      }
     }
   } else if (!sprite_pargb_.empty() &&
              static_cast<int>(sprite_pargb_.size()) >= bw * bh * 4) {
@@ -7505,7 +7655,7 @@ void PetWindow::Present() {
     const int stride = w * 4;
     // v2 layer B: breathing micro-scale. The cel is drawn at a quantized
     // (0.5%-step) size, bottom-anchored inside the unchanged window
-    // buffer; EnsureScaledCels caches per size step, so the GDI+ resize
+    // buffer; GetScaledCelPtr caches per size step, so the GDI+ resize
     // runs only when the step changes (a few times per breath cycle).
     const int breath_q =
         dragging_ ? 1000
@@ -7516,8 +7666,22 @@ void PetWindow::Present() {
         (std::max)(1, static_cast<int>(std::lround(w * breath_q / 1000.0)));
     const int dh =
         (std::max)(1, static_cast<int>(std::lround(sh * breath_q / 1000.0)));
-    if (!frames_pargb_.empty() && EnsureScaledCels(dw, dh)) {
-      const std::vector<BYTE>* cur_cel = GetScaledCelPtr(frame_i_, dw, dh);
+    const std::vector<BYTE>* present_cel = nullptr;
+    if (!frames_pargb_.empty()) {
+      present_cel = GetScaledCelPtr(frame_i_, dw, dh);
+      if (present_cel) {
+        last_good_frame_i_ = frame_i_;
+      } else if (last_good_frame_i_ >= 0 &&
+                 last_good_frame_i_ <
+                     static_cast<int>(frames_pargb_.size()) &&
+                 last_good_frame_i_ != frame_i_) {
+        // Bad cel (AUDIT7 F3): hold the last good frame instead of
+        // dropping to the placeholder blob for one cel interval.
+        present_cel = GetScaledCelPtr(last_good_frame_i_, dw, dh);
+      }
+    }
+    if (present_cel) {
+      const std::vector<BYTE>* cur_cel = present_cel;
       const int next_i = CrossfadeActive() ? CrossfadeNextIndex() : -1;
       const std::vector<BYTE>* next_cel =
           (next_i >= 0 && next_i != frame_i_)

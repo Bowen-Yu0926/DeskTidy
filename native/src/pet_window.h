@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ole_drag.h"
+#include "pet_tick_guard.h"
 
 #include <Windows.h>
 
@@ -117,6 +118,13 @@ class PetWindow {
   // Display-size PARGB cels, scaled (GDI+ bicubic) + premultiplied + mirrored
   // once per (cel, size, facing, pose gen) and cached; Present only blends.
   bool EnsureDecodedCel(size_t idx);
+  // Real-occlusion sampling (AUDIT7 F3): refreshes occ_tracker_ from
+  // QueryPetOcclusionRatio at most every 500ms (foreground change or
+  // pet/cluster move invalidates sooner). Returns false when no
+  // sample is available — callers fall back to IsAppsForegroundQuiet.
+  bool SampleOcclusion() const;
+  // Deep-occluded right now (band confirmed, sample fresh enough).
+  bool DeepOccluded() const;
   // Warm upcoming cels within a per-tick time budget (ms, QPC-measured
   // between cels; one cel is indivisible, so a single slow decode can
   // overshoot). Imminent cels (frame_i_+1 forward, wrapping) go first.
@@ -135,7 +143,6 @@ class PetWindow {
   // Source cel an aliased scaled slot points at (flip when the scaled
   // cache was built facing left, pargb otherwise); nullptr if missing.
   const std::vector<BYTE>* ScaledAliasSource(int idx, int scaled_facing) const;
-  bool EnsureScaledCels(int w, int h);
   bool EnsureTransCel(int w, int h);
   float PoseTransFrac() const;
   void ReleaseScaledCels();
@@ -386,6 +393,24 @@ class PetWindow {
   std::vector<std::wstring> active_pose_files_;
   size_t decoded_cel_count_ = 0;
   size_t predecode_cursor_ = 0;
+  // Bad-cel marks (AUDIT7 F3): a cel whose decode deterministically
+  // fails (corrupt/oversize file) is marked with the file's
+  // mtime+size at failure time. Predecode skips marked cels instead
+  // of retrying (and re-logging) every wrap; Present shows the last
+  // good cel instead of the placeholder blob. The mark clears when
+  // the file changes on disk (mtime/size) or the pose changes
+  // (ClearFrames), so fixing the file is picked up without a restart.
+  std::vector<char> cel_failed_;
+  std::vector<uint64_t> cel_failed_stamp_;  // mtime^size fingerprint
+  size_t cel_failed_count_ = 0;
+  int last_good_frame_i_ = -1;
+  // Occlusion sample cache (AUDIT7 F3), mutable: WantedTickMs is
+  // const but drives the sampling cadence.
+  mutable pettick::OcclusionTracker occ_tracker_;
+  mutable bool occ_known_ = false;
+  mutable ULONGLONG occ_sample_tick_ = 0;
+  mutable HWND occ_sample_fg_ = nullptr;
+  mutable RECT occ_sample_bbox_{};
   std::vector<BYTE> sprite_alpha_;
   std::vector<BYTE> sprite_pargb_;
   std::vector<BYTE> sprite_pargb_flip_;
