@@ -717,6 +717,7 @@ bool CollectLocalBundle(Bundle* out, std::string* err) {
 }
 
 void PruneManagedKeys(const sshcore::StoreData& data);
+void PruneKeyBackups();
 
 // 应用：私钥写 ssh_keys\（ACL 仅当前用户），被覆盖的旧钥先备份
 // <name>.conflict-<unix>（同样收紧 ACL）；主机库经 DPAPI 落盘。

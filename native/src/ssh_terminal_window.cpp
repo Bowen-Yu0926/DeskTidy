@@ -928,7 +928,7 @@ struct SshTerminalWindow::Impl {
     json += L",\"needs_reconfirm\":";
     json += snap.needs_reconfirm ? L"true" : L"false";
     json += L",\"key_backup_count\":" +
-            std::to_string(snap.key_backup_count);
+            std::to_wstring(snap.key_backup_count);
     json += L",\"migrated_auto_sync\":";
     json += snap.migrated_auto_sync ? L"true" : L"false";
     json += L",\"message\":" + JsonStrW(message);
@@ -3054,7 +3054,7 @@ void SshTerminalWindow::Impl::ShowAccountLoginDialog() {
       if (ok) {
         // 带实际登录账号，页面记住账号记授权账号而非输入框旧值。
         reply = L"{\"type\":\"result\",\"ok\":true,\"login\":" +
-                JsonStr(VaultHttpSessionLogin()) + L"}";
+                JsonStrW(VaultHttpSessionLogin()) + L"}";
       }
       {
         std::lock_guard<std::mutex> lk(auth->mu);
