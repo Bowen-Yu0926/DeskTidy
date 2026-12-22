@@ -40,7 +40,16 @@ void RaiseOverlayInDesktopBand(HWND hwnd, bool bring_above_peers = false);
 struct DesktopBandState {
   bool show_desktop = false;   // Win+D / show-desktop active
   bool fullscreen_cover = false;  // a visible app covers the monitor
+  bool apps_quiet = false;  // normal app owns FG (IsAppsForegroundQuiet)
 };
+// One sampled snapshot behind a 250ms TTL cache (AUDIT7 F3): the
+// guard/watch/restore passes used to re-walk the Z-order separately
+// for show_desktop, apps_quiet and the healthy check within the same
+// tick. All three now read this single sampling; the cache is
+// invalidated by a foreground-window change or a DefView/host
+// TOPMOST flip (the classic Win+D signal), so transitions are still
+// seen immediately. IsShowDesktopActive / IsAppsForegroundQuiet read
+// the same cache — callers keep their signatures.
 DesktopBandState QueryDesktopBandState();
 void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state,
                                    bool bring_above_peers = false);
@@ -51,6 +60,17 @@ bool IsShowDesktopActive();
 // quiet chrome: skip band restack probes. Avoids EnumWindows cover scans on
 // the common multi-app path (cover only matters for TOPMOST show-desktop).
 bool IsAppsForegroundQuiet();
+// Real pet occlusion (AUDIT7 F3): walk the Z-order above `self`,
+// collect rects of visible, non-iconic, non-DWM-cloaked, non-shell,
+// foreign-process windows intersecting the targets' bounding box,
+// and return the covered fraction of the targets' union area
+// (pettick::CoveredRatio). Returns false — caller falls back to
+// IsAppsForegroundQuiet — when the walk cannot run (no self window,
+// empty targets) or exceeds its caps (512 windows walked / 64
+// occluders collected), so a pathological desktop degrades to the
+// old proxy instead of a wrong ratio.
+bool QueryPetOcclusionRatio(HWND self, const std::vector<RECT>& targets,
+                            double* ratio_out);
 // Boot / diagnostics: OS build + DefView host + raised-desktop bit (one line).
 void LogDesktopShellCompatProfile();
 // Monitor-covering APPWINDOW still visible (borderless/fullscreen game).

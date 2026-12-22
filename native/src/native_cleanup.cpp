@@ -465,6 +465,38 @@ void DeleteDirExceptFile(const std::wstring& dir,
   RemoveDirectoryW(dir.c_str());
 }
 
+// Recording temp artifacts outside the data dir (AUDIT7 F3 P1):
+// %TEMP%\desktidy_rec holds remuxed recovery segments (screen content)
+// and %TEMP%\dtff_*.err holds ffmpeg stderr tails from recovery /
+// segment spawns. Both are known-name DeskTidy leftovers, so uninstall
+// removes them in BOTH data modes — including the wipe-all path, which
+// never reaches CleanNativeDataDir when the whole-dir wipe succeeds.
+// Only the exact directory name and the dtff_*.err prefix are touched;
+// a reparse-point desktidy_rec loses only the link (DeleteDirBestEffort
+// refuses to descend into it).
+void CleanTempRecordArtifacts() {
+  wchar_t temp[MAX_PATH] = {};
+  const DWORD n = GetTempPathW(static_cast<DWORD>(std::size(temp)), temp);
+  if (n == 0 || n >= std::size(temp)) {
+    return;
+  }
+  std::wstring dir(temp);
+  while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) {
+    dir.pop_back();
+  }
+  DeleteDirBestEffort(JoinPath(dir, L"desktidy_rec"));
+  WIN32_FIND_DATAW fd{};
+  const HANDLE h = FindFirstFileW(JoinPath(dir, L"dtff_*.err").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        DeleteFileBestEffort(JoinPath(dir, fd.cFileName));
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+}
+
 // Purge config / cache / snapshots / logs / webview2-* while preserving user
 // (wallpapers/ + wallpaper.json below are legacy leftovers of the wallpaper
 // feature removed 2026-12-10; purging them here is the only remaining use.)
@@ -473,7 +505,9 @@ void DeleteDirExceptFile(const std::wstring& dir,
 // AUDIT3 P1-3: sensitive material is ALWAYS purged on uninstall, even
 // when the user declines the full data wipe — SSH hosts/keys/sync
 // state, vault + TOTP sessions, the local TOTP store, note sync
-// queues/caches (they mirror note bodies) and the downloaded FFmpeg
+// queues/caches (they mirror note bodies), clipboard pin screenshots
+// (pins\clip_pin_*.png), the elevated-save handshake files and the
+// downloaded FFmpeg
 // (~80MB) must not survive to resurrect a login on reinstall or leak
 // on a shared/resold machine. wipe_all additionally removes the
 // remaining known data-dir content (note snapshots/backups, UI state,
@@ -575,6 +609,11 @@ void CleanNativeDataDir(bool wipe_all = false) {
       L"ssh_hosts.json",
       L"ssh_sync_state.json",
       L"ssh_sync_conflict_remote.json",
+      // Elevated-save handshake: the pending payload can carry a full
+      // note body awaiting the UAC helper; the result echoes its path.
+      // Both used to survive the default uninstall (AUDIT7 F3 P1).
+      L"elevated_save_pending.json",
+      L"elevated_save_result.json",
       L"account_vault_session.json",
       L"desktidy_totp_session.json",
       L"totp_local.json",
@@ -599,6 +638,25 @@ void CleanNativeDataDir(bool wipe_all = false) {
       const std::wstring p = JoinPath(base, f);
       DeleteFileBestEffort(p);
       DeleteFileBestEffort(p + L".bak");
+    }
+  }
+  {
+    // Clipboard pin screenshots (pins\clip_pin_*.png) are screen
+    // captures the user pinned from the clipboard — sensitive by
+    // content, so the default uninstall purges them too. Other files
+    // under pins\ (user-kept pin images) stay unless wipe_all removes
+    // the whole pins dir above (AUDIT7 F3 P1).
+    const std::wstring pins_dir = JoinPath(base, L"pins");
+    WIN32_FIND_DATAW cfd{};
+    const HANDLE ch =
+        FindFirstFileW(JoinPath(pins_dir, L"clip_pin_*.png").c_str(), &cfd);
+    if (ch != INVALID_HANDLE_VALUE) {
+      do {
+        if (!(cfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+          DeleteFileBestEffort(JoinPath(pins_dir, cfd.cFileName));
+        }
+      } while (FindNextFileW(ch, &cfd));
+      FindClose(ch);
     }
   }
   {
@@ -693,6 +751,7 @@ void RunNativeCleanup(HWND owner) {
   SetNativeAutostart(false);
   DeleteRunValues();
   RemoveDesktopShortcuts();
+  CleanTempRecordArtifacts();
 
   if (wipe == MistMsgResult::Yes) {
     // 删数据目录前先释放本进程持有的 desktidy.log 文件句柄，防止删除因占用失败。
@@ -740,6 +799,11 @@ int RunUninstallCleanup(bool wipe_all_data) {
   LogLineA("[uninstall] Run registry values removed");
   RemoveDesktopShortcuts();
   LogLineA("[uninstall] desktop shortcuts removed");
+  // Temp recording artifacts go in both modes (see
+  // CleanTempRecordArtifacts) — the wipe-all success path below never
+  // reaches CleanNativeDataDir.
+  CleanTempRecordArtifacts();
+  LogLineA("[uninstall] temp recording artifacts removed");
   if (wipe_all_data) {
     // User explicitly chose full data deletion in the uninstaller:
     // send the whole data dir to the Recycle Bin (recoverable),

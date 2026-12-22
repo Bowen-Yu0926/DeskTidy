@@ -176,8 +176,21 @@ std::unordered_map<std::string, std::string> UiThemeCssVars(const std::string& i
   out["accent"] = p.accent;
   out["accent-soft"] = p.accent_soft;
   out["accent-hover"] = p.accent_hover;
-  out["primary"] = p.primary;
-  out["primary-hover"] = p.primary_hover;
+  // 无预设分支 primary 同样走 PrimaryAccent 压暗（F2-12）：调色板
+  // primary 原色（曜石 #7AA2F7 / 云母 #4F7EC4）配白字只有
+  // 2.52/4.11 < 4.5；hover 向黑再压一档，绝不用 accent_hover
+  // 的提亮色（白字对比度更低）。有预设时下面整段覆盖。
+  {
+    unsigned r = 0, g = 0, b = 0;
+    if (p.accent && p.accent[0] == '#') {
+      sscanf_s(p.accent + 1, "%02x%02x%02x", &r, &g, &b);
+    }
+    const COLORREF primary =
+        theme_surface::PrimaryAccent(RGB(r, g, b));
+    out["primary"] = theme_surface::Hex(primary);
+    out["primary-hover"] =
+        theme_surface::Hex(theme_surface::Blend(primary, RGB(0, 0, 0), 0.10f));
+  }
   out["danger"] = p.danger;
   out["sidebar"] = p.sidebar;
   out["sidebar-text"] = p.sidebar_text;

@@ -7,6 +7,7 @@
 #include "mist_msg.h"
 #include "paths_util.h"
 #include "theme_surface.h"
+#include "toast.h"
 
 #include <ShlObj.h>
 #include <commdlg.h>
@@ -787,6 +788,21 @@ bool CaptureOverlay::FreezeVirtualDesktop() {
   }
   HDC mem = CreateCompatibleDC(screen);
   HBITMAP bmp = CreateCompatibleBitmap(screen, width, height);
+  if (!mem || !bmp) {
+    // GDI object exhaustion (huge virtual desktop / leaked handles
+    // elsewhere): fail cleanly instead of SelectObject-ing nulls and
+    // BitBlt-ing into the void (AUDIT7 F3).
+    if (bmp) {
+      DeleteObject(bmp);
+    }
+    if (mem) {
+      DeleteDC(mem);
+    }
+    ReleaseDC(nullptr, screen);
+    LogLineA("[capture] freeze: CreateCompatibleDC/Bitmap failed %dx%d",
+             width, height);
+    return false;
+  }
   HGDIOBJ old = SelectObject(mem, bmp);
   const BOOL ok = BitBlt(mem, 0, 0, width, height, screen, left, top, SRCCOPY);
   SelectObject(mem, old);
@@ -794,6 +810,8 @@ bool CaptureOverlay::FreezeVirtualDesktop() {
   ReleaseDC(nullptr, screen);
   if (!ok) {
     DeleteObject(bmp);
+    LogLineA("[capture] freeze: BitBlt failed err=%lu",
+             static_cast<unsigned long>(GetLastError()));
     return false;
   }
   bkg_bmp_ = bmp;
@@ -1056,7 +1074,21 @@ bool CaptureOverlay::Begin(HINSTANCE instance, DoneFn on_done) {
   if (had_active) {
     DwmFlush();
   }
-  FreezeVirtualDesktop();
+  if (!FreezeVirtualDesktop()) {
+    // One retry after a DWM flush (a display-mode switch or driver
+    // reset can fail the first BitBlt transiently). Still failing:
+    // abort with a toast instead of opening a blank overlay whose
+    // crop would silently produce nothing (AUDIT7 F3). No degraded
+    // live-draw mode: selection/annotation geometry is defined
+    // against the frozen frame, so a live background would misalign
+    // every annotation the moment anything moved.
+    DwmFlush();
+    if (!FreezeVirtualDesktop()) {
+      ReleaseFrozenFrame();
+      ShowToast(Tr("cap_freeze_failed"));
+      return false;
+    }
+  }
   SnapshotWindowTargets();
   if (!g_reg) {
     WNDCLASSEXW wc{};

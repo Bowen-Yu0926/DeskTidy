@@ -78,6 +78,17 @@ VersionInfoProductName=DeskTidy
 VersionInfoProductVersion={#MyAppVersion}
 CloseApplications=yes
 CloseApplicationsFilter=desktidy_native.exe,deskNote.exe,deskTerm.exe,DeskTidy.exe
+; Close negotiation (AUDIT7 F3): Restart Manager asks the three
+; processes to close; never force-kill them — DeskNote may hold an
+; unsaved note and deskTerm live SSH sessions, so a veto must surface
+; as a failed/blocked install, not silent data loss. The in-app
+; updater additionally warns before launching when DeskNote/deskTerm
+; are running (update_check.cpp). RestartApplications only relaunches
+; apps that registered for restart; DeskTidy itself returns via the
+; [Run] postinstall entry, DeskNote/deskTerm stay closed after an
+; update until the user reopens them.
+CloseApplicationsForce=no
+RestartApplications=yes
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
@@ -375,10 +386,12 @@ begin
   end;
   // Data disposal choice. Default (No, and every silent uninstall):
   // purge config/cache plus ALL sensitive material — SSH hosts/keys,
-  // vault/TOTP sessions, local TOTP store, note sync queues and the
-  // downloaded FFmpeg — while keeping note snapshots for a future
-  // reinstall. Yes: wipe the whole data directory to the Recycle
-  // Bin. Either way the 笔记/录屏 folders beside the exe stay.
+  // vault/TOTP sessions, local TOTP store, note sync queues, clipboard
+  // pin screenshots (pins\clip_pin_*.png), elevated-save handshake
+  // files, temp recording segments (%TEMP%\desktidy_rec, dtff_*.err)
+  // and the downloaded FFmpeg — while keeping note snapshots for a
+  // future reinstall. Yes: wipe the whole data directory to the
+  // Recycle Bin. Either way the 笔记/录屏 folders beside the exe stay.
   WipeAllData := HasSetupParam('/WIPEDATA');
   if not UninstallSilent and not WipeAllData then
   begin
@@ -386,7 +399,8 @@ begin
       '是否同时删除 DeskTidy 的全部本地数据？' + #13#10#13#10 +
       '是 = 删除整个数据目录（进回收站，可恢复）' + #13#10 +
       '否 = 只删除配置、缓存与敏感数据（SSH 主机/密钥、登录会话、' +
-      '验证器、同步队列、已下载的 FFmpeg），保留笔记快照等' + #13#10 +
+      '验证器、同步队列、剪贴板贴图截图、提权保存临时文件、' +
+      '录屏临时分段、已下载的 FFmpeg），保留笔记快照等' + #13#10 +
       '取消 = 中止卸载' + #13#10#13#10 +
       '两种方式都不会删除安装目录旁的「笔记」与「录屏」文件夹（' +
       ExpandConstant('{app}') + ' 下）。',

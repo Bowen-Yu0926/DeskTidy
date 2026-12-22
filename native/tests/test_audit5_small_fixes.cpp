@@ -58,6 +58,107 @@ void TestPetTick() {
   in.visible = false;
   in.game_suspended = false;
   Check(pettick::WantedTickMs(in) == 1000, "pet: hidden stays 1000ms");
+
+  // Real occlusion bands (AUDIT7 F3) override the foreground proxy.
+  in.visible = true;
+  in.game_suspended = false;
+  in.animated = true;
+  in.apps_foreground_quiet = true;
+  in.occlusion_known = true;
+  in.occlusion = pettick::OcclusionBand::kVisible;
+  Check(pettick::WantedTickMs(in) == 33,
+        "pet: <50% covered stays 33ms even under foreground app");
+  in.occlusion = pettick::OcclusionBand::kPartial;
+  Check(pettick::WantedTickMs(in) == 250,
+        "pet: 50-98% covered throttles animated to 250ms");
+  in.occlusion = pettick::OcclusionBand::kDeep;
+  Check(pettick::WantedTickMs(in) == 1000,
+        "pet: >=98% covered deep-throttles animated to 1000ms");
+  in.animated = false;
+  in.occlusion = pettick::OcclusionBand::kPartial;
+  Check(pettick::WantedTickMs(in) == 1000,
+        "pet: partial static stays 1000ms");
+  in.occlusion = pettick::OcclusionBand::kVisible;
+  Check(pettick::WantedTickMs(in) == 250,
+        "pet: visible static stays 250ms (no 33ms regression)");
+  // Interactive motion is exempt in every band.
+  in.animated = true;
+  in.occlusion = pettick::OcclusionBand::kDeep;
+  in.interactive_animation = true;
+  Check(pettick::WantedTickMs(in) == 33,
+        "pet: bubble animation exempt from deep throttle");
+  in.interactive_animation = false;
+  in.high_rate_motion = true;
+  Check(pettick::WantedTickMs(in) == 16,
+        "pet: fall exempt from deep throttle");
+}
+
+bool Near(double a, double b) {
+  const double d = a - b;
+  return d < 1e-9 && d > -1e-9;
+}
+
+void TestOcclusionGeometry() {
+  using pettick::CoveredRatio;
+  using pettick::Rect;
+  const std::vector<Rect> pet{{0, 0, 100, 100}};
+  Check(Near(CoveredRatio(pet, {}), 0.0), "occ: no occluders = 0");
+  Check(Near(CoveredRatio(pet, {{0, 0, 100, 100}}), 1.0),
+        "occ: full cover = 1");
+  Check(Near(CoveredRatio(pet, {{0, 0, 50, 100}}), 0.5),
+        "occ: half cover = 0.5");
+  Check(Near(CoveredRatio(pet, {{200, 200, 300, 300}}), 0.0),
+        "occ: disjoint occluder = 0");
+  // Overlapping occluders must not double-count: two 60% halves
+  // overlapping by 20% cover 100%, not 120%.
+  Check(Near(CoveredRatio(pet, {{0, 0, 60, 100}, {40, 0, 100, 100}}), 1.0),
+        "occ: overlapping occluders union, no double count");
+  // Pet + cluster targets: union area is the denominator; an
+  // occluder over the cluster only covers its share.
+  const std::vector<Rect> cluster{{0, 0, 100, 100}, {100, 0, 200, 100}};
+  Check(Near(CoveredRatio(cluster, {{100, 0, 200, 100}}), 0.5),
+        "occ: cluster-only cover = half of union");
+  // Overlapping targets: denominator is union, not sum.
+  const std::vector<Rect> overlap{{0, 0, 100, 100}, {50, 0, 150, 100}};
+  Check(Near(CoveredRatio(overlap, {{0, 0, 150, 100}}), 1.0),
+        "occ: overlapping targets full cover = 1");
+  Check(Near(CoveredRatio(overlap, {{0, 0, 75, 100}}), 0.5),
+        "occ: overlapping targets half of union");
+  // Occluder larger than the target clips to the target.
+  Check(Near(CoveredRatio(pet, {{-500, -500, 500, 500}}), 1.0),
+        "occ: oversize occluder clips");
+  Check(Near(CoveredRatio({}, {{0, 0, 10, 10}}), 0.0),
+        "occ: no targets = 0");
+  // 98% boundary: a 2px sliver of a 100px pet visible = deep band.
+  Check(CoveredRatio(pet, {{2, 0, 100, 100}}) >=
+            pettick::kDeepCoverRatio,
+        "occ: 98% cover reaches deep threshold");
+  Check(CoveredRatio(pet, {{3, 0, 100, 100}}) <
+            pettick::kDeepCoverRatio,
+        "occ: 97% cover stays partial");
+}
+
+void TestOcclusionHysteresis() {
+  using pettick::OcclusionBand;
+  pettick::OcclusionTracker t;
+  Check(t.Update(0.0) == OcclusionBand::kVisible, "hyst: visible");
+  Check(t.Update(0.60) == OcclusionBand::kPartial, "hyst: partial");
+  Check(t.Update(0.99) == OcclusionBand::kPartial,
+        "hyst: first >=98% sample not yet deep");
+  Check(t.Update(0.99) == OcclusionBand::kDeep,
+        "hyst: second consecutive >=98% enters deep");
+  Check(t.Update(1.0) == OcclusionBand::kDeep, "hyst: stays deep");
+  Check(t.Update(0.97) == OcclusionBand::kPartial,
+        "hyst: one sample below 98% exits deep immediately");
+  Check(t.Update(0.99) == OcclusionBand::kPartial,
+        "hyst: re-entry needs two samples again");
+  Check(t.Update(0.10) == OcclusionBand::kVisible,
+        "hyst: streak resets below threshold");
+  Check(t.Update(0.99) == OcclusionBand::kPartial,
+        "hyst: single spike after reset not deep");
+  t.Reset();
+  Check(t.band == OcclusionBand::kVisible && !t.deep,
+        "hyst: reset clears state");
 }
 
 void TestIconReusePool() {
@@ -214,6 +315,8 @@ void TestRuleMigration() {
 
 int main() {
   TestPetTick();
+  TestOcclusionGeometry();
+  TestOcclusionHysteresis();
   TestIconReusePool();
   TestLayerIconCacheCap();
   TestUpdateGuard();

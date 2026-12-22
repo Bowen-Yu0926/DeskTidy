@@ -1,6 +1,7 @@
 #include "desktop_shell.h"
 
 #include "log.h"
+#include "pet_tick_guard.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -475,20 +476,9 @@ void PlaceOverlayInDesktopBand(HWND hwnd, bool /*force*/) {
   RaiseOverlayInDesktopBand(hwnd);
 }
 
-DesktopBandState QueryDesktopBandState() {
-  DesktopBandState state;
-  // Both facts are queried independently: a cover must not mask show-desktop,
-  // otherwise Win+D over a (dismissing) cover reports "neither" and the
-  // overlays get sunk instead of lifted. The raise branch checks the cover
-  // first, so an actual cover still wins.
-  state.fullscreen_cover = HasVisibleFullscreenCover();
-  // Raw state. The seat is derived from actual Z-order (see
-  // RaiseOverlayInDesktopBandWith), so no debounce is needed here — waiting
-  // for the Win+D animation to "settle" only delayed the correct seat and left
-  // the fence visibly covered in the meantime.
-  state.show_desktop = IsShowDesktopActive();
-  return state;
-}
+// QueryDesktopBandState / IsShowDesktopActive / IsAppsForegroundQuiet
+// are defined after IsShowDesktopActiveRaw below: all three read one
+// 250ms-TTL sampled snapshot (AUDIT7 F3 guard/watch double-check).
 
 namespace {
 
@@ -513,7 +503,11 @@ bool IsWindowDwmCloaked(HWND hwnd) {
 
 }  // namespace
 
-bool IsShowDesktopActive() {
+namespace {
+// Raw show-desktop walk. `explorer_fg` is passed in so the band
+// sampler computes IsExplorerDesktopForeground once for both
+// show_desktop and apps_quiet instead of once per question.
+bool IsShowDesktopActiveRaw(bool explorer_fg) {
   const DefViewHost host = FindDefViewHost();
   if (!host.defview || !IsWindowAlive(host.defview)) {
     return false;
@@ -531,7 +525,7 @@ bool IsShowDesktopActive() {
   // APPWINDOWs stay above the band — Fences keeps overlays under those apps.
   // Only treat desktop FG as show-desktop when no restored non-shell window
   // sits above the DefView host (apps minimized / covered by Win+D).
-  if (!IsExplorerDesktopForeground()) {
+  if (!explorer_fg) {
     HWND fg = GetForegroundWindow();
     if (fg && IsWindowAlive(fg)) {
       DWORD fg_pid = 0;
@@ -595,20 +589,160 @@ bool IsShowDesktopActive() {
   return reached_top;
 }
 
-bool IsAppsForegroundQuiet() {
-  // True when a normal application owns the foreground, i.e. the desktop is
-  // NOT what the user is looking at. Everything below must therefore agree
-  // with IsShowDesktopActive(), or the caller will seat/skip inconsistently
-  // and the fences appear only on some ticks.
-  if (IsExplorerDesktopForeground()) {
-    return false;  // desktop shell owns FG
+// ---- Band-state sampling cache (AUDIT7 F3) --------------------------
+// The restore/watch/guard passes asked show_desktop, apps_quiet and
+// healthy (which itself asks show_desktop) as three separate Z-order
+// walks in the same tick — and could get three different answers
+// mid-transition, seating/skipping inconsistently. One sampling now
+// feeds all of them for 250ms. Invalidation: foreground-window
+// change, or a DefView/host TOPMOST flip (the classic Win+D signal,
+// checked cheaply on every read), or InvalidateFullscreenCoverCache.
+// The seat is still derived from actual Z-order per overlay; this
+// cache only shares the band facts, it does not debounce the seat.
+struct BandCache {
+  bool valid = false;
+  ULONGLONG tick = 0;
+  HWND fg = nullptr;
+  LONG_PTR defview_ex = 0;
+  LONG_PTR host_ex = 0;
+  DesktopBandState state;
+};
+BandCache g_band_cache;
+constexpr ULONGLONG kBandCacheTtlMs = 250;
+
+DesktopBandState SampleBandState() {
+  const ULONGLONG now = GetTickCount64();
+  const HWND fg = GetForegroundWindow();
+  const DefViewHost host = FindDefViewHost();
+  const LONG_PTR defview_ex =
+      host.defview ? GetWindowLongPtrW(host.defview, GWL_EXSTYLE) : 0;
+  const LONG_PTR host_ex =
+      host.host ? GetWindowLongPtrW(host.host, GWL_EXSTYLE) : 0;
+  if (g_band_cache.valid && now - g_band_cache.tick < kBandCacheTtlMs &&
+      fg == g_band_cache.fg && defview_ex == g_band_cache.defview_ex &&
+      host_ex == g_band_cache.host_ex) {
+    return g_band_cache.state;
   }
-  // Win10 does not set DefView WS_EX_TOPMOST on Win+D (only some Win11 builds
-  // do), so that flag alone cannot decide this. Ask the real show-desktop
-  // question, which also covers the Progman/WorkerW foreground case.
-  if (IsShowDesktopActive()) {
-    return false;  // desktop is showing (Win+D) — not "apps quiet"
+  DesktopBandState state;
+  // Both facts are queried independently: a cover must not mask
+  // show-desktop, otherwise Win+D over a (dismissing) cover reports
+  // "neither" and the overlays get sunk instead of lifted. The raise
+  // branch checks the cover first, so an actual cover still wins.
+  state.fullscreen_cover = HasVisibleFullscreenCover();
+  const bool explorer_fg = IsExplorerDesktopForeground();
+  state.show_desktop = IsShowDesktopActiveRaw(explorer_fg);
+  // True when a normal application owns the foreground, i.e. the
+  // desktop is NOT what the user is looking at. Derived from the
+  // same sampling as show_desktop so the two can never disagree.
+  // Win10 does not set DefView WS_EX_TOPMOST on Win+D (only some
+  // Win11 builds do), so that flag alone cannot decide this — the
+  // raw walk above is the real show-desktop question.
+  state.apps_quiet = !explorer_fg && !state.show_desktop;
+  g_band_cache.valid = true;
+  g_band_cache.tick = now;
+  g_band_cache.fg = fg;
+  g_band_cache.defview_ex = defview_ex;
+  g_band_cache.host_ex = host_ex;
+  g_band_cache.state = state;
+  return state;
+}
+
+void InvalidateBandCache() { g_band_cache.valid = false; }
+
+}  // namespace
+
+DesktopBandState QueryDesktopBandState() { return SampleBandState(); }
+
+bool IsShowDesktopActive() { return SampleBandState().show_desktop; }
+
+bool IsAppsForegroundQuiet() { return SampleBandState().apps_quiet; }
+
+namespace {
+bool IsShellFullscreenClass(HWND hwnd);
+
+// Visible frame rect: DWM extended frame bounds exclude the invisible
+// resize borders GetWindowRect includes on Win10/11, which would
+// overstate coverage by ~7px per side. Fall back to GetWindowRect.
+bool WindowFrameRect(HWND hwnd, RECT* out) {
+  using Fn = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
+  static Fn get_attr = reinterpret_cast<Fn>(
+      GetProcAddress(GetModuleHandleW(L"dwmapi.dll"),
+                     "DwmGetWindowAttribute"));
+  if (get_attr) {
+    RECT rc{};
+    // DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    if (SUCCEEDED(get_attr(hwnd, 9, &rc, sizeof(rc))) &&
+        rc.right > rc.left && rc.bottom > rc.top) {
+      *out = rc;
+      return true;
+    }
   }
+  return GetWindowRect(hwnd, out) != FALSE;
+}
+}  // namespace
+
+bool QueryPetOcclusionRatio(HWND self, const std::vector<RECT>& targets,
+                            double* ratio_out) {
+  if (!ratio_out || !IsWindowAlive(self) || targets.empty()) {
+    return false;
+  }
+  std::vector<pettick::Rect> tgt;
+  RECT bbox{};
+  bool have_bbox = false;
+  for (const RECT& r : targets) {
+    if (r.right <= r.left || r.bottom <= r.top) continue;
+    tgt.push_back({static_cast<int>(r.left), static_cast<int>(r.top),
+                   static_cast<int>(r.right), static_cast<int>(r.bottom)});
+    if (!have_bbox) {
+      bbox = r;
+      have_bbox = true;
+    } else {
+      bbox.left = (std::min)(bbox.left, r.left);
+      bbox.top = (std::min)(bbox.top, r.top);
+      bbox.right = (std::max)(bbox.right, r.right);
+      bbox.bottom = (std::max)(bbox.bottom, r.bottom);
+    }
+  }
+  if (tgt.empty()) {
+    return false;
+  }
+  const DWORD own_pid = GetCurrentProcessId();
+  std::vector<pettick::Rect> occluders;
+  int walked = 0;
+  for (HWND cur = GetWindow(self, GW_HWNDPREV); cur;
+       cur = GetWindow(cur, GW_HWNDPREV)) {
+    if (++walked > 512) {
+      return false;  // pathological desktop: fall back to the proxy
+    }
+    if (!IsWindowVisible(cur) || IsIconic(cur)) {
+      continue;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(cur, &pid);
+    if (pid == own_pid) {
+      continue;  // our own fences/dock/cluster never occlude the pet
+    }
+    RECT rc{};
+    if (!WindowFrameRect(cur, &rc) || rc.right <= rc.left ||
+        rc.bottom <= rc.top) {
+      continue;
+    }
+    if (rc.right <= bbox.left || rc.left >= bbox.right ||
+        rc.bottom <= bbox.top || rc.top >= bbox.bottom) {
+      continue;  // cannot cover any target pixel
+    }
+    if (IsShellFullscreenClass(cur) || IsWindowDwmCloaked(cur)) {
+      continue;
+    }
+    occluders.push_back({static_cast<int>(rc.left),
+                         static_cast<int>(rc.top),
+                         static_cast<int>(rc.right),
+                         static_cast<int>(rc.bottom)});
+    if (occluders.size() > 64) {
+      return false;
+    }
+  }
+  *ratio_out = pettick::CoveredRatio(tgt, occluders);
   return true;
 }
 
@@ -851,6 +985,7 @@ bool SystemReducedMotion() {
 }
 
 void InvalidateFullscreenCoverCache() {
+  InvalidateBandCache();
   const HWND prev = g_cover_cache;
   g_cover_valid = false;
   g_cover_tick = 0;

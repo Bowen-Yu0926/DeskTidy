@@ -132,6 +132,10 @@ ULONGLONG g_paste_rescan_deadline = 0;
 // 刷新会先把新 login 记下，被动登出/换号 toast 就被吞掉。
 std::wstring g_last_known_account_login;
 bool g_last_known_account_login_init = false;
+// 广播伪造缓解①（F2-14）：上次已处理广播时的会话文件指纹；
+// 文件未变的重复/伪造广播 no-op。
+uint64_t g_last_session_fingerprint = 0;
+bool g_last_session_fingerprint_init = false;
 
 std::wstring CurrentAccountLogin() {
   return VaultHttpLoggedIn() ? VaultHttpSessionLogin() : std::wstring();
@@ -140,6 +144,8 @@ std::wstring CurrentAccountLogin() {
 void RememberCurrentAccountLogin() {
   g_last_known_account_login = CurrentAccountLogin();
   g_last_known_account_login_init = true;
+  g_last_session_fingerprint = VaultHttpSessionFileFingerprint();
+  g_last_session_fingerprint_init = true;
 }
 
 // 托盘菜单文本里的 & 是助记符前缀，账号名含 & 时须双写转义。
@@ -1712,8 +1718,12 @@ bool App::Init(HINSTANCE instance) {
     } else if (tool_id == L"organize") {
       OrganizeVirtual(false, false);
     } else if (tool_id == L"note") {
-      OpenNotes();
+      OpenNotes();  // 禁用拦截+toast 在 OpenNotes 统一口径（F2-8）
     } else if (tool_id == L"calculator") {
+      if (!prefs_.calculator_enabled) {
+        ShowToast(Tr("toast_calculator_disabled"));
+        return;
+      }
       OpenCalculator();
     } else if (tool_id == L"record") {
       if (IsScreenRecording()) {
@@ -2388,6 +2398,26 @@ std::vector<std::wstring> App::ReregisterHotkeys() {
     if (k.vk == 0) {
       continue;  // unbound — shown in settings for user to assign
     }
+    // 内部重复检测（F2-16）：与更早动作同 chord 时第二个注册必
+    // 失败并误走 fallback，改为直接点名冲突动作、不注册不 fallback。
+    bool internal_dup = false;
+    for (size_t j = 0; j < i; ++j) {
+      if (hotkeys_[j].vk == k.vk && hotkeys_[j].modifiers == k.modifiers) {
+        live_hotkeys_[i].modifiers = 0;
+        live_hotkeys_[i].vk = 0;
+        conflicts.push_back(TrFmt("toast_hotkey_internal_dup", k.label,
+                                  hotkeys_[j].label,
+                                  FormatHotkey(k.modifiers, k.vk)));
+        LogLine(L"[hotkey] internal duplicate %s vs %s (%s)",
+                WidenUtf8(k.id).c_str(), WidenUtf8(hotkeys_[j].id).c_str(),
+                FormatHotkey(k.modifiers, k.vk).c_str());
+        internal_dup = true;
+        break;
+      }
+    }
+    if (internal_dup) {
+      continue;
+    }
     const int hid = static_cast<int>(kHotkeyBase + i);
     bool ok = RegisterHotKey(message_hwnd_, hid, k.modifiers | MOD_NOREPEAT,
                              k.vk);
@@ -2626,8 +2656,8 @@ void App::DispatchHotkey(const std::string& id) {
     if (max_pins < 1) {
       max_pins = 1;
     }
-    if (max_pins > 8) {
-      max_pins = 8;
+    if (max_pins > 5) {
+      max_pins = 5;
     }
 
     // 1. 若剪贴板有全新的图片内容（来自外部复制），优先贴出剪贴板图片
@@ -3089,8 +3119,8 @@ bool App::PinImage(const std::wstring& path) {
   if (max_pins < 1) {
     max_pins = 1;
   }
-  if (max_pins > 8) {
-    max_pins = 8;
+  if (max_pins > 5) {
+    max_pins = 5;
   }
   while (static_cast<int>(pins_img_.size()) >= max_pins) {
     if (pins_img_.front()) {
@@ -3676,7 +3706,11 @@ void App::DispatchSettingsCommand(const std::wstring& id) {
   } else if (id == L"language") {
     ApplyUiLanguage();
   } else if (id == L"calculator") {
-    OpenCalculator();
+    if (!prefs_.calculator_enabled) {
+      ShowToast(Tr("toast_calculator_disabled"));
+    } else {
+      OpenCalculator();
+    }
   } else if (id == L"cleanup") {
     RunNativeCleanup(owner);
   } else if (id == L"copy_data") {
@@ -4374,7 +4408,9 @@ void App::PushHotkeyState() {
   // Hidden/never-opened settings: the full BuildStateJson + ExecuteScript push
   // would be built and thrown away (PushState only sets push_pending_ when no
   // WebView). Mark dirty and flush on Show()/OnReady instead.
-  if (!settings_.IsWebReady()) {
+  // 隐藏挂起同样只置 dirty（C-P1-1）：IsWebReady 在打开过一次后
+  // 恒真，旧守卫挡不住隐藏推送唤醒挂起页。Show 时 OnShown flush。
+  if (!settings_.IsWebReady() || !settings_.IsOpen()) {
     settings_hotkey_dirty_ = true;
     return;
   }
@@ -4426,7 +4462,9 @@ void App::PushExtensionSettings() {
   // base64), reads whitelist/page_folders and serializes the whole state JSON
   // — all to be dropped by PushState when no WebView is ready. Mark dirty;
   // Show()/OnReady flushes the real state.
-  if (!settings_.IsWebReady()) {
+  if (!settings_.IsWebReady() || !settings_.IsOpen()) {
+    // 隐藏时不构建 ExtState（枚举音频设备/快照卡编码等），只置
+    // dirty，Show 时 OnShown flush 最新状态（C-P1-1）。
     settings_ext_dirty_ = true;
     return;
   }
@@ -4455,6 +4493,38 @@ void App::PushExtensionSettings() {
   // Always show install-dir defaults in placeholders (not a corrupt override).
   ext.notepad_folder_default = JoinPath(ExeDir(), L"笔记");
   ext.record_dir_default = JoinPath(ExeDir(), L"录屏");
+  // 扩展卡摘要探针（F2-11）：有效目录实际存在才显示路径；
+  // DeskNote 快捷方式按 SyncDeskNoteShortcuts 的落点实探。
+  {
+    auto dir_exists = [](const std::wstring& path) {
+      const DWORD attrs = GetFileAttributesW(path.c_str());
+      return attrs != INVALID_FILE_ATTRIBUTES &&
+             (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    };
+    auto file_exists = [](const std::wstring& path) {
+      return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    };
+    ext.notepad_folder_exists = dir_exists(
+        ext.notepad_folder.empty() ? ext.notepad_folder_default
+                                   : ext.notepad_folder);
+    ext.record_dir_exists = dir_exists(ext.record_dir.empty()
+                                           ? ext.record_dir_default
+                                           : ext.record_dir);
+    PWSTR raw = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &raw)) &&
+        raw) {
+      ext.desknote_shortcut_desktop =
+          file_exists(JoinPath(raw, L"DeskNote.lnk"));
+      CoTaskMemFree(raw);
+      raw = nullptr;
+    }
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &raw)) &&
+        raw) {
+      ext.desknote_shortcut_start_menu = file_exists(
+          JoinPath(JoinPath(raw, L"DeskTidy"), L"DeskNote.lnk"));
+      CoTaskMemFree(raw);
+    }
+  }
   ext.page_folders.clear();
   for (const auto& f : LoadPageFolders()) {
     SettingsWindow::ExtState::PageFolder row;
@@ -5898,9 +5968,21 @@ void App::ImportPrefs() {
             L"配置已导入，部分选项可能需要重启生效。", MistMsgTone::Info);
 }
 
-void App::OpenNotes() { LaunchOrFocusDeskNote(); }
+void App::OpenNotes() {
+  // 入口开关统一为功能禁用（F2-8）：热键/CLI/public_host/灵动岛/
+  // 围栏/托盘全部经此，禁用时拦截+toast，不再静默打开。
+  if (!prefs_.notepad_enabled) {
+    ShowToast(Tr("toast_desknote_disabled"));
+    return;
+  }
+  LaunchOrFocusDeskNote();
+}
 
 void App::OpenPathsInNotes(const std::vector<std::wstring>& paths) {
+  if (!prefs_.notepad_enabled) {
+    ShowToast(Tr("toast_desknote_disabled"));
+    return;
+  }
   LaunchOrFocusDeskNote(paths);
 }
 
@@ -6458,7 +6540,9 @@ void App::SyncPageChrome() {
     std::vector<DynamicIsland::ToolEntry> island_tools;
     island_tools.push_back({L"search", L"搜索"});
     island_tools.push_back({L"organize", L"整理"});
-    island_tools.push_back({L"note", L"笔记"});
+    if (prefs_.notepad_enabled) {
+      island_tools.push_back({L"note", L"笔记"});
+    }
     if (prefs_.calculator_enabled && prefs_.calculator_on_bar) {
       island_tools.push_back({L"calculator", L"计算器"});
     }
@@ -9080,7 +9164,9 @@ void App::SetPage(int page) {
     std::vector<DynamicIsland::ToolEntry> island_tools;
     island_tools.push_back({L"search", L"搜索"});
     island_tools.push_back({L"organize", L"整理"});
-    island_tools.push_back({L"note", L"笔记"});
+    if (prefs_.notepad_enabled) {
+      island_tools.push_back({L"note", L"笔记"});
+    }
     if (prefs_.calculator_enabled && prefs_.calculator_on_bar) {
       island_tools.push_back({L"calculator", L"计算器"});
     }
@@ -10386,22 +10472,66 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
   const UINT s_msg_shared_session = VaultHttpSharedSessionMessage();
   if (s_msg_shared_session != 0 && msg == s_msg_shared_session) {
     if (static_cast<DWORD>(wparam) != GetCurrentProcessId()) {
-      // 来自 DeskNote / DeskTerm 等同源程序的登录/登出广播。先记下
-      // 上次已知账号，再清旧内存密钥并按最新磁盘会话同步：Clear 会
-      // 失效会话缓存，之后 GetMasterKey 只会恢复新会话 DPAPI 里的
-      // 主密钥（浏览器登录等无主密钥场景返回空）。
+      // 广播伪造缓解①（F2-14）：会话文件未变（指纹相同）的重复/
+      // 伪造广播 no-op；状态以文件现值为准，不信任种类字段。
+      const uint64_t fingerprint = VaultHttpSessionFileFingerprint();
+      if (g_last_session_fingerprint_init &&
+          fingerprint == g_last_session_fingerprint) {
+        return 0;
+      }
+      g_last_session_fingerprint_init = true;
+      g_last_session_fingerprint = fingerprint;
+      VaultHttpInvalidateSessionCache();
       const std::wstring prev_login =
           g_last_known_account_login_init ? g_last_known_account_login
                                           : std::wstring();
-      VaultHttpClearMasterKey();
       const std::wstring now_login = CurrentAccountLogin();
+      // 真跃迁判定（F2-14）：规范化账号变化才是登出/登录/换号；
+      // 同账号 token 轮换/重登录/解锁不是跃迁，不误报、不无谓
+      // 清主密钥（GetMasterKey 自带 token 不匹配清理）。
+      const bool account_changed =
+          VaultNormalizeAccount(prev_login) !=
+          VaultNormalizeAccount(now_login);
+      if (lparam == kVaultSessionChangeMetadata && !account_changed) {
+        // 非身份变更（B-P1-1/F2-5）：轻量刷新 UI——设置页隐藏时
+        // PushExtensionSettings 只置 dirty 不唤醒；验证器可见时
+        // Reload 反映兄弟进程解锁。绝不清主密钥/队列。
+        g_last_known_account_login = now_login;
+        g_last_known_account_login_init = true;
+        if (self->totp_widget_.Hwnd() && self->prefs_.totp_panel_open) {
+          std::vector<BYTE> key = VaultHttpGetMasterKey();
+          self->totp_widget_.Reload(key);
+          if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        }
+        self->PushExtensionSettings();
+        return 0;
+      }
+      if (!account_changed) {
+        // identity 广播但账号未变（同账号重登录/token 轮换）：
+        // 轻量同步，不 toast、不清主密钥、不隐藏验证器。
+        g_last_known_account_login = now_login;
+        g_last_known_account_login_init = true;
+        if (!now_login.empty() && self->totp_widget_.Hwnd()) {
+          std::vector<BYTE> key = VaultHttpGetMasterKey();
+          self->totp_widget_.Reload(key);
+          if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+        }
+        self->PushExtensionSettings();
+        return 0;
+      }
+      // 真跃迁：先清旧内存密钥再按最新磁盘会话同步：Clear 会
+      // 失效会话缓存，之后 GetMasterKey 只会恢复新会话 DPAPI 里的
+      // 主密钥（浏览器登录等无主密钥场景返回空）。
+      VaultHttpClearMasterKey();
       // 被动登出 / 换号 toast 一句；同账号 token 轮换或解锁广播
       // （login 不变）不 toast 防刷屏；未登录→登录是对方窗口的
       // 主动操作，那边已有成功提示，这里不重复。
       if (!prev_login.empty() && now_login.empty()) {
         ShowToast(Tr("toast_account_signed_out_elsewhere"));
       } else if (!prev_login.empty() && !now_login.empty() &&
-                 now_login != prev_login) {
+                 VaultNormalizeAccount(now_login) !=
+                     VaultNormalizeAccount(prev_login)) {
+        // 账号比较规范化：A→a 不报换号。
         ShowToast(TrFmt("toast_account_switched", now_login));
       }
       g_last_known_account_login = now_login;
@@ -11092,16 +11222,25 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         }
 
         HMENU ext = CreatePopupMenu();
-        // DeskNote is a separate exe; tray entry stays (shortcuts gated by prefs).
-        AppendMenuW(ext, MF_STRING, 2, Tr("notes").c_str());
+        // 托盘入口看扩展开关：DeskNote 禁用时不显示笔记入口。
+        if (self->prefs_.notepad_enabled) {
+          AppendMenuW(ext, MF_STRING, 2, Tr("notes").c_str());
+        }
         if (self->prefs_.calculator_enabled) {
           AppendMenuW(ext, MF_STRING, 32, Tr("calculator").c_str());
         }
+        // SSH 终端托盘入口（F2-16）：仅启用时显示。
+        if (self->prefs_.ssh_terminal_enabled) {
+          AppendMenuW(ext, MF_STRING, 47, Tr("tray_ssh_terminal").c_str());
+        }
         AppendMenuW(ext, MF_STRING, 4, Tr("search").c_str());
         AppendMenuW(ext, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(ext, MF_STRING, 42, Tr("tray_authenticator").c_str());
-        AppendMenuW(ext, MF_STRING, 43,
-                    Tr("tray_authenticator_add").c_str());
+        // 验证器禁用时托盘不显示入口，更不自动启用功能开关。
+        if (self->prefs_.totp_widget_enabled) {
+          AppendMenuW(ext, MF_STRING, 42, Tr("tray_authenticator").c_str());
+          AppendMenuW(ext, MF_STRING, 43,
+                      Tr("tray_authenticator_add").c_str());
+        }
         // 账号项：未登录只保留克制的「登录云同步…」入口；已登录带
         // 账号名与解锁态（点击仍是解锁/切换账号），并另加
         // 「退出登录…」走 LogoutTotpAccount 的统一确认。菜单 id 46
@@ -11179,7 +11318,14 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
             self->OrganizeVirtual();
             break;
           case 32:
-            OpenCalculator();
+            if (!self->prefs_.calculator_enabled) {
+              ShowToast(Tr("toast_calculator_disabled"));
+            } else {
+              OpenCalculator();
+            }
+            break;
+          case 47:
+            self->OpenSshTerminal();
             break;
           case 42:
             self->ToggleTotpWidget();
@@ -11702,13 +11848,13 @@ void App::LogoutTotpAccount() {
     PushExtensionSettings();
     return;
   }
-  // 统一退出确认（三进程同文案要素）。MistConfirm 主按钮为现有
-  // 机制固定的「确定/取消」（mist_msg.cpp，danger 才是「删除」），
-  // 标题「退出登录」+ 正文写明当前账号与三处同时退出。
+  // 统一退出确认（三进程同文案要素）。主按钮自定义为「退出登录」
+  // （MistMsgLabels），标题同名 + 正文写明当前账号与三处同时退出。
   HWND owner = settings_.IsOpen() ? settings_.Hwnd() : message_hwnd_;
+  const std::wstring logout_label = Tr("account_logout_button");
   if (!MistConfirm(owner, Tr("account_logout_confirm_title").c_str(),
                    TrFmt("account_logout_confirm_body", login).c_str(),
-                   MistMsgTone::Warn)) {
+                   MistMsgTone::Warn, false, {logout_label.c_str()})) {
     return;  // 取消：不登出，状态不变
   }
   // 确认框模态期间状态可能变化（导入启动 / 其他窗口换号）：复检，
@@ -11721,15 +11867,22 @@ void App::LogoutTotpAccount() {
     ShowToast(Tr("toast_totp_importing_logout"));
     return;
   }
-  if (CurrentAccountLogin() != login) {
+  if (VaultNormalizeAccount(CurrentAccountLogin()) !=
+      VaultNormalizeAccount(login)) {  // A→a 不算换号
     RememberCurrentAccountLogin();
     PushExtensionSettings();
     return;
   }
-  // VaultHttpLogout 内部清在线笔记待上传队列镜像与磁盘缓存正文
-  // （vault_http.cpp ClearOnlineNoteLocalFiles），运行中的 DeskNote
-  // 再经共享会话广播清内存队列/缓存。
-  VaultHttpLogout();
+  // 期望账号登出（F2-15）：锁内比对，确认后最后一瞬换号/锁
+  // 不可用时不删新会话、不宣称已登出。成功时内部清在线笔记
+  // 待上传队列镜像与磁盘缓存正文（ClearOnlineNoteLocalFiles），
+  // 运行中的 DeskNote 再经共享会话广播清内存队列/缓存。
+  if (!VaultHttpLogoutExpected(login)) {
+    RememberCurrentAccountLogin();
+    PushExtensionSettings();
+    ShowToast(Tr("toast_logout_failed"));
+    return;
+  }
   VaultHttpClearMasterKey();
   if (totp_widget_.Hwnd()) {
     totp_widget_.Hide();
@@ -11769,10 +11922,10 @@ void App::ToggleTotpWidget(bool keyboard) {
   // 早期把两者混成一个字段，导致点一下入口收起面板就等于关掉功能，
   // Dock 上的「验证器」图标也会在下次刷新 chrome 时消失。
   if (!prefs_.totp_widget_enabled) {
-    // 入口不该出现；若被兜底调用到这里，顺手把功能打开以保持自洽。
-    prefs_.totp_widget_enabled = true;
-    SavePrefsChecked();
-    SyncPageChrome();
+    // 功能开关只由设置页勾选决定：托盘/热键等兜底入口不自动启用，
+    // 明示已禁用（与录屏/计算器/DeskNote 入口同口径）。
+    ShowToast(Tr("toast_totp_disabled"));
+    return;
   }
 
   if (totp_widget_.IsVisible()) {
@@ -12004,9 +12157,12 @@ void App::ExportTotpQr(HWND owner_hint) {
           msg += L"\n二维码含账号密钥：拿到图片的人就能生成验证码，"
                  L"等同于密码。不要分享，不要上传网盘或聊天软件；"
                  L"导入完成后请妥善保管或删除图片。\n\n是否继续？";
-          // Warn 而非 Danger：Danger 的确认按钮文案是「删除」。
+          // Danger + 自定义主按钮文案（非删除不误显「删除」），
+          // 默认焦点落在取消，防回车误导出密钥二维码。
+          const std::wstring export_label = Tr("totp_export_continue_button");
           if (!MistConfirm(dlg_owner, L"导出验证器二维码", msg.c_str(),
-                           MistMsgTone::Warn, dlg_topmost)) {
+                           MistMsgTone::Danger, dlg_topmost,
+                           {export_label.c_str()})) {
             return;
           }
 

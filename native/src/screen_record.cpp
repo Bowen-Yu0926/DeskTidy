@@ -77,6 +77,12 @@ std::vector<HWND> g_borders;
 RECT g_capture_rc{};
 bool g_capture_rc_set = false;
 std::wstring g_out_path;  // current (segment) output path
+// %TEMP%\dtff_seg_*.err capturing the live segment's ffmpeg stderr
+// (AUDIT7 F3): segment stderr used to go to NUL, so a segment that
+// died on a device/encoder error left no trace anywhere. The tail is
+// logged when the segment finalizes; the dtff_ prefix is also what
+// uninstall cleanup sweeps if we crash before that.
+std::wstring g_seg_err_path;
 bool g_class_reg = false;
 bool g_border_class_reg = false;
 bool g_paused = false;
@@ -279,23 +285,42 @@ void ClearRecordState() {
 // (the reader unescapes them).
 std::string JsonEscapeUtf8(const std::string& s) { return EscapeJsonUtf8(s); }
 
-void WriteRecordState() {
-  if ((g_proc_pid == 0 || g_out_path.empty()) && g_segments.empty()) {
-    return;
-  }
+// One screen_record_state.json payload. recover_failures counts
+// consecutive failed crash-recovery attempts for THIS recording
+// (AUDIT7 F3): recovery used to clear the state file on first
+// failure, orphaning the segments with no retry. Now the state is
+// kept (and the count persisted) until the 3rd failure, so a
+// transient cause (ffmpeg briefly missing, output volume unmounted)
+// gets retried on the next launch instead of silently giving up.
+struct RecordStateSnapshot {
+  DWORD pid = 0;
+  std::wstring output;
+  std::wstring exe;
+  ULONGLONG create_ms = 0;
+  ULONGLONG started_at = 0;
+  ULONGLONG last_beat = 0;
+  std::wstring out_dir;
+  std::wstring stem;
+  std::vector<std::wstring> segments;
+  int recover_failures = 0;
+};
+constexpr int kMaxRecoverFailures = 3;
+
+void WriteRecordStateSnapshot(const RecordStateSnapshot& s) {
   std::ostringstream out;
-  out << "{\n  \"pid\": " << g_proc_pid << ",\n  \"output\": \""
-      << JsonEscapeUtf8(NarrowUtf8(g_out_path)) << "\",\n  \"exe\": \""
-      << JsonEscapeUtf8(NarrowUtf8(g_cmd.ff)) << "\",\n  \"create_time_ms\": "
-      << g_proc_create_ms << ",\n  \"started_at\": " << g_started_at
-      << ",\n  \"last_beat\": " << g_last_beat << ",\n  \"out_dir\": \""
-      << JsonEscapeUtf8(NarrowUtf8(g_cmd.out_dir)) << "\",\n  \"stem\": \""
-      << JsonEscapeUtf8(NarrowUtf8(g_cmd.stem)) << "\",\n  \"segments\": [";
-  for (size_t i = 0; i < g_segments.size(); ++i) {
+  out << "{\n  \"pid\": " << s.pid << ",\n  \"output\": \""
+      << JsonEscapeUtf8(NarrowUtf8(s.output)) << "\",\n  \"exe\": \""
+      << JsonEscapeUtf8(NarrowUtf8(s.exe)) << "\",\n  \"create_time_ms\": "
+      << s.create_ms << ",\n  \"started_at\": " << s.started_at
+      << ",\n  \"last_beat\": " << s.last_beat << ",\n  \"out_dir\": \""
+      << JsonEscapeUtf8(NarrowUtf8(s.out_dir)) << "\",\n  \"stem\": \""
+      << JsonEscapeUtf8(NarrowUtf8(s.stem)) << "\",\n  \"recover_failures\": "
+      << s.recover_failures << ",\n  \"segments\": [";
+  for (size_t i = 0; i < s.segments.size(); ++i) {
     if (i) {
       out << ", ";
     }
-    out << "\"" << JsonEscapeUtf8(NarrowUtf8(g_segments[i])) << "\"";
+    out << "\"" << JsonEscapeUtf8(NarrowUtf8(s.segments[i])) << "\"";
   }
   out << "]\n}\n";
   // 每 2 秒心跳重写一次；普通 ofstream 在进程被杀时可能留下 0 字节文件，
@@ -303,10 +328,29 @@ void WriteRecordState() {
   AtomicWriteUtf8File(RecordStatePath(), out.str(), false);
 }
 
+void WriteRecordState() {
+  if ((g_proc_pid == 0 || g_out_path.empty()) && g_segments.empty()) {
+    return;
+  }
+  RecordStateSnapshot s;
+  s.pid = g_proc_pid;
+  s.output = g_out_path;
+  s.exe = g_cmd.ff;
+  s.create_ms = g_proc_create_ms;
+  s.started_at = g_started_at;
+  s.last_beat = g_last_beat;
+  s.out_dir = g_cmd.out_dir;
+  s.stem = g_cmd.stem;
+  s.segments = g_segments;
+  s.recover_failures = 0;  // a live recording has no recovery debt
+  WriteRecordStateSnapshot(s);
+}
+
 bool ReadRecordState(DWORD* pid, std::wstring* output, std::wstring* exe,
                      ULONGLONG* create_ms, std::wstring* out_dir,
                      std::wstring* stem, std::vector<std::wstring>* segments,
-                     ULONGLONG* started_at, ULONGLONG* last_beat) {
+                     ULONGLONG* started_at, ULONGLONG* last_beat,
+                     int* recover_failures = nullptr) {
   std::ifstream in(RecordStatePath(), std::ios::binary);
   if (!in) {
     return false;
@@ -381,6 +425,11 @@ bool ReadRecordState(DWORD* pid, std::wstring* output, std::wstring* exe,
   if (last_beat && find_num("last_beat", &lb)) {
     *last_beat = lb;
   }
+  if (recover_failures) {
+    ULONGLONG rf = 0;
+    *recover_failures =
+        find_num("recover_failures", &rf) ? static_cast<int>(rf) : 0;
+  }
   find_str("out_dir", out_dir);
   find_str("stem", stem);
   if (segments) {
@@ -431,7 +480,12 @@ std::wstring SegmentPath(int index) {
 }
 
 std::wstring BuildCmd(const std::wstring& out_path, bool timed) {
-  std::wstring cmd = L"\"" + g_cmd.ff + L"\" -y -f gdigrab -framerate " +
+  // -nostats -loglevel warning: stderr goes to a temp file whose tail
+  // is logged at finalize (AUDIT7 F3) — progress stats would bloat it
+  // by megabytes per hour and bury the actual error.
+  std::wstring cmd = L"\"" + g_cmd.ff +
+                     L"\" -y -nostats -loglevel warning -f gdigrab "
+                     L"-framerate " +
                      std::to_wstring(g_cmd.fps) + g_cmd.region + L" -i desktop" +
                      g_cmd.audio_in;
   if (timed && g_cmd.seconds > 0) {
@@ -1039,6 +1093,59 @@ bool PickRecordMonitor(HWND owner, const std::vector<MonitorInfo>& mons,
   return true;
 }
 
+// Log the tail of a finished segment's ffmpeg stderr file, then
+// delete it. Only the last ~1.5KB is logged (warnings/errors; stats
+// are suppressed in BuildCmd) and only when there is something to
+// say — a clean segment with an empty file stays silent. A non-zero
+// exit or an empty segment file always logs, even with no stderr.
+void LogSegmentStderrTail(const std::wstring& err_path, DWORD exit_code,
+                          const std::wstring& seg_path) {
+  if (err_path.empty()) {
+    return;
+  }
+  std::string tail;
+  HANDLE f = CreateFileW(err_path.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f != INVALID_HANDLE_VALUE) {
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 0) {
+      const LONGLONG want =
+          size.QuadPart > 1536 ? 1536 : size.QuadPart;
+      LARGE_INTEGER off{};
+      off.QuadPart = size.QuadPart - want;
+      SetFilePointerEx(f, off, nullptr, FILE_BEGIN);
+      char buf[1536];
+      DWORD got = 0;
+      if (ReadFile(f, buf, static_cast<DWORD>(want), &got, nullptr) &&
+          got > 0) {
+        tail.assign(buf, got);
+      }
+    }
+    CloseHandle(f);
+  }
+  DeleteFileW(err_path.c_str());
+  ULONGLONG seg_bytes = 0;
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (GetFileAttributesExW(seg_path.c_str(), GetFileExInfoStandard,
+                           &fad)) {
+    seg_bytes = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) |
+                fad.nFileSizeLow;
+  }
+  if (tail.empty() && exit_code == 0 && seg_bytes > 0) {
+    return;
+  }
+  for (char& c : tail) {
+    if (c == '\r' || c == '\n') {
+      c = ' ';
+    }
+  }
+  LogLineA("[record] segment exit=%lu bytes=%llu stderr tail: %s",
+           static_cast<unsigned long>(exit_code),
+           static_cast<unsigned long long>(seg_bytes),
+           tail.empty() ? "(empty)" : tail.c_str());
+}
+
 bool SpawnSegment(int index, bool timed) {
   const std::wstring seg_path = SegmentPath(index);
   const std::wstring cmd = BuildCmd(seg_path, timed);
@@ -1055,13 +1162,37 @@ bool SpawnSegment(int index, bool timed) {
   HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  // Segment stderr → %TEMP%\dtff_seg_*.err (tail logged at finalize,
+  // AUDIT7 F3). Fall back to NUL if the temp file cannot be created —
+  // recording must not fail over a diagnostic channel.
+  std::wstring err_path;
+  HANDLE err_file = INVALID_HANDLE_VALUE;
+  {
+    wchar_t tmp[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, tmp) > 0) {
+      wchar_t err_name[MAX_PATH] = {};
+      swprintf_s(err_name, L"dtff_seg_%lu_%d_%lu.err",
+                 GetCurrentProcessId(), index, GetTickCount());
+      err_path = JoinPath(tmp, err_name);
+      err_file = CreateFileW(err_path.c_str(), GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (err_file == INVALID_HANDLE_VALUE) {
+        err_path.clear();
+      }
+    }
+  }
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
   si.hStdInput = rd;
   si.hStdOutput = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_OUTPUT_HANDLE);
-  si.hStdError = (nul != INVALID_HANDLE_VALUE) ? nul : GetStdHandle(STD_ERROR_HANDLE);
+  si.hStdError = (err_file != INVALID_HANDLE_VALUE)
+                     ? err_file
+                     : ((nul != INVALID_HANDLE_VALUE)
+                            ? nul
+                            : GetStdHandle(STD_ERROR_HANDLE));
   // AUDIT2 P0-1: isolate ffmpeg in a KILL_ON_JOB_CLOSE job so a crash /
   // force-kill of DeskTidy cannot leave it recording screen+mic as an
   // orphan. Suspended spawn → assign → resume leaves no unisolated
@@ -1079,6 +1210,10 @@ bool SpawnSegment(int index, bool timed) {
     if (nul != INVALID_HANDLE_VALUE) {
       CloseHandle(nul);
     }
+    if (err_file != INVALID_HANDLE_VALUE) {
+      CloseHandle(err_file);
+      DeleteFileW(err_path.c_str());
+    }
     CloseHandle(rd);
     CloseHandle(wr);
     return false;
@@ -1093,6 +1228,10 @@ bool SpawnSegment(int index, bool timed) {
     if (nul != INVALID_HANDLE_VALUE) {
       CloseHandle(nul);
     }
+    if (err_file != INVALID_HANDLE_VALUE) {
+      CloseHandle(err_file);
+      DeleteFileW(err_path.c_str());
+    }
     CloseHandle(rd);
     CloseHandle(wr);
     return false;
@@ -1100,9 +1239,13 @@ bool SpawnSegment(int index, bool timed) {
   if (nul != INVALID_HANDLE_VALUE) {
     CloseHandle(nul);
   }
+  if (err_file != INVALID_HANDLE_VALUE) {
+    CloseHandle(err_file);  // child holds its own inherited handle
+  }
   CloseHandle(rd);
   CloseHandle(pi.hThread);
   g_out_path = seg_path;
+  g_seg_err_path = err_path;
   g_stdin_wr = wr;
   g_proc = pi.hProcess;
   if (g_job) {
@@ -1129,6 +1272,7 @@ bool SpawnSegment(int index, bool timed) {
 }
 
 void FinalizeCurrentSegment() {
+  DWORD seg_exit = 0;
   if (g_proc) {
     if (g_stdin_wr) {
       DWORD written = 0;
@@ -1145,12 +1289,15 @@ void FinalizeCurrentSegment() {
       TerminateProcess(g_proc, 0);
       WaitForSingleObject(g_proc, 2000);
     }
+    GetExitCodeProcess(g_proc, &seg_exit);
     CloseHandle(g_proc);
     g_proc = nullptr;
     g_proc_pid = 0;
     g_proc_create_ms = 0;
     g_adopted = false;
   }
+  LogSegmentStderrTail(g_seg_err_path, seg_exit, g_out_path);
+  g_seg_err_path.clear();
   // After the process handle: the segment ffmpeg has exited (or was
   // terminated above), so KILL_ON_JOB_CLOSE has nothing live to kill —
   // and if it somehow survived terminate+wait, closing the job is the
@@ -1710,19 +1857,42 @@ std::wstring MergeInterruptedRecording(const std::wstring& exe,
 bool RecoverDeadRecord(const std::wstring& exe, const std::wstring& out_dir,
                        const std::wstring& stem,
                        const std::vector<std::wstring>& segs,
-                       ULONGLONG started_at, ULONGLONG last_beat) {
+                       ULONGLONG started_at, ULONGLONG last_beat,
+                       const RecordStateSnapshot& snapshot) {
   const std::wstring final =
       MergeInterruptedRecording(exe, out_dir, stem, segs, started_at,
                                 last_beat);
   if (final.empty()) {
     LogLineA("[record] interrupted merge failed — keeping segments");
-    if (!g_recovery_abandoned.load()) {
-      ClearRecordState();
+    if (g_recovery_abandoned.load()) {
+      // Exiting mid-recovery: keep the state file untouched (no
+      // failure counted) so the next launch retries.
+      PostRecordToast(
+          TrFmt("record_recover_failed", JoinPath(out_dir, stem)));
+      return false;
     }
-    // If the process is exiting mid-recovery, keep the state file so the
-    // next launch retries instead of orphaning the segments silently.
-    PostRecordToast(L"上次录制恢复失败，分段已保留：" +
-                    JoinPath(out_dir, stem));
+    // AUDIT7 F3: keep the state file and persist the failure count;
+    // only the kMaxRecoverFailures-th consecutive failure clears it
+    // (segments stay either way for manual recovery). Clearing on
+    // first failure orphaned segments whenever the cause was
+    // transient (ffmpeg missing, output volume not yet mounted).
+    const int failures = snapshot.recover_failures + 1;
+    if (failures < kMaxRecoverFailures) {
+      RecordStateSnapshot retry = snapshot;
+      retry.recover_failures = failures;
+      WriteRecordStateSnapshot(retry);
+      LogLineA("[record] recovery failure %d/%d — state kept for retry",
+               failures, kMaxRecoverFailures);
+      PostRecordToast(TrFmt("record_recover_retry",
+                            std::to_wstring(failures),
+                            JoinPath(out_dir, stem)));
+    } else {
+      ClearRecordState();
+      LogLineA("[record] recovery failure %d/%d — giving up, segments kept",
+               failures, kMaxRecoverFailures);
+      PostRecordToast(
+          TrFmt("record_recover_giveup", JoinPath(out_dir, stem)));
+    }
     return false;
   }
   ClearRecordState();
@@ -1772,6 +1942,19 @@ bool ApplyRecordKeepName(std::wstring* path, const std::wstring& stem_in) {
   const std::wstring dest = dir + stem + ext;
   if (_wcsicmp(dest.c_str(), path->c_str()) == 0) {
     return true;
+  }
+  // Collision: the typed name belongs to another file (usually an
+  // earlier recording). Confirm before replacing it — this used to
+  // overwrite silently via MOVEFILE_REPLACE_EXISTING (AUDIT7 F3).
+  if (GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    const std::wstring msg = TrFmt("record_rename_collision", dest);
+    if (!MistConfirm(nullptr, Tr("record_title").c_str(), msg.c_str(),
+                     MistMsgTone::Warn,
+                     /*topmost=*/true)) {
+      LogLine(L"[record] rename collision declined, keeping %s",
+              path->c_str());
+      return true;  // keep original path
+    }
   }
   // Never delete the destination before the move: if the user typed the name
   // of another recording and the move then fails, both files are lost.
@@ -1987,6 +2170,8 @@ void FinalizeAndMergeAsync() {
   HANDLE stdin_wr = g_stdin_wr;
   bool adopted = g_adopted;
   std::wstring out_path = std::move(g_out_path);
+  std::wstring seg_err_path = std::move(g_seg_err_path);
+  g_seg_err_path.clear();
   std::vector<std::wstring> segments = std::move(g_segments);
   RecCmd cmd = g_cmd;
 
@@ -2014,6 +2199,7 @@ void FinalizeAndMergeAsync() {
   g_merging.store(true);
   g_merge_thread = std::thread([proc, job, stdin_wr, adopted,
                                      out_path = std::move(out_path),
+                                     seg_err_path = std::move(seg_err_path),
                                      segments = std::move(segments),
                                      cmd = std::move(cmd)]() mutable {
     if (proc) {
@@ -2031,7 +2217,12 @@ void FinalizeAndMergeAsync() {
         TerminateProcess(proc, 0);
         WaitForSingleObject(proc, 2000);
       }
+      DWORD seg_exit = 0;
+      GetExitCodeProcess(proc, &seg_exit);
       CloseHandle(proc);
+      LogSegmentStderrTail(seg_err_path, seg_exit, out_path);
+    } else if (!seg_err_path.empty()) {
+      DeleteFileW(seg_err_path.c_str());
     }
     // Job closes only now that ffmpeg has exited (or been terminated):
     // closing it earlier would KILL_ON_JOB_CLOSE a segment that is
@@ -2098,6 +2289,35 @@ bool StartRecording(HWND owner) {
   g_cmd.seconds = prefs.record_seconds;
   g_cmd.max_mb = prefs.record_max_mb;
   g_cmd.out_dir = ResolveOutDir(prefs);
+
+  // Pre-flight free-space check on the target volume (AUDIT7 F3): a
+  // recording that fills the disk mid-session dies inside ffmpeg with
+  // a truncated segment; warn while the user can still free space or
+  // pick another folder. Threshold: the configured size cap when set,
+  // else a 512MiB floor (roughly 4+ minutes even at high bitrate).
+  // Query failure (network path quirks) never blocks recording.
+  {
+    ULARGE_INTEGER free_bytes{};
+    if (GetDiskFreeSpaceExW(g_cmd.out_dir.c_str(), &free_bytes, nullptr,
+                            nullptr)) {
+      const ULONGLONG need =
+          g_cmd.max_mb > 0
+              ? static_cast<ULONGLONG>(g_cmd.max_mb) * 1024 * 1024
+              : 512ull * 1024 * 1024;
+      if (free_bytes.QuadPart < need) {
+        wchar_t gb[32];
+        swprintf_s(gb, L"%.1f",
+                   static_cast<double>(free_bytes.QuadPart) /
+                       (1024.0 * 1024.0 * 1024.0));
+        if (!MistConfirm(owner, Tr("record_title").c_str(),
+                         TrFmt("record_low_disk", gb).c_str(),
+                         MistMsgTone::Warn)) {
+          g_cmd = RecCmd{};
+          return false;
+        }
+      }
+    }
+  }
 
   SYSTEMTIME st{};
   GetLocalTime(&st);
@@ -2341,9 +2561,10 @@ bool AdoptOrphanScreenRecord() {
   ULONGLONG create_ms = 0;
   ULONGLONG started_at = 0;
   ULONGLONG last_beat = 0;
+  int recover_failures = 0;
   std::vector<std::wstring> segs;
   if (!ReadRecordState(&pid, &output, &exe, &create_ms, &out_dir, &stem,
-                        &segs, &started_at, &last_beat)) {
+                        &segs, &started_at, &last_beat, &recover_failures)) {
     return false;
   }
   // Derive stem/out_dir from output when the state predates those fields.
@@ -2391,9 +2612,23 @@ bool AdoptOrphanScreenRecord() {
   }
   LogLine(L"[record] orphan pid=%lu — recovering segments in background",
           pid);
+  // Snapshot for the failure-count rewrite (AUDIT7 F3): the original
+  // output/segments split must round-trip, not the merged all_segs.
+  RecordStateSnapshot snapshot;
+  snapshot.pid = pid;
+  snapshot.output = output;
+  snapshot.exe = exe;
+  snapshot.create_ms = create_ms;
+  snapshot.started_at = started_at;
+  snapshot.last_beat = last_beat;
+  snapshot.out_dir = out_dir;
+  snapshot.stem = stem;
+  snapshot.segments = segs;
+  snapshot.recover_failures = recover_failures;
   try {
     g_recovery_thread = std::thread([pid, exe, out_dir, stem, all_segs,
-                                     create_ms, started_at, last_beat]() {
+                                     create_ms, started_at, last_beat,
+                                     snapshot]() {
       struct RecoveringGuard {
         ~RecoveringGuard() { g_recovering.store(false); }
       } guard;
@@ -2430,7 +2665,7 @@ bool AdoptOrphanScreenRecord() {
           CloseHandle(proc);
         }
         RecoverDeadRecord(exe, out_dir, stem, all_segs, started_at,
-                          last_beat);
+                          last_beat, snapshot);
       } catch (...) {
         // Never let an exception escape the worker (std::terminate) or leave
         // g_recovering stuck: the state file is untouched on this path, so

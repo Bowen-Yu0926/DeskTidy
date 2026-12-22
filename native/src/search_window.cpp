@@ -301,24 +301,47 @@ bool NameContains(const std::wstring& name, const std::wstring& needle) {
   return any || needle.empty();
 }
 
+// Native-walk bookkeeping (AUDIT7 F3): a per-root time budget so a
+// whole-drive fallback cannot spin for minutes, plus a count of
+// directories skipped for lack of permission so the status line can
+// say the result may be incomplete instead of presenting it as full.
+struct WalkStats {
+  ULONGLONG deadline_tick = 0;  // GetTickCount64 deadline, 0 = none
+  int no_access_dirs = 0;
+  bool timed_out = false;
+};
+
 void SearchRecursive(const std::wstring& dir, const std::wstring& needle,
                      std::vector<std::wstring>* out, int* budget, int depth,
                      int max_depth, bool include_hidden,
                      const std::unordered_set<std::wstring>* allowed_exts,
                      const SearchWindow::SearchSharedState* state,
-                     unsigned gen) {
+                     unsigned gen, WalkStats* stats) {
   if (!out || !budget || *budget <= 0 || needle.empty() || depth > max_depth ||
       !state || !state->alive.load() || state->gen.load() != gen) {
+    return;
+  }
+  if (stats && stats->deadline_tick != 0 &&
+      GetTickCount64() >= stats->deadline_tick) {
+    stats->timed_out = true;
     return;
   }
   const std::wstring pattern = dir + L"\\*";
   WIN32_FIND_DATAW fd{};
   HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
   if (h == INVALID_HANDLE_VALUE) {
+    if (stats && GetLastError() == ERROR_ACCESS_DENIED) {
+      ++stats->no_access_dirs;
+    }
     return;
   }
   do {
     if (!state->alive.load() || state->gen.load() != gen) {
+      break;
+    }
+    if (stats && stats->deadline_tick != 0 &&
+        GetTickCount64() >= stats->deadline_tick) {
+      stats->timed_out = true;
       break;
     }
     if (fd.cFileName[0] == L'.' &&
@@ -334,13 +357,24 @@ void SearchRecursive(const std::wstring& dir, const std::wstring& needle,
         !dir.empty() && (dir.back() == L'\\' || dir.back() == L'/');
     const std::wstring full = has_sep ? (dir + name) : (dir + L"\\" + name);
     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      // Never descend into reparse points (junctions/symlinks can
+      // loop back to an ancestor and walk the same tree until the
+      // depth cap, or escape the chosen root entirely) or SYSTEM
+      // directories; the well-known system trees are skipped by name
+      // at any level, as before (AUDIT7 F3).
+      if (fd.dwFileAttributes &
+          (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM)) {
+        continue;
+      }
       if (_wcsicmp(name.c_str(), L"Windows") == 0 ||
           _wcsicmp(name.c_str(), L"$Recycle.Bin") == 0 ||
-          _wcsicmp(name.c_str(), L"AppData") == 0) {
+          _wcsicmp(name.c_str(), L"AppData") == 0 ||
+          _wcsicmp(name.c_str(), L"System Volume Information") == 0 ||
+          _wcsicmp(name.c_str(), L"Recovery") == 0) {
         continue;
       }
       SearchRecursive(full, needle, out, budget, depth + 1, max_depth,
-                      include_hidden, allowed_exts, state, gen);
+                      include_hidden, allowed_exts, state, gen, stats);
     } else if (NameContains(name, needle) && ExtAllowed(name, allowed_exts)) {
       out->push_back(full);
       --(*budget);
@@ -399,10 +433,13 @@ std::vector<std::wstring> FdSearchRoots(
     int threads, bool include_hidden,
     const std::vector<std::wstring>& exts,
     const SearchWindow::SearchSharedState* state, unsigned gen,
-    bool* ran) {
+    bool* ran, bool* partial = nullptr) {
   std::vector<std::wstring> hits;
   if (ran) {
     *ran = false;
+  }
+  if (partial) {
+    *partial = false;
   }
   if (fd.empty() || roots.empty() || needle.empty()) {
     return hits;
@@ -459,10 +496,23 @@ std::vector<std::wstring> FdSearchRoots(
   std::string utf8;
   char chunk[4096];
   bool canceled = false;
+  bool timed_out = false;
+  // Per-root wait budget (AUDIT7 F3): a hung fd (stuck network drive,
+  // pathological tree) used to spin this loop forever, pinning the
+  // search thread and leaving the UI in "searching" until the query
+  // changed. On timeout the process is terminated; hits already
+  // collected are kept and marked partial, and with no hits the
+  // caller falls back to the time-budgeted native walk.
+  const ULONGLONG deadline = GetTickCount64() + 20000;
   while (true) {
     if (state && (!state->alive.load() || state->gen.load() != gen)) {
       TerminateProcess(pi.hProcess, 0);
       canceled = true;
+      break;
+    }
+    if (GetTickCount64() >= deadline) {
+      TerminateProcess(pi.hProcess, 0);
+      timed_out = true;
       break;
     }
     DWORD avail = 0;
@@ -529,8 +579,13 @@ std::vector<std::wstring> FdSearchRoots(
   }
   // 扫描 C:\ 等根目录时 fd 遇到无权限系统目录会返回非零退出码但已产出全部有效结果；
   // 仅当既非零退出又无任何有效输出时才触发 native 回退。
-  if (exit_nonzero && hits.empty() && ran) {
+  // Non-zero exit / timeout with hits already collected: keep them
+  // and mark partial so the status line says the result may be
+  // incomplete (AUDIT7 F3); with no hits, fall back to native.
+  if ((exit_nonzero || timed_out) && hits.empty() && ran) {
     *ran = false;
+  } else if ((exit_nonzero || timed_out) && partial) {
+    *partial = true;
   }
   return hits;
 }
@@ -1572,6 +1627,9 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
         allowed.empty() ? nullptr : &allowed;
 
     const int n = static_cast<int>(roots.size());
+    bool partial_any = false;
+    bool timed_out_any = false;
+    int no_access_total = 0;
     for (int i = 0; i < n; ++i) {
       if (!state->alive.load() || state->gen.load() != gen) {
         return;
@@ -1613,8 +1671,11 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
       const bool multi_term =
           needle.find_first_of(L" \t") != std::wstring::npos;
       if (!fd.empty() && !multi_term) {
+        bool fd_partial = false;
         batch = FdSearchRoots(fd, needle, {root}, remain, max_depth, threads,
-                              include_hidden, exts, state.get(), gen, &fd_ran);
+                              include_hidden, exts, state.get(), gen, &fd_ran,
+                              &fd_partial);
+        partial_any = partial_any || fd_partial;
       }
       // Fall back to the native walk only when fd could not run. Empty results
       // from a successful fd run are a real "no match", and re-walking the same
@@ -1623,8 +1684,19 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
       if (!fd_ran && state->alive.load() && state->gen.load() == gen) {
         batch.clear();
         int budget = remain;
+        // Single-root time budget for the native walk (AUDIT7 F3):
+        // 15s per root bounds a whole-drive fallback; expiry and
+        // permission skips surface in the final status line.
+        WalkStats stats;
+        stats.deadline_tick = GetTickCount64() + 15000;
         SearchRecursive(root, needle, &batch, &budget, 0, max_depth,
-                        include_hidden, allowed_ptr, state.get(), gen);
+                        include_hidden, allowed_ptr, state.get(), gen,
+                        &stats);
+        timed_out_any = timed_out_any || stats.timed_out;
+        no_access_total += stats.no_access_dirs;
+        if (stats.timed_out || stats.no_access_dirs > 0) {
+          partial_any = true;
+        }
       }
       for (auto& p : batch) {
         if (hits.size() >= static_cast<size_t>(max_results)) {
@@ -1651,6 +1723,17 @@ void SearchWindow::RunSearch(const std::wstring& raw_needle) {
     done->pct = 100;
     done->done = true;
     done->status = hits.empty() ? L"无结果" : (std::to_wstring(hits.size()) + L" 项");
+    if (partial_any) {
+      // Partial-permission / timeout honesty (AUDIT7 F3): never
+      // present a truncated walk as a complete result.
+      done->status += Tr(no_access_total > 0 && timed_out_any
+                             ? "search_partial_both"
+                             : no_access_total > 0
+                                   ? "search_partial_no_access"
+                                   : timed_out_any
+                                         ? "search_partial_timeout"
+                                         : "search_partial_generic");
+    }
     done->meta = meta_for(hits);
     done->items = std::move(hits);
     if (!PostMessageW(hwnd, kMsgSearchUi, 0, reinterpret_cast<LPARAM>(done))) {

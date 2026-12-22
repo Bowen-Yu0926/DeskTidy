@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "ffmpeg_fetch.h"
 
 #include "ipc_guard.h"
@@ -38,8 +39,14 @@ constexpr uint64_t kMaxExtractedBytes = 1024ull * 1024 * 1024;
 constexpr uint64_t kMaxEntryBytes = 512ull * 1024 * 1024;
 
 std::wstring GetEnvW(const wchar_t* name) {
-  const wchar_t* v = _wgetenv(name);
-  return v ? v : L"";
+  wchar_t* v = nullptr;
+  size_t len = 0;
+  if (_wdupenv_s(&v, &len, name) != 0 || !v) {
+    return L"";
+  }
+  std::wstring out(v);
+  free(v);
+  return out;
 }
 
 bool FileExistsW(const std::wstring& path) {

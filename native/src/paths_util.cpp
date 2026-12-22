@@ -197,7 +197,7 @@ bool EnsureDirectoryTree(const std::wstring& dir) {
   if (dir.compare(0, 8, L"\\\\?\\UNC\\") == 0) {
     root_end = component_end(component_end(8) + 1);  // server + share
   } else if (dir.compare(0, 4, L"\\\\?\\") == 0) {
-    root_end = 7;  // \\?\C:\
+    root_end = 7;  // verbatim drive root prefix (7 chars)
   } else if (dir.size() >= 2 && dir[1] == L':') {
     root_end = (dir.size() >= 3 && (dir[2] == L'\\' || dir[2] == L'/'))
                    ? 3

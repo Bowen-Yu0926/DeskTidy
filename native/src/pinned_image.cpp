@@ -2,7 +2,9 @@
 #include "gdiplus_encoder.h"
 
 #include "i18n.h"
+#include "log.h"
 #include "mist_msg.h"
+#include "pet_pack_guard.h"
 #include "theme_surface.h"
 
 #include <Shellapi.h>
@@ -13,6 +15,9 @@
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -20,6 +25,112 @@
 namespace {
 constexpr wchar_t kClass[] = L"DeskTidyNativePinImg";
 bool g_reg = false;
+
+// Unified pinned-image caps (AUDIT7 F3): the resident bitmap never
+// exceeds 16MP (petguard's single-extraction cap) or 6144px per side —
+// the same dimension cap Zoom enforces, so Create and Zoom cannot
+// disagree. Sources above the pixel cap are downsampled at load;
+// sources above the hard cap are rejected before decode when the
+// header probe can see them (decompression-bomb guard: a 200MP decode
+// is an ~800MB transient allocation for a desktop sticker).
+constexpr int64_t kMaxPinnedPixels = petguard::kMaxExtractPixels;  // 16MP
+constexpr int64_t kHardRejectPixels = 128ll * 1024 * 1024;
+constexpr int kMaxPinnedDim = 6144;
+
+// Header-only dimension probe for the formats a pin can realistically
+// be (screenshot PNG, saved JPG/BMP/GIF/WebP). PNG reuses petguard's
+// IHDR parser; the others read their fixed headers. Returns false
+// when the format/dimensions cannot be determined from the first
+// bytes — the caller then checks the decoder's dimensions instead.
+bool ProbeImageHeaderDims(const std::wstring& path, int* w, int* h) {
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
+    return false;
+  }
+  unsigned char buf[65536];
+  const size_t n = fread(buf, 1, sizeof(buf), f);
+  fclose(f);
+  if (n < 24) {
+    return false;
+  }
+  if (petguard::ParsePngSize(buf, n, w, h)) {
+    return true;
+  }
+  auto le16 = [&](size_t off) -> int {
+    return buf[off] | (buf[off + 1] << 8);
+  };
+  auto le32 = [&](size_t off) -> int32_t {
+    return static_cast<int32_t>(
+        static_cast<uint32_t>(buf[off]) |
+        (static_cast<uint32_t>(buf[off + 1]) << 8) |
+        (static_cast<uint32_t>(buf[off + 2]) << 16) |
+        (static_cast<uint32_t>(buf[off + 3]) << 24));
+  };
+  // BMP: "BM" + BITMAPINFOHEADER width/height (height may be negative
+  // for top-down bitmaps).
+  if (buf[0] == 'B' && buf[1] == 'M' && n >= 26) {
+    const int32_t bw = le32(18);
+    const int32_t bh = le32(22);
+    if (bw > 0 && bh != 0) {
+      *w = bw;
+      *h = bh < 0 ? -bh : bh;
+      return true;
+    }
+    return false;
+  }
+  // GIF: logical screen size, little-endian u16s.
+  if (std::memcmp(buf, "GIF8", 4) == 0 && n >= 10) {
+    *w = le16(6);
+    *h = le16(8);
+    return *w > 0 && *h > 0;
+  }
+  // WebP: RIFF....WEBP + VP8X (24-bit canvas-1) / VP8L (14-bit packed).
+  if (std::memcmp(buf, "RIFF", 4) == 0 && std::memcmp(buf + 8, "WEBP", 4) == 0 &&
+      n >= 30) {
+    if (std::memcmp(buf + 12, "VP8X", 4) == 0) {
+      *w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      *h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return true;
+    }
+    if (std::memcmp(buf + 12, "VP8L", 4) == 0 && buf[20] == 0x2F) {
+      const uint32_t bits = static_cast<uint32_t>(buf[21]) |
+                            (static_cast<uint32_t>(buf[22]) << 8) |
+                            (static_cast<uint32_t>(buf[23]) << 16) |
+                            (static_cast<uint32_t>(buf[24]) << 24);
+      *w = static_cast<int>(bits & 0x3FFF) + 1;
+      *h = static_cast<int>((bits >> 14) & 0x3FFF) + 1;
+      return true;
+    }
+    return false;  // lossy VP8: fall back to decoder dims
+  }
+  // JPEG: walk markers to a Start-Of-Frame (C0/C1/C2) segment.
+  if (buf[0] == 0xFF && buf[1] == 0xD8) {
+    size_t i = 2;
+    while (i + 9 < n) {
+      if (buf[i] != 0xFF) {
+        return false;
+      }
+      const unsigned char marker = buf[i + 1];
+      if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
+        *h = (buf[i + 5] << 8) | buf[i + 6];
+        *w = (buf[i + 7] << 8) | buf[i + 8];
+        return *w > 0 && *h > 0;
+      }
+      if (marker == 0xD8 || marker == 0x01 ||
+          (marker >= 0xD0 && marker <= 0xD9)) {
+        i += 2;  // standalone markers carry no length
+        continue;
+      }
+      const size_t seg = (static_cast<size_t>(buf[i + 2]) << 8) | buf[i + 3];
+      if (seg < 2) {
+        return false;
+      }
+      i += 2 + seg;
+    }
+    return false;
+  }
+  return false;
+}
 
 void EnsureGdiplus() {
   static ULONG_PTR token = 0;
@@ -57,6 +168,18 @@ bool PinnedImage::Create(HINSTANCE instance, const std::wstring& path,
   path_ = path;
   owner_ = owner;
 
+  // Pre-decode header probe (AUDIT7 F3): reject decompression bombs
+  // before GDI+ allocates the full bitmap. Unprobeable formats are
+  // checked against the decoder's dimensions below instead.
+  int probe_w = 0;
+  int probe_h = 0;
+  if (ProbeImageHeaderDims(path, &probe_w, &probe_h) &&
+      static_cast<int64_t>(probe_w) * probe_h > kHardRejectPixels) {
+    LogLine(L"[pin] rejected oversize image %dx%d: %s", probe_w, probe_h,
+            path.c_str());
+    return false;
+  }
+
   EnsureGdiplus();
   Gdiplus::Bitmap src(path.c_str());
   if (src.GetLastStatus() != Gdiplus::Ok) {
@@ -64,8 +187,45 @@ bool PinnedImage::Create(HINSTANCE instance, const std::wstring& path,
   }
   orig_w_ = static_cast<int>(src.GetWidth());
   orig_h_ = static_cast<int>(src.GetHeight());
+  if (orig_w_ <= 0 || orig_h_ <= 0 ||
+      static_cast<int64_t>(orig_w_) * orig_h_ > kHardRejectPixels) {
+    LogLine(L"[pin] rejected oversize image %dx%d: %s", orig_w_, orig_h_,
+            path.c_str());
+    return false;
+  }
   HBITMAP hbmp = nullptr;
-  src.GetHBITMAP(Gdiplus::Color(0, 0, 0, 0), &hbmp);
+  if (static_cast<int64_t>(orig_w_) * orig_h_ > kMaxPinnedPixels ||
+      orig_w_ > kMaxPinnedDim || orig_h_ > kMaxPinnedDim) {
+    // Downsample to the resident cap; orig_w_/orig_h_ become the
+    // downsampled size so zoom percentages stay honest about the
+    // bitmap actually held (the source file is untouched).
+    int dw = orig_w_;
+    int dh = orig_h_;
+    petguard::ClampCanvasDims(&dw, &dh, kMaxPinnedDim, kMaxPinnedPixels);
+    Gdiplus::Bitmap scaled(dw, dh, PixelFormat32bppPARGB);
+    if (scaled.GetLastStatus() != Gdiplus::Ok) {
+      return false;
+    }
+    {
+      Gdiplus::Graphics g(&scaled);
+      g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+      g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+      g.DrawImage(&src, 0, 0, dw, dh);
+    }
+    if (scaled.GetHBITMAP(Gdiplus::Color(0, 0, 0, 0), &hbmp) !=
+            Gdiplus::Ok ||
+        !hbmp) {
+      return false;
+    }
+    LogLine(L"[pin] downsampled %dx%d -> %dx%d: %s", orig_w_, orig_h_, dw,
+            dh, path.c_str());
+    orig_w_ = dw;
+    orig_h_ = dh;
+  } else if (src.GetHBITMAP(Gdiplus::Color(0, 0, 0, 0), &hbmp) !=
+                 Gdiplus::Ok ||
+             !hbmp) {
+    return false;
+  }
   bmp_ = hbmp;
 
   if (!bmp_ || orig_w_ <= 0 || orig_h_ <= 0) {
@@ -195,7 +355,6 @@ void PinnedImage::Zoom(float factor, POINT anchor_screen) {
   const int old_w = (std::max)(1, static_cast<int>(rc.right - rc.left));
   const int old_h = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
 
-  constexpr int kMaxPinnedDim = 6144;
   int new_w = (std::max)(40, static_cast<int>(orig_w_ * next_zoom));
   int new_h = (std::max)(40, static_cast<int>(orig_h_ * next_zoom));
   if (new_w > kMaxPinnedDim || new_h > kMaxPinnedDim) {

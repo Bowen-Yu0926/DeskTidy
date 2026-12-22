@@ -7,6 +7,7 @@
 #include "update_verify.h"
 
 #include <Shellapi.h>
+#include <TlHelp32.h>
 #include <bcrypt.h>
 #include <winhttp.h>
 
@@ -907,17 +908,17 @@ std::wstring NativeProductVersion() {
   DWORD handle = 0;
   const DWORD size = GetFileVersionInfoSizeW(path, &handle);
   if (!size) {
-    return L"5.0.9";
+    return L"5.0.10";
   }
   std::vector<BYTE> buf(size);
   if (!GetFileVersionInfoW(path, 0, size, buf.data())) {
-    return L"5.0.9";
+    return L"5.0.10";
   }
   VS_FIXEDFILEINFO* fi = nullptr;
   UINT len = 0;
   if (!VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fi), &len) ||
       !fi) {
-    return L"5.0.9";
+    return L"5.0.10";
   }
   wchar_t ver[64];
   swprintf_s(ver, L"%u.%u.%u", HIWORD(fi->dwFileVersionMS),
@@ -1305,12 +1306,66 @@ void StartUpdateInstallAsync(HWND owner,
   }).detach();
 }
 
+namespace {
+// Which sibling processes (DeskNote / deskTerm) are currently running?
+// The installer's CloseApplications will ask them to close; DeskNote
+// may hold an unsaved note and deskTerm live SSH sessions, so the
+// user must hear that explicitly before the silent install starts
+// (AUDIT7 F3). Detection is a plain process snapshot — no IPC into
+// the siblings (that would need app-side plumbing).
+std::wstring RunningSiblings() {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) {
+    return {};
+  }
+  bool note = false;
+  bool term = false;
+  PROCESSENTRY32W pe{};
+  pe.dwSize = sizeof(pe);
+  if (Process32FirstW(snap, &pe)) {
+    do {
+      if (_wcsicmp(pe.szExeFile, L"deskNote.exe") == 0) {
+        note = true;
+      } else if (_wcsicmp(pe.szExeFile, L"deskTerm.exe") == 0) {
+        term = true;
+      }
+    } while (Process32NextW(snap, &pe));
+  }
+  CloseHandle(snap);
+  if (note && term) return Tr("update_siblings_both");
+  if (note) return L"DeskNote";
+  if (term) return Tr("update_siblings_term");
+  return {};
+}
+}  // namespace
+
 bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
   if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
     if (err) {
       *err = L"安装包不存在：" + path;
     }
     return false;
+  }
+  // Close negotiation (AUDIT7 F3): this runs on the launch worker
+  // thread after the app's install confirmation, whose wording only
+  // mentions closing DeskTidy. If a sibling is running, ask once
+  // more with the actual consequence named. MessageBoxW is safe on
+  // this thread; the mist WebView card is not (COM apartment). A
+  // "No" keeps the downloaded installer for a later retry.
+  if (const std::wstring siblings = RunningSiblings();
+      !siblings.empty()) {
+    const std::wstring msg = TrFmt("update_siblings_running", siblings);
+    LogLine(L"[update] siblings running before install: %s",
+            siblings.c_str());
+    const int answer = MessageBoxW(
+        nullptr, msg.c_str(), Tr("update_siblings_title").c_str(),
+        MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+    if (answer != IDYES) {
+      if (err) {
+        *err = TrFmt("update_canceled_siblings", siblings);
+      }
+      return false;
+    }
   }
   SHELLEXECUTEINFOW sei{};
   sei.cbSize = sizeof(sei);

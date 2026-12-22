@@ -4,25 +4,78 @@
 
 #include <Windows.h>
 
+#include <cstdlib>
 #include <string>
 
 std::wstring ExeDir() { return NativeExeDir(); }
 
-// SearchPathW with a growing buffer: a fixed MAX_PATH silently dropped
-// tools installed under a deep PATH entry.
-std::wstring SearchPathDynamic(const wchar_t* leaf) {
-  std::wstring found(MAX_PATH, L'\0');
-  for (;;) {
-    const DWORD n = SearchPathW(nullptr, leaf, nullptr,
-                                static_cast<DWORD>(found.size()), found.data(),
-                                nullptr);
-    if (n == 0) return {};
-    if (n < found.size()) {
-      found.resize(n);
-      return found;
-    }
-    found.resize(n + 1);
+// Explicit PATH enumeration instead of SearchPathW: SearchPath
+// searches the current directory first, so a planted ffmpeg.exe /
+// fd.exe in whatever folder the process was launched from would
+// win. Enumerate PATH entries ourselves, skipping empty, relative
+// and current-directory entries; only absolute directories count.
+std::wstring SearchPathExplicit(const wchar_t* leaf) {
+  wchar_t* raw = nullptr;
+  size_t len = 0;
+  if (_wdupenv_s(&raw, &len, L"PATH") != 0 || !raw) return {};
+  const std::wstring path(raw);
+  free(raw);
+  std::wstring cwd(MAX_PATH, L'\0');
+  const DWORD cwd_n = GetCurrentDirectoryW(
+      static_cast<DWORD>(cwd.size()), cwd.data());
+  if (cwd_n > 0 && cwd_n < cwd.size()) {
+    cwd.resize(cwd_n);
+  } else {
+    cwd.clear();
   }
+  auto normalize = [](std::wstring d) {
+    while (d.size() > 3 && (d.back() == L'\\' || d.back() == L'/')) {
+      d.pop_back();
+    }
+    for (wchar_t& c : d) {
+      if (c == L'/') c = L'\\';
+    }
+    return d;
+  };
+  const std::wstring cwd_norm = normalize(cwd);
+  size_t pos = 0;
+  while (pos <= path.size()) {
+    const size_t semi = path.find(L';', pos);
+    std::wstring dir = path.substr(
+        pos, semi == std::wstring::npos ? std::wstring::npos
+                                        : semi - pos);
+    if (semi == std::wstring::npos) {
+      pos = path.size() + 1;
+    } else {
+      pos = semi + 1;
+    }
+    // Strip optional surrounding quotes some installers add.
+    if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"') {
+      dir = dir.substr(1, dir.size() - 2);
+    }
+    if (dir.empty() || dir == L".") continue;
+    const bool absolute =
+        (dir.size() >= 3 && dir[1] == L':' &&
+         (dir[2] == L'\\' || dir[2] == L'/')) ||
+        (dir.size() >= 2 && dir[0] == L'\\' && dir[1] == L'\\');
+    if (!absolute) continue;  // relative PATH entries are cwd-relative
+    if (!cwd_norm.empty() &&
+        _wcsicmp(normalize(dir).c_str(), cwd_norm.c_str()) == 0) {
+      continue;
+    }
+    std::wstring candidate = dir;
+    if (candidate.back() != L'\\' && candidate.back() != L'/') {
+      candidate += L'\\';
+    }
+    candidate += leaf;
+    const DWORD attrs =
+        GetFileAttributesW(LongPathForWin32(candidate).c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      return candidate;
+    }
+  }
+  return {};
 }
 
 namespace {
@@ -30,6 +83,17 @@ namespace {
 bool FileExists(const std::wstring& path) {
   const DWORD a = GetFileAttributesW(LongPathForWin32(path).c_str());
   return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::wstring GetEnvW(const wchar_t* name) {
+  wchar_t* v = nullptr;
+  size_t len = 0;
+  if (_wdupenv_s(&v, &len, name) != 0 || !v) {
+    return {};
+  }
+  std::wstring out(v);
+  free(v);
+  return out;
 }
 
 std::wstring SearchCandidates(const std::wstring* cands, size_t n) {
@@ -75,28 +139,28 @@ std::wstring FindFfmpegExe() {
     }
   }
   // Runtime on-demand fetch location (Python ffmpeg_fetch parity).
-  const wchar_t* profile = _wgetenv(L"USERPROFILE");
-  if (profile && profile[0]) {
-    add((std::wstring(profile) + L"\\.desktidy\\ffmpeg\\ffmpeg.exe"));
+  const std::wstring profile = GetEnvW(L"USERPROFILE");
+  if (!profile.empty()) {
+    add((profile + L"\\.desktidy\\ffmpeg\\ffmpeg.exe"));
   }
-  const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
-  if (local && local[0]) {
-    add((std::wstring(local) + L"\\DeskTidyNative\\ffmpeg\\ffmpeg.exe"));
+  const std::wstring local = GetEnvW(L"LOCALAPPDATA");
+  if (!local.empty()) {
+    add((local + L"\\DeskTidyNative\\ffmpeg\\ffmpeg.exe"));
   }
-  const wchar_t* pf = _wgetenv(L"ProgramFiles");
-  if (pf && pf[0]) {
-    add((std::wstring(pf) + L"\\ffmpeg\\bin\\ffmpeg.exe"));
+  const std::wstring pf = GetEnvW(L"ProgramFiles");
+  if (!pf.empty()) {
+    add((pf + L"\\ffmpeg\\bin\\ffmpeg.exe"));
   }
-  const wchar_t* pfx = _wgetenv(L"ProgramFiles(x86)");
-  if (pfx && pfx[0]) {
-    add((std::wstring(pfx) + L"\\ffmpeg\\bin\\ffmpeg.exe"));
+  const std::wstring pfx = GetEnvW(L"ProgramFiles(x86)");
+  if (!pfx.empty()) {
+    add((pfx + L"\\ffmpeg\\bin\\ffmpeg.exe"));
   }
-  if (local && local[0]) {
-    add((std::wstring(local) +
+  if (!local.empty()) {
+    add((local +
          L"\\Microsoft\\WinGet\\Links\\ffmpeg.exe"));
   }
-  // PATH lookup via SearchPath
-  const std::wstring found = SearchPathDynamic(L"ffmpeg.exe");
+  // PATH lookup via explicit enumeration (skips cwd, see above)
+  const std::wstring found = SearchPathExplicit(L"ffmpeg.exe");
   if (!found.empty()) {
     add(found);
   }
@@ -125,7 +189,7 @@ std::wstring FindFdExe() {
       add(up + L"\\assets\\fd\\fd.exe");
     }
   }
-  const std::wstring found = SearchPathDynamic(L"fd.exe");
+  const std::wstring found = SearchPathExplicit(L"fd.exe");
   if (!found.empty()) {
     add(found);
   }
