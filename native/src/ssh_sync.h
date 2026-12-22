@@ -829,6 +829,7 @@ inline bool HostContentEqual(const sshcore::SshHost& a,
                              const sshcore::SshHost& b) {
   return a.name == b.name && a.host == b.host && a.port == b.port &&
          a.user == b.user && a.auth_mode == b.auth_mode &&
+         a.password == b.password &&
          a.identity_file == b.identity_file && a.jump == b.jump &&
          a.local_forwards == b.local_forwards &&
          a.remote_forwards == b.remote_forwards && a.group == b.group &&

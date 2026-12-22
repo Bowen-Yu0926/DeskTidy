@@ -113,51 +113,60 @@ long long LocalFileSize(const std::wstring& path) {
 // REQUIRE=force 需 OpenSSH 8.4+；旧版靠 DISPLAY 触发，一并
 // 设置。DESKTIDY_ASKPASS_CONTEXT 带 user@host:port 供弹窗
 // 展示连接上下文（非机密，主机字段已经校验）。
-std::wstring BuildEnvBlock(const sshcore::SshHost& host) {
-  static const wchar_t* kWhitelist[] = {
-      L"SystemRoot", L"windir", L"PATH", L"PATHEXT", L"ComSpec",
-      L"USERPROFILE", L"HOME", L"HOMEDRIVE", L"HOMEPATH",
-      L"APPDATA", L"LOCALAPPDATA", L"TEMP", L"TMP", L"USERNAME",
-      L"USERDOMAIN", L"COMPUTERNAME", L"OS",
-      L"NUMBER_OF_PROCESSORS", L"PROCESSOR_ARCHITECTURE",
-      L"SSH_AUTH_SOCK",
+std::wstring BuildEnvBlock(const sshcore::SshHost& host,
+                           const std::wstring& askpass_pipe_name) {
+  static const wchar_t* kBlocked[] = {
+      L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE", L"DISPLAY", L"TERM",
+      L"GIT_SSH", L"GIT_SSH_COMMAND",
+      L"HTTP_PROXY", L"HTTPS_PROXY", L"ALL_PROXY", L"NO_PROXY", L"FTP_PROXY",
+      L"DESKTIDY_ASKPASS_CONTEXT", L"DESKTIDY_ASKPASS_PIPE",
   };
   std::wstring self(MAX_PATH, L'\0');
   const DWORD n = GetModuleFileNameW(nullptr, self.data(),
                                      static_cast<DWORD>(self.size()));
   self.resize(n);
-  std::wstring block;
+  std::vector<std::wstring> entries;
   if (LPWCH env = GetEnvironmentStringsW()) {
     for (const wchar_t* p = env; *p;) {
       const std::wstring entry(p);
-      const size_t eq = entry.find(L'=');
-      const std::wstring key =
-          eq == std::wstring::npos ? entry : entry.substr(0, eq);
-      bool keep = false;
-      for (const wchar_t* w : kWhitelist) {
-        if (_wcsicmp(key.c_str(), w) == 0) { keep = true; break; }
-      }
-      if (keep) {
-        block += entry;
-        block += L'\0';
+      if (!entry.empty() && entry[0] != L'=') {
+        const size_t eq = entry.find(L'=');
+        const std::wstring key =
+            eq == std::wstring::npos ? entry : entry.substr(0, eq);
+        bool blocked = false;
+        for (const wchar_t* b : kBlocked) {
+          if (_wcsicmp(key.c_str(), b) == 0) { blocked = true; break; }
+        }
+        if (!blocked) entries.push_back(entry);
       }
       p += entry.size() + 1;
     }
     FreeEnvironmentStringsW(env);
   }
-  block += L"SSH_ASKPASS=" + self;
-  block += L'\0';
-  block += L"SSH_ASKPASS_REQUIRE=force";
-  block += L'\0';
-  block += L"DISPLAY=desktidy";
-  block += L'\0';
-  block += L"TERM=dumb";
-  block += L'\0';
+  entries.push_back(L"SSH_ASKPASS=" + self);
+  entries.push_back(L"SSH_ASKPASS_REQUIRE=force");
+  entries.push_back(L"DISPLAY=desktidy");
+  entries.push_back(L"TERM=dumb");
   std::string context = host.user.empty() ? host.host
                                           : host.user + "@" + host.host;
   context += ":" + std::to_string(host.port);
-  block += L"DESKTIDY_ASKPASS_CONTEXT=" + WidenUtf8(context);
-  block += L'\0';
+  entries.push_back(L"DESKTIDY_ASKPASS_CONTEXT=" + WidenUtf8(context));
+  if (!askpass_pipe_name.empty()) {
+    entries.push_back(L"DESKTIDY_ASKPASS_PIPE=" + askpass_pipe_name);
+  }
+  std::sort(entries.begin(), entries.end(),
+            [](const std::wstring& a, const std::wstring& b) {
+              const size_t ea = a.find(L'=');
+              const size_t eb = b.find(L'=');
+              const std::wstring ka = ea == std::wstring::npos ? a : a.substr(0, ea);
+              const std::wstring kb = eb == std::wstring::npos ? b : b.substr(0, eb);
+              return _wcsicmp(ka.c_str(), kb.c_str()) < 0;
+            });
+  std::wstring block;
+  for (const std::wstring& e : entries) {
+    block += e;
+    block += L'\0';
+  }
   block += L'\0';
   return block;
 }
@@ -320,7 +329,8 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
   const std::string fingerprint =
       sshcore::HostConnectionFingerprint(job.host);
   if (conn_ && conn_->host_id == job.host_id &&
-      conn_->fingerprint == fingerprint && !conn_->dead.load()) {
+      conn_->fingerprint == fingerprint && !conn_->dead.load() &&
+      conn_->stdin_write != nullptr) {
     // 进程还活着才复用（认证只做一次）。
     DWORD code = 0;
     if (GetExitCodeProcess(static_cast<HANDLE>(conn_->process), &code) &&
@@ -376,7 +386,14 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
   si.hStdOutput = out_write;
   si.hStdError = err_write;
   PROCESS_INFORMATION pi{};
-  std::wstring env = BuildEnvBlock(job.host);
+  std::unique_ptr<AskpassSecretPipe> askpass_pipe;
+  std::wstring askpass_pipe_name;
+  if (sshcore::EffectiveAuthMode(job.host) == "password" &&
+      !job.host.password.empty()) {
+    askpass_pipe = std::make_unique<AskpassSecretPipe>();
+    askpass_pipe_name = askpass_pipe->Start(job.host.password);
+  }
+  std::wstring env = BuildEnvBlock(job.host, askpass_pipe_name);
   const std::wstring cwd = UserProfileDir();
   std::vector<wchar_t> cmd(cmdline.begin(), cmdline.end());
   cmd.push_back(L'\0');
@@ -402,6 +419,7 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
   conn->fingerprint = fingerprint;
   conn->process = pi.hProcess;
   conn->stdin_write = in_write;
+  conn->askpass_pipe = std::move(askpass_pipe);
   // Job 对象：deskTerm 崩溃/被杀时 sftp 不留孤儿。
   HANDLE job_object = CreateJobObjectW(nullptr, nullptr);
   if (job_object) {
@@ -487,6 +505,7 @@ bool SftpManager::RunCommands(const SftpJob& job,
                               const std::vector<std::string>& commands,
                               std::vector<std::string>* out_lines,
                               std::string* error) {
+  if (!EnsureConn(job, error)) return false;
   out_lines->clear();
   {
     std::lock_guard<std::mutex> lk(conn_->mu);
@@ -500,9 +519,12 @@ bool SftpManager::RunCommands(const SftpJob& job,
     *error = Err("sftp_err_cancelled");
     return false;  // 写命令前复查取消世代，防串话到下一任务
   }
+  // Windows OpenSSH sftp.exe 在重定向管道下 stdout 为 4KB 全缓冲，常驻不退出
+  // 会导致小目录输出与 version 标记卡在缓冲区永不 flush。每批末尾追加 quit 并
+  // 立即关闭 stdin 写端，sftp.exe 顺序执行完毕退出时 UCRT 自动 fflush(stdout)。
   std::string payload;
   for (const std::string& c : commands) payload += c + "\n";
-  payload += "version\n";
+  payload += "version\nquit\n";
   DWORD written = 0;
   if (!WriteFile(static_cast<HANDLE>(conn_->stdin_write), payload.data(),
                  static_cast<DWORD>(payload.size()), &written, nullptr) ||
@@ -511,6 +533,8 @@ bool SftpManager::RunCommands(const SftpJob& job,
     conn_->dead.store(true);
     return false;
   }
+  CloseHandle(static_cast<HANDLE>(conn_->stdin_write));
+  conn_->stdin_write = nullptr;
   const bool transfer = job.kind == SftpJob::Kind::Upload ||
                         job.kind == SftpJob::Kind::Download;
   // 首次连接含密码/指纹弹窗输入时间，放宽到 5 分钟；已认证的

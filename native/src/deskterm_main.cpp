@@ -382,6 +382,48 @@ LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+bool IsPasswordPrompt(const std::wstring& prompt) {
+  std::wstring low = prompt;
+  for (wchar_t& c : low) {
+    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+  }
+  // 绝不自动回答首次主机指纹确认（yes/no）或未知交互问题。
+  if (low.find(L"yes/no") != std::wstring::npos ||
+      low.find(L"fingerprint") != std::wstring::npos ||
+      low.find(L"continue connecting") != std::wstring::npos) {
+    return false;
+  }
+  return low.find(L"password") != std::wstring::npos ||
+         low.find(L"passphrase") != std::wstring::npos;
+}
+
+bool TryReadAskpassPipeSecret(std::string* out) {
+  wchar_t pipe_name[256] = {};
+  const DWORD n = GetEnvironmentVariableW(
+      L"DESKTIDY_ASKPASS_PIPE", pipe_name,
+      static_cast<DWORD>(sizeof(pipe_name) / sizeof(pipe_name[0])));
+  if (n == 0 || n >= sizeof(pipe_name) / sizeof(pipe_name[0])) return false;
+  if (wcsncmp(pipe_name, L"\\\\.\\pipe\\desktidy_ap_", 21) != 0) return false;
+  HANDLE h = CreateFileW(pipe_name, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0,
+                         nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  std::string buf;
+  char chunk[256] = {};
+  DWORD got = 0;
+  while (ReadFile(h, chunk, sizeof(chunk), &got, nullptr) && got > 0) {
+    buf.append(chunk, got);
+    if (buf.size() > 512) break;
+  }
+  SecureZeroMemory(chunk, sizeof(chunk));
+  CloseHandle(h);
+  if (buf.empty() || buf.size() > 512) {
+    if (!buf.empty()) SecureZeroMemory(buf.data(), buf.size());
+    return false;
+  }
+  *out = std::move(buf);
+  return true;
+}
+
 int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
   if (!AskpassParentIsOpenSsh()) {
     MessageBoxW(nullptr,
@@ -389,6 +431,24 @@ int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
                 L"（ssh/sftp/scp）。如非本人操作，请勿输入密码。",  // i18n-exempt: askpass dialog, no Tr key in this round
                 Tr("askpass_title").c_str(), MB_OK | MB_ICONWARNING);
     return 1;
+  }
+  // 已保存密码自动填充：仅针对密码提示（绝不自动确认主机指纹），
+  // 经本机单次消费 Named Pipe 读取；管道已消费（如密码错误重试）
+  // 则自动降级到下方的手动密码弹窗。
+  if (IsPasswordPrompt(prompt)) {
+    std::string secret;
+    if (TryReadAskpassPipeSecret(&secret)) {
+      secret += "\n";
+      HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+      DWORD written = 0;
+      const bool ok = out && out != INVALID_HANDLE_VALUE &&
+                      WriteFile(out, secret.data(),
+                                static_cast<DWORD>(secret.size()), &written,
+                                nullptr) &&
+                      written == secret.size();
+      SecureZeroMemory(secret.data(), secret.size());
+      return ok ? 0 : 1;
+    }
   }
   AskpassState state;
   state.prompt = prompt;

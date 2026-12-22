@@ -36,6 +36,10 @@ struct SshHost {
   // 易被当成服务器密码输入、失败的公钥尝试还会消耗服务端
   // MaxAuthTries），~/.ssh/config 也能把密码认证关掉。
   std::string auth_mode;
+  // 密码登录可选保存密码（UTF-8，留空 = 终端交互输入）：
+  // 本机随主机库 Windows DPAPI 加密保存，同步时随 Argon2id+AES-GCM
+  // 零知识加密包上云；绝不进日志、不通过命令行/环境变量传递。
+  std::string password;
   std::string identity_file;  // 私钥路径，可空（key 模式必填）
   std::string jump;           // -J 透传：[user@]host[:port]，逗号链，可空
   std::string local_forwards;   // -L 列表，分号分隔，可空
@@ -579,17 +583,21 @@ constexpr size_t kMaxCommonCommandBytes = 2048;
 // 常用命令整表校验（保存与同步包入站共用）：单行、无控制字符
 // （填入终端时不会夹带回车/ESC 提前执行或驱动终端），id 唯一。
 inline std::string ValidateCommonCommands(
-    const std::vector<CommonCommand>& commands) {
+    const std::vector<CommonCommand>& commands, bool allow_empty_id = false) {
   if (commands.size() > kMaxCommonCommands) {
     return "常用命令最多 100 条";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
   }
   std::vector<std::string> ids;
   for (const CommonCommand& c : commands) {
-    if (c.id.empty() || c.id.size() > 64) return "常用命令 id 不合法";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
-    for (const std::string& seen : ids) {
-      if (seen == c.id) return "常用命令 id 重复";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    if (c.id.empty()) {
+      if (!allow_empty_id) return "常用命令 id 不合法";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+    } else {
+      if (c.id.size() > 64) return "常用命令 id 不合法";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+      for (const std::string& seen : ids) {
+        if (seen == c.id) return "常用命令 id 重复";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
+      }
+      ids.push_back(c.id);
     }
-    ids.push_back(c.id);
     if (c.name.empty() || c.name.size() > kMaxCommonCommandNameBytes) {
       return "常用命令名称不能为空且不超过 128 字节";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
     }
@@ -643,7 +651,17 @@ inline std::string StripAnsiForPrompt(const std::string& tail) {
              !(tail[i] >= '@' && tail[i] <= '~')) {
         ++i;
       }
-      if (i < tail.size()) ++i;
+      if (i < tail.size()) {
+        // ConPTY 常用光标定位/下移序列（H/f/E/B）代替 \n 换行：
+        // 若直接吞掉会把整屏 MOTD 与 shell 提示符粘成一行，导致误拦或
+        // 识别不出提示符。遇到这些终结符时补一个 \n 还原真实行边界。
+        const char fin = tail[i];
+        if ((fin == 'H' || fin == 'f' || fin == 'E' || fin == 'B') &&
+            !out.empty() && out.back() != '\n') {
+          out.push_back('\n');
+        }
+        ++i;
+      }
       continue;
     }
     if (c == 0x1B && i + 1 < tail.size() && tail[i + 1] == ']') {
@@ -882,6 +900,17 @@ inline std::string EffectiveAuthMode(const SshHost& h) {
   return h.identity_file.empty() ? "agent" : "key";
 }
 
+inline std::string ValidatePassword(const std::string& pw) {
+  if (pw.empty()) return {};
+  if (pw.size() > 512) return "密码过长（最多 512 字节）";  // i18n-exempt: pure-logic error, core has no i18n dep
+  for (unsigned char c : pw) {
+    if (c == '\r' || c == '\n' || c == '\0') {
+      return "密码不能包含换行符";  // i18n-exempt: pure-logic error, core has no i18n dep
+    }
+  }
+  return {};
+}
+
 // 整机校验（保存与连接前都跑）。返回首个错误。
 inline std::string ValidateHost(const SshHost& h) {
   std::string err = ValidateDisplayText(h.name, "名称", 128, false);
@@ -895,6 +924,8 @@ inline std::string ValidateHost(const SshHost& h) {
       h.auth_mode != "key" && h.auth_mode != "agent") {
     return "认证方式不正确";  // i18n-exempt: pure-logic error/prompt-pattern, core has no i18n dep (same class as baseline ValidateHost errors)
   }
+  err = ValidatePassword(h.password);
+  if (!err.empty()) return err;
   err = ValidateIdentityFile(h.identity_file);
   if (!err.empty()) return err;
   if (h.auth_mode == "key" && h.identity_file.empty()) {
@@ -1597,10 +1628,17 @@ inline std::string SanitizeLocalFileName(const std::string& remote_name) {
 }
 
 // 连接指纹：SFTP 连接复用/重连快照新鲜度判定。任一关键字段变化
-// （地址/端口/用户/认证/私钥/跳板）指纹即变，旧连接不得复用。
+// （地址/端口/用户/认证/密码摘要/私钥/跳板）指纹即变，旧连接不得复用。
 inline std::string HostConnectionFingerprint(const SshHost& h) {
+  uint64_t pw_hash = 14695981039346656037ULL;
+  for (unsigned char c : h.password) {
+    pw_hash ^= c;
+    pw_hash *= 1099511628211ULL;
+  }
   return h.host + "\n" + std::to_string(h.port) + "\n" + h.user + "\n" +
-         EffectiveAuthMode(h) + "\n" + h.identity_file + "\n" + h.jump;
+         EffectiveAuthMode(h) + "\n" +
+         (h.password.empty() ? "0" : std::to_string(pw_hash)) + "\n" +
+         h.identity_file + "\n" + h.jump;
 }
 
 // 私钥内容头校验（采集上云前）：只认常见私钥 PEM/OpenSSH 头，
@@ -1920,6 +1958,9 @@ inline std::string SerializeStore(const StoreData& data,
     out += "\"port\":" + std::to_string(h.port) + ",";
     field("user", h.user);
     field("auth_mode", h.auth_mode);
+    if (!h.password.empty()) {
+      field("password", h.password);
+    }
     field("identity_file", h.identity_file);
     field("jump", h.jump);
     field("local_forwards", h.local_forwards);
@@ -2235,6 +2276,7 @@ inline bool ParseStore(const std::string& json, StoreData* out,
           !detail::GetString(item, "host", &h.host) ||
           !detail::GetString(item, "user", &h.user) ||
           !detail::GetString(item, "auth_mode", &h.auth_mode) ||
+          !detail::GetString(item, "password", &h.password) ||
           !detail::GetString(item, "identity_file", &h.identity_file) ||
           !detail::GetString(item, "jump", &h.jump) ||
           !detail::GetString(item, "local_forwards", &h.local_forwards) ||
@@ -2368,7 +2410,8 @@ inline bool ParseStore(const std::string& json, StoreData* out,
 // 页面保存常用命令整表（JSON 数组字符串）解析 + 校验。
 inline bool ParseCommonCommandsJson(const std::string& json,
                                     std::vector<CommonCommand>* out,
-                                    std::string* err) {
+                                    std::string* err,
+                                    bool allow_empty_id = false) {
   detail::JsonParser parser{json.data(), json.data() + json.size(), 0};
   detail::JsonValue root;
   if (!parser.ParseValue(&root)) {
@@ -2398,7 +2441,8 @@ inline bool ParseCommonCommandsJson(const std::string& json,
     }
     commands.push_back(std::move(c));
   }
-  const std::string invalid = ValidateCommonCommands(commands);
+  const std::string invalid =
+      ValidateCommonCommands(commands, allow_empty_id);
   if (!invalid.empty()) {
     if (err) *err = invalid;
     return false;

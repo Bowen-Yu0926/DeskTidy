@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-PBclwE90qmduoS5DNM3h+S2gwpdD6u7o9DOSma2MxSU='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-KTsucPDQjEZo4RlFb2UoDia2mS9shxMLVKyX+A2STyk='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -160,6 +160,9 @@
     content:"";position:absolute;left:-1px;top:7px;bottom:7px;width:3px;
     border-radius:2px;background:var(--accent);
   }
+  .host-item.dragging{opacity:.42}
+  .host-item.drop-before{box-shadow:inset 0 2px 0 var(--accent)}
+  .host-item.drop-after{box-shadow:inset 0 -2px 0 var(--accent)}
   .host-name{font-weight:600;display:flex;align-items:center;gap:7px;
     min-width:0;color:var(--ink)}
   .host-name .label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -181,10 +184,17 @@
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .host-note{color:rgba(139,148,158,.82);font-size:11.5px;margin-top:2px;padding-left:15px;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .host-actions{display:none;gap:6px;margin-top:8px;padding-left:15px}
+  /* 操作按钮固定悬浮在卡片右侧，选中/悬停显隐但不改变卡片高度，彻底消除列表跳动 */
+  .host-actions{
+    display:flex;gap:5px;position:absolute;right:8px;top:50%;
+    transform:translateY(-50%);padding:2px 0 2px 14px;
+    background:linear-gradient(90deg,transparent 0%,var(--plate) 16px);
+    opacity:0;pointer-events:none;transition:opacity .12s ease;
+  }
+  .host-item:hover .host-actions,
   .host-item.selected .host-actions,
-  .host-item:focus-within .host-actions{display:flex}
-  .host-actions .btn{padding:3px 9px;font-size:11.5px}
+  .host-item:focus-within .host-actions{opacity:1;pointer-events:auto}
+  .host-actions .btn{padding:3px 8px;font-size:11.5px;background:var(--panel2)}
   #sidebar-empty,#host-noresult{padding:20px 14px;color:var(--muted);
     line-height:1.7;font-size:12.5px}
   #sidebar-foot{
@@ -662,6 +672,8 @@
   #config-pane.show{display:flex}
   #config-tree{width:264px;flex:0 0 264px;display:flex;flex-direction:column;
     background:var(--panel);border-right:1px solid var(--border);min-height:0}
+  /* 外层主侧栏展开时隐藏配置页内重复的主机列，避免并排两列 SSH 主机挤压表单 */
+  body:not(.sidebar-collapsed) #config-tree{display:none}
   #config-tree-head{padding:14px 14px 10px;display:flex;align-items:center;gap:8px}
   #config-tree-head h1{font-size:15px;margin:0;flex:1}
   #config-search{margin:0 12px 10px;width:calc(100% - 24px)}
@@ -997,11 +1009,20 @@
 
             <section class="cfg-card">
               <h3><span data-i18n="cfg_card_auth">认证</span>
-                <span class="desc" data-i18n="cfg_card_auth_desc">私钥本机 DPAPI 加密 · 同步只传密文</span></h3>
+                <span class="desc" data-i18n="cfg_card_auth_desc">密码与私钥本机 DPAPI 加密 · 同步只传密文</span></h3>
               <div class="auth-seg" id="f-auth-seg" role="radiogroup" aria-label="登录方式">
                 <button type="button" data-auth="password" role="radio" aria-checked="false" data-i18n="auth_password">密码</button>
                 <button type="button" data-auth="key" role="radio" aria-checked="false" data-i18n="auth_key">私钥</button>
                 <button type="button" data-auth="agent" role="radio" aria-checked="false" data-i18n="auth_agent">Agent / 自动</button>
+              </div>
+              <div class="cfg-field" id="f-password-wrap" style="margin-top:13px">
+                <label for="f-password" id="f-password-label" data-i18n="f_password">登录密码</label>
+                <div class="row" id="f-password-row">
+                  <input id="f-password" type="password" autocomplete="off" spellcheck="false"
+                         placeholder="可选，留空则连接时在终端手动输入" data-i18n-placeholder="f_password_ph">
+                  <button class="btn" id="btn-toggle-password" type="button" data-i18n="show_password">显示</button>
+                </div>
+                <div class="cfg-err" id="err-password"></div>
               </div>
               <div class="cfg-field" id="f-identity-wrap" style="margin-top:13px">
                 <label for="f-identity" id="f-identity-label" data-i18n="f_identity">密钥文件</label>
@@ -1023,7 +1044,7 @@
                 <label class="check-row"><input id="f-agent" type="checkbox">
                   <span data-i18n="f_agent">转发 ssh-agent（-A）</span></label>
               </div>
-              <div class="hint" data-i18n="host_form_hint" style="color:var(--muted);font-size:11.5px;line-height:1.6;margin-top:10px">密码不保存、不落盘：连接时在终端里交互输入。主机列表经 Windows DPAPI 加密保存在本机。首次连接会要求确认服务器指纹（known_hosts），请核对后再输入 yes。</div>
+              <div class="hint" data-i18n="host_form_hint" style="color:var(--muted);font-size:11.5px;line-height:1.6;margin-top:10px">主机列表及可选保存的密码均经 Windows DPAPI 加密保存在本机；留空则连接时在终端交互输入。首次连接仍会要求确认服务器指纹（known_hosts），请核对后再输入 yes。</div>
             </section>
 
             <section class="cfg-card">
@@ -1128,6 +1149,7 @@
         <div class="sftp-pane-head">
           <span data-i18n="sftp_local">本地</span>
           <span class="sub" id="sftp-local-sub"></span>
+          <button class="btn" id="btn-local-pick" data-i18n="sftp_pick_dir">选择目录…</button>
           <button class="btn" id="btn-local-refresh" data-i18n="sftp_refresh">刷新</button>
         </div>
         <div class="pathrow">
@@ -1342,12 +1364,13 @@
         </div>
 
         <div class="sync-actions">
+          <button class="btn primary" id="btn-sync-open-pass" hidden data-i18n="sync_open_pass">设置 / 解锁同步口令…</button>
           <button class="btn primary" id="btn-sync-now" data-i18n="sync_now">立即同步</button>
           <button class="btn" id="btn-sync-pull" data-i18n="sync_pull">从云端拉取恢复</button>
           <button class="btn" id="btn-sync-change" data-i18n="sync_change_pass">更换同步口令…</button>
           <button class="btn" id="btn-sync-lock" data-i18n="sync_lock">清除同步口令（暂停同步）</button>
         </div>
-        <div class="sync-row">
+        <div class="sync-row" id="sync-backup-row" hidden>
           <span id="sync-backup-count"></span>
           <span class="spacer"></span>
           <button class="btn" id="btn-sync-cleanup-backups"
@@ -1446,6 +1469,7 @@
           "sftp_upload": "上传…",
           "sftp_mkdir": "新建文件夹",
           "sftp_refresh": "刷新",
+          "sftp_pick_dir": "选择目录…",
           "sftp_cancel": "取消传输",
           "sftp_col_name": "名称",
           "sftp_col_size": "大小",
@@ -1514,6 +1538,7 @@
           "empty_title": "DeskTerm SSH 终端",
           "empty_hint": "在左侧选择一台主机连接，或添加新主机。<br>多页签可同时连接多台服务器；关掉窗口即退出进程并断开全部会话。",
           "recent": "最近连接",
+          "hosts_list_title": "主机列表",
           "all_hosts": "全部主机",
           "search_output_ph": "在终端输出中查找",
           "search_prev_aria": "上一个匹配",
@@ -1540,7 +1565,11 @@
           "auth_password": "密码",
           "auth_key": "私钥",
           "auth_agent": "Agent / 自动",
-          "auth_hint_password": "使用密码登录：不尝试私钥/agent，连接时在终端交互输入密码，DeskTerm 不保存、不落盘密码。",
+          "f_password": "登录密码",
+          "f_password_ph": "可选，留空则连接时在终端手动输入",
+          "show_password": "显示",
+          "hide_password": "隐藏",
+          "auth_hint_password": "填写密码后，连接终端与 SFTP 时自动认证（本机 DPAPI 加密保存，同步时零知识加密上云）；留空则在终端交互输入。",
           "auth_hint_key": "使用指定私钥登录（IdentitiesOnly=yes）；若服务器未配置对应公钥，OpenSSH 会自动回退为密码提示。",
           "auth_hint_agent": "交由系统 ssh-agent 或 ~/.ssh/config 自动选择密钥与认证方式。",
           "auth_pub_warn": "检测到你选择的是 .pub 公钥文件，SSH 登录需要选择对应的私钥文件（不带 .pub 后缀）。",
@@ -1565,7 +1594,7 @@
           "f_startup_ph": "每行一条，连接后按顺序自动执行，例如：\ncd /srv/app\ntmux attach || tmux new",
           "startup_hint": "shell 就绪后逐行发送并回显，像手动输入一样；每一行发送前都会检查：密码 / 验证码 / 指纹确认等提示出现时暂停发送（例如第一行 sudo 要输密码），等你答完再继续；长时间未答完或上一条命令长时间未结束，会放弃剩余命令并在终端提示。<strong>请勿填写密码类敏感命令</strong>（命令随主机配置加密保存，开启同步后随加密包同步到账号）。最多 50 行、单行 1024 字节。",
           "startup_hint_local": "shell 就绪后逐行发送并回显，像手动输入一样；每一行发送前都会检查：密码 / 验证码 / 指纹确认等提示出现时暂停发送（例如第一行 sudo 要输密码），等你答完再继续；长时间未答完或上一条命令长时间未结束，会放弃剩余命令并在终端提示。<strong>请勿填写密码类敏感命令</strong>（命令随主机配置加密保存在本机）。最多 50 行、单行 1024 字节。",
-          "host_form_hint": "密码不保存、不落盘：连接时在终端里交互输入。主机列表经 Windows DPAPI 加密保存在本机。首次连接会要求确认服务器指纹（known_hosts），请核对后再输入 yes。",
+          "host_form_hint": "主机列表及可选保存的密码均经 Windows DPAPI 加密保存在本机；留空则连接时在终端交互输入。首次连接仍会要求确认服务器指纹（known_hosts），请核对后再输入 yes。",
           "cancel": "取消",
           "save": "保存",
           "save_failed": "保存失败",
@@ -1611,6 +1640,7 @@
           "conflict_remote_desc": "以云端为准恢复到本地；被覆盖的本地私钥文件会先备份为 .conflict- 时间戳副本。",
           "conflict_resolve": "按所选方式解决冲突",
           "sync_now": "立即同步",
+          "sync_open_pass": "设置 / 解锁同步口令…",
           "sync_pull": "从云端拉取恢复",
           "sync_change_pass": "更换同步口令…",
           "sync_lock": "清除同步口令（暂停同步）",
@@ -1748,8 +1778,8 @@
           "cfg_card_connect": "连接",
           "cfg_card_connect_desc": "基础信息",
           "cfg_card_auth": "认证",
-          "cfg_card_auth_desc": "私钥本机 DPAPI 加密 · 同步只传密文",
-          "cfg_card_auth_desc_local": "私钥本机 DPAPI 加密 · 仅保存在本机",
+          "cfg_card_auth_desc": "密码与私钥本机 DPAPI 加密 · 同步只传密文",
+          "cfg_card_auth_desc_local": "密码与私钥本机 DPAPI 加密 · 仅保存在本机",
           "cfg_card_startup": "启动命令",
           "cfg_card_startup_desc": "连接后自动执行",
           "cfg_card_appearance": "外观",
@@ -1873,6 +1903,7 @@
           "sftp_upload": "Upload…",
           "sftp_mkdir": "New folder",
           "sftp_refresh": "Refresh",
+          "sftp_pick_dir": "Choose folder…",
           "sftp_cancel": "Cancel transfers",
           "sftp_col_name": "Name",
           "sftp_col_size": "Size",
@@ -1941,6 +1972,7 @@
           "empty_title": "DeskTerm SSH Terminal",
           "empty_hint": "Pick a host on the left to connect, or add a new one.<br>Tabs can connect to several servers at once; closing the window quits and disconnects every session.",
           "recent": "Recent",
+          "hosts_list_title": "Host list",
           "all_hosts": "All hosts",
           "search_output_ph": "Find in terminal output",
           "search_prev_aria": "Previous match",
@@ -1967,7 +1999,11 @@
           "auth_password": "Password",
           "auth_key": "Private Key",
           "auth_agent": "Agent / Auto",
-          "auth_hint_password": "Password auth: no keys/agent are tried; enter your password interactively in the terminal. DeskTerm never saves passwords.",
+          "f_password": "Password",
+          "f_password_ph": "Optional; leave blank to type in terminal",
+          "show_password": "Show",
+          "hide_password": "Hide",
+          "auth_hint_password": "If filled, SSH terminal and SFTP authenticate automatically (encrypted locally with DPAPI and E2E-encrypted in sync); leave blank to type interactively.",
           "auth_hint_key": "Authenticates with the selected private key (IdentitiesOnly=yes). If the server rejects it, OpenSSH may fall back to password.",
           "auth_hint_agent": "Delegates authentication to system ssh-agent or ~/.ssh/config.",
           "auth_pub_warn": "You selected a .pub public key file. Please select the matching private key file (without .pub).",
@@ -1992,7 +2028,7 @@
           "f_startup_ph": "One per line, run in order after connecting, e.g.:\ncd /srv/app\ntmux attach || tmux new",
           "startup_hint": "Sent line by line once the shell is ready, echoed like typing. Before each line, sending pauses if a password / code / fingerprint prompt appears (e.g. sudo asking for a password) and resumes after you answer; if that takes too long, or a command runs too long, the rest are dropped with a terminal notice. <strong>Never put passwords or other secrets here</strong> (commands are stored encrypted with the host config and sync with it when sync is on). Max 50 lines, 1024 bytes per line.",
           "startup_hint_local": "Sent line by line once the shell is ready, echoed like typing. Before each line, sending pauses if a password / code / fingerprint prompt appears (e.g. sudo asking for a password) and resumes after you answer; if that takes too long, or a command runs too long, the rest are dropped with a terminal notice. <strong>Never put passwords or other secrets here</strong> (commands are stored encrypted with the host config on this PC). Max 50 lines, 1024 bytes per line.",
-          "host_form_hint": "Passwords are never saved: type them interactively in the terminal. The host list is DPAPI-encrypted on this PC. On first connect you will be asked to confirm the server fingerprint (known_hosts) — verify it before typing yes.",
+          "host_form_hint": "Hosts and optional saved passwords are DPAPI-encrypted on this PC; leave password blank to type interactively. On first connect you will still be asked to confirm the server fingerprint (known_hosts).",
           "cancel": "Cancel",
           "save": "Save",
           "save_failed": "Save failed",
@@ -2038,6 +2074,7 @@
           "conflict_remote_desc": "Restore cloud over local; overwritten local key files are first backed up as .conflict- timestamped copies.",
           "conflict_resolve": "Resolve conflict this way",
           "sync_now": "Sync now",
+          "sync_open_pass": "Set / unlock passphrase…",
           "sync_pull": "Pull & restore from cloud",
           "sync_change_pass": "Change sync passphrase…",
           "sync_lock": "Clear sync passphrase (pause sync)",
@@ -2175,8 +2212,8 @@
           "cfg_card_connect": "Connection",
           "cfg_card_connect_desc": "Basics",
           "cfg_card_auth": "Authentication",
-          "cfg_card_auth_desc": "Keys DPAPI-encrypted · sync is ciphertext only",
-          "cfg_card_auth_desc_local": "Keys DPAPI-encrypted · this PC only",
+          "cfg_card_auth_desc": "Passwords & keys DPAPI-encrypted · sync is ciphertext only",
+          "cfg_card_auth_desc_local": "Passwords & keys DPAPI-encrypted · this PC only",
           "cfg_card_startup": "Startup commands",
           "cfg_card_startup_desc": "Run after connecting",
           "cfg_card_appearance": "Appearance",
@@ -2634,19 +2671,22 @@ function renderSync() {
   const line = $('sync-status-line');
   line.dataset.state = syncInfo.state;
   line.textContent = syncStatusText();
-  const showPass = !syncInfo.unlocked || syncPassMode === 'change';
+  const showPass = (syncPassMode === 'change') ||
+    (!syncInfo.unlocked && syncPassExpanded);
   $('sync-pass-section').hidden = !showPass;
   $('sync-pass-title').textContent = tx(syncPassMode === 'change'
     ? 'sync_pass_change_title' : 'sync_pass_title');
-  $('btn-sync-pass-cancel').hidden = syncPassMode !== 'change';
+  $('btn-sync-pass-cancel').hidden = !showPass;
   const unlockBtn = $('btn-sync-unlock');
   unlockBtn.disabled = syncInfo.busy || !syncInfo.logged_in;
   unlockBtn.textContent = tx(syncInfo.busy ? 'processing'
     : syncPassMode === 'change' ? 'confirm_change_sync'
     : syncIntent === 'pull' ? 'unlock_pull' : 'unlock');
-  // 已登录未设/未输口令（D）：立即同步/换口令/清口令无意义，
-  // 直接隐藏（解锁后显示）；拉取恢复保留（走口令输入解锁）。
+  // 已登录未设/未输口令：默认只展示简洁按钮栏，点「设置 / 解锁同步口令…」
+  // 或「从云端拉取恢复」再展开口令输入框；已解锁时显示全部同步操作。
   const unlockedActions = loggedIn && !!syncInfo.unlocked;
+  $('btn-sync-open-pass').hidden = !loggedIn || unlockedActions || showPass;
+  $('btn-sync-open-pass').disabled = syncInfo.busy;
   $('btn-sync-now').hidden = !unlockedActions;
   $('btn-sync-change').hidden = !unlockedActions;
   $('btn-sync-lock').hidden = !unlockedActions;
@@ -2659,12 +2699,14 @@ function renderSync() {
   $('btn-sync-resolve').disabled = syncInfo.busy;
   $('sync-conflict').hidden = syncInfo.state !== 'conflict';
   const backupCount = syncInfo.key_backup_count;
-  $('sync-backup-count').textContent =
-    typeof backupCount === 'number' && backupCount >= 0
+  const hasBackups = typeof backupCount === 'number' && backupCount > 0;
+  $('sync-backup-row').hidden = !hasBackups;
+  $('sync-backup-count').textContent = hasBackups
       ? tx('sync_backup_count', { n: backupCount }) : '';
-  $('btn-sync-cleanup-backups').disabled =
-    !(typeof backupCount === 'number' && backupCount > 0);
+  $('btn-sync-cleanup-backups').disabled = !hasBackups;
 }
+
+let syncPassExpanded = false;
 
 function clearSyncPass() {
   $('sync-pass').value = '';
@@ -2681,23 +2723,25 @@ function syncFormError(message, focusId) {
 function openSyncDialog(intent, toSyncSection) {
   if (intent) syncIntent = intent;
   syncPassMode = 'unlock';
+  // 普通点击「账号与同步」默认收起口令表单保持简洁；
+  // 明确带 intent（如拉取恢复/按需同步引导）打开时自动展开。
+  syncPassExpanded = !!intent && !syncInfo.unlocked;
   syncFormError('');
   renderSync();
   openOverlay('sync-dialog');
-  // 徽标 / 云端恢复入口直达下半同步段；账号入口从页首账号段看起。
-  // 未登录时先聚焦账号段的「登录」，不滚到同步段。
   if (toSyncSection && syncInfo.logged_in) {
     $('sync-section').scrollIntoView({ block: 'start' });
   }
   if (!syncInfo.logged_in || syncInfo.auth_expired) {
     $('btn-account-login').focus();
-  } else if (!syncInfo.unlocked) $('sync-pass').focus();
+  } else if (syncPassExpanded) $('sync-pass').focus();
   else $('btn-sync-close').focus();
 }
 
 function closeSyncDialog() {
   clearSyncPass();
   syncPassMode = 'unlock';
+  syncPassExpanded = false;
   syncFormError('');
   closeOverlay('sync-dialog');
 }
@@ -2916,8 +2960,8 @@ function renderHosts() {
     : (query ? tx('host_count_filtered',
                   { visible: visible.length, total: hosts.length })
              : tx('host_count', { n: hosts.length }));
-  // 无搜索时分区：收藏置顶，其次按分组（单层，可折叠），无分组
-  // 主机保留最近连接+全部的旧分区；搜索时平铺结果不分区。
+  // 无搜索时固定顺序展示，绝不按连接时间来回重排：
+  // 无自定义分组/收藏时统一叫「主机列表」并支持鼠标拖拽排序。
   const groups = [];
   if (query) {
     groups.push({ key: '', title: '', items: visible });
@@ -2940,19 +2984,11 @@ function renderHosts() {
     }
     const rest = byGroup.get('') || [];
     if (rest.length) {
-      if (named.length || favs.length) {
-        groups.push({ key: '__none', title: tx('ungrouped'), items: rest });
-      } else {
-        const recent = rest.filter((h) => h.last_connected > 0).slice(0, 5);
-        const others = rest.filter((h) => !recent.includes(h));
-        if (recent.length) {
-          groups.push({ key: '__recent', title: tx('recent'), items: recent });
-        }
-        if (others.length) {
-          groups.push({ key: '__all',
-            title: recent.length ? tx('all_hosts') : '', items: others });
-        }
-      }
+      groups.push({
+        key: '__all',
+        title: (named.length || favs.length) ? tx('ungrouped') : tx('hosts_list_title'),
+        items: rest,
+      });
     }
   }
   for (const group of groups) {
@@ -2989,11 +3025,19 @@ function renderHosts() {
   if (typeof renderPickerList === 'function') renderPickerList();
 }
 
+let draggingHostId = '';
+function clearHostDropIndicators() {
+  for (const el of $('host-list').querySelectorAll('.host-item')) {
+    el.classList.remove('dragging', 'drop-before', 'drop-after');
+  }
+}
+
 function hostItem(h) {
   const item = document.createElement('div');
   item.className = 'host-item' + (h.id === selectedHostId ? ' selected' : '');
   item.dataset.hostId = h.id;
   item.tabIndex = 0;
+  item.draggable = !$('host-search').value.trim();
   item.setAttribute('role', 'option');
   item.setAttribute('aria-selected', h.id === selectedHostId ? 'true' : 'false');
   const st = hostState(h.id);
@@ -3054,11 +3098,55 @@ function hostItem(h) {
       () => post({ type: 'delete_host', id: h.id }));
   });
   item.appendChild(actions);
-  item.addEventListener('click', () => {
+  item.addEventListener('click', (ev) => {
     selectedHostId = h.id;
     renderHosts();
+    if (configActive && !ev.target.closest('button') && h.id !== editingHostId) {
+      openHostDialog(h);
+    }
   });
   item.addEventListener('dblclick', () => connectHost(h.id));
+  item.addEventListener('dragstart', (ev) => {
+    if (!item.draggable) { ev.preventDefault(); return; }
+    draggingHostId = h.id;
+    item.classList.add('dragging');
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', h.id);
+  });
+  item.addEventListener('dragend', () => {
+    draggingHostId = '';
+    clearHostDropIndicators();
+  });
+  item.addEventListener('dragover', (ev) => {
+    if (!draggingHostId || draggingHostId === h.id) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'move';
+    const rect = item.getBoundingClientRect();
+    const before = (ev.clientY - rect.top) < rect.height / 2;
+    item.classList.toggle('drop-before', before);
+    item.classList.toggle('drop-after', !before);
+  });
+  item.addEventListener('dragleave', () => {
+    item.classList.remove('drop-before', 'drop-after');
+  });
+  item.addEventListener('drop', (ev) => {
+    if (!draggingHostId || draggingHostId === h.id) return;
+    ev.preventDefault();
+    const rect = item.getBoundingClientRect();
+    const before = (ev.clientY - rect.top) < rect.height / 2;
+    const fromIdx = hosts.findIndex((x) => x.id === draggingHostId);
+    const toIdx = hosts.findIndex((x) => x.id === h.id);
+    clearHostDropIndicators();
+    draggingHostId = '';
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const [moved] = hosts.splice(fromIdx, 1);
+    let insertAt = hosts.findIndex((x) => x.id === h.id);
+    if (!before) insertAt += 1;
+    hosts.splice(insertAt, 0, moved);
+    renderHosts();
+    if (configOpen) renderConfigTree();
+    post({ type: 'reorder_hosts', ids: hosts.map((x) => x.id).join(',') });
+  });
   item.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') {
       ev.preventDefault();
@@ -3118,7 +3206,16 @@ function updateIdentityWarn() {
 
 function setHostAuthMode(mode) {
   hostAuthMode = (mode === 'key' || mode === 'agent') ? mode : 'password';
+  const showPassword = hostAuthMode === 'password';
   const showKey = hostAuthMode === 'key';
+  const pwWrap = $('f-password-wrap');
+  if (pwWrap) pwWrap.style.display = showPassword ? '' : 'none';
+  if (!showPassword && $('f-password')) {
+    $('f-password').type = 'password';
+    if ($('btn-toggle-password')) {
+      $('btn-toggle-password').textContent = tx('show_password');
+    }
+  }
   $('f-identity-label').classList.toggle('auth-row-hidden', !showKey);
   $('f-identity-row').classList.toggle('auth-row-hidden', !showKey);
   const wrap = $('f-identity-wrap');
@@ -3144,6 +3241,7 @@ function configFormValues() {
     port: parseInt($('f-port').value, 10) || 0,
     user: $('f-user').value.trim(),
     auth_mode: hostAuthMode,
+    password: hostAuthMode === 'password' ? $('f-password').value : '',
     identity_file: hostAuthMode === 'key' ? $('f-identity').value.trim() : '',
     jump: $('f-jump').value.trim(),
     local_forwards: $('f-local').value.trim(),
@@ -3200,6 +3298,11 @@ function fillConfigForm(host) {
   $('f-host').value = host ? host.host : '';
   $('f-port').value = host ? host.port : 22;
   $('f-user').value = host ? host.user : '';
+  $('f-password').value = host ? (host.password || '') : '';
+  $('f-password').type = 'password';
+  if ($('btn-toggle-password')) {
+    $('btn-toggle-password').textContent = tx('show_password');
+  }
   $('f-identity').value = host ? host.identity_file : '';
   $('f-jump').value = host ? host.jump : '';
   $('f-local').value = host ? host.local_forwards : '';
@@ -3784,6 +3887,13 @@ function createSession(msg) {
   }
   pane.addEventListener('contextmenu', (ev) => {
     ev.preventDefault();
+    // 终端右键直接粘贴（经典 SSH 终端手感）；按住 Shift/Ctrl 右键或已断开时打开菜单。
+    if (!ev.shiftKey && !ev.ctrlKey && !session.exited) {
+      hideCtxMenu();
+      post({ type: 'clipboard_read', session: session.id });
+      session.term.focus();
+      return;
+    }
     showTerminalMenu(session, ev.clientX, ev.clientY);
   });
   pane.addEventListener('paste', (ev) => {
@@ -3803,14 +3913,25 @@ function createSession(msg) {
     post({ type: 'resize', session: session.id, cols, rows });
     if (session.id === activeSessionId) updateStatus();
   });
-  // 选中自动复制（定死口径，见帮助）。
+  // 选中自动复制：鼠标松手立即复制（0ms 延迟，支持拖选后秒点右键粘贴），
+  // 同时保留 onSelectionChange 兜底覆盖双击/三击与键盘选区。
   let copyTimer = 0;
+  let lastCopiedSel = '';
+  const copyCurrentSelection = () => {
+    clearTimeout(copyTimer);
+    const sel = term.getSelection();
+    if (sel && sel !== lastCopiedSel) {
+      lastCopiedSel = sel;
+      post({ type: 'clipboard_write', text: sel });
+    }
+  };
+  pane.addEventListener('mouseup', () => {
+    if (term.getSelection()) copyCurrentSelection();
+  });
   term.onSelectionChange(() => {
     clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
-      const sel = term.getSelection();
-      if (sel) post({ type: 'clipboard_write', text: sel });
-    }, 120);
+    if (!term.getSelection()) { lastCopiedSel = ''; return; }
+    copyTimer = setTimeout(copyCurrentSelection, 50);
   });
   term.attachCustomKeyEventHandler((ev) => {
     if (ev.type !== 'keydown') return true;
@@ -5265,7 +5386,21 @@ for (const btn of $('f-auth-seg').querySelectorAll('button[data-auth]')) {
     setHostAuthMode(btn.dataset.auth);
     $('form-error').classList.remove('show');
     validateConfig();
+    if (btn.dataset.auth === 'password' && $('f-password')) {
+      $('f-password').focus();
+    }
   });
+}
+if ($('btn-toggle-password')) {
+  $('btn-toggle-password').addEventListener('click', () => {
+    const inp = $('f-password');
+    const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    $('btn-toggle-password').textContent = tx(show ? 'hide_password' : 'show_password');
+  });
+}
+if ($('f-password')) {
+  $('f-password').addEventListener('input', () => validateConfig());
 }
 $('host-search').addEventListener('input', renderHosts);
 $('host-search').addEventListener('keydown', (ev) => {
@@ -5362,6 +5497,8 @@ $('btn-sftp-to-local').addEventListener('click', () =>
 $('btn-local-refresh').addEventListener('click', () => sftpLocalList());
 $('btn-local-up').addEventListener('click', () =>
   sftpLocalList(localParent(sftpState.localDir)));
+$('btn-local-pick').addEventListener('click', () =>
+  post({ type: 'sftp_local_pick' }));
 $('btn-local-go').addEventListener('click', () =>
   sftpLocalList($('sftp-local-path').value.trim()));
 $('sftp-local-path').addEventListener('keydown', (ev) => {
@@ -5492,8 +5629,17 @@ for (const id of ['sync-pass', 'sync-pass2']) {
     if (ev.key === 'Enter') { ev.preventDefault(); submitSyncPass(); }
   });
 }
+$('btn-sync-open-pass').addEventListener('click', () => {
+  syncIntent = 'unlock';
+  syncPassMode = 'unlock';
+  syncPassExpanded = true;
+  syncFormError('');
+  renderSync();
+  $('sync-pass').focus();
+});
 $('btn-sync-pass-cancel').addEventListener('click', () => {
   syncPassMode = 'unlock';
+  syncPassExpanded = false;
   clearSyncPass();
   syncFormError('');
   renderSync();
@@ -5504,6 +5650,7 @@ $('btn-sync-pull').addEventListener('click', () => {
   if (!syncInfo.unlocked) {
     syncIntent = 'pull';
     syncPassMode = 'unlock';
+    syncPassExpanded = true;
     renderSync();
     $('sync-pass').focus();
     return;
@@ -5513,6 +5660,7 @@ $('btn-sync-pull').addEventListener('click', () => {
 });
 $('btn-sync-change').addEventListener('click', () => {
   syncPassMode = 'change';
+  syncPassExpanded = true;
   syncFormError('');
   renderSync();
   $('sync-pass').focus();

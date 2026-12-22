@@ -9,6 +9,7 @@
 #include "mist_msg.h"
 #include "mist_webview.h"
 #include "paths_util.h"
+#include "ssh_askpass_pipe.h"
 #include "ssh_core.h"
 #include "ssh_output_queue.h"
 #include "ssh_sftp.h"
@@ -324,38 +325,65 @@ bool JsonBoolField(const std::wstring& json, const wchar_t* key) {
   return json.compare(i, 4, L"true") == 0;
 }
 
-std::vector<wchar_t> BuildChildEnvironment() {
-  // 环境白名单化：终端 ssh/scp 子进程只透传系统/用户目录/
-  // agent 套接字等必需变量。父进程环境里的 SSH_ASKPASS*
-  // （终端路径必须交互输入，askpass 会把密码提示改道到
-  // 环境指定的程序）、GIT_SSH*、代理类变量一律剥掉，防
-  // 环境注入改道认证。TERM/COLORTERM 固定 xterm-256color。
-  static const wchar_t* kWhitelist[] = {
-      L"SystemRoot", L"windir", L"PATH", L"PATHEXT", L"ComSpec",
-      L"USERPROFILE", L"HOME", L"HOMEDRIVE", L"HOMEPATH",
-      L"APPDATA", L"LOCALAPPDATA", L"TEMP", L"TMP", L"USERNAME",
-      L"USERDOMAIN", L"COMPUTERNAME", L"OS",
-      L"NUMBER_OF_PROCESSORS", L"PROCESSOR_ARCHITECTURE",
-      L"SSH_AUTH_SOCK", L"LANG", L"LC_ALL", L"LC_CTYPE",
+bool IsBlockedChildEnvKey(const std::wstring& name) {
+  static const wchar_t* kExact[] = {
+      L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE", L"DISPLAY",
+      L"TERM", L"COLORTERM",
+      L"GIT_SSH", L"GIT_SSH_COMMAND",
+      L"HTTP_PROXY", L"HTTPS_PROXY", L"ALL_PROXY", L"NO_PROXY", L"FTP_PROXY",
+      L"DESKTIDY_ASKPASS_CONTEXT", L"DESKTIDY_ASKPASS_PIPE",
   };
+  for (const wchar_t* k : kExact) {
+    if (_wcsicmp(name.c_str(), k) == 0) return true;
+  }
+  return false;
+}
+
+std::vector<wchar_t> BuildChildEnvironment(
+    const std::wstring& askpass_context = {},
+    const std::wstring& askpass_pipe_name = {}) {
+  // 保留 Windows 系统环境，黑名单剥离认证改道/代理/终端类型等敏感变量
+  // （白名单容易漏掉不同 Windows 环境/ConPTY/Winsock 依赖的系统变量导致子进程
+  // 启动即 exit(255)）；仅当主机保存了密码时受控注入指向 deskTerm 自身的
+  // SSH_ASKPASS 与单次消费管道名。
   std::vector<std::wstring> entries;
   LPWCH block = GetEnvironmentStringsW();
   if (block) {
     for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
       std::wstring entry = p;
+      // 跳过以 '=' 开头的隐藏驱动器当前目录伪变量，避免污染排序。
+      if (entry.empty() || entry[0] == L'=') continue;
       const size_t eq = entry.find(L'=');
       const std::wstring name =
           eq == std::wstring::npos ? entry : entry.substr(0, eq);
-      bool keep = false;
-      for (const wchar_t* w : kWhitelist) {
-        if (_wcsicmp(name.c_str(), w) == 0) { keep = true; break; }
-      }
-      if (keep) entries.push_back(std::move(entry));
+      if (!IsBlockedChildEnvKey(name)) entries.push_back(std::move(entry));
     }
     FreeEnvironmentStringsW(block);
   }
   entries.push_back(L"TERM=xterm-256color");
   entries.push_back(L"COLORTERM=truecolor");
+  if (!askpass_pipe_name.empty()) {
+    std::wstring self(MAX_PATH, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, self.data(),
+                                       static_cast<DWORD>(self.size()));
+    self.resize(n);
+    if (!self.empty()) {
+      entries.push_back(L"SSH_ASKPASS=" + self);
+      entries.push_back(L"SSH_ASKPASS_REQUIRE=force");
+      entries.push_back(L"DISPLAY=desktidy");
+      entries.push_back(L"DESKTIDY_ASKPASS_CONTEXT=" + askpass_context);
+      entries.push_back(L"DESKTIDY_ASKPASS_PIPE=" + askpass_pipe_name);
+    }
+  }
+  // Windows CREATE_UNICODE_ENVIRONMENT 要求环境变量块按变量名不区分大小写升序排序。
+  std::sort(entries.begin(), entries.end(),
+            [](const std::wstring& a, const std::wstring& b) {
+              const size_t ea = a.find(L'=');
+              const size_t eb = b.find(L'=');
+              const std::wstring ka = ea == std::wstring::npos ? a : a.substr(0, ea);
+              const std::wstring kb = eb == std::wstring::npos ? b : b.substr(0, eb);
+              return _wcsicmp(ka.c_str(), kb.c_str()) < 0;
+            });
   std::vector<wchar_t> out;
   for (const std::wstring& e : entries) {
     out.insert(out.end(), e.begin(), e.end());
@@ -383,6 +411,7 @@ struct SshTerminalWindow::Impl {
     std::mutex hpcon_mu;
     HANDLE process = nullptr;
     HANDLE job = nullptr;
+    std::unique_ptr<AskpassSecretPipe> askpass_pipe;
     HANDLE pipe_in_write = nullptr;   // UI/写线程 → 子进程 stdin
     HANDLE pipe_out_read = nullptr;   // 子进程 stdout → 读线程
     std::thread reader;
@@ -432,7 +461,7 @@ struct SshTerminalWindow::Impl {
   struct DeferredAction {
     enum class Kind { UploadPick, DownloadPick, IdentityPick, AccountLogin,
                     AccountLogoutDone, SftpUploadPick,
-                    SftpDownloadPick, LogSave } kind;
+                    SftpDownloadPick, SftpLocalPick, LogSave } kind;
     std::string host_id;
     std::string remote_path;   // SFTP: 远端目录/文件路径
     long long total_size = 0;  // SftpDownloadPick: 远端大小
@@ -498,8 +527,8 @@ struct SshTerminalWindow::Impl {
   }
 
   void PushState() {
-    std::vector<sshcore::SshHost> hosts = store.data.hosts;
-    sshcore::SortHostsRecentFirst(&hosts);
+    // 固定按主机库顺序推送（用户可自行拖拽排序，绝不按最近连接时间来回跳动）。
+    const std::vector<sshcore::SshHost>& hosts = store.data.hosts;
     std::wstring json = L"{\"type\":\"state\",\"lang\":" +
                         JsonStr(CurrentLang()) + L",\"hosts\":[";
     bool first = true;
@@ -512,6 +541,7 @@ struct SshTerminalWindow::Impl {
       json += L",\"port\":" + std::to_wstring(h.port);
       json += L",\"user\":" + JsonStr(h.user);
       json += L",\"auth_mode\":" + JsonStr(h.auth_mode);
+      json += L",\"password\":" + JsonStr(h.password);
       json += L",\"identity_file\":" + JsonStr(h.identity_file);
       json += L",\"jump\":" + JsonStr(h.jump);
       json += L",\"local_forwards\":" + JsonStr(h.local_forwards);
@@ -1301,22 +1331,27 @@ struct SshTerminalWindow::Impl {
     std::vector<std::wstring> argv_w;
     for (const std::string& a : argv) argv_w.push_back(WidenUtf8(a));
     std::wstring cmdline = sshcore::JoinWin32CommandLine<wchar_t>(argv_w);
-    std::vector<wchar_t> env = BuildChildEnvironment();
+    std::wstring askpass_ctx;
+    std::wstring askpass_pipe_name;
+    if (sshcore::EffectiveAuthMode(session->host) == "password" &&
+        !session->host.password.empty()) {
+      std::string ctx = session->host.user.empty()
+                            ? session->host.host
+                            : session->host.user + "@" + session->host.host;
+      ctx += ":" + std::to_string(session->host.port);
+      askpass_ctx = WidenUtf8(ctx);
+      session->askpass_pipe = std::make_unique<AskpassSecretPipe>();
+      askpass_pipe_name = session->askpass_pipe->Start(session->host.password);
+    }
+    std::vector<wchar_t> env =
+        BuildChildEnvironment(askpass_ctx, askpass_pipe_name);
 
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
-    // 关键：挂载 ConPTY 时必须置 STARTF_USESTDHANDLES 且标准句柄置
-    // INVALID_HANDLE_VALUE（node-pty / wezterm 等主流 ConPTY 实现
-    // 的同一口径），防止子进程继承父进程（尤其是 GUI / 后台拉起
-    // 进程）的无效或重定向标准句柄，控制台 I/O 全部走伪控制台。
-    // 不能置 nullptr：STARTF_USESTDHANDLES 时句柄字段原样复制到
-    // 子进程且不做校验（CreateProcess 文档明示），空句柄会让
-    // 子进程的 stdin/stdout/stderr 处于未定义状态，OpenSSH 的
-    // 密码读取（依赖控制台句柄）可能直接失败/读到空密码。
-    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
-    si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
-    si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+    // 挂载 ConPTY 且 bInheritHandles=FALSE 时，绝不能设 STARTF_USESTDHANDLES
+    // 并把标准句柄置 INVALID_HANDLE_VALUE：那会覆盖 ConPTY 自动分配给子进程的
+    // 伪控制台标准句柄，导致 OpenSSH 9.5p2 w32posix_initialize 拿到无效 stdio
+    // 在 30ms 内静默 exit(255) 且无任何输出。
     SIZE_T attr_size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
     std::vector<BYTE> attr_buf(attr_size);
@@ -1434,6 +1469,9 @@ struct SshTerminalWindow::Impl {
       if (GetExitCodeProcess(session->process, &ec)) {
         session->exit_code.store(static_cast<int>(ec));
       }
+      // 给 conhost 短暂窗口把 ssh.exe 退出前的最后一行报错（如超时/拒登/指纹）
+      // 刷到输出管道，避免立即 ClosePseudoConsole 丢掉尾行导致终端一片空白。
+      Sleep(120);
       void* to_close = nullptr;
       {
         std::lock_guard<std::mutex> lk(session->hpcon_mu);
@@ -1668,6 +1706,8 @@ struct SshTerminalWindow::Impl {
       if (decision != sshcore::StartupDecision::Send) continue;
       const std::string line =
           session->startup_queue[session->startup_next++] + "\r";
+      LogLineA("[ssh] session %d startup cmd %zu/%zu sent", session->id,
+               session->startup_next, session->startup_queue.size());
       {
         std::lock_guard<std::mutex> lk(session->in_mu);
         if (!session->in_stop) session->in_queue += line;
@@ -2857,6 +2897,13 @@ void SshTerminalWindow::Impl::RunDeferred(DeferredAction* action) {
                          confirmed);
       return;
     }
+    case DeferredAction::Kind::SftpLocalPick: {
+      std::wstring folder;
+      if (PickFolder(&folder) && !folder.empty()) {
+        PushLocalList(folder);
+      }
+      return;
+    }
     case DeferredAction::Kind::SftpDownloadPick: {
       if (!found) return;
       std::wstring folder;
@@ -3328,6 +3375,9 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
     ssh_host.port = MistJsonIntField(json, L"port", 0);
     ssh_host.user = NarrowUtf8(MistJsonStringField(json, L"user"));
     ssh_host.auth_mode = NarrowUtf8(MistJsonStringField(json, L"auth_mode"));
+    ssh_host.password = ssh_host.auth_mode == "password"
+                            ? NarrowUtf8(MistJsonStringField(json, L"password"))
+                            : std::string();
     ssh_host.identity_file = NarrowUtf8(MistJsonStringField(json, L"identity_file"));
     ssh_host.jump = NarrowUtf8(MistJsonStringField(json, L"jump"));
     ssh_host.local_forwards = NarrowUtf8(MistJsonStringField(json, L"local_forwards"));
@@ -3483,13 +3533,20 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
     std::string err;
     const std::string raw =
         NarrowUtf8(MistJsonStringField(json, L"commands_json"));
-    if (!sshcore::ParseCommonCommandsJson(raw, &commands, &err)) {
+    if (!sshcore::ParseCommonCommandsJson(raw, &commands, &err,
+                                          /*allow_empty_id=*/true)) {
       PushJson(L"{\"type\":\"commands_error\",\"message\":" +
                JsonStrW(WidenUtf8(err)) + L"}");
       return;
     }
     for (sshcore::CommonCommand& c : commands) {
       if (c.id.empty()) c.id = NewSshHostId();
+    }
+    err = sshcore::ValidateCommonCommands(commands);
+    if (!err.empty()) {
+      PushJson(L"{\"type\":\"commands_error\",\"message\":" +
+               JsonStrW(WidenUtf8(err)) + L"}");
+      return;
     }
     {
       // 编辑打戳：新命令/内容变化打戳，未变保留原戳；被删命令
@@ -3670,8 +3727,56 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       job.resume = true;
       job.overwrite_confirmed = true;  // 用户点重试即确认覆盖部分文件
       EnqueueSftp(std::move(job));
+    } else if (type == L"reorder_hosts") {
+      // 左侧主机列表拖拽排序持久化：按前端传入 id 顺序重排 store.data.hosts，
+      // 未出现在列表里的主机（防并发新增遗漏）追加在末尾，不丢失任何主机。
+      const std::string ids_csv = NarrowUtf8(MistJsonStringField(json, L"ids"));
+      if (!ids_csv.empty() && !SyncConflictPending() &&
+          !SyncBusyBlockingLocalEdit()) {
+        std::vector<std::string> order;
+        size_t pos = 0;
+        while (pos <= ids_csv.size()) {
+          const size_t comma = ids_csv.find(',', pos);
+          const std::string id = ids_csv.substr(
+              pos, comma == std::string::npos ? std::string::npos : comma - pos);
+          if (!id.empty()) order.push_back(id);
+          if (comma == std::string::npos) break;
+          pos = comma + 1;
+        }
+        std::vector<sshcore::SshHost> reordered;
+        reordered.reserve(store.data.hosts.size());
+        std::vector<bool> used(store.data.hosts.size(), false);
+        for (const std::string& id : order) {
+          for (size_t i = 0; i < store.data.hosts.size(); ++i) {
+            if (!used[i] && store.data.hosts[i].id == id) {
+              used[i] = true;
+              reordered.push_back(store.data.hosts[i]);
+              break;
+            }
+          }
+        }
+        for (size_t i = 0; i < store.data.hosts.size(); ++i) {
+          if (!used[i]) reordered.push_back(store.data.hosts[i]);
+        }
+        if (reordered.size() == store.data.hosts.size()) {
+          store.data.hosts = std::move(reordered);
+          if (store.Save(false)) {
+            NotifySshSyncChanged();
+            PushSyncStatus();
+          } else {
+            store.Load();
+          }
+          PushState();
+        }
+      }
     } else if (type == L"sftp_local_list") {
       PushLocalList(MistJsonStringField(json, L"dir"));
+    } else if (type == L"sftp_local_pick") {
+      auto* action = new DeferredAction{DeferredAction::Kind::SftpLocalPick};
+      if (!PostMessageW(owner->hwnd_, kMsgDeferred, 0,
+                        reinterpret_cast<LPARAM>(action))) {
+        delete action;
+      }
     } else if (type == L"sftp_upload_local") {
       // 双栏左→右：选中本地文件上传到当前远端目录。
       const std::wstring local = MistJsonStringField(json, L"local_path");

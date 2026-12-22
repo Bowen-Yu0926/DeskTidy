@@ -9,6 +9,7 @@
 // 无进度输出，只报已用时（不确定进度），取消/断线保留 .part /
 // 远端部分文件供 reget/reput 续传。
 
+#include "ssh_askpass_pipe.h"
 #include "ssh_core.h"
 
 #include <atomic>
@@ -93,6 +94,7 @@ class SftpManager {
     void* process = nullptr;    // HANDLE
     void* job_object = nullptr; // HANDLE，防孤儿
     void* stdin_write = nullptr;
+    std::unique_ptr<AskpassSecretPipe> askpass_pipe;
     std::thread out_reader;
     std::thread err_reader;
     std::mutex mu;
