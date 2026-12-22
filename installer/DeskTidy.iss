@@ -28,7 +28,7 @@
 ;     former, /WIPEDATA forces the latter).
 
 #ifndef MyAppVersion
-#define MyAppVersion "5.0.10"
+#define MyAppVersion "5.0.11"
 #endif
 
 #define MyAppName "DeskTidy"
