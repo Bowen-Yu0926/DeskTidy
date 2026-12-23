@@ -13,6 +13,23 @@
   <script src="vendor/katex.min.js"></script>
   <script src="vendor/katex-auto-render.min.js"></script>
   <script src="vendor/mermaid.min.js"></script>
+  <style>
+    ::selection { background: rgba(79, 126, 196, 0.18); }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      background: #C3CFDA; border-radius: 999px;
+      border: 2px solid transparent; background-clip: padding-box;
+    }
+    ::-webkit-scrollbar-thumb:hover { background: #5C7185; background-clip: padding-box; }
+    .markdown-body a:focus-visible {
+      outline: 2px solid #4F7EC4; outline-offset: 2px; border-radius: 2px;
+    }
+    .markdown-body a { overflow-wrap: anywhere; text-underline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
   <script src="bridge_native.js"></script>
 </head>
 <body>

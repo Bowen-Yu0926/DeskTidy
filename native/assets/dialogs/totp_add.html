@@ -14,7 +14,7 @@
     --muted: #5C7185;
     --faint: #607386;
     --hover: #EDF1F4;
-    --primary: #4F7EC4;
+    --primary: #4A76B8;
     --primary-hover: #3D68AC;
     --danger: #D83931;
     --danger-soft: #FDECEC;
@@ -86,7 +86,7 @@
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   #error-box {
     display: none; margin-bottom: 12px;
-    padding: 8px 10px; border-radius: 6px;
+    padding: 8px 12px; border-radius: 10px;
     background: var(--danger-soft); color: var(--danger);
     font-size: 12px; line-height: 1.45;
   }
@@ -106,12 +106,16 @@
     border-color: var(--primary); background: var(--primary); color: #fff;
   }
   .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn:disabled:hover { background: var(--card, #fff); border-color: var(--border); color: var(--text); }
+  .btn.primary:disabled:hover { background: var(--primary); border-color: var(--primary); color: #fff; }
 
   /* ── 二维码上传区 ── */
   #scan-zone {
     display: flex; align-items: center; gap: 10px;
     margin: 0 0 4px; padding: 12px;
-    border: 1px dashed var(--border-hover); border-radius: 8px;
+    border: 1px dashed var(--border-hover); border-radius: 12px;
     background: var(--bg, #F3F6F8); cursor: pointer;
     transition: all 140ms ease;
   }
@@ -123,7 +127,7 @@
   #scan-zone .scan-icon {
     flex: 0 0 auto; width: 34px; height: 34px;
     display: flex; align-items: center; justify-content: center;
-    border-radius: 8px; background: var(--accent-soft, #E7EEF7); color: var(--primary-hover, #3D68AC);
+    border-radius: 10px; background: var(--accent-soft, #E7EEF7); color: var(--primary-hover, #3D68AC);
     font-size: 17px;
   }
   #scan-zone .scan-text { flex: 1 1 auto; min-width: 0; }
@@ -151,7 +155,7 @@
   /* ── 待导入清单 ── */
   #pending-box {
     display: none; margin: 8px 0 0; padding: 8px 10px;
-    border: 1px solid var(--border); border-radius: 8px;
+    border: 1px solid var(--border); border-radius: 12px;
     background: var(--hover, #EDF1F4); max-height: 132px; overflow-y: auto;
   }
   #pending-box.show { display: block; }

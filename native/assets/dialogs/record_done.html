@@ -2,14 +2,14 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-PJOGVH8qNiGeUqAFHWU4HN9/QeBqTymijjhvvdODcmY=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-Tm22YVnVIXGSusi4/Y1GVKYUlPeuT/9FxuGc7duIcK0=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>录屏已保存</title>
 <style>
   :root {
     --bg: #F3F6F8; --card: #FFFFFF; --border: #DCE3E9; --text: #22303E;
     --muted: #5C7185; --accent: #4F7EC4; --accent-soft: #E7EEF7;
-    --primary: #4F7EC4; --primary-hover: #3D68AC;
+    --primary: #4A76B8; --primary-hover: #3D68AC;
     --danger: #D83931; --danger-soft: #FDECEC;
   }
   * { box-sizing: border-box; }
@@ -33,13 +33,15 @@
     position: absolute; top: 10px; right: 12px; width: 28px; height: 28px;
     border: none; background: transparent; color: var(--muted); font-size: 16px;
     border-radius: 8px; cursor: pointer; line-height: 1; transition: all 140ms ease; }
-  #close:hover { background: var(--accent-soft); color: var(--accent); }
+  #close:hover { background: var(--hover, #EDF1F4); color: var(--text); }
   #title { margin: 0 28px 6px 0; font-size: 16px; font-weight: 600; }
   #hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.45; }
   #folder {
     margin: 0 0 10px; color: var(--muted); font-size: 11px; line-height: 1.4;
     word-break: break-all;
   }
+  #folder:empty { display: none; }
+  #hint.error { color: var(--danger); }
   #lab { margin: 0 0 6px; font-size: 12px; font-weight: 700; color: var(--text); }
   .row {
     display: flex; align-items: center; gap: 6px; margin-bottom: 14px;
@@ -47,9 +49,11 @@
   #val {
     flex: 1; min-width: 0; height: 34px; padding: 0 12px;
     border: 1px solid var(--border); border-radius: 10px; font: inherit;
+    color: var(--text); background: var(--card, #fff);
     transition: all 140ms ease;
   }
   #val:focus { border-color: var(--accent); }
+  #val.error { border-color: var(--danger); }
   #ext {
     flex: 0 0 auto; color: var(--muted); font-size: 12px; font-weight: 700;
     padding-right: 2px;
@@ -65,6 +69,11 @@
   .btn.primary:hover { background: var(--primary-hover); color: #fff; }
   .btn.danger-ghost { color: var(--danger); border-color: var(--danger-soft, #FDECEC); }
   .btn.danger-ghost:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn:disabled:hover { background: var(--card, #fff); border-color: var(--border); color: var(--text); }
+  .btn.primary:disabled:hover { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.danger-ghost:disabled:hover { background: var(--card, #fff); border-color: var(--danger-soft, #FDECEC); color: var(--danger); }
 
   @keyframes mistIn {
     from { opacity: 0; transform: translateY(8px) scale(0.96); }
@@ -136,9 +145,15 @@
   function stem() {
     return (document.getElementById('val').value || '').trim();
   }
+  const HINT_DEFAULT = '可修改文件名后保留；丢弃将删除本次录像。关闭窗口也会保留。';
   function keep() {
     const s = stem();
     if (!s) {
+      // Empty name: say so instead of silently refocusing.
+      const hint = document.getElementById('hint');
+      hint.textContent = '文件名不能为空，请填写后再保留；丢弃将删除本次录像。';
+      hint.classList.add('error');
+      document.getElementById('val').classList.add('error');
       focusVal(false);
       return;
     }
@@ -160,7 +175,15 @@
     setTimeout(() => focusVal(true), 50);
     setTimeout(() => focusVal(true), 160);
   };
-  document.getElementById('val').addEventListener('input', () => { userEdited = true; });
+  document.getElementById('val').addEventListener('input', () => {
+    userEdited = true;
+    const hint = document.getElementById('hint');
+    if (hint.classList.contains('error')) {
+      hint.textContent = HINT_DEFAULT;
+      hint.classList.remove('error');
+      document.getElementById('val').classList.remove('error');
+    }
+  });
   document.getElementById('keep').onclick = keep;
   document.getElementById('discard').onclick = () => post({ type: 'action', id: 'discard' });
   document.getElementById('close').onclick = keepOrFallback;

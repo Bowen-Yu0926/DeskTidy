@@ -23,7 +23,11 @@ table.op-table{width:100%;border-collapse:collapse;margin:0.5em 0 0.8em;font-siz
 table.op-table th,table.op-table td{border-bottom:1px solid var(--border);text-align:left;vertical-align:top;padding:6px 8px;}
 table.op-table th{background:var(--hover);color:var(--muted);font-weight:600;width:34%;}
 table.op-table td:first-child{font-weight:600;}
-nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 14px;}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 14px;position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0;}
+h1,body>p.purpose,nav.toc,article.manual-chapter{max-width:920px;margin-left:auto;margin-right:auto;}
+article.manual-chapter{margin-bottom:12px;}
+table.op-table tr:hover td{background:var(--bg);}
+h2{scroll-margin-top:96px;}
 nav.toc a{color:var(--muted);text-decoration:none;font-size:12px;font-weight:600;border:1px solid var(--border);border-radius:999px;padding:3px 11px;background:var(--card);}
 nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);border-color:var(--accent-border);}
 .table-scroll{overflow-x:auto;margin:0.5em 0 0.8em;}
@@ -98,7 +102,7 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <tr><td>File · Save / <kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the current tab.</td></tr>
 <tr><td>File · Save As</td><td>Save to a new path or extension (e.g. convert to .md).</td></tr>
 <tr><td>Open Notes Folder</td><td>Open the default notes directory in Explorer.</td></tr>
-<tr><td>Close tab / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Closes the tab only, never deletes the file. Deleting is a separate confirmed action; local files go to the Recycle Bin and a deleted cloud note can be restored from the File menu during the same run.</td></tr>
+<tr><td>Close tab / <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Closes the tab only, never deletes the file; unsaved changes prompt to save. The × on the tab and middle-click also close it. Deleting is a separate confirmed action (File · Delete File and Close…, or sidebar delete); local files go to the Recycle Bin and a deleted cloud note can be restored from the File menu during the same run.</td></tr>
 <tr><td>Tab · double-click / right-click rename</td><td>Double-click the tab title to rename; only the filename stem changes, the extension is kept. <strong>Click blank space</strong> (or press <kbd>Enter</kbd>) to commit.</td></tr>
 <tr><td>Tab pin / right-click pin</td><td>Click the pin on the left of a tab to fix it to the far left; click again to unpin. Pin state persists across sessions.</td></tr>
 <tr><td>Tab / library file right-click</td><td>Open, rename, pin/unpin, close, delete (same menu in both places). Close only closes the tab; delete removes the file from disk.</td></tr>
@@ -115,11 +119,11 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <tr><td>Folder · collapse / expand</td><td>Click the arrow before a folder to collapse or expand its children; the state is remembered next launch.</td></tr>
 <tr><td>Double-click a file</td><td>Open it; if already open, switch to that tab.</td></tr>
 <tr><td>Row-end icon · ✕ close</td><td>Hover a file row and a ✕ appears at the row end: click to close that file's tab (the file is kept).</td></tr>
-<tr><td>Row-end icon · 🗑 delete</td><td>The 🗑 at the row end on hover: click to delete the file; if open, its tab closes too.</td></tr>
+<tr><td>Row-end icon · 🗑 delete</td><td>The 🗑 at the row end on hover: click to delete the file (confirmation first); if open, its tab closes too. For batch delete, multi-select with <kbd>Ctrl</kbd> / <kbd>Shift</kbd> and use Delete Selected in the bottom bar.</td></tr>
 <tr><td>+ / right-click blank · New Markdown</td><td>Same as File · New: create a <code>.md</code> in the notes root and open it.</td></tr>
 <tr><td>File right-click</td><td>Same as tab right-click: open, rename, pin, close (if open), delete.</td></tr>
 <tr><td>Right-click · Rename / <kbd>F2</kbd></td><td>Renames only the filename stem; the extension (.md etc.) is kept. <strong>Click blank space</strong> (or press <kbd>Enter</kbd>) to commit; open tabs follow the new path.</td></tr>
-<tr><td>Right-click · Delete / <kbd>Delete</kbd></td><td>Deletes the file; if open, closes the corresponding tab.</td></tr>
+<tr><td>Right-click · Delete / <kbd>Delete</kbd></td><td>Asks for confirmation first; if open, closes the corresponding tab. Local files go to the Recycle Bin; a deleted cloud note can be restored from File · Restore Deleted Cloud Note during the same run. Locked notes show no delete entry.</td></tr>
 <tr><td>Search box / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>Searches the note library by filename and content (large files are skipped).</td></tr>
 <tr><td>Search results</td><td>Right-click menu matches the file tree (open / rename / pin / close / delete).</td></tr>
 <tr><td>Header + / Refresh</td><td>“+” creates a Markdown file; Refresh reloads the folder.</td></tr>
@@ -138,7 +142,10 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <tr><td>Find / <kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find in the current tab.</td></tr>
 <tr><td>Replace / <kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Find and replace; can act on the current tab or all tabs (see find dialog options).</td></tr>
 <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Find next / previous.</td></tr>
-<tr><td>Status bar</td><td>Shows path, modified state, and current line, column and word count (selection counted when present).</td></tr>
+<tr><td>Status bar</td><td>Distinguishes “Modified / Saved · pending sync / Saved · synced” and shows the real line, column and word count. Continuous typing also auto-saves periodically.</td></tr>
+<tr><td>Conflict protection</td><td>A newer cloud version is never silently overwritten: the cloud original is kept and your edit is saved as a conflict copy. The same applies when another program modifies the file.</td></tr>
+<tr><td>Image size</td><td>Images over 2 MB stay on this device only and are not synced to the cloud; inserting one says so explicitly.</td></tr>
+<tr><td>Sidebar multi-select</td><td><kbd>Ctrl</kbd>-click to pick rows one by one, <kbd>Shift</kbd>-click for a range; a batch-delete bar appears at the bottom. Search covers local notes and cached cloud-note bodies.</td></tr>
 </table></div>
 </article>
 
@@ -152,6 +159,7 @@ Use File · Markdown Preview Window to open a separate preview.</p>
 <tr><td>View · Edit / <kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Switch to editing (source or WYSIWYG).</td></tr>
 <tr><td>File · Export HTML / PDF</td><td>Export the current Markdown; PDF needs the enhanced preview engine.</td></tr>
 <tr><td>File · Export Word</td><td>Convert to .docx via local Pandoc; an install hint is shown when missing.</td></tr>
+<tr><td>Library right-click · Export as</td><td>Right-click a file row in the sidebar (or use its ⋯ menu) to export directly as a Word document .docx, PDF .pdf, Markdown .md (with images), or a single-file web page .html.</td></tr>
 <tr><td>Paste / drop image</td><td>In edit mode, paste screenshots or drop images — saved beside the note under <code>assets/</code> with a relative path inserted.</td></tr>
 </table></div>
 <p class="tip">Plain <code>.txt</code> etc. files have only an edit area, no Markdown preview. Preview supports lists, task lists, quotes, code highlight, tables, links, images, formulas, Mermaid, <code>[TOC]</code> and footnotes; leading YAML front matter is not shown as body.</p>
@@ -163,8 +171,8 @@ Use File · Markdown Preview Window to open a separate preview.</p>
 <div class="table-scroll"><table class="op-table">
 <tr><th>Action</th><th>Notes</th></tr>
 <tr><td>View · Source view</td><td>Edit the Markdown source directly; WYSIWYG changes sync back to the source when switching back or saving — nothing is lost.</td></tr>
-<tr><td>Outline overlay / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Floating heading outline at the top-right of the editor; click or <kbd>Enter</kbd> to jump, <kbd>Esc</kbd> to close.</td></tr>
-<tr><td>View · WYSIWYG</td><td>Toast UI visual editing; Markdown is synced back before switching/saving. Requires WebEngine.</td></tr>
+<tr><td>Outline overlay / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>Floating heading outline at the top-right of the editor (no permanent rail); click or <kbd>Enter</kbd> to jump, <kbd>Esc</kbd> to close. The tab bar's right side also has Sidebar / Source / Outline / All Tabs entries.</td></tr>
+<tr><td>View · WYSIWYG</td><td>Visual editing (toolbar, slash menu, table action bar); Markdown is synced back to the source before switching or saving — nothing is lost.</td></tr>
 <tr><td>View · Focus mode / <kbd>F11</kbd></td><td>Hides sidebar and status bar, full-width source editing; exit restores layout.</td></tr>
 <tr><td>View · Typewriter mode</td><td>Keeps the caret line vertically centered for long-form writing.</td></tr>
 </table></div>

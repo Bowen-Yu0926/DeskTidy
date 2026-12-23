@@ -8897,7 +8897,12 @@ void FenceWindow::Paint(HDC hdc) {
           // hover deepens it.
           {
             const Gdiplus::Color pc = ArgbColor(plate_);
-            const int pa = pc.GetA() * 55 / 100 + (hov ? 40 : 0);
+            // 静止底 alpha 下限：深色三套 plate α26–33 的 55% 只有
+            // 14–18，未选中页签近乎无底、只剩文字浮在面板上；抬到
+            // 26（浅色 22）仍远弱于选中底与 hover（+40）。
+            const int pa =
+                (std::max)(pc.GetA() * 55 / 100, light_panel_ ? 22 : 26) +
+                (hov ? 40 : 0);
             Gdiplus::SolidBrush chip(Gdiplus::Color(
                 static_cast<BYTE>((std::min)(255, pa)), pc.GetR(), pc.GetG(),
                 pc.GetB()));
@@ -8920,6 +8925,12 @@ void FenceWindow::Paint(HDC hdc) {
             Gdiplus::Color(on ? 255 : (hov ? 235 : 190),
                            GetRValue(title_color_), GetGValue(title_color_),
                            GetBValue(title_color_)));
+        // 标签左右内缩：旧口径整胶囊宽绘制，长标签省略号贴到圆角
+        // 边缘；内缩 S(8) 与岛行文字右预留同口径。
+        Gdiplus::RectF rf_text = rf;
+        rf_text.X += static_cast<float>(S(8));
+        rf_text.Width =
+            (std::max)(1.f, rf.Width - static_cast<float>(S(16)));
         if (!on && light_panel_ && alpha_mid_ <= 170) {
           // Unselected tab label sits on a faint plate wash: same halo
           // ring as the title/captions (AUDIT5 A7).
@@ -8929,15 +8940,15 @@ void FenceWindow::Paint(HDC hdc) {
           const float offs[4][2] = {
               {-1.f, 0.f}, {1.f, 0.f}, {0.f, -1.f}, {0.f, 1.f}};
           for (const auto& o : offs) {
-            Gdiplus::RectF hb = rf;
+            Gdiplus::RectF hb = rf_text;
             hb.X += o[0];
             hb.Y += o[1];
             g.DrawString(tab_entries_[i].label.c_str(), -1, title_font_, hb,
                          &tf, &halo_br);
           }
         }
-        g.DrawString(tab_entries_[i].label.c_str(), -1, title_font_, rf, &tf,
-                     &ink);
+        g.DrawString(tab_entries_[i].label.c_str(), -1, title_font_, rf_text,
+                     &tf, &ink);
       }
     } else {
       // Title left-aligned after the ornament badge (title_left already
@@ -9324,18 +9335,39 @@ void FenceWindow::Paint(HDC hdc) {
   // 均沿用今早底衬校准（c49ab1e），常态 plate 不再参与图标格绘制
   // （plate 字段保留：页签淡底与灵动岛/Dock 槽位仍用，见页签分支）。
   // 琉璃的选中框走强调色——近全透明面板上白框几乎不可见。
+  // 状态描边笔宽随 DPI（旧恒 1.5px，200% 下相对图标细一半，与
+  // 拖放边 S(2)/插入条 S(2) 口径不一致）。
+  const float chrome_u = static_cast<float>(S(100)) / 100.f;
   Gdiplus::SolidBrush chrome_sel_brush(
       Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_sel_pen(
-      Gdiplus::Color(220, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
+      Gdiplus::Color(220, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)),
+      1.5f * chrome_u);
   Gdiplus::SolidBrush chrome_focus_brush(
       Gdiplus::Color(52, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   Gdiplus::Pen chrome_focus_pen(
-      Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)), 1.5f);
+      Gdiplus::Color(110, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)),
+      1.5f * chrome_u);
   Gdiplus::SolidBrush chrome_hover_brush(
       Gdiplus::Color(64, GetRValue(accent_), GetGValue(accent_), GetBValue(accent_)));
   chrome_sel_pen.SetLineJoin(Gdiplus::LineJoinRound);
   chrome_focus_pen.SetLineJoin(Gdiplus::LineJoinRound);
+  // 多选时焦点锚点内环：焦点落在已选中格时旧口径完全不可见
+  // （is_focus 限定 !is_sel），Shift 扩选的锚点无从分辨。单选
+  // 不画，避免每次点击都多一圈双边框。环色走 caption 墨，与
+  // accent 选中底形成明暗对比（六主题均成立）。
+  Gdiplus::SolidBrush chrome_anchor_brush(Gdiplus::Color(0, 0, 0, 0));
+  Gdiplus::Pen chrome_anchor_pen(
+      Gdiplus::Color(170, GetRValue(caption_color_),
+                     GetGValue(caption_color_), GetBValue(caption_color_)),
+      1.5f * chrome_u);
+  chrome_anchor_pen.SetLineJoin(Gdiplus::LineJoinRound);
+  int chrome_sel_count = 0;
+  for (char c : selected_) {
+    if (c) {
+      ++chrome_sel_count;
+    }
+  }
 
   // Selected-caption ink height cache. MeasureString with an 8-line box used to
   // run for every selected cell on every Present. Keyed by (hwnd, index, name,
@@ -9409,6 +9441,8 @@ void FenceWindow::Paint(HDC hdc) {
         static_cast<size_t>(tip_index_) == i;
     const bool is_focus =
         !is_sel && selection_focus_ == static_cast<int>(i);
+    const bool is_anchor = is_sel && chrome_sel_count > 1 &&
+                           selection_focus_ == static_cast<int>(i);
     // Source cells stay as faint placeholders while the cursor ghost moves
     // (Explorer / Fences-style; same opacity as cut ghost).
     const BYTE icon_op =
@@ -9423,6 +9457,12 @@ void FenceWindow::Paint(HDC hdc) {
         PaintSelectionChrome(g, chrome_sel_brush, &chrome_sel_pen,
                              b.left + 2, b.top + 1, b.right - 2,
                              b.bottom - 1, chrome_rad);
+        if (is_anchor) {
+          PaintSelectionChrome(g, chrome_anchor_brush, &chrome_anchor_pen,
+                               b.left + 2 + S(2), b.top + 1 + S(2),
+                               b.right - 2 - S(2), b.bottom - 1 - S(2),
+                               (std::max)(2, chrome_rad - S(2)));
+        }
       } else if (is_focus) {
         // Ctrl+Arrow focus (not selected) — lighter ring than full selection.
         PaintSelectionChrome(g, chrome_focus_brush, &chrome_focus_pen,
@@ -9489,6 +9529,12 @@ void FenceWindow::Paint(HDC hdc) {
       PaintSelectionChrome(g, chrome_sel_brush, &chrome_sel_pen,
                            geom.plate.left, geom.plate.top, geom.plate.right,
                            chrome_b, chrome_rad);
+      if (is_anchor) {
+        PaintSelectionChrome(g, chrome_anchor_brush, &chrome_anchor_pen,
+                             geom.plate.left + S(2), geom.plate.top + S(2),
+                             geom.plate.right - S(2), chrome_b - S(2),
+                             (std::max)(2, chrome_rad - S(2)));
+      }
     } else if (is_focus) {
       const int chrome_b = plate_b;  // clamp to the cell rect (R3)
       PaintSelectionChrome(g, chrome_focus_brush, &chrome_focus_pen,
@@ -9554,8 +9600,11 @@ void FenceWindow::Paint(HDC hdc) {
              : content_locked_ ? "fence_empty_locked"
                                : "fence_empty_drop");
       const wchar_t* hint = hint_text.c_str();
+      // alpha 115→150 并补 caption 同款光晕：云白/琉璃高透面板压
+      // 深色壁纸时，旧口径深色弱字无光晕近乎不可见（标题/标签
+      // 都有光晕，唯独空状态提示漏了）。
       Gdiplus::SolidBrush hint_brush(Gdiplus::Color(
-          115, GetRValue(caption_color_), GetGValue(caption_color_),
+          150, GetRValue(caption_color_), GetGValue(caption_color_),
           GetBValue(caption_color_)));
       Gdiplus::RectF hint_box(
           static_cast<Gdiplus::REAL>(pad),
@@ -9563,6 +9612,17 @@ void FenceWindow::Paint(HDC hdc) {
           static_cast<Gdiplus::REAL>(
               (std::max)(0, static_cast<int>(rc.right - rc.left) - pad * 2)),
           static_cast<Gdiplus::REAL>(body_h));
+      if (caption_halo) {
+        const float offs[4][2] = {
+            {-1.f, 0.f}, {1.f, 0.f}, {0.f, -1.f}, {0.f, 1.f}};
+        for (const auto& o : offs) {
+          Gdiplus::RectF hb = hint_box;
+          hb.X += o[0];
+          hb.Y += o[1];
+          g.DrawString(hint, -1, footer_font_, hb, paint_fmt_cc_,
+                       &cap_halo_cut);
+        }
+      }
       g.DrawString(hint, -1, footer_font_, hint_box, paint_fmt_cc_,
                    &hint_brush);
     }
@@ -9762,10 +9822,24 @@ void FenceWindow::Paint(HDC hdc) {
     }
     if (!footer.empty()) {
       // Brush + StringFormat cached per caption color (was rebuilt per frame).
-      Gdiplus::RectF f_box(static_cast<Gdiplus::REAL>(pad),
-                           static_cast<Gdiplus::REAL>(fy),
-                           static_cast<Gdiplus::REAL>(rc.right - pad - 12),
-                           static_cast<Gdiplus::REAL>(footer_h));
+      // 盒宽与左右 pad 对齐（旧 -12 未缩放）；高透浅色主题补光晕，
+      // 与标题/标签/空状态同口径。
+      Gdiplus::RectF f_box(
+          static_cast<Gdiplus::REAL>(pad), static_cast<Gdiplus::REAL>(fy),
+          static_cast<Gdiplus::REAL>(
+              (std::max)(0, static_cast<int>(rc.right - rc.left) - pad * 2)),
+          static_cast<Gdiplus::REAL>(footer_h));
+      if (caption_halo) {
+        const float offs[4][2] = {
+            {-1.f, 0.f}, {1.f, 0.f}, {0.f, -1.f}, {0.f, 1.f}};
+        for (const auto& o : offs) {
+          Gdiplus::RectF hb = f_box;
+          hb.X += o[0];
+          hb.Y += o[1];
+          g.DrawString(footer.c_str(), -1, footer_font_, hb, footer_fmt_,
+                       &cap_halo_cut);
+        }
+      }
       g.DrawString(footer.c_str(), -1, footer_font_, f_box, footer_fmt_,
                    footer_brush_);
     }

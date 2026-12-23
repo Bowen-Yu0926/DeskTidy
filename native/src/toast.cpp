@@ -28,6 +28,8 @@ HWND g_follow = nullptr;       // optional pet HWND — reposition while visible
 HWND g_clear_above = nullptr;  // window the toast must stay clear of
 std::function<void()> g_on_click;
 bool g_clickable = false;
+bool g_hover = false;    // pointer over the toast: dismiss timer paused
+bool g_pressed = false;  // clickable toast held down
 int g_ww = 280;
 int g_hh = 38;
 int g_dpi = 96;
@@ -157,6 +159,15 @@ void RaiseToastUiaNotification(HWND hwnd, const std::wstring& text) {
 
 int ToastScale(int v) { return MulDiv(v, g_dpi, 96); }
 
+// Corner radius follows the preset morphology (obsidian 14 … cloud /
+// liquid_glass clamped to the 38px pill limit 19) instead of a fixed
+// 14 on every theme; unthemed (deskNote) keeps the DESIGN 14.
+int ToastRadius() {
+  theme_surface::Palette pal;
+  const int r = theme_surface::CurrentPalette(&pal) ? pal.radius : 14;
+  return ToastScale((std::max)(14, (std::min)(19, r)));
+}
+
 int ResolveToastDpi(HWND anchor) {
   if (anchor && IsWindow(anchor)) {
     RECT ar{};
@@ -231,7 +242,7 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
     g_last_y = y;
   }
   if (ww != g_rgn_ww || hh != g_rgn_hh) {
-    const int rad = ToastScale(28);  // 圆角 14（DESIGN toast）
+    const int rad = ToastRadius() * 2;  // 直径；圆角见 ToastRadius
     HRGN rgn = CreateRoundRectRgn(0, 0, ww + 1, hh + 1, rad, rad);
     if (rgn && !SetWindowRgn(hwnd, rgn, TRUE)) {
       DeleteObject(rgn);
@@ -271,6 +282,41 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         return TRUE;
       }
       break;
+    case WM_MOUSEMOVE:
+      if (!g_hover) {
+        // 悬停暂停消失计时：长文案/可点 toast 读到一半被收走是
+        // 最常见的 toast UE 问题；离开后给一段续读/决策时间。
+        g_hover = true;
+        if (g_timer) {
+          KillTimer(hwnd, g_timer);
+          g_timer = 0;
+        }
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        TrackMouseEvent(&tme);
+        InvalidateRect(hwnd, nullptr, TRUE);
+      }
+      return 0;
+    case WM_MOUSELEAVE:
+      if (g_hover) {
+        g_hover = false;
+        g_pressed = false;
+        ArmDismissTimer(hwnd, g_clickable ? 2500 : 1200);
+        InvalidateRect(hwnd, nullptr, TRUE);
+      }
+      return 0;
+    case WM_LBUTTONDOWN:
+      if (g_clickable) {
+        g_pressed = true;
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+      }
+      // 非可点 toast 点击即关闭：窗体本就挡住下方桌面点击，给用户
+      // 主动收走的手段，而不是只能等计时（悬停暂停后尤其）。
+      DestroyWindow(hwnd);
+      return 0;
     case WM_LBUTTONUP:
       if (g_clickable && g_on_click) {
         auto fn = std::move(g_on_click);
@@ -311,11 +357,17 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       const COLORREF action_c =
           themed ? theme_surface::AccentForBase(pal.accent, bg_c)
                  : RGB(147, 180, 249);
-      HBRUSH br = CreateSolidBrush(bg_c);
-      HPEN pen = CreatePen(PS_SOLID, 1, g_clickable ? action_c : edge_c);
+      // 按压态：底向 accent 混 18% 确认按下（此前可点 toast 只有
+      // 手型光标，按下/悬停与静止无视觉区别）。
+      const COLORREF fill_c =
+          g_pressed ? theme_surface::Blend(bg_c, action_c, 0.18f) : bg_c;
+      HBRUSH br = CreateSolidBrush(fill_c);
+      const int pen_w = (std::max)(
+          1, ToastScale(g_pressed ? 2 : (g_hover && g_clickable ? 2 : 1)));
+      HPEN pen = CreatePen(PS_SOLID, pen_w, g_clickable ? action_c : edge_c);
       HGDIOBJ old_br = SelectObject(hdc, br);
       HGDIOBJ old_pen = SelectObject(hdc, pen);
-      const int rad = ToastScale(28);  // 圆角 14
+      const int rad = ToastRadius() * 2;  // 直径，与窗体 region 一致
       RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
       SelectObject(hdc, old_pen);
       SelectObject(hdc, old_br);
@@ -326,7 +378,7 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       const COLORREF sheen_c =
           themed ? theme_surface::CompositeOver(
                        theme_surface::RgbOf(pal.sheen),
-                       theme_surface::AlphaOf(pal.sheen), bg_c)
+                       theme_surface::AlphaOf(pal.sheen), fill_c)
                  : RGB(70, 84, 110);
       HPEN glow = CreatePen(PS_SOLID, 1, sheen_c);
       HGDIOBJ old_glow = SelectObject(hdc, glow);
@@ -395,6 +447,8 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         g_clear_above = nullptr;
         g_on_click = nullptr;
         g_clickable = false;
+        g_hover = false;
+        g_pressed = false;
         g_rgn_ww = 0;
         g_rgn_hh = 0;
         g_last_x = 0x7fffffff;
@@ -434,6 +488,8 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
       (clear_above && IsWindow(clear_above)) ? clear_above : nullptr;
   g_on_click = std::move(on_click);
   g_clickable = static_cast<bool>(g_on_click);
+  g_hover = false;
+  g_pressed = false;
   HINSTANCE inst = GetModuleHandleW(nullptr);
   if (!g_reg) {
     WNDCLASSEXW wc{};
@@ -487,8 +543,21 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   }
   InvalidateRect(g_hwnd, nullptr, TRUE);
   RaiseToastUiaNotification(g_hwnd, g_text);
-  ArmDismissTimer(g_hwnd, duration_ms ? duration_ms
-                                      : (g_clickable ? kActionMs : kDefaultMs));
+  // 默认停留按文案长度缩放（显式 duration 不动）：短提示 2.2s，
+  // 长路径/长句每多一字 +70ms、上限 5.2s——旧口径长文案与「已复制」
+  // 同为 2.2s，读不完。悬停暂停见 WM_MOUSEMOVE。
+  UINT ms = duration_ms;
+  if (ms == 0) {
+    if (g_clickable) {
+      ms = kActionMs;
+    } else {
+      const int extra =
+          (std::max)(0, static_cast<int>(g_text.size()) - 14) * 70;
+      ms = static_cast<UINT>(
+          (std::min)(5200, static_cast<int>(kDefaultMs) + extra));
+    }
+  }
+  ArmDismissTimer(g_hwnd, ms);
   if (g_follow) {
     SetTimer(g_hwnd, 2, 50, nullptr);
   }
@@ -497,7 +566,8 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
 }  // namespace
 
 void ShowToast(const std::wstring& text) {
-  ShowToastImpl(nullptr, nullptr, text, kDefaultMs, nullptr);
+  // 0 = 默认停留（按文案长度缩放，见 ShowToastImpl）。
+  ShowToastImpl(nullptr, nullptr, text, 0, nullptr);
 }
 
 void ShowToastTimed(const std::wstring& text, UINT duration_ms) {
@@ -516,6 +586,11 @@ void RefreshToastTheme() {
                                  static_cast<BYTE>(pal.bubble_alpha),
                                  LWA_ALPHA);
     }
+    // 圆角随预设形态变化：强制重建窗体 region，否则新绘制圆角与
+    // 旧 region 不一致（非跟随 toast 没有 50ms 跟随 tick 兜底）。
+    g_rgn_ww = 0;
+    g_rgn_hh = 0;
+    PlaceToastWindow(g_hwnd, g_follow, g_clear_above);
     InvalidateRect(g_hwnd, nullptr, TRUE);
   }
 }

@@ -171,6 +171,12 @@ struct Palette {
   COLORREF ink = RGB(238, 242, 247);     // title
   COLORREF muted = RGB(154, 167, 181);   // title → bg_mid 弱化 20%
   COLORREF accent = RGB(130, 172, 249);
+  // Accent-filled surface colour (selected pill / active button): the raw
+  // accent, darkened only when white ink on it would fall under 4.5
+  // (ButtonFill). Surfaces that fill with accent must use this, not the
+  // raw accent, or cloud's selected text sits at 4.24:1 before any
+  // gradient/gloss lightening. on_accent is the ink for THIS fill.
+  COLORREF button_fill = RGB(130, 172, 249);
   COLORREF on_accent = RGB(31, 46, 61);
   DWORD plate = 0x1A9AB8FF;
   DWORD plate_edge = 0x249AB8FF;
@@ -188,8 +194,16 @@ struct Palette {
 
   // 槽位底衬（选中/悬停行）：alpha 下限保可辨（DESIGN 选中行底 plate
   // α 下限 70；浅色预设 plate .16–.30、深色 .10–.13 均抬到下限）。
+  // 注意这是下限不是目标值：muted/disabled/动画中间帧等「要更弱」的
+  // 场景禁止用它——青瓷 plate α77 时 PlateArgb(36) 仍是 77，比曜石
+  // 的静止行还强，弱化意图被下限吞掉。那类场景用 PlateArgbAtMost。
   DWORD PlateArgb(int min_alpha = 70) const {
     return WithAlpha(plate, (std::max)(AlphaOf(plate), min_alpha));
+  }
+  // 槽位底衬弱化版：alpha 上限封顶（muted/disabled/淡出中间帧），
+  // 六套的相对强弱不被各自 plate 原始 alpha 带偏。
+  DWORD PlateArgbAtMost(int cap_alpha) const {
+    return WithAlpha(plate, (std::min)(AlphaOf(plate), cap_alpha));
   }
   // 三停靠 alpha：上/中 = 面 alpha，下止点 −14（岛派生口径，各面共用）。
   int AlphaTop(int surface_alpha) const { return surface_alpha; }
@@ -209,7 +223,8 @@ inline Palette Derive(const FenceStylePreset& p) {
   out.ink = p.title;
   out.muted = Blend(p.title, p.bg_mid, 0.20f);
   out.accent = p.accent;
-  out.on_accent = OnAccentInk(p.accent);
+  out.button_fill = ButtonFill(p.accent);
+  out.on_accent = OnAccentInk(out.button_fill);
   out.plate = p.plate;
   out.plate_edge = p.plate_edge;
   out.edge = p.edge_color;

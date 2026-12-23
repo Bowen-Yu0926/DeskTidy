@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-Ufz/Eo+LNqs/zUQngRQD5QRp+LkFH9gvmudKdlTo/jQ=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-+bcQOvEUxz8p9Ze0yH7jVKyxdDupHWgO4VC1FKM6k0g='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-WQ0z+/RLc0WBl8tLOUeg/HhtmfVpVRMQ6nBiztbbFGc=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-+bcQOvEUxz8p9Ze0yH7jVKyxdDupHWgO4VC1FKM6k0g='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>笔记库</title>
 <style>
@@ -50,6 +50,7 @@
     margin-left: auto; font-size: 10px; font-weight: 600; line-height: 1;
     color: var(--muted); background: var(--hover, rgba(31,46,61,.06));
     border-radius: 999px; padding: 3px 7px; letter-spacing: 0;
+    font-variant-numeric: tabular-nums;
   }
   /* Folder groups (local section, no search): collapsible header + guide
      line down the children, tree-style. */
@@ -80,6 +81,8 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .hint.account-line.locked { color: var(--muted); }
+  .hint.account-line .dot { color: #2E9E5B; font-size: 9px; vertical-align: 1px; }
+  .hint.account-line.locked .dot { color: #C98A1B; }
   #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
   .empty-state {
     color: var(--muted); text-align: center; padding: 18px 14px 14px;
@@ -108,13 +111,14 @@
        悬停/聚焦时操作按钮组再从右侧平滑覆盖展开（VS Code 资源管理器风格）。 */
     padding: 6px 32px 6px 8px; margin: 1px 0; cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease;
-    content-visibility: auto; contain-intrinsic-size: auto 46px;
+    content-visibility: auto; contain-intrinsic-size: auto 36px;
   }
   .row.local { padding-right: 10px; }
   .row:hover { background: var(--row-hover); }
   .row.on {
     background: var(--accent-soft);
   }
+  .row.on .row-title { font-weight: 650; }
   .row .nicon {
     display: inline-flex; flex: none; margin-right: 6px;
     color: var(--faint, #8494A3); vertical-align: -2px;
@@ -231,7 +235,12 @@
     border: 1px solid var(--border); background: transparent; color: var(--text);
     border-radius: 7px; padding: 4px 10px; font: inherit; cursor: pointer;
   }
-  #batch-bar button.danger { color: var(--danger, #D83931); }
+  #batch-bar button.danger {
+    color: var(--danger, #D83931); border-color: rgba(216, 57, 49, 0.35);
+    font-weight: 600;
+  }
+  #batch-bar button.danger:hover { background: rgba(216, 57, 49, 0.08); }
+  #batch-bar button:hover { background: var(--row-hover); }
   .row-meta {
     color: var(--muted); font-size: 11px; margin-top: 1px; margin-left: 20px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -241,7 +250,7 @@
   .row[draggable="true"] { cursor: grab; }
   .row.dragging {
     opacity: .45; outline: 1px dashed var(--accent-border, #A9C3E8);
-    outline-offset: -1px;
+    outline-offset: -1px; cursor: grabbing;
   }
   .row.dragging .row-actions { pointer-events: none; }
   .more {
@@ -270,7 +279,8 @@
     font: inherit; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--text);
     transition: all 140ms ease;
   }
-  #menu button:hover { background: var(--accent-soft); }
+  #menu button:hover, #menu button:focus-visible { background: var(--accent-soft); }
+  #menu button:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px var(--accent); }
   #menu button.danger { color: var(--danger, #D83931); }
   #menu button.danger:hover { background: rgba(216, 57, 49, 0.07); }
   #menu .menu-title {
@@ -363,6 +373,7 @@
           "locked": "已锁定",
           "sec_online": "在线笔记",
           "empty_online": "暂无在线笔记；本地文件可通过 ⋯ → 转云",
+          "empty_online_no_match": "没有匹配的在线笔记，换个关键词试试",
           "sec_local": "本地笔记",
           "empty_local_no_match": "没有匹配的本地笔记（搜索覆盖文件名与正文）",
           "empty_local": "暂无本地笔记，点侧栏 + 新建",
@@ -403,6 +414,7 @@
           "locked": "Locked",
           "sec_online": "Online notes",
           "empty_online": "No online notes yet; local files can go ⋯ → Move to cloud",
+          "empty_online_no_match": "No matching online notes — try another keyword",
           "sec_local": "Local notes",
           "empty_local_no_match": "No matching local notes (search covers file names and body text)",
           "empty_local": "No local notes yet — click + in the sidebar to create one",
@@ -636,6 +648,7 @@
     if (backdrop) {
       backdrop.style.display = 'block';
     }
+    m.setAttribute('role', 'menu');
     m.innerHTML = html;
     m.style.display = 'block';
     menuOpen = true;
@@ -649,7 +662,26 @@
     if (top < 4) top = 4;
     m.style.left = left + 'px';
     m.style.top = top + 'px';
-    m.querySelectorAll('button').forEach((btn) => {
+    const menuBtns = Array.from(m.querySelectorAll('button'));
+    menuBtns.forEach((btn) => {
+      btn.setAttribute('role', 'menuitem');
+      btn.onkeydown = (e) => {
+        const i = menuBtns.indexOf(btn);
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const n = menuBtns[(i + (e.key === 'ArrowDown' ? 1 : -1) +
+            menuBtns.length) % menuBtns.length];
+          if (n) n.focus();
+        } else if (e.key === 'Home' || e.key === 'End') {
+          e.preventDefault();
+          const n = e.key === 'Home' ? menuBtns[0]
+            : menuBtns[menuBtns.length - 1];
+          if (n) n.focus();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          hideMenu();
+        }
+      };
       btn.onclick = (e) => {
         e.stopPropagation();
         const act = btn.getAttribute('data-act');
@@ -666,9 +698,17 @@
       };
     });
   }
+  function focusMenuIfKeyboard() {
+    const ae = document.activeElement;
+    if (ae && ae.matches && ae.matches(':focus-visible')) {
+      const first = document.querySelector('#menu button');
+      if (first) first.focus();
+    }
+  }
   function showMenuNear(el, it, kind) {
     const r = el.getBoundingClientRect();
     showMenuAt(r.right - 8, r.bottom + 2, it, kind);
+    focusMenuIfKeyboard();
   }
   const CLOUD_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.5 19a4.5 4.5 0 0 1-.36-8.99 6 6 0 0 1 11.66-.53A4 4 0 0 1 17.5 19h-11Z"/></svg>';
   const FILE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/></svg>';
@@ -704,7 +744,9 @@
     const showCloud = cloud && !!state.logged_in;
     const cls = showCloud ? 'row' : 'row local';
     let rawMeta = '';
-    if (it.folder) {
+    if (it.folder && (state.query || '').trim()) {
+      // Flat search results have no folder heads, so the folder belongs
+      // in the meta line; grouped rows would just repeat their head.
       rawMeta = it.folder === '本地库' ? tx('local_library') : it.folder;
     } else if (cloud) {
       rawMeta = it.updated_at || tx('meta_synced');
@@ -712,7 +754,7 @@
       rawMeta = tx('meta_system_open',
         { ext: it.path.split('.').pop().toUpperCase() });
     } else {
-      rawMeta = tx('local_library');
+      rawMeta = '';
     }
     let data = 'data-kind="' + esc(kind) + '"';
     if (it.folder) data += ' data-folder="' + esc(it.folder) + '"';
@@ -756,10 +798,12 @@
     return '<div class="' + cls + on + '" ' + data +
       ' draggable="true" tabindex="0" title="' + tip + '">'
       + '<span class="row-actions">' + closeBtn + trashBtn + cloudBadge + more + '</span>'
-      + '<div class="row-title"><span class="nicon">' + typeIcon(it.path) + '</span>' +
+      + '<div class="row-title"><span class="nicon">' +
+        typeIcon(it.path || (kind === 'online' ? 'note.md' : '')) + '</span>' +
         '<span class="row-title-text">' + titleHtml + '</span>' + pin + lock +
         '</div>'
-      + '<div class="row-meta">' + metaHtml + '</div></div>';
+      + (rawMeta ? '<div class="row-meta">' + metaHtml + '</div>' : '')
+      + '</div>';
   }
   function bindRow(el) {
     const kind = el.dataset.kind || 'local';
@@ -1214,11 +1258,13 @@
                                 { login: state.login || '' });
         html += '<div class="hint account-line' +
           (state.unlocked ? '' : ' locked') + '" title="' +
-          esc(accountLabel) + '">● ' + esc(accountLabel) + '</div>';
+          esc(accountLabel) + '"><span class="dot">●</span> ' +
+          esc(accountLabel) + '</div>';
       }
       if (onlineOpen) {
         if (!online.length) {
-          html += emptyState(tx('empty_online'));
+          html += emptyState(tx(searching
+            ? 'empty_online_no_match' : 'empty_online'));
         } else {
           html += renderRows(online, 'online');
         }
@@ -1227,7 +1273,7 @@
     html += secHead('sec:local', tx('sec_local'), local.length, 'local');
     if (localOpen) {
       if (!local.length) {
-        html += emptyState(tx(state.local_matched
+        html += emptyState(tx((searching || state.local_matched)
           ? 'empty_local_no_match' : 'empty_local'));
       } else if (searching) {
         // Flat while searching: folder grouping would hide hits behind

@@ -19,7 +19,7 @@
     --accent: #4F7EC4;
     --accent-hover: #3D68AC;
     --accent-soft: #E7EEF7;
-    --primary: #4F7EC4;
+    --primary: #4A76B8;
     --primary-hover: #3D68AC;
     --danger: #D83931;
     --danger-hover: #B92B24;
@@ -145,6 +145,7 @@
     background: var(--danger-hover);
     border-color: var(--danger-hover);
   }
+  .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
   #btn-no, #btn-cancel { display: none; }
   /* Confirm: 确定/删除 + 取消（市面删除确认，不用「是/否」） */
   body.confirm #btn-cancel,

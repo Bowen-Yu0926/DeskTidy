@@ -184,7 +184,10 @@ void DockWindow::EnsureTooltip() {
   ti.uId = 1;
   ti.lpszText = const_cast<wchar_t*>(L"");
   SendMessageW(tip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
-  SendMessageW(tip_, TTM_SETMAXTIPWIDTH, 0, 280);
+  // Max width in physical px: scale with the dock's monitor DPI or
+  // long names wrap into a narrow column at 150/200%.
+  SendMessageW(tip_, TTM_SETMAXTIPWIDTH, 0,
+               MulDiv(280, (std::max)(96, metrics_.dpi), 96));
 }
 
 void DockWindow::UpdateHoverTip(int index) {
@@ -206,7 +209,9 @@ void DockWindow::UpdateHoverTip(int index) {
   SendMessageW(tip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
   POINT pt{};
   GetCursorPos(&pt);
-  SendMessageW(tip_, TTM_TRACKPOSITION, 0, MAKELPARAM(pt.x + 12, pt.y + 16));
+  SendMessageW(tip_, TTM_TRACKPOSITION, 0,
+               MAKELPARAM(pt.x + MulDiv(12, (std::max)(96, metrics_.dpi), 96),
+                          pt.y + MulDiv(16, (std::max)(96, metrics_.dpi), 96)));
   SendMessageW(tip_, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&ti));
 }
 
@@ -524,12 +529,13 @@ void DockWindow::BeginInlineRename(int index) {
   }
   rename_index_ = index;
   const RECT& b = slots_[static_cast<size_t>(index)].bounds;
-  POINT origin{b.left, b.bottom + 2};
-  ClientToScreen(hwnd_, &origin);
   UINT dpi = GetDpiForWindow(hwnd_);
   if (!dpi) {
     dpi = 96;
   }
+  const int gap = MulDiv(2, static_cast<int>(dpi), 96);
+  POINT origin{b.left, b.bottom + gap};
+  ClientToScreen(hwnd_, &origin);
   const int edit_w = (std::max)(static_cast<int>(96 * dpi / 96),
                                 static_cast<int>(b.right - b.left) +
                                     static_cast<int>(40 * dpi / 96));
@@ -540,7 +546,7 @@ void DockWindow::BeginInlineRename(int index) {
                                  static_cast<int>(work.right) - edit_w));
   int ey = origin.y;
   if (ey + edit_h > work.bottom) {
-    POINT top_pt{b.left, b.top - edit_h - 2};
+    POINT top_pt{b.left, b.top - edit_h - gap};
     ClientToScreen(hwnd_, &top_pt);
     ey = top_pt.y;
   }
@@ -555,8 +561,22 @@ void DockWindow::BeginInlineRename(int index) {
     rename_index_ = -1;
     return;
   }
+  // Same face/size as the fence captions (YaHei UI 12 @96dpi) instead
+  // of DEFAULT_GUI_FONT, so renaming from the dock does not switch
+  // typeface mid-task. Owned here, freed in FinishInlineRename.
+  if (rename_font_) {
+    DeleteObject(rename_font_);
+    rename_font_ = nullptr;
+  }
+  rename_font_ = CreateFontW(
+      -MulDiv(12, static_cast<int>(dpi), 96), 0, 0, 0, FW_NORMAL, FALSE,
+      FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+      CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+      L"Microsoft YaHei UI");
   SendMessageW(rename_edit_, WM_SETFONT,
-               reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),
+               reinterpret_cast<WPARAM>(
+                   rename_font_ ? rename_font_
+                                : GetStockObject(DEFAULT_GUI_FONT)),
                TRUE);
   rename_proc_ = reinterpret_cast<WNDPROC>(
       SetWindowLongPtrW(rename_edit_, GWLP_WNDPROC,
@@ -594,6 +614,10 @@ void DockWindow::FinishInlineRename(bool commit) {
     SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(old));
   }
   DestroyWindow(edit);
+  if (rename_font_) {
+    DeleteObject(rename_font_);
+    rename_font_ = nullptr;
+  }
   if (!commit || index < 0 || index >= static_cast<int>(slots_.size())) {
     return;
   }
@@ -759,7 +783,8 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         POINT pt{};
         GetCursorPos(&pt);
         SendMessageW(tip_, TTM_TRACKPOSITION, 0,
-                     MAKELPARAM(pt.x + 12, pt.y + 16));
+                     MAKELPARAM(pt.x + MulDiv(12, (std::max)(96, metrics_.dpi), 96),
+                                pt.y + MulDiv(16, (std::max)(96, metrics_.dpi), 96)));
       }
       return 0;
     }
@@ -774,6 +799,8 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       press_index_ = HitTest(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
       if (press_index_ >= 0) {
         SetCapture(hwnd_);
+        hover_index_ = press_index_;  // 按压视觉与 hover 同槽判定
+        Present();
       }
       return 0;
     }
@@ -782,6 +809,9 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       press_index_ = -1;
       if (GetCapture() == hwnd_) {
         ReleaseCapture();
+      }
+      if (pressed >= 0) {
+        Present();  // 清除按压视觉，再打开目标
       }
       const int hit = HitTest(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
       if (hit >= 0 && hit == pressed &&
@@ -800,7 +830,10 @@ LRESULT DockWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       return 0;
     }
     case WM_CAPTURECHANGED:
-      press_index_ = -1;
+      if (press_index_ >= 0) {
+        press_index_ = -1;
+        Present();
+      }
       if (hover_index_ >= 0) {
         hover_index_ = -1;
         KickHoverAnim();
@@ -965,9 +998,9 @@ void DockWindow::PaintBackground(HDC hdc, int w, int h) {
 void DockWindow::PaintForeground(HDC hdc, int w, int h) {
   const int btn = (std::max)(24, metrics_.btn);
   const int icon = (std::max)(16, metrics_.icon);
-  bool any_glow = false;
+  bool any_glow = press_index_ >= 0;
   for (const auto& s : slots_) {
-    if (s.anim_t > 0.02f) {
+    if (s.anim_t > 0.02f || !s.icon) {
       any_glow = true;
       break;
     }
@@ -987,12 +1020,23 @@ void DockWindow::PaintForeground(HDC hdc, int w, int h) {
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     for (size_t i = 0; i < slots_.size(); ++i) {
       const float t = slots_[i].anim_t;
-      if (t > 0.02f) {
+      // 按压态（此前 press_index_ 从不绘制）：与 hover 同槽时晕色
+      // 再深一档；拖出槽位 hover 离开即撤销。
+      const bool pressed = static_cast<int>(i) == press_index_ &&
+                           static_cast<int>(i) == hover_index_;
+      if (t > 0.02f || pressed) {
         const auto& s = slots_[i];
         const int icon_pad = (std::max)(0, (btn - icon) / 2);
         const int hx = s.bounds.left - icon_pad;
         const int hy = s.bounds.top - icon_pad;
-        const int hr = (std::max)(10, btn / 3);
+        // 槽位圆角跟随预设 plate_radius（8–16），不再恒 btn/3：
+        // 曜石方正、琉璃圆润的形态差异在 Dock 槽位上也要成立。
+        const int hr =
+            themed ? (std::max)(
+                         8, (std::min)(MulDiv(pal.plate_radius,
+                                              (std::max)(96, metrics_.dpi), 96),
+                                       btn / 2))
+                   : (std::max)(10, btn / 3);
         const int hrr = (std::min)(hr * 2, btn);
         Gdiplus::GraphicsPath hpath;
         hpath.AddArc(hx, hy, hrr, hrr, 180, 90);
@@ -1000,13 +1044,20 @@ void DockWindow::PaintForeground(HDC hdc, int w, int h) {
         hpath.AddArc(hx + btn - hrr, hy + btn - hrr, hrr, hrr, 0, 90);
         hpath.AddArc(hx, hy + btn - hrr, hrr, hrr, 90, 90);
         hpath.CloseFigure();
-        const BYTE a_top = static_cast<BYTE>(68.f * t + 0.5f);
-        const BYTE a_bot = static_cast<BYTE>(28.f * t + 0.5f);
-        const BYTE a_rim = static_cast<BYTE>(125.f * t + 0.5f);
+        // 满格 hover 顶 alpha 70（plate 下限口径），随 anim_t 线性
+        // 淡入。旧写法 max(68t, 70) 把下限误用到动画中间帧：t 刚
+        // 过 0.02 晕色就跳到满格 70，淡入动画实际是弹出。
+        const float k = pressed ? 1.f : t;
+        const BYTE a_top =
+            static_cast<BYTE>((pressed ? 104.f : 70.f) * k + 0.5f);
+        const BYTE a_bot =
+            static_cast<BYTE>((pressed ? 44.f : 28.f) * k + 0.5f);
+        const BYTE a_rim =
+            static_cast<BYTE>((pressed ? 200.f : 125.f) * k + 0.5f);
         // 悬停晕 = plate 色，描边 = accent（无主题时原白晕）。
         const COLORREF plate_rgb = theme_surface::RgbOf(pal.plate);
         const Gdiplus::Color glow_top =
-            themed ? cr(plate_rgb, (std::max)(static_cast<int>(a_top), 70))
+            themed ? cr(plate_rgb, a_top)
                    : Gdiplus::Color(a_top, 255, 255, 255);
         const Gdiplus::Color glow_bot =
             themed ? cr(plate_rgb, a_bot)
@@ -1017,9 +1068,45 @@ void DockWindow::PaintForeground(HDC hdc, int w, int h) {
         g.FillPath(&glow_br, &hpath);
         Gdiplus::Pen hrim(themed ? cr(pal.accent, a_rim)
                                  : Gdiplus::Color(a_rim, 255, 255, 255),
-                          1.0f);
+                          pressed ? 1.5f : 1.0f);
         g.DrawPath(&hrim, &hpath);
       }
+    }
+    // 图标冷加载占位：槽位可点但图标未到时画 plate 弱底 + accent
+    // 点，不留一块看似空槽/坏掉的空白。图标到达 FillMissingIcons
+    // 重绘即被真图标覆盖。
+    for (const auto& s : slots_) {
+      if (s.icon) {
+        continue;
+      }
+      const int inset = (std::max)(2, icon / 8);
+      const int px = s.bounds.left + inset;
+      const int py = s.bounds.top + inset;
+      const int pw = (std::max)(4, icon - inset * 2);
+      const int pr = themed ? (std::max)(
+                                  4, (std::min)(MulDiv(pal.plate_radius,
+                                                       (std::max)(96, metrics_.dpi),
+                                                       96),
+                                                pw / 2))
+                            : pw / 3;
+      Gdiplus::GraphicsPath ppath;
+      const int pd = (std::min)(pr * 2, pw);
+      ppath.AddArc(px, py, pd, pd, 180, 90);
+      ppath.AddArc(px + pw - pd, py, pd, pd, 270, 90);
+      ppath.AddArc(px + pw - pd, py + pw - pd, pd, pd, 0, 90);
+      ppath.AddArc(px, py + pw - pd, pd, pd, 90, 90);
+      ppath.CloseFigure();
+      const DWORD plate_argb = pal.PlateArgbAtMost(70);
+      Gdiplus::SolidBrush pfill(
+          themed ? cr(theme_surface::RgbOf(plate_argb),
+                      theme_surface::AlphaOf(plate_argb))
+                 : Gdiplus::Color(48, 255, 255, 255));
+      g.FillPath(&pfill, &ppath);
+      const int dot = (std::max)(4, icon / 6);
+      Gdiplus::SolidBrush pdot(themed ? cr(pal.accent, 200)
+                                      : Gdiplus::Color(200, 255, 255, 255));
+      g.FillEllipse(&pdot, px + (pw - dot) / 2, py + (pw - dot) / 2, dot,
+                    dot);
     }
   }
   for (size_t i = 0; i < slots_.size(); ++i) {
@@ -1029,7 +1116,8 @@ void DockWindow::PaintForeground(HDC hdc, int w, int h) {
       const float t = s.anim_t;
       const int draw_sz =
           icon + static_cast<int>(static_cast<float>(icon) * 0.16f * t + 0.5f);
-      const int lift = static_cast<int>(3.f * t + 0.5f);
+      const int lift = static_cast<int>(
+          3.f * (std::max)(96, metrics_.dpi) / 96.f * t + 0.5f);
       const int dx = s.bounds.left - (draw_sz - icon) / 2;
       const int dy = (std::max)(1, static_cast<int>(s.bounds.top) - (draw_sz - icon) / 2 - lift);
       DrawIconEx(hdc, dx, dy, s.icon, draw_sz, draw_sz, 0, nullptr, DI_NORMAL);

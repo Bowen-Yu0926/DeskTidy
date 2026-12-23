@@ -70,7 +70,10 @@ const Palette& PaletteFor(const std::string& id) {
       "#EDF1F4", "#F3F6F8", "#FFFFFF", "#EDF1F4", "#D9E1E8", "#22303E", "#5C7185",
       "#4F7EC4", "rgba(79, 126, 196, 0.12)", "#3D68AC", "#4F7EC4", "#3D68AC", "#D83931",
       "#F8FAFB", "#22303E", "#71808F", "#3D68AC",
-      "#607386", "#C3CFDA", "#EDF1F4",
+      // faint 与 muted 拉开层级（旧 #607386 与 muted #5C7185 几乎
+      // 同值，次级/三级字不可分）；hover 深于 card_sub/row 静止底
+      // （旧值与两者同为 #EDF1F4，行 hover 完全不可见）。
+      "#71808F", "#C3CFDA", "#E2EAF0",
       "0 1px 2px rgba(31, 46, 61, 0.05), 0 2px 6px rgba(31, 46, 61, 0.05)",
       "0 6px 18px rgba(31, 46, 61, 0.09), 0 2px 6px rgba(31, 46, 61, 0.05)",
       "0 18px 48px rgba(31, 46, 61, 0.22)"};

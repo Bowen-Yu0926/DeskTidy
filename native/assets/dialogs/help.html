@@ -8,7 +8,7 @@
 <style>
   :root {
     --bg: #F3F6F8; --card: #FFFFFF; --border: #DCE3E9; --text: #22303E;
-    --muted: #5C7185; --accent: #4F7EC4; --accent-soft: #E7EEF7; --primary: #4F7EC4;
+    --muted: #5C7185; --accent: #4F7EC4; --accent-soft: #E7EEF7; --primary: #4A76B8;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -28,6 +28,10 @@
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); color: var(--text); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn.primary:hover { background: var(--primary-hover, #3D68AC); border-color: var(--primary-hover, #3D68AC); color: #fff; }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn:disabled:hover { background: var(--card, #fff); border-color: var(--border); color: var(--text); }
+  .btn.primary:disabled:hover { background: var(--primary); border-color: var(--primary); color: #fff; }
   .toc { display: flex; flex-wrap: wrap; gap: 6px; }
   .toc a {
     color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 600;
@@ -35,6 +39,7 @@
     background: var(--card); transition: all 140ms ease;
   }
   .toc a:hover { color: var(--accent-hover, #3D68AC); background: var(--accent-soft, #E7EEF7); border-color: var(--accent-border, #A9C3E8); }
+  .toc a:active { background: var(--accent-soft, #E7EEF7); border-color: var(--accent, #4F7EC4); }
   .card {
     flex: 1; min-height: 0; overflow: auto; scroll-behavior: smooth;
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
@@ -42,7 +47,7 @@
     animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   h2 {
-    font-size: 14px; margin: 16px 0 8px; color: var(--accent-hover, #3D68AC);
+    font-size: 15px; margin: 18px 0 8px; color: var(--accent-hover, #3D68AC);
     scroll-margin-top: 10px;
   }
   h2:first-of-type { margin-top: 4px; }
@@ -164,7 +169,7 @@
     <h2 id="help-ssh">SSH 终端</h2>
     <ul>
       <li>扩展功能里拨开开关后，气泡簇 / 灵动岛出现「终端」钮；独立进程，关窗即退出，不打开不占内存</li>
-      <li>主机分组 / 收藏 / 标签、快速连接一行直连、多页签、跳板与端口转发、常用命令点选填入</li>
+      <li>主机分组 / 收藏 / 标签、快速连接一行直连、多页签、跳板与端口转发、常用命令点选填入；<kbd>Ctrl</kbd>+<kbd>K</kbd> 命令面板统一搜主机 / 页签 / 命令，左侧图标轨切换主机 / 文件 / 命令 / 配置</li>
       <li>认证三模式：密码（不保存）、私钥、Agent；选好的私钥登录设口令后自动加密上云，换电脑直接用，明文永不上云</li>
       <li>SFTP 左右双栏传文件：左本机右服务器，拖放上传下载、断点续传；命令广播开启时密码也会同步，用完及时关</li>
     </ul>

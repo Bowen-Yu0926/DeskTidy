@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-iYQqEYimY1WqBn2mMYDq12ny6wBKHKxKP7K74Enx6Yg=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-QB2QYrDC+VPfFg/09oJMCKpO3h7NPuwXnNcd8dEV9Bg='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-5ZLe3gRjdmSDOykAmGXb+v5n21g/QcRyl4McB9HATIs=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-QB2QYrDC+VPfFg/09oJMCKpO3h7NPuwXnNcd8dEV9Bg='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>管理快照</title>
 <style>
@@ -15,7 +15,7 @@
     --muted: #5C7185; --faint: #607386; --hover: #EDF1F4;
     --accent: #4F7EC4; --accent-soft: rgba(79, 126, 196, 0.12);
     --accent-hover: #3D68AC; --nav-active: #3D68AC;
-    --primary: #4F7EC4; --primary-hover: #3D68AC;
+    --primary: #4A76B8; --primary-hover: #3D68AC;
     --danger: #D83931; --danger-soft: #FDECEC; --danger-hover: #B92B24;
     --shadow-sm: 0 1px 2px rgba(31, 46, 61, 0.05), 0 2px 6px rgba(31, 46, 61, 0.05);
     --shadow-md: 0 6px 18px rgba(31, 46, 61, 0.09), 0 2px 6px rgba(31, 46, 61, 0.05);
@@ -485,6 +485,7 @@
     const it = items[sel];
     if (!it) {
       nameEl.textContent = '暂无快照';
+      nameEl.title = '';
       metaEl.innerHTML = '';
       pagesEl.hidden = true;
       pagesEl.innerHTML = '';
@@ -495,6 +496,7 @@
       return;
     }
     nameEl.textContent = it.name || '快照';
+    nameEl.title = it.name || '';
     renderMetaChips(metaEl, it.meta);
     const pages = pageSetOf(it);
     if (pages.indexOf(previewPage) < 0) {
@@ -527,7 +529,8 @@
       const count = b.collapsed ? '已折叠'
         : ((Number(b.icon_count) || 0) + ' 个图标');
       return '<div class="fence-row"><span class="dot" style="background:' +
-        esc(colors.accent) + '"></span><span class="fname">' +
+        esc(colors.accent) + '"></span><span class="fname" title="' +
+        esc(b.title || '分区') + '">' +
         esc(b.title || '分区') + '</span><span class="fcount">' +
         esc(count) + '</span></div>';
     }).join('');
@@ -573,7 +576,8 @@
     list.innerHTML = items.map((it, i) =>
       '<div class="item' + (i === sel ? ' sel' : '') + '" data-i="' + i +
       '" tabindex="0" role="option" aria-selected="' +
-      (i === sel ? 'true' : 'false') + '"><div class="item-name">' +
+      (i === sel ? 'true' : 'false') + '" title="' + esc(it.name) +
+      '"><div class="item-name">' +
       esc(it.name) + '</div>' +
       (it.meta ? '<div class="item-meta">' + esc(it.meta) + '</div>' : '') +
       '</div>').join('');
@@ -636,6 +640,7 @@
       applyState(m);
     });
   } catch (e) {}
+  render();
   post({ type: 'action', id: 'ready' });
 </script>
 <script>

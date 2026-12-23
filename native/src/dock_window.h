@@ -101,6 +101,7 @@ class DockWindow {
   HWND hwnd_ = nullptr;
   HWND tip_ = nullptr;
   HWND rename_edit_ = nullptr;
+  HFONT rename_font_ = nullptr;  // owned; freed after the EDIT dies
   int rename_index_ = -1;
   WNDPROC rename_proc_ = nullptr;
   bool want_visible_ = false;

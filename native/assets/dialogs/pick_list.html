@@ -2,14 +2,14 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-deoLDtxBkU3mwTNHmL6XVTmA0X9XBF6KQZGy5iCPBOk=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-4QBfGKw7dvcqoOBsN60G0JQqz6wptWYjZXKZ8wRI22w='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-6HkPtOzTFBgqQ4Z7OIC5YQHYM4YfbohJVTlE9HaJBAo=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-4QBfGKw7dvcqoOBsN60G0JQqz6wptWYjZXKZ8wRI22w='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>选择</title>
 <style>
   :root {
     --bg: #F3F6F8; --card: #FFFFFF; --border: #DCE3E9; --text: #22303E;
     --muted: #5C7185; --accent: #4F7EC4; --accent-soft: #E7EEF7;
-    --primary: #4F7EC4; --primary-hover: #3D68AC; --row: #F3F6F8;
+    --primary: #4A76B8; --primary-hover: #3D68AC; --row: #F3F6F8;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -33,10 +33,11 @@
     font-size: 16px; border-radius: 8px; cursor: pointer; line-height: 1; transition: all 140ms ease; }
   #close:hover { background: var(--hover, #EDF1F4); color: var(--text); }
   .hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.4; word-break: break-all; }
+  .hint:empty { display: none; }
   .panel {
     flex: 1; min-height: 0; display: flex; gap: 12px;
-    background: var(--card); border: 1px solid var(--border); border-radius: 6px;
-    padding: 10px; overflow: hidden;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px; overflow: hidden;
   }
   #list { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
   /* Hierarchy (audit #38): rows rest at normal weight; only the selected
@@ -46,7 +47,7 @@
      reads as the chosen one. All colours are host-pushed theme vars
      (ui_theme accent injection); no per-theme branches here. */
   .item {
-    padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px;
+    padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--row); color: var(--text); cursor: pointer;
     font-weight: 400; line-height: 1.45;
     transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
@@ -67,9 +68,14 @@
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
   .btn.primary:hover { background: var(--primary-hover); color: #fff; }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn:disabled:hover { background: var(--card, #fff); border-color: var(--border); color: var(--text); }
+  .btn.primary:disabled:hover { background: var(--primary); border-color: var(--primary); color: #fff; }
   .foot { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-top: 12px; }
   #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
   #btn-new { display: none; }
+  .item-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { display: block; font-size: 11px; color: var(--muted); font-weight: 400; margin-top: 3px; word-break: break-all; }
   #case-row { display: none; align-items: center; gap: 6px; font-size: 12px; color: var(--text); font-weight: 400; }
   #foot-btns { display: flex; gap: 8px; }
@@ -148,6 +154,7 @@
   }
   function render() {
     document.getElementById('btn-open').textContent = openLabel;
+    document.getElementById('btn-open').disabled = !(sel >= 0 && sel < items.length);
     document.getElementById('btn-new').style.display = allowNew ? 'block' : 'none';
     document.getElementById('case-row').style.display = caseToggle ? 'flex' : 'none';
     const list = document.getElementById('list');
@@ -157,12 +164,13 @@
     }
     list.innerHTML = items.map((n, i) => {
       const sub = (subs && subs[i]) ? `<span class="sub">${esc(subs[i])}</span>` : '';
-      return `<div class="item${i===sel?' sel':''}" data-i="${i}" tabindex="0" role="button">${esc(n)}${sub}</div>`;
+      return `<div class="item${i===sel?' sel':''}" data-i="${i}" tabindex="0" role="button" title="${esc(n)}"><span class="item-name">${esc(n)}</span>${sub}</div>`;
     }).join('');
     list.querySelectorAll('.item').forEach(el => {
       el.onclick = () => {
         sel = +el.dataset.i;
         list.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.i === sel));
+        document.getElementById('btn-open').disabled = false;
       };
       el.ondblclick = () => document.getElementById('btn-open').click();
     });
@@ -201,6 +209,7 @@
       applyState(m);
     });
   } catch (e) {}
+  render();
   post({ type: 'action', id: 'ready' });
 </script>
 <script>

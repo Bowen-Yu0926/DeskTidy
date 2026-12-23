@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-kXE2efvBOp5QoVPIvkJzBx9Z6y41ftwPDyhrIl/hoMI='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-mdsgGDZgO0zEtBjqyR55MFWCD2AYAPgDSuEroGqrktY='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>新建</title>
 <style>
@@ -29,14 +29,19 @@
     border: 1px solid var(--border); border-radius: 9px; background: var(--bg);
     outline: none;
   }
-  #search:focus { border-color: var(--accent); background: var(--card); }
+  #search:focus {
+    border-color: var(--accent); background: var(--card);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  #search::placeholder { color: #8494A3; }
   .chip {
     border: 1px solid var(--border); background: var(--card); color: var(--muted);
     border-radius: 999px; height: 30px; padding: 0 13px; font: inherit;
     font-size: 12.5px; cursor: pointer; white-space: nowrap;
   }
+  .chip:hover { border-color: #A9C3E8; color: var(--text); }
   .chip.on { background: var(--accent-soft); border-color: var(--accent);
-             color: var(--accent); font-weight: 600; }
+             color: #3D68AC; font-weight: 600; }
   #scroll { flex: 1; min-height: 0; overflow: auto; padding: 2px; }
   .sec { font-size: 11.5px; font-weight: 700; color: var(--muted);
          letter-spacing: .04em; margin: 10px 0 8px; }
@@ -46,22 +51,37 @@
     text-align: left; font: inherit; cursor: pointer;
     background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
     padding: 13px 12px 11px; color: var(--text);
-    transition: border-color 120ms ease, background 120ms ease;
+    transition: border-color 120ms ease, background 120ms ease,
+      box-shadow 120ms ease;
   }
-  .tpl:hover { border-color: #A9C3E8; }
+  .tpl:hover { border-color: #A9C3E8; background: var(--card);
+               box-shadow: 0 2px 8px rgba(31, 46, 61, 0.07); }
+  .tpl.sel:hover { background: var(--accent-soft); }
   .tpl.sel { background: var(--accent-soft); border-color: var(--accent);
              box-shadow: inset 0 0 0 1px var(--accent); }
   .tpl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .tpl .icon { display: block; margin-bottom: 8px; }
   .tpl .icon svg { width: 30px; height: 30px; display: block; }
-  .tpl .name { font-weight: 650; font-size: 13.5px; display: block; }
-  .tpl .ext { color: var(--muted); font-size: 11px; font-weight: 600; }
+  .tpl .name { font-weight: 650; font-size: 13.5px; }
+  .tpl .ext { color: var(--muted); font-size: 11px; font-weight: 600;
+              margin-left: 4px; white-space: nowrap; }
   .tpl .desc { color: var(--muted); font-size: 11.5px; line-height: 1.45;
                display: block; margin-top: 3px; min-height: 33px; }
   .tpl .open { color: var(--accent); font-size: 10.5px; font-weight: 600;
                display: block; margin-top: 6px; }
   #empty { color: var(--muted); text-align: center; padding: 36px 0; display: none; }
-  .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  #empty .empty-hint { display: block; font-size: 12px; margin-top: 4px; }
+  #empty-clear {
+    margin-top: 12px; border: 1px solid var(--border); background: var(--card);
+    color: var(--accent); border-radius: 8px; height: 30px; padding: 0 14px;
+    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  #empty-clear:hover { background: var(--accent-soft); border-color: #A9C3E8; }
+  .foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+  #sel-summary {
+    flex: 1; min-width: 0; color: var(--muted); font-size: 12px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   .btn {
     border: 1px solid var(--border); background: var(--card); color: var(--text);
     border-radius: 8px; height: 34px; padding: 0 18px; font: inherit;
@@ -71,7 +91,18 @@
   .btn.primary { background: var(--accent); border-color: var(--accent);
                  color: #fff; font-weight: 600; }
   .btn.primary:hover { background: #3D68AC; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn:disabled:hover { background: var(--accent); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  :root { color-scheme: light; }
+  ::selection { background: var(--accent-soft); color: var(--text); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: #C3CFDA; border-radius: 999px;
+    border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
@@ -92,9 +123,12 @@
     </div>
     <div class="sec" id="all-sec" data-i18n="all_types">全部类型</div>
     <div class="grid" id="grid" role="listbox" aria-label="全部类型" data-i18n-aria="all_types"></div>
-    <div id="empty" data-i18n="empty">没有匹配的类型</div>
+    <div id="empty"><span data-i18n="empty">没有匹配的类型</span>
+      <span class="empty-hint" data-i18n="empty_hint">换个关键词，或清除筛选看全部类型</span>
+      <button id="empty-clear" type="button" data-i18n="clear_filter">清除筛选</button></div>
   </div>
   <div class="foot">
+    <span id="sel-summary" aria-live="polite"></span>
     <button class="btn" id="cancel" type="button" data-i18n="cancel">取消</button>
     <button class="btn primary" id="create" type="button" data-i18n="create">创建</button>
   </div>
@@ -117,6 +151,9 @@
           "recent": "最近使用",
           "all_types": "全部类型",
           "empty": "没有匹配的类型",
+          "empty_hint": "换个关键词，或清除筛选看全部类型",
+          "clear_filter": "清除筛选",
+          "will_create": "将创建：{name}（{ext}）",
           "cancel": "取消",
           "create": "创建",
           "open_desknote": "DeskNote 打开",
@@ -155,6 +192,9 @@
           "recent": "Recent",
           "all_types": "All types",
           "empty": "No matching types",
+          "empty_hint": "Try another keyword, or clear the filter to see all types",
+          "clear_filter": "Clear filter",
+          "will_create": "Will create: {name} ({ext})",
           "cancel": "Cancel",
           "create": "Create",
           "open_desknote": "Opens in DeskNote",
@@ -302,6 +342,23 @@
       visible.length ? 'none' : 'block';
     recentList.forEach(function (t, i) { rg.appendChild(card(t, i)); });
     rest.forEach(function (t, i) { g.appendChild(card(t, recentList.length + i)); });
+    // No match = nothing to create: the primary button must not look
+    // live while confirm() would silently no-op. The footer summary
+    // names what Enter / create will actually make.
+    var createBtn = document.getElementById('create');
+    if (createBtn) createBtn.disabled = !visible.length;
+    var summary = document.getElementById('sel-summary');
+    if (summary) {
+      summary.textContent = visible.length
+        ? tx('will_create', {
+            name: tx('tpl_' + visible[sel].id + '_name'),
+            ext: visible[sel].ext })
+        : '';
+    }
+    document.querySelectorAll('.chip').forEach(function (c) {
+      c.setAttribute('aria-pressed',
+        c.getAttribute('data-cat') === cat ? 'true' : 'false');
+    });
   }
   function select(i, focus) {
     if (!visible.length) return;
@@ -317,6 +374,18 @@
     post({ type: 'action', id: 'pick', template: visible[sel].id });
   }
   function cancel() { post({ type: 'action', id: 'cancel' }); }
+  document.getElementById('empty-clear').onclick = function () {
+    query = '';
+    cat = 'all';
+    var search = document.getElementById('search');
+    search.value = '';
+    document.querySelectorAll('.chip').forEach(function (c) {
+      c.classList.toggle('on', c.getAttribute('data-cat') === 'all');
+    });
+    sel = 0;
+    render();
+    search.focus();
+  };
   document.getElementById('create').onclick = confirm;
   document.getElementById('cancel').onclick = cancel;
   document.getElementById('search').addEventListener('input', function (e) {
@@ -346,6 +415,15 @@
       e.preventDefault(); select(0, true);
     } else if (e.key === 'End' && document.activeElement.tagName !== 'INPUT') {
       e.preventDefault(); select(visible.length - 1, true);
+    } else if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey &&
+               !e.altKey && document.activeElement.tagName !== 'INPUT') {
+      // Type-to-search: focus starts on the selected card (for arrows),
+      // so a printable key routes into the search box instead of dying.
+      e.preventDefault();
+      var search = document.getElementById('search');
+      search.focus();
+      search.value += e.key;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
     }
   });
   window.applyState = function (m) {

@@ -23,7 +23,11 @@ table.op-table{width:100%;border-collapse:collapse;margin:0.5em 0 0.8em;font-siz
 table.op-table th,table.op-table td{border-bottom:1px solid var(--border);text-align:left;vertical-align:top;padding:6px 8px;}
 table.op-table th{background:var(--hover);color:var(--muted);font-weight:600;width:34%;}
 table.op-table td:first-child{font-weight:600;}
-nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 14px;}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 14px;position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0;}
+h1,body>p.purpose,nav.toc,article.manual-chapter{max-width:920px;margin-left:auto;margin-right:auto;}
+article.manual-chapter{margin-bottom:12px;}
+table.op-table tr:hover td{background:var(--bg);}
+h2{scroll-margin-top:96px;}
 nav.toc a{color:var(--muted);text-decoration:none;font-size:12px;font-weight:600;border:1px solid var(--border);border-radius:999px;padding:3px 11px;background:var(--card);}
 nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);border-color:var(--accent-border);}
 .table-scroll{overflow-x:auto;margin:0.5em 0 0.8em;}
@@ -114,11 +118,11 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td>文件夹 · 折叠 / 展开</td><td>点文件夹前的折叠箭头收起或展开子项；折叠状态会记住，下次打开保持。</td></tr>
 <tr><td>双击文件</td><td>打开；若已在页签中则切换过去。</td></tr>
 <tr><td>行尾图标 · ✕ 关闭</td><td>鼠标悬停在文件行上，行尾出现 ✕：点击关闭该文件的页签（不删文件）。</td></tr>
-<tr><td>行尾图标 · 🗑 删除</td><td>悬停时行尾的 🗑：点击删除该文件；若已打开则同时关闭对应页签。</td></tr>
+<tr><td>行尾图标 · 🗑 删除</td><td>悬停时行尾的 🗑：点击删除该文件（会先确认）；若已打开则同时关闭对应页签。批量删除：<kbd>Ctrl</kbd> / <kbd>Shift</kbd> 多选后点底部「删除所选」。</td></tr>
 <tr><td>+ / 空白处右键 · 新建 Markdown</td><td>与「文件 · 新建」相同：在笔记根目录新建 <code>.md</code> 并打开。</td></tr>
 <tr><td>文件右键</td><td>与页签右键相同：打开、重命名、置顶、关闭（已打开时）、删除。</td></tr>
 <tr><td>右键 · 重命名 / <kbd>F2</kbd></td><td>只改文件名主体，扩展名（如 .md）保持不变；改完<strong>点击空白处</strong>（或按 <kbd>Enter</kbd>）提交，已打开的页签会跟上新路径。</td></tr>
-<tr><td>右键 · 删除 / <kbd>Delete</kbd></td><td>删除文件；若已打开则同时关闭对应页签。</td></tr>
+<tr><td>右键 · 删除 / <kbd>Delete</kbd></td><td>删除前会先确认；若已打开则同时关闭对应页签。本地文件进回收站，云笔记删除后本次运行内可通过「文件 · 恢复刚删除的云笔记」恢复。锁定中的笔记不显示删除入口。</td></tr>
 <tr><td>搜索框 / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>按文件名与正文内容搜索笔记库（大文件会跳过）。</td></tr>
 <tr><td>搜索结果</td><td>右键菜单与文件树一致（打开 / 重命名 / 置顶 / 关闭 / 删除）。</td></tr>
 <tr><td>标题栏 + / 刷新</td><td>「+」新建 Markdown；「刷新」重载文件夹。</td></tr>
@@ -154,6 +158,7 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td>查看 · 编辑 / <kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>切到编辑（源码或所见即所得）。</td></tr>
 <tr><td>文件 · 导出 HTML / PDF</td><td>导出当前 Markdown；PDF 需增强预览引擎。</td></tr>
 <tr><td>文件 · 导出 Word</td><td>调用本机 Pandoc 转为 .docx；未安装时会提示安装方式。</td></tr>
+<tr><td>笔记库右键 · 导出为</td><td>在侧栏文件行右键（或 ⋯ 菜单）可直接导出 Word 文档 .docx、PDF .pdf、Markdown .md（含图片）或单文件网页 .html。</td></tr>
 <tr><td>粘贴 / 拖入图片</td><td>在编辑模式下粘贴截图或拖入图片，保存到笔记旁 <code>assets/</code> 并插入相对路径。</td></tr>
 </table></div>
 <p class="tip">普通 <code>.txt</code> 等文件只有编辑区，不会进入 Markdown 预览。预览支持列表、任务列表、引用、代码高亮、表格、链接、图片、公式、Mermaid、<code>[TOC]</code>、脚注；文首 YAML front matter 不显示为正文。</p>
@@ -166,7 +171,7 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><th>操作</th><th>说明</th></tr>
 <tr><td>查看 · 源码视图</td><td>直接编辑 Markdown 原文；所见即所得里的修改切回源码 / 保存前会同步回原文，不丢内容。</td></tr>
 <tr><td>大纲浮层 / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></td><td>在编辑区右上角浮出标题大纲（不占常驻栏）；点击或 <kbd>Enter</kbd> 跳到对应标题，<kbd>Esc</kbd> 关闭。页签栏右侧也有「侧栏 / 源码 / 大纲 / 全部页签」入口。</td></tr>
-<tr><td>查看 · 所见即所得</td><td>Toast UI 可视化编辑；切回源码 / 预览或保存前会同步 Markdown 原文。需 WebEngine。</td></tr>
+<tr><td>查看 · 所见即所得</td><td>可视化编辑（工具栏、斜杠菜单、表格浮条）；切回源码 / 预览或保存前会同步 Markdown 原文，内容不丢失。</td></tr>
 <tr><td>查看 · 专注模式 / <kbd>F11</kbd></td><td>隐藏侧栏与状态栏，全宽源码编辑；退出后恢复编辑布局。</td></tr>
 <tr><td>查看 · 打字机模式</td><td>光标所在行尽量垂直居中，便于长文连续输入。</td></tr>
 </table></div>

@@ -113,6 +113,8 @@
     width: 1px; height: 18px; margin: 0 3px; flex: none;
     background: var(--border);
   }
+  /* No drive chips yet (pre-push / none found): no orphan separator. */
+  .filters:has(#drives:empty) .sep { display: none; }
   .chip {
     display: inline-flex; align-items: center; gap: 5px;
     border: 1px solid var(--border); background: var(--chip); color: var(--muted);
@@ -276,7 +278,7 @@
     <div id="list" role="listbox" aria-label="搜索结果"></div>
   </div>
   <div class="foot">
-    <div class="keys"><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 所在位置 · <kbd>Esc</kbd> 关闭</div>
+    <div class="keys" title="↑↓ 选择 · Enter 打开 · Ctrl+Enter 所在位置 · Esc 关闭"><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 所在位置 · <kbd>Esc</kbd> 关闭</div>
     <button class="btn" id="reveal" disabled>所在位置</button>
     <button class="btn primary" id="open" disabled>打开</button>
   </div>

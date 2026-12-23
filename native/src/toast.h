@@ -5,7 +5,8 @@
 #include <functional>
 #include <string>
 
-// Brief tip; auto-dismisses after ~2.2s.
+// Brief tip; auto-dismisses after ~2.2s (longer text stays longer, up
+// to ~5.2s; hovering pauses the dismiss timer until the pointer leaves).
 // Default: top-center of the primary work area (system/status tips).
 // (Pet speech used to ride this window as ShowToastNear; it now renders
 // inside the pet's own window — see PetWindow::SayText.)

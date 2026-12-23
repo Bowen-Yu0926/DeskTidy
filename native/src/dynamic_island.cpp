@@ -885,13 +885,24 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         KickAnim(1.f);
       }
       SetCapture(hwnd_);
+      if (pressed_slot_ >= 0) {
+        // 按压视觉依赖 hover 同槽（拖出即撤销）；光标静止、岛在
+        // 其下展开时 hover 可能尚未落槽，按下时补齐并立即重绘。
+        hover_slot_ = pressed_slot_;
+        Present();
+      }
       return 0;
     }
     case WM_MOUSEMOVE: {
       if (dragging_ && (wparam & MK_LBUTTON)) {
         POINT pt{};
         GetCursorPos(&pt);
-        if (std::abs(pt.y - drag_start_y_) >= 5) {
+        if (std::abs(pt.y - drag_start_y_) >= S(5)) {
+          if (!drag_moved_ && pressed_slot_ >= 0) {
+            // 进入拖岛：撤销槽位按压视觉（此后是移动岛体，不是按键）。
+            pressed_slot_ = -1;
+            Present();
+          }
           drag_moved_ = true;
         }
         if (drag_moved_) {
@@ -968,6 +979,9 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         finish_hover_check();
         return 0;
       }
+      if (orig_slot >= 0 && !moved) {
+        Present();  // 清除按压视觉，再执行槽位动作
+      }
       // 收起态点击仅触发展开，不误触下方分页或工具按钮；展开态需按下/抬起在同一槽位。
       if (!was_collapsed) {
         const int hit = HitTestSlot(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
@@ -993,6 +1007,8 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       if (dragging_) {
         dragging_ = false;
         drag_moved_ = false;
+        pressed_slot_ = -1;
+        pressed_collapsed_ = false;
         AttachToDesktopLayer();
         POINT cur{};
         const RECT wrc = VisualRect();
@@ -1100,7 +1116,7 @@ void DynamicIsland::Present() {
 
     // ---- Palette derived from the fence preset (theme_surface 同源派生) ----
     // 底 = 三停靠渐变抬到 island_alpha（下止点 −14）；字 = title，次级字
-    // 弱化 32%；边 = edge_color；光影 = sheen_color 按类型落位（A 版
+    // 弱化 20%（theme_surface 口径）；边 = edge_color；光影 = sheen_color 按类型落位（A 版
     // 强度 ×1.25）+ 顶部镜面高光；圆角 = 预设 radius 向 A 版 20 收拢
     // （clamp 16–22，保留各主题形态差异），收起胶囊恒半宽、展开过程
     // 平滑过渡。投影色/峰值派生自预设 shadow。
@@ -1192,11 +1208,16 @@ void DynamicIsland::Present() {
 
     Gdiplus::SolidBrush ink_main(CrColor(pal.ink, 255));
     Gdiplus::SolidBrush ink_muted(CrColor(pal.muted, 255));
-    // 强调色底（选中页胶囊）上的文字，按 accent 亮度选白/深墨。
+    // 强调色底（选中页胶囊）上的文字，按 button_fill 亮度选白/深墨。
+    // 渐变以 button_fill 为基（云白 raw accent 白字仅 4.24:1），且
+    // 浅色提亮收窄 0.28→0.08：旧渐变顶端白字只有 2.65–3.24:1
+    // （云白/青瓷/琉璃），新口径文字带中心六套均 ≥4.6:1；深色压暗
+    // 0.16→0.10 保曜石深墨字底端 ≥4.9:1（旧 4.33:1）。
     Gdiplus::SolidBrush on_accent_ink(CrColor(pal.on_accent, 255));
-    const Gdiplus::Color acc_hi =
-        BlendCr(st.accent, RGB(255, 255, 255), light ? 0.28f : 0.18f, 255);
-    const Gdiplus::Color acc_lo = BlendCr(st.accent, RGB(0, 0, 0), 0.16f, 255);
+    const Gdiplus::Color acc_hi = BlendCr(
+        pal.button_fill, RGB(255, 255, 255), light ? 0.08f : 0.18f, 255);
+    const Gdiplus::Color acc_lo =
+        BlendCr(pal.button_fill, RGB(0, 0, 0), 0.10f, 255);
 
     if (expand_t_ < 0.45f) {
       // 收起态（A 版）：顶部饰品微点 + 各页指示珠（当前页渐变拉长+
@@ -1339,9 +1360,11 @@ void DynamicIsland::Present() {
       }
 
       // 行胶囊底（A 版）：常态去框极淡 wash+发丝，hover accent 淡晕+
-      // 抬升投影，选中 accent 渐变+光泽。圆角恒半高（全胶囊）。
+      // 抬升投影，pressed 再深一档（此前 pressed_slot_ 只做命中判定、
+      // 从不绘制，按下与 hover 无区别），选中 accent 渐变+光泽，
+      // 选中+pressed 以 on_accent 内环确认。圆角恒半高（全胶囊）。
       auto pill = [&](float rx, float ry, float rw, float rh, bool selected,
-                      bool hov) {
+                      bool hov, bool pressed) {
         const float prad = rh * 0.5f;
         Gdiplus::GraphicsPath bp;
         AddRoundRectPath(&bp, rx, ry, rw, rh, prad);
@@ -1352,18 +1375,30 @@ void DynamicIsland::Present() {
           g.FillPath(&grad, &bp);
           const Gdiplus::GraphicsState gs = g.Save();
           g.SetClip(&bp, Gdiplus::CombineModeIntersect);
-          GlossTop(g, rx, ry, rw, rh, 64, 0.55f);
+          // 光泽 64→40：白光泽叠在渐变顶端会把浅色主题白字对比
+          // 再压低一截（见 acc_hi 口径），40 仍保留玻璃感。
+          GlossTop(g, rx, ry, rw, rh, 40, 0.55f);
           g.Restore(gs);
           Gdiplus::Pen rim(Gdiplus::Color(160, acc_lo.GetR(), acc_lo.GetG(),
                                           acc_lo.GetB()),
                            0.8f * u);
           g.DrawPath(&rim, &bp);
-        } else if (hov) {
+          if (pressed) {
+            Gdiplus::GraphicsPath inner;
+            AddRoundRectPath(&inner, rx + 1.5f * u, ry + 1.5f * u,
+                             rw - 3.f * u, rh - 3.f * u,
+                             (rh - 3.f * u) * 0.5f);
+            Gdiplus::Pen inner_rim(CrColor(pal.on_accent, 200), 1.2f * u);
+            g.DrawPath(&inner_rim, &inner);
+          }
+        } else if (hov || pressed) {
           SoftShadow(g, rx, ry, rw, rh, prad, Gdiplus::Color(255, 30, 45, 70),
-                     44, 6.f * u, 2.5f * u, 0.f);
-          Gdiplus::SolidBrush wash(CrColor(st.accent, light ? 52 : 68));
+                     pressed ? 56 : 44, 6.f * u, 2.5f * u, 0.f);
+          Gdiplus::SolidBrush wash(CrColor(
+              st.accent, pressed ? (light ? 88 : 104) : (light ? 52 : 68)));
           g.FillPath(&wash, &bp);
-          Gdiplus::Pen rim(CrColor(st.accent, 150), 0.9f * u);
+          Gdiplus::Pen rim(CrColor(st.accent, pressed ? 210 : 150),
+                           (pressed ? 1.2f : 0.9f) * u);
           g.DrawPath(&rim, &bp);
         } else {
           Gdiplus::SolidBrush wash(ArgbColor(
@@ -1379,6 +1414,9 @@ void DynamicIsland::Present() {
       for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
         const HitSlot& hs = slots_[static_cast<size_t>(i)];
         const bool hov = (i == hover_slot_);
+        // 按下后拖出槽位即撤销按压视觉（hover 已离开），抬起不触发
+        // 的语义与视觉一致。
+        const bool pressed = (i == pressed_slot_) && hov;
         const RECT& r = hs.rc;
         const float rx = static_cast<float>(r.left - S(kShadowL));
         const float ry = static_cast<float>(r.top - S(kShadowT));
@@ -1389,7 +1427,7 @@ void DynamicIsland::Present() {
         if (hs.kind == SlotKind::Page) {
           last_page_bottom = r.bottom - S(kShadowT);
           const bool on = (hs.index == current_page_);
-          pill(rx, ry, rw, rh, on, hov);
+          pill(rx, ry, rw, rh, on, hov, pressed);
           const float isz = static_cast<float>(S(13));
           DrawFolderIcon(g, rx + static_cast<float>(S(7)), cy - isz * 0.5f,
                          isz,
@@ -1401,8 +1439,10 @@ void DynamicIsland::Present() {
                   ? page_names_[static_cast<size_t>(hs.index)]
                   : L"页";
           const float text_x = rx + static_cast<float>(S(26));
-          const float text_w =
-              (std::max)(1.f, rx + rw - text_x - static_cast<float>(S(16)));
+          // 右预留与文件夹行统一 S(8)；仅选中页为右端圆点让 S(16)，
+          // 未选中长页名不再无谓提前省略。
+          const float text_w = (std::max)(
+              1.f, rx + rw - text_x - static_cast<float>(S(on ? 16 : 8)));
           g.DrawString(lbl.c_str(), -1, &f_page,
                        Gdiplus::RectF(text_x, ry, text_w, rh), &fmt_l,
                        on ? &on_accent_ink : &ink_main);
@@ -1415,7 +1455,7 @@ void DynamicIsland::Present() {
         } else if (hs.kind == SlotKind::Folder && hs.index >= 0 &&
                    hs.index < static_cast<int>(folders_.size())) {
           last_folder_bottom = r.bottom - S(kShadowT);
-          pill(rx, ry, rw, rh, false, hov);
+          pill(rx, ry, rw, rh, false, hov, pressed);
           const float isz = static_cast<float>(S(13));
           DrawFolderIcon(g, rx + static_cast<float>(S(7)), cy - isz * 0.5f,
                          isz, CrColor(st.accent, 235), 1.35f * u);
@@ -1427,7 +1467,7 @@ void DynamicIsland::Present() {
                        &ink_main);
         } else if (hs.kind == SlotKind::Tool && hs.index >= 0 &&
                    hs.index < static_cast<int>(tools_.size())) {
-          pill(rx, ry, rw, rh, false, hov);
+          pill(rx, ry, rw, rh, false, hov, pressed);
           const float box = static_cast<float>(S(12));
           DrawToolIcon(g, tools_[static_cast<size_t>(hs.index)].id,
                        rx + static_cast<float>(S(7)), cy - box * 0.5f,
@@ -1440,12 +1480,19 @@ void DynamicIsland::Present() {
                        &ink_main);
         }
         if (keyboard_pinned_ && i == keyboard_slot_) {
-          // Keyboard cursor: solid accent ring inset 1px, distinct from
-          // hover wash and from the selected-page gradient fill.
+          // Keyboard cursor: solid ring inset 1px, distinct from the
+          // hover wash. On the selected page the fill IS accent, so an
+          // accent ring vanished exactly where the cursor starts
+          // (ToggleKeyboardExpand parks it on the current page) — use
+          // on_accent ink there, accent elsewhere.
+          const bool on_selected = hs.kind == SlotKind::Page &&
+                                   hs.index == current_page_;
           Gdiplus::GraphicsPath ring;
           AddRoundRectPath(&ring, rx + 1.f, ry + 1.f, rw - 2.f, rh - 2.f,
                            (rh - 2.f) * 0.5f);
-          Gdiplus::Pen ring_pen(CrColor(st.accent, 255), 2.f * u);
+          Gdiplus::Pen ring_pen(
+              CrColor(on_selected ? pal.on_accent : st.accent, 255),
+              2.f * u);
           g.DrawPath(&ring_pen, &ring);
         }
       }

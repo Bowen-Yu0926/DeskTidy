@@ -433,6 +433,14 @@
     #editor .ProseMirror > h4:not(:first-child),
     #editor .ProseMirror > h5:not(:first-child),
     #editor .ProseMirror > h6:not(:first-child) { margin-top: 13px; }
+    #editor .milkdown .crepe-placeholder::before {
+      content: var(--dsk-empty-hint,
+        "开始输入…（输入 / 插入块，Ctrl+N 新建，Ctrl+Shift+O 大纲）");
+      color: #9AA7B5;
+    }
+    body.theme-dark #editor .milkdown .crepe-placeholder::before {
+      color: #6E7B8A;
+    }
     /* Empty-document hint (only while the sole block is empty). */
     #editor .ProseMirror > p:only-child:empty::before,
     #editor .ProseMirror > p:only-child:has(> br:only-child)::before {
@@ -855,6 +863,7 @@
     }
     #editor .ProseMirror a:hover {
       text-decoration: underline;
+      text-underline-offset: 2px;
     }
     #editor .ProseMirror strong {
       font-weight: 600;
@@ -1619,6 +1628,20 @@
       scroll-behavior: auto !important;
     }
   }
+  #editor .milkdown-top-bar .top-bar-item:focus-visible,
+  #editor .milkdown-top-bar .top-bar-heading-button:focus-visible,
+  #editor .milkdown-top-bar .top-bar-heading-option:focus-visible,
+  #dsk-gutter-heading:focus-visible,
+  #dsk-gutter-menu .gm-opt:focus-visible,
+  #dsk-block-del:focus-visible,
+  #dsk-table-bar .dtb-btn:focus-visible,
+  #dsk-lightbox-close:focus-visible,
+  #dsk-lightbox-bar button:focus-visible,
+  #dsk-image-picker button:focus-visible,
+  #dsk-img-chrome button:focus-visible {
+    outline: 2px solid var(--accent, #4F7EC4);
+    outline-offset: 1px;
+  }
   /* In-page Markdown source view: same document, plain textarea. */
   #dsk-source {
     display: none;
@@ -1627,7 +1650,7 @@
     min-height: 0;
     width: 100%;
     margin: 0;
-    padding: 10px 18px 24px;
+    padding: 24px 36px 45vh 56px;
     border: 0;
     outline: none;
     resize: none;

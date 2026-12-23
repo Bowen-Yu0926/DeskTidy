@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-cADHYz8+bva+7t1tUTYyKyweVwUxOjd2/j4cFO69EIc=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-avOMRf0XAiBdhGNCtZ3C81ch6x3m9NM30ZshbOg4Ilc=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>查找</title>
 <style>
@@ -46,7 +46,7 @@
   #close {
     width: 28px; height: 28px; border: none; background: transparent;
     color: var(--faint); font-size: 16px; line-height: 1; cursor: pointer;
-    border-radius: 8px; padding: 0; transition: all 140ms ease; }
+    border-radius: 8px; padding: 0; transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease; }
   #close:hover { background: var(--hover); color: var(--text); }
 
   /* Input row: search glyph inside, arrows on the right (DingTalk layout). */
@@ -56,10 +56,13 @@
     display: flex; align-items: center;
     height: 34px; padding: 0 8px 0 28px;
     border: 1px solid var(--border); border-radius: 10px;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
     background: var(--card, #fff);
   }
-  .box:focus-within { border-color: var(--primary); outline: 2px solid var(--primary, #4F7EC4); outline-offset: 2px; }
+  .box:focus-within {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px var(--accent-soft, #E7EEF7);
+  }
   .box svg {
     position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
     width: 14px; height: 14px; color: var(--faint); pointer-events: none;
@@ -70,15 +73,19 @@
     font: inherit; color: var(--text); padding: 0;
   }
   .box input::placeholder { color: var(--faint); }
+  /* The composite box draws the focus ring; the inner input must not
+     draw a second one inside it. */
+  .box input:focus-visible { outline: none; }
 
   .nav { display: flex; gap: 2px; flex-shrink: 0; }
   .icon-btn {
     width: 28px; height: 34px; padding: 0;
     display: flex; align-items: center; justify-content: center;
     border: none; background: transparent; border-radius: 8px;
-    color: var(--muted); cursor: pointer; transition: all 140ms ease;
+    color: var(--muted); cursor: pointer; transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
   }
-  .icon-btn:hover { background: var(--hover); color: var(--text); }
+  .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .icon-btn:disabled { opacity: .38; cursor: not-allowed; }
   .icon-btn svg { width: 15px; height: 15px; }
 
   .opts {
@@ -91,16 +98,21 @@
     height: 24px; padding: 0 8px;
     border-radius: 999px; color: var(--muted);
     font-size: 12px; line-height: 1; cursor: pointer;
-    user-select: none; white-space: nowrap; transition: all 140ms ease;
+    user-select: none; white-space: nowrap; transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
   }
   .chip:hover { background: var(--hover); }
   .chip input { position: absolute; opacity: 0; width: 0; height: 0; }
-  .chip.on { background: var(--accent-soft, #E7EEF7); color: var(--primary-hover, #3D68AC); }
+  .chip.on {
+    background: var(--accent-soft, #E7EEF7); color: var(--primary-hover, #3D68AC);
+    font-weight: 600; box-shadow: inset 0 0 0 1px rgba(79, 126, 196, 0.35);
+  }
 
   #status {
     min-height: 16px; margin-top: 6px;
-    font-size: 12px; color: var(--faint);
+    font-size: 12px; color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
+  #status.not-found { color: var(--danger, #C0392B); font-weight: 600; }
 
   .foot {
     display: flex; flex-wrap: wrap; gap: 8px;
@@ -111,9 +123,11 @@
     border: 1px solid var(--border-strong); border-radius: 8px;
     background: var(--card, #fff); color: var(--text);
     font: inherit; font-size: 12px; cursor: pointer; font-weight: 600;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
   }
-  .btn:hover { background: var(--hover); }
+  .btn:hover:not(:disabled) { background: var(--hover); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.primary:disabled:hover { background: var(--primary); }
   .btn.primary {
     background: var(--primary); border-color: var(--primary); color: #fff;
   }
@@ -210,7 +224,7 @@
       <label class="chip" id="all-tabs-wrap"><input type="checkbox" id="all_tabs" /><span data-i18n="all_tabs">所有页签</span></label>
     </div>
 
-    <div id="status"></div>
+    <div id="status" role="status" aria-live="polite"></div>
 
     <div class="foot">
       <button class="btn" id="btn-replace" data-i18n="replace">替换</button>
@@ -309,9 +323,26 @@
     chipPairs.forEach(function (p) {
       var box = document.getElementById(p[0]);
       var chip = document.getElementById(p[1]);
-      if (box && chip) chip.classList.toggle('on', box.checked);
+      if (box && chip) {
+        chip.classList.toggle('on', box.checked);
+        chip.setAttribute('aria-pressed', box.checked ? 'true' : 'false');
+      }
     });
   }
+  function syncButtons() {
+    var empty = !document.getElementById('find').value;
+    ['btn-prev', 'btn-next', 'btn-next2', 'btn-replace', 'btn-replace-all']
+      .forEach(function (id) {
+        var b = document.getElementById(id);
+        if (b) b.disabled = empty;
+      });
+  }
+  function syncStatus() {
+    var el = document.getElementById('status');
+    el.classList.toggle('not-found',
+      /未找到|not found/i.test(el.textContent || ''));
+  }
+  document.getElementById('find').addEventListener('input', syncButtons);
   chipPairs.forEach(function (p) {
     var box = document.getElementById(p[0]);
     if (box) box.addEventListener('change', syncChips);
@@ -337,12 +368,21 @@
     document.getElementById('all_tabs').checked = !!m.all_tabs;
     if (typeof m.status === 'string') document.getElementById('status').textContent = m.status;
     syncChips();
+    syncButtons();
+    syncStatus();
     if (!initializedFocus) {
       initializedFocus = true;
       setTimeout(function () { findEl.focus(); findEl.select(); }, 40);
     }
   };
 
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !e.isComposing) {
+      e.preventDefault();
+      post({ type: 'action', id: 'close' });
+    }
+  });
+  syncButtons();
   document.getElementById('btn-next').onclick = function () { post(payload('find_next')); };
   document.getElementById('btn-next2').onclick = function () { post(payload('find_next')); };
   document.getElementById('btn-prev').onclick = function () { post(payload('find_prev')); };

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-GqCng7gZON28VGVQtyOwUk5ON05sVgVoY7TfwP4LA8Y=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-bxXEY5AAR3+k2aEdsqHtItFKqoONAMmQxPCGeU75aU4=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>登录云同步账号</title>
 <style>
@@ -130,7 +130,7 @@
   .link-btn:disabled:hover { background: none; }
   .link-btn.danger { color: var(--danger); }
   .adv { margin: 2px 0 12px; font-size: 12px; color: var(--muted); }
-  .adv summary { cursor: pointer; color: var(--muted); }
+  .adv summary { cursor: pointer; color: var(--muted); padding: 4px 2px; border-radius: 6px; }
   .adv summary:hover { color: var(--text); }
   .adv .field { margin-top: 8px; margin-bottom: 0; }
   .field { margin-bottom: 9px; }
@@ -791,6 +791,7 @@
     $('foot-hint').classList.toggle('hidden', isUnlock);
     if (typeof loginName === 'string' && loginName) {
       $('acct-name').textContent = loginName;
+      $('acct-name').title = loginName;
       $('acct-avatar').textContent = loginName.trim().charAt(0) || '';
       if (!$('inp-login').value) $('inp-login').value = loginName;
     }

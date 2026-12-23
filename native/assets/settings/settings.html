@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-zt7c42Bgcz6YnwbjYVFyLxCpe8TDAPjkULGK4BlOeis='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-TJBpcBLOjYDJr4FLLRipNOPaXogZIunPkxsYTveUXLY='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
@@ -27,7 +27,7 @@
     --accent: #4F7EC4;
     --accent-soft: rgba(79, 126, 196, 0.12);
     --accent-hover: #3D68AC;
-    --primary: #4F7EC4;
+    --primary: #4A76B8;
     --primary-hover: #3D68AC;
     --danger: #D83931;
     --danger-soft: #FDECEC;
@@ -103,6 +103,7 @@
     padding: 8px 12px; border-radius: 10px; cursor: pointer;
     color: var(--sidebar-muted); font: inherit; font-size: 13px;
     margin: 0 2px;
+    transition: background 140ms ease, color 140ms ease;
   }
   .nav svg { width: 18px; height: 18px; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
   /* 状态三档分明：hover 只给中性底，选中才上 accent 底 + 左侧
@@ -205,9 +206,12 @@
   .help-btn {
     border: 0; background: transparent; text-align: left;
     color: var(--sidebar-muted); font: inherit; font-size: 13px;
-    margin: 0 2px; padding: 8px 12px; border-radius: 10px; cursor: pointer;
-    transition: all 140ms ease;
+    /* Align with the nav text column (12 pad + 18 icon + 8 gap). */
+    margin: 0 2px; padding: 8px 12px 8px 38px; border-radius: 10px; cursor: pointer;
+    transition: background 140ms ease, color 140ms ease;
   }
+  /* The two footer entries sit at nav rhythm (2px), not sidebar gap (16px). */
+  .help-btn + .help-btn { margin-top: -14px; }
   .help-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-text); }
 
   .main {
@@ -235,7 +239,6 @@
     box-shadow: var(--shadow-sm);
     transition: box-shadow 140ms ease, border-color 140ms ease;
   }
-  .card:hover { box-shadow: var(--shadow-md); }
   .card h3 {
     margin: 0; font-size: 15px; font-weight: 600; color: var(--text); letter-spacing: -0.1px;
   }
@@ -257,6 +260,7 @@
   .item {
     padding: 8px 10px; border-bottom: 1px solid var(--border);
     cursor: pointer; color: var(--muted); border-radius: 8px; margin: 1px 4px;
+    transition: background 140ms ease, color 140ms ease;
   }
   .item:last-child { border-bottom: 0; }
   .item:hover { background: var(--hover); color: var(--text); }
@@ -309,16 +313,19 @@
     color: var(--danger); border-color: rgba(216, 57, 49, 0.28); background: var(--danger-soft);
   }
   button.btn.danger:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--danger-hover); }
+  button.btn:disabled { opacity: 0.45; cursor: default; transform: none; box-shadow: none; }
+  button.btn:disabled:hover { background: var(--card-sub); border-color: var(--border); color: var(--text); }
+  button.btn.primary:disabled:hover { background: var(--primary); border-color: transparent; color: #fff; }
+  button.btn.danger:disabled:hover { background: var(--danger-soft); border-color: rgba(216, 57, 49, 0.28); color: var(--danger); }
   .toggles { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
   .toggle {
     display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;
     color: var(--text); font-size: 13px; padding: 6px 8px; border-radius: 8px;
+    transition: background 140ms ease;
   }
-  /* Author display:* rules override UA [hidden]; force-hide retired chrome. */
-  .toggle[hidden],
-  .toggles[hidden],
-  .group[hidden],
-  .hint[hidden] { display: none !important; }
+  /* Author display:* rules override UA [hidden] (e.g. .nav{display:flex}
+     kept the admin entry visible for non-admins); hidden always wins. */
+  [hidden] { display: none !important; }
   .toggle:hover { background: var(--card-sub); }
   .toggle input {
     appearance: none; width: 36px; height: 20px; flex-shrink: 0;
@@ -330,7 +337,7 @@
     width: 16px; height: 16px; border-radius: 50%; background: #fff;
     box-shadow: 0 1px 3px rgba(0,0,0,0.18); transition: transform 140ms;
   }
-  .toggle input:checked { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .toggle input:checked { background: var(--accent); }
   .toggle input:checked::after { transform: translateX(16px); }
   .preview {
     border: 1px solid var(--border); border-radius: 12px; min-height: 88px;
@@ -391,6 +398,13 @@
   .org-preview-panel .empty-hint { color: var(--muted); font-size: 12px; margin: 0; }
   .files-table {
     width: 100%; border-collapse: collapse; font-size: 13px;
+    table-layout: fixed;
+  }
+  .files-table th:nth-child(1) { width: 55%; }
+  .files-table th:nth-child(2) { width: 22%; }
+  .files-table th:nth-child(3) { width: 23%; }
+  .files-table td {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .files-table th {
     text-align: left; font-weight: 700; color: var(--muted); font-size: 12px;
@@ -499,7 +513,7 @@
   }
   .pet-char-card.on:hover { background: var(--accent-soft); }
   .pet-char-card .pc-top {
-    display: flex; gap: 10px; align-items: flex-start; text-align: left;
+    display: flex; gap: 10px; align-items: flex-start; justify-content: center;
   }
   .pet-char-card .pc-preview {
     width: 108px; height: 148px; flex: 0 0 auto; object-fit: contain;
@@ -517,6 +531,7 @@
     display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text);
   }
   .pet-char-card .pc-act-row input { accent-color: var(--accent); }
+  input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
   .pet-char-card .pc-title { font-weight: 700; margin-top: 8px; color: var(--text); }
   .pet-char-card .pc-blurb { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
   .fence-layout-card { min-height: 420px; display: flex; flex-direction: column; }
@@ -570,7 +585,7 @@
   .tc-island .tc-bar { height: 3px; border-radius: 2px; flex: 1; }
   /* 宠物 Dock 气泡簇小样：分页气泡斜落 + 光点串联（无尾巴）。 */
   .tc-dock {
-    height: 30px; box-sizing: border-box; display: flex; align-items: flex-start;
+    height: 36px; box-sizing: border-box; display: flex; align-items: flex-start;
     gap: 5px; padding: 1px 4px 0 14px; font-size: 9px; font-weight: 600;
   }
   .tc-dock i {
@@ -578,8 +593,8 @@
     border-radius: 999px; border: 1px solid transparent; opacity: 0.85;
     box-shadow: 0 2px 5px rgba(0,0,0,0.14);
   }
-  .tc-dock i:nth-child(2) { margin-top: 7px; }
-  .tc-dock i:nth-child(3) { margin-top: 13px; }
+  .tc-dock i:nth-child(2) { margin-top: 6px; }
+  .tc-dock i:nth-child(3) { margin-top: 12px; }
   .tc-dock i.on { opacity: 1; font-weight: 800; color: #fff; }
   .tc-name { display: block; margin-top: 7px; font-size: 13px; font-weight: 700; color: var(--text); }
   .tc-concept { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); line-height: 1.35; }
@@ -587,7 +602,10 @@
   .tc-stage .ft-pv-cell { padding: 3px 3px 2px; gap: 2px; }
   .tc-stage .ft-pv-glyph { width: 11px; height: 11px; border-radius: 3px; }
   .tc-stage .ft-pv-line.short { display: none; }
-  .tc-stage .ft-pv-title { font-size: 10px; }
+  .tc-stage .ft-pv-title { font-size: 10px; flex-shrink: 0; }
+  /* Mini preview has room for one tab; the second squeezed the title to
+     a single character + ellipsis. */
+  .tc-stage .ft-pv-tabs i:last-child { display: none; }
   .tc-stage .ft-pv-tabs i { font-size: 8px; padding: 2px 5px; }
   .fence-columns {
     display: flex; gap: 12px; flex: 1; min-height: 320px; align-items: stretch;
@@ -610,6 +628,7 @@
     display: flex; align-items: center; gap: 8px; padding: 8px 10px;
     border-radius: 10px; cursor: pointer; border: 1px solid transparent;
     background: var(--card-sub);
+    transition: background 140ms ease, border-color 140ms ease;
   }
   .page-row:hover { background: var(--card); border-color: var(--border); }
   .page-row.sel {
@@ -641,7 +660,7 @@
   .icon-btn.on:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
   .icon-btn.danger { color: var(--danger); }
   .icon-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: rgba(216, 57, 49, 0.07); }
-  .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+  .icon-btn:disabled { opacity: 0.45; cursor: default; }
   .icon-btn.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
   .page-add-row {
     display: flex; align-items: center; justify-content: center; gap: 6px;
@@ -658,6 +677,7 @@
     width: auto; min-width: 0; min-height: 200px; border: 1px solid var(--border); border-radius: 16px;
     background: var(--card); padding: 10px; cursor: pointer; display: flex; flex-direction: column; gap: 8px;
     box-sizing: border-box;
+    transition: border-color 140ms ease, background 140ms ease;
   }
   .fence-tile:hover { border-color: var(--accent); }
   .fence-tile.sel { box-shadow: 0 0 0 2px var(--accent) inset; background: var(--card-sub); }
@@ -802,6 +822,7 @@
     display: flex; flex-wrap: wrap; gap: 14px; align-content: flex-start;
     min-height: 200px; margin: 10px 0 14px;
   }
+  .snap-grid:has(.snap-empty) { min-height: 0; }
   .snap-tile {
     width: 252px; border: 1px solid var(--border); border-radius: 16px;
     background: linear-gradient(180deg, var(--card) 0%, var(--card-sub) 100%);
@@ -1112,10 +1133,11 @@
   .ext-card {
     border-radius: 16px; cursor: pointer;
     display: flex; flex-direction: column;
-    transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease, filter 140ms ease;
+    transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease;
   }
-  .ext-card:hover { transform: translateY(-2px); border-color: var(--border-hover); }
-  .ext-card.is-off { filter: saturate(0.3); }
+  .ext-card:hover { transform: translateY(-2px); border-color: var(--border-hover); box-shadow: var(--shadow-md); }
+  /* is-off reads via muted title/desc/icon + badge + switch; no whole-card
+     desaturate (it turned the dark card bg warm grey vs its neighbours). */
   .ext-card.is-off h3, .ext-card.is-off .ext-desc,
   .ext-card.is-off .ext-sum-val { color: var(--muted); }
   .ext-card.is-off .ext-ic { background: var(--card-sub); color: var(--muted); }
@@ -1332,7 +1354,6 @@
           <h1 class="page-title" data-i18n="title_organize">整理</h1>
           <p class="page-sub" data-i18n="sub_organize">未归入分区的桌面项</p>
         </div>
-        <div class="page-badge" id="org-badge">未归入 0</div>
       </div>
       <div class="kpi" id="org-kpi">
         <div class="tile"><div class="value" id="kpi-pending">0</div><div class="label" data-i18n="org_unfiled">未归入</div></div>
@@ -1385,7 +1406,6 @@
           <h1 class="page-title" data-i18n="title_fences">桌面分区</h1>
           <p class="page-sub" data-i18n="sub_fences">分页与分区外观</p>
         </div>
-        <div class="page-badge" id="fence-badge"></div>
       </div>
       <div class="card fence-layout-card">
         <div class="card-head">
@@ -3396,10 +3416,7 @@
       state.selected_page = pages.length - 1;
     }
     const dateEl = document.getElementById('fence-date');
-    const badge = document.getElementById('fence-badge');
-    const label = todayLabel();
-    if (dateEl) dateEl.textContent = label;
-    if (badge) badge.textContent = label;
+    if (dateEl) dateEl.textContent = todayLabel();
     box.innerHTML = '';
     pages.forEach((name, i) => {
       const row = document.createElement('div');
@@ -4408,7 +4425,6 @@
     setText('kpi-pending', String(pending));
     setText('kpi-organized', String(organized));
     setText('kpi-total', String(total));
-    setText('org-badge', tx('org_badge', { n: pending }));
 
     const files = Array.isArray(state.org_files) ? state.org_files : [];
     const empty = document.getElementById('files-empty');
@@ -4426,7 +4442,8 @@
       if (status) status.textContent = tx('org_files_status', { n: files.length });
       files.forEach((f) => {
         const tr = document.createElement('tr');
-        tr.innerHTML = '<td>' + escapeHtml(f.name || '') + '</td><td>' +
+        tr.innerHTML = '<td title="' + escapeHtml(f.name || '') + '">' +
+          escapeHtml(f.name || '') + '</td><td>' +
           escapeHtml(f.type || '') + '</td><td>' + escapeHtml(f.size || '—') + '</td>';
         tbody.appendChild(tr);
       });
@@ -4903,46 +4920,46 @@
   const PET_META = {
     hoodie: {
       name: '贝贝',
-      blurb: '贝贝：摸摸、趴着打游戏、跌落、扔纸飞机；拖拽揪领，松开跌落',
+      blurb: '摸摸、趴着打游戏、跌落、扔纸飞机；拖拽揪领，松开跌落',
       nameEn: "Beibei",
-      blurbEn: "Beibei: petting, gaming lying down, falling, paper planes; drag by the collar, drop to tumble"
+      blurbEn: "Petting, gaming lying down, falling, paper planes; drag by the collar, drop to tumble"
     },
 
     voyage: {
       name: '小美',
-      blurb: '小美：救生衣草帽造型；摸摸、抓蝴蝶、跌落、扔纸团；拖拽拎起',
+      blurb: '救生衣草帽造型；摸摸、抓蝴蝶、跌落、扔纸团；拖拽拎起',
       nameEn: "Xiaomei",
-      blurbEn: "Xiaomei: life vest and straw hat; petting, chasing butterflies, falling, paper balls; drag to lift"
+      blurbEn: "Life vest and straw hat; petting, chasing butterflies, falling, paper balls; drag to lift"
     },
     xianjian: {
       name: '剑仙',
-      blurb: '剑仙：摸摸（颔首浅笑、衣袂轻扬）、倚树打盹、失足踉跄；拖拽拎起，松开从容落地',
+      blurb: '摸摸（颔首浅笑、衣袂轻扬）、倚树打盹、失足踉跄；拖拽拎起，松开从容落地',
       nameEn: "Jianxian",
-      blurbEn: "Jianxian: petting (a slight smile, sleeves fluttering), napping by a tree, a graceful stumble; drag to lift, lands calmly"
+      blurbEn: "Petting (a slight smile, sleeves fluttering), napping by a tree, a graceful stumble; drag to lift, lands calmly"
     },
     jiaojiao: {
       name: '蕉蕉',
-      blurb: '蕉蕉：黄铜护目镜的黄色胶囊小伙伴；摸摸叶子竖起、抱香蕉陶醉、跌落自己爬起来；拖拽拎着叶子呆毛，松开一屁股坐稳',
+      blurb: '黄铜护目镜的黄色胶囊小伙伴；摸摸叶子竖起、抱香蕉陶醉、跌落自己爬起来；拖拽拎着叶子呆毛，松开一屁股坐稳',
       nameEn: "Jiaojiao",
-      blurbEn: "Jiaojiao: yellow capsule pal with brass goggles; petting perks the leaf up, hugging a banana, falls and gets up; drag by the leaf tuft, lands seated"
+      blurbEn: "Yellow capsule pal with brass goggles; petting perks the leaf up, hugging a banana, falls and gets up; drag by the leaf tuft, lands seated"
     },
     blackcat: {
       name: '墨墨',
-      blurb: '墨墨：抱臂傲娇的黑猫，黄眼睛粉耳朵；摸摸嘴硬呼噜、坐着洗脸慢眨眼、跌落四脚稳稳落地装没事；拖拽拎后颈皮，松开划弧线落地',
+      blurb: '抱臂傲娇的黑猫，黄眼睛粉耳朵；摸摸嘴硬呼噜、坐着洗脸慢眨眼、跌落四脚稳稳落地装没事；拖拽拎后颈皮，松开划弧线落地',
       nameEn: "Momo",
-      blurbEn: "Momo: arms-crossed tsundere black cat, yellow eyes and pink ears; petting earns reluctant purrs, face-washing slow blinks, lands on all fours pretending nothing happened; drag by the scruff, arcs down on release"
+      blurbEn: "Arms-crossed tsundere black cat, yellow eyes and pink ears; petting earns reluctant purrs, face-washing slow blinks, lands on all fours pretending nothing happened; drag by the scruff, arcs down on release"
     },
     philosopher: {
       name: '老哲',
-      blurb: '老哲：卷胡须戴月桂冠的希腊哲学家，蓝披风抱卷轴；摸摸胡须摸乱扶正月桂冠、展开卷轴研读捋须点头、跌坐接住飞起的卷轴；拖拽拎披风领口悬空抱紧卷轴，松开跌坐落地',
+      blurb: '卷胡须戴月桂冠的希腊哲学家，蓝披风抱卷轴；摸摸胡须摸乱扶正月桂冠、展开卷轴研读捋须点头、跌坐接住飞起的卷轴；拖拽拎披风领口悬空抱紧卷轴，松开跌坐落地',
       nameEn: "Philosopher",
-      blurbEn: "Philosopher: curly-bearded Greek philosopher in a laurel wreath and blue cloak, scroll in arms; petting ruffles the beard before he straightens the wreath, unrolls the scroll to read, lands seated catching it; drag by the cloak collar, scroll clutched tight"
+      blurbEn: "Curly-bearded Greek philosopher in a laurel wreath and blue cloak, scroll in arms; petting ruffles the beard before he straightens the wreath, unrolls the scroll to read, lands seated catching it; drag by the cloak collar, scroll clutched tight"
     },
     mech: {
       name: '布里茨',
-      blurb: '布里茨：绿色做旧装甲的魁梧机甲，单颗青色眼灯；摸摸眼灯弯成月牙开心小震、站岗扫描蒸汽阀泄压、重重砸地眼灯转圈再撑起；拖拽拎着圆脑袋悬空蹬腿，松开砸地落地',
+      blurb: '绿色做旧装甲的魁梧机甲，单颗青色眼灯；摸摸眼灯弯成月牙开心小震、站岗扫描蒸汽阀泄压、重重砸地眼灯转圈再撑起；拖拽拎着圆脑袋悬空蹬腿，松开砸地落地',
       nameEn: "Blitz",
-      blurbEn: "Blitz: burly mech in weathered green armor with one cyan eye-light; petting bends the eye-light into a happy crescent, sentry scans vent steam, heavy landings spin the eye-light; drag by the round head, legs kicking"
+      blurbEn: "Burly mech in weathered green armor with one cyan eye-light; petting bends the eye-light into a happy crescent, sentry scans vent steam, heavy landings spin the eye-light; drag by the round head, legs kicking"
     }
   };
   function renderPetChars() {
@@ -5732,6 +5749,7 @@
 
   // Paint defaults immediately so 快捷键 / 分区 / 快照 never looks empty.
   renderToggles();
+  renderOrganize();
   renderHotkeys();
   renderPageList();
   renderFenceCards();
