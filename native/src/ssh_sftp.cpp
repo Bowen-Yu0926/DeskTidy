@@ -194,9 +194,64 @@ void SftpManager::Start(std::wstring sftp_exe, DoneFn on_done,
 
 void SftpManager::Enqueue(SftpJob job) {
   job.generation = cancel_generation_.load();
+  // 目录缓存命中（非强制刷新）：直接回调不入队——返回上级/
+  // 重复进入同一目录零网络往返，传输进行中也不排队等。
+  // 回调契约与工作线程一致（调用方转投 UI 线程）。
+  if (job.kind == SftpJob::Kind::List && !job.force_refresh &&
+      !job.remote_path.empty() && on_done_) {
+    const std::string key = sshcore::SftpDirCache::Key(
+        job.host_id, sshcore::HostConnectionFingerprint(job.host),
+        job.remote_path);
+    sshcore::SftpDirCacheEntry entry;
+    bool hit = false;
+    {
+      std::lock_guard<std::mutex> lk(cache_mu_);
+      hit = dir_cache_.Get(key, NowMs(), &entry);
+    }
+    if (hit) {
+      SftpResult result;
+      result.kind = job.kind;
+      result.id = job.id;
+      result.host_id = job.host_id;
+      result.ok = true;
+      result.cwd = entry.cwd;
+      result.remote_path = job.remote_path;
+      result.entries = std::move(entry.entries);
+      result.truncated = entry.truncated;
+      on_done_(std::move(result));
+      return;
+    }
+  }
+  std::deque<SftpJob> superseded;
   {
     std::lock_guard<std::mutex> lk(mu_);
+    if (job.kind == SftpJob::Kind::List) {
+      // 同主机排队中的旧列表已被新导航取代：直接以 cancelled
+      // 回报，不让它占一轮网络往返拖慢最新目录（页面按 job id
+      // 忽略过期结果）。
+      for (auto it = queue_.begin(); it != queue_.end();) {
+        if (it->kind == SftpJob::Kind::List &&
+            it->host_id == job.host_id) {
+          superseded.push_back(std::move(*it));
+          it = queue_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
     queue_.push_back(std::move(job));
+  }
+  if (on_done_) {
+    for (const SftpJob& old : superseded) {
+      SftpResult result;
+      result.kind = old.kind;
+      result.id = old.id;
+      result.host_id = old.host_id;
+      result.cancelled = true;
+      result.error = Err("sftp_err_cancelled");
+      result.remote_path = old.remote_path;
+      on_done_(std::move(result));
+    }
   }
   cv_.notify_one();
 }
@@ -448,17 +503,18 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
         pending.erase(0, pos + 1);
         {
           std::lock_guard<std::mutex> lk(raw->mu);
-          // 总量封顶：排队行数/字节超限即标记溢出并丢弃后续
-          // 行，任务侧报错断连——远端海量输出（超大目录/横幅
-          // 灌注）不能把内存撑爆。5000 条列表远在封顶内。
-          if (raw->out_lines.size() >= 20000 ||
-              raw->out_bytes + line.size() > 8 * 1024 * 1024) {
+          if (sshcore::IsSftpVersionMarker(line)) {
+            // 标记行（真标记+刷缓冲填充）只计数不入队：
+            // 填充每批数百行，入队会挤占输出封顶与解析。
+            ++raw->markers.received;
+          } else if (raw->out_lines.size() >= 20000 ||
+                     raw->out_bytes + line.size() > 8 * 1024 * 1024) {
+            // 总量封顶：排队行数/字节超限即标记溢出并丢弃后续
+            // 行，任务侧报错断连——远端海量输出（超大目录/横幅
+            // 灌注）不能把内存撑爆。5000 条列表远在封顶内。
             raw->out_overflow = true;
           } else {
             raw->out_bytes += line.size() + 1;
-            if (sshcore::IsSftpVersionMarker(line)) {
-              raw->marker_ready = true;
-            }
             raw->out_lines.push_back(std::move(line));
           }
         }
@@ -507,24 +563,24 @@ bool SftpManager::RunCommands(const SftpJob& job,
                               std::string* error) {
   if (!EnsureConn(job, error)) return false;
   out_lines->clear();
+  long long marker_target = 0;
   {
     std::lock_guard<std::mutex> lk(conn_->mu);
     conn_->err_mark = conn_->err_tail.size();
     conn_->out_lines.clear();  // 上一轮残留（不应有）丢弃防串话
     conn_->out_bytes = 0;
-    conn_->marker_ready = false;
     conn_->out_overflow = false;
+    marker_target = conn_->markers.BeginBatch();
   }
   if (job.generation != cancel_generation_.load()) {
     *error = Err("sftp_err_cancelled");
     return false;  // 写命令前复查取消世代，防串话到下一任务
   }
-  // Windows OpenSSH sftp.exe 在重定向管道下 stdout 为 4KB 全缓冲，常驻不退出
-  // 会导致小目录输出与 version 标记卡在缓冲区永不 flush。每批末尾追加 quit 并
-  // 立即关闭 stdin 写端，sftp.exe 顺序执行完毕退出时 UCRT 自动 fflush(stdout)。
-  std::string payload;
-  for (const std::string& c : commands) payload += c + "\n";
-  payload += "version\nquit\n";
+  // 常驻连接 + 填充 version 行刷 stdout 全缓冲（见 ssh_core
+  // BuildSftpBatchPayload）：不再每批 quit 重连，认证只做一次，
+  // 后续列目录只剩命令本身的往返。stdin 保持打开供下一批与
+  // 填充升级使用。
+  const std::string payload = sshcore::BuildSftpBatchPayload(commands);
   DWORD written = 0;
   if (!WriteFile(static_cast<HANDLE>(conn_->stdin_write), payload.data(),
                  static_cast<DWORD>(payload.size()), &written, nullptr) ||
@@ -533,8 +589,6 @@ bool SftpManager::RunCommands(const SftpJob& job,
     conn_->dead.store(true);
     return false;
   }
-  CloseHandle(static_cast<HANDLE>(conn_->stdin_write));
-  conn_->stdin_write = nullptr;
   const bool transfer = job.kind == SftpJob::Kind::Upload ||
                         job.kind == SftpJob::Kind::Download;
   // 首次连接含密码/指纹弹窗输入时间，放宽到 5 分钟；已认证的
@@ -545,30 +599,29 @@ bool SftpManager::RunCommands(const SftpJob& job,
   long long last_progress = 0;
   long long last_part_size = -1;
   long long last_growth = started;
+  int filler_sent = sshcore::kSftpFlushFillerVersions;
+  long long last_filler_ms = started;
   const std::wstring part_path =
       job.kind == SftpJob::Kind::Download ? job.local_path + L".part"
                                           : std::wstring();
   for (;;) {
     std::unique_lock<std::mutex> lk(conn_->mu);
-    // 增量标记：reader 收到 version 行即置 marker_ready，
-    // 等待谓词 O(1)，不再每轮全扫排队行（大列表 O(n^2)）。
+    // 标记计数谓词 O(1)：reader 数到真标记序号即本批完成，
+    // 不再每轮全扫排队行（大列表 O(n^2)）。
     const bool ready = conn_->cv.wait_for(
-        lk, std::chrono::milliseconds(250), [this] {
+        lk, std::chrono::milliseconds(250), [this, marker_target] {
           return conn_->dead.load() || cancel_current_.load() ||
-                 conn_->marker_ready || conn_->out_overflow;
+                 conn_->markers.BatchDone(marker_target) ||
+                 conn_->out_overflow;
         });
     const bool overflow = conn_->out_overflow;
-    // 取出标记前的全部行。
-    bool marker = false;
+    const bool marker = conn_->markers.BatchDone(marker_target);
+    // 命令输出恒在真标记之前到达（同一 stdout 流保序），
+    // 队列里的非标记行全部属于本批。
     while (!conn_->out_lines.empty()) {
       std::string line = std::move(conn_->out_lines.front());
       conn_->out_lines.pop_front();
       conn_->out_bytes -= std::min(conn_->out_bytes, line.size() + 1);
-      if (sshcore::IsSftpVersionMarker(line)) {
-        marker = true;
-        conn_->marker_ready = false;
-        break;
-      }
       out_lines->push_back(std::move(line));
     }
     lk.unlock();
@@ -603,6 +656,33 @@ bool SftpManager::RunCommands(const SftpJob& job,
       conn_->dead.store(true);
       AbortCurrentConn();  // 仅杀当前连接防半死复用，不误杀排队任务
       return false;
+    }
+    // 填充升级：首轮填充未把真标记顶出来（stdout 缓冲比预期
+    // 大），每 400ms 追加一轮 version 直到上限。传输中 sftp
+    // 不读 stdin，填充只会堆管道，故传输批不升级（首轮 12KB
+    // 输出已覆盖 4KB 缓冲，传输完成即刷出）。
+    if (!transfer && now - last_filler_ms >= 400 &&
+        filler_sent < sshcore::kSftpFlushMaxFillerVersions &&
+        conn_->stdin_write != nullptr) {
+      last_filler_ms = now;
+      int add = 0;
+      {
+        std::lock_guard<std::mutex> lk2(conn_->mu);
+        add = conn_->markers.EscalateFiller(filler_sent);
+      }
+      if (add > 0) {
+        filler_sent += add;
+        const std::string filler = sshcore::SftpVersionFiller(add);
+        DWORD w = 0;
+        if (!WriteFile(static_cast<HANDLE>(conn_->stdin_write),
+                       filler.data(),
+                       static_cast<DWORD>(filler.size()), &w, nullptr) ||
+            w != filler.size()) {
+          *error = Err("sftp_err_write");
+          conn_->dead.store(true);
+          return false;
+        }
+      }
     }
     if (transfer && on_progress_ && now - last_progress >= 250) {
       last_progress = now;
@@ -665,6 +745,12 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
     if (!ok && result.error.empty()) result.error = error;
     return result;
   };
+  const std::string fingerprint =
+      sshcore::HostConnectionFingerprint(job.host);
+  auto invalidate_dir = [&](const std::string& dir) {
+    std::lock_guard<std::mutex> lk(cache_mu_);
+    dir_cache_.Invalidate(job.host_id, fingerprint, dir);
+  };
   switch (job.kind) {
     case SftpJob::Kind::List: {
       if (!RunCommands(job, sshcore::SftpListCommands(job.remote_path),
@@ -700,12 +786,34 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
         result.error = Err("sftp_err_list");
         return finish(false);
       }
+      {
+        // 按实际 cwd 入缓存：返回上级/重复进入零往返命中。
+        sshcore::SftpDirCacheEntry entry;
+        entry.cwd = result.cwd;
+        entry.entries = result.entries;
+        entry.truncated = result.truncated;
+        entry.stored_ms = NowMs();
+        std::lock_guard<std::mutex> lk(cache_mu_);
+        dir_cache_.Put(sshcore::SftpDirCache::Key(job.host_id,
+                                                  fingerprint,
+                                                  result.cwd),
+                       std::move(entry));
+      }
       return finish(true);
     }
     case SftpJob::Kind::Mkdir:
     case SftpJob::Kind::Rename:
     case SftpJob::Kind::Remove: {
-      const std::vector<std::string> cmds =
+      // 成功判定不只靠 stderr 关键词：ls 父目录核对实际效果
+      // （新建/改名后条目在、删除后条目不在），banner 噪声不
+      // 误判、静默失败不误报成功。核对 ls 与操作命令同一批
+      // 发送（sftp 顺序执行），一轮往返完成，不再单独一批。
+      const std::string target = job.kind == SftpJob::Kind::Rename
+                                     ? job.remote_path2
+                                     : job.remote_path;
+      const std::string parent = sshcore::RemoteParent(target);
+      const std::string base = sshcore::RemoteBaseName(target);
+      std::vector<std::string> cmds =
           job.kind == SftpJob::Kind::Mkdir
               ? sshcore::SftpMkdirCommands(job.remote_path)
               : job.kind == SftpJob::Kind::Rename
@@ -713,30 +821,25 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
                                                   job.remote_path2)
                     : sshcore::SftpRemoveCommands(job.remote_path,
                                                   job.is_dir);
-      if (!RunCommands(job, cmds, &lines, &error)) return finish(false);
+      cmds.push_back("ls -la -- " + sshcore::SftpQuote(parent));
+      const bool ran = RunCommands(job, cmds, &lines, &error);
+      // 无论成败远端状态都可能已变：父目录与目标子树缓存失效，
+      // 页面随后的刷新列表拉到真实状态。
+      invalidate_dir(parent);
+      invalidate_dir(job.remote_path);
+      if (job.kind == SftpJob::Kind::Rename) {
+        invalidate_dir(job.remote_path2);
+      }
+      if (!ran) return finish(false);
       const std::string err_text = NewStderrSinceMark();
-      // 成功判定不只靠 stderr 关键词：ls 父目录核对实际效果
-      // （新建/改名后条目在、删除后条目不在），banner 噪声不
-      // 误判、静默失败不误报成功。
-      const std::string target = job.kind == SftpJob::Kind::Rename
-                                     ? job.remote_path2
-                                     : job.remote_path;
-      const std::string parent = sshcore::RemoteParent(target);
-      const std::string base = sshcore::RemoteBaseName(target);
-      std::vector<std::string> check;
-      std::string check_err;
       bool present = false;
-      bool verified = false;
-      if (RunCommands(job, {"ls -la -- " + sshcore::SftpQuote(parent)},
-                      &check, &check_err)) {
-        verified = true;
-        for (const std::string& line : check) {
-          sshcore::RemoteEntry entry;
-          if (sshcore::ParseSftpLsLine(line, &entry) &&
-              entry.name == base) {
-            present = true;
-            break;
-          }
+      const bool verified = true;  // 核对 ls 已随批执行
+      for (const std::string& line : lines) {
+        sshcore::RemoteEntry entry;
+        if (sshcore::ParseSftpLsLine(line, &entry) &&
+            entry.name == base) {
+          present = true;
+          break;
         }
       }
       const bool want_present = job.kind != SftpJob::Kind::Remove;
@@ -809,45 +912,53 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
       WriteTextFile(marker_path,
                     sshcore::SerializeResumeMeta(sshcore::ResumeMeta{
                         job.remote_path, job.total_size, local_mtime}));
-      const std::vector<std::string> cmds = sshcore::SftpUploadCommands(
+      std::vector<std::string> cmds = sshcore::SftpUploadCommands(
           NarrowUtf8(job.local_path), job.remote_path, resume);
-      if (!RunCommands(job, cmds, &lines, &error)) return finish(false);
-      const std::string err_text = NewStderrSinceMark();
-      if (StderrLooksLikeError(err_text)) {
-        result.error = SummarizeStderr(err_text) +
-                       Err("sftp_err_upload_partial");
-        return finish(false);
-      }
-      // 大小校验：ls -l 远端文件比对（防静默截断）。校验本身
-      // 失败必须明示「已上传但校验失败」，不吞成成功。
+      // 大小校验 ls -l 与 put 同一批顺序执行（防静默截断），
+      // 不再单独一批往返。校验失败必须明示，不吞成成功。
       if (job.total_size > 0) {
-        std::vector<std::string> check;
-        std::string check_err;
+        cmds.push_back("ls -l -- " + sshcore::SftpQuote(job.remote_path));
+      }
+      const bool ran = RunCommands(job, cmds, &lines, &error);
+      // 上传（哪怕部分）改变了远端目录：缓存失效。
+      invalidate_dir(sshcore::RemoteParent(job.remote_path));
+      if (!ran) return finish(false);
+      const std::string err_text = NewStderrSinceMark();
+      if (job.total_size > 0) {
         bool found = false;
         long long remote_size = -1;
-        if (RunCommands(job,
-                        {"ls -l -- " + sshcore::SftpQuote(job.remote_path)},
-                        &check, &check_err)) {
-          for (const std::string& line : check) {
-            sshcore::RemoteEntry entry;
-            if (sshcore::ParseSftpLsLine(line, &entry)) {
-              found = true;
-              remote_size = entry.size;
-              break;
-            }
+        for (const std::string& line : lines) {
+          sshcore::RemoteEntry entry;
+          if (sshcore::ParseSftpLsLine(line, &entry)) {
+            found = true;
+            remote_size = entry.size;
+            break;
           }
+        }
+        if (found && remote_size == job.total_size &&
+            !StderrLooksLikeError(err_text)) {
+          DeleteFileW(marker_path.c_str());
+          return finish(true);
+        }
+        if (StderrLooksLikeError(err_text)) {
+          result.error = SummarizeStderr(err_text) +
+                         Err("sftp_err_upload_partial");
+          return finish(false);
         }
         if (!found) {
           result.error =
               "文件已上传，但远端大小校验失败，请刷新列表确认";  // i18n-exempt: sftp status, no Tr key in this round
           return finish(false);
         }
-        if (remote_size != job.total_size) {
-          result.error = ErrFmt("sftp_err_upload_size",
-                                std::to_wstring(remote_size),
-                                std::to_wstring(job.total_size));
-          return finish(false);
-        }
+        result.error = ErrFmt("sftp_err_upload_size",
+                              std::to_wstring(remote_size),
+                              std::to_wstring(job.total_size));
+        return finish(false);
+      }
+      if (StderrLooksLikeError(err_text)) {
+        result.error = SummarizeStderr(err_text) +
+                       Err("sftp_err_upload_partial");
+        return finish(false);
       }
       DeleteFileW(marker_path.c_str());
       return finish(true);

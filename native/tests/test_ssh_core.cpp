@@ -845,6 +845,81 @@ void TestSftp() {
                                       false)[0] ==
             "get -- \"/r/x.txt\" \"C:\\\\x.txt.part\"",
         "get command quoting");
+  // 常驻连接刷缓冲：批载荷 = 命令 + 真标记 + 填充 version，
+  // 填充输出量须数倍于 4KB stdout 全缓冲。
+  const std::string payload =
+      sshcore::BuildSftpBatchPayload({"pwd", "ls -la"});
+  Check(payload.rfind("pwd\nls -la\nversion\nversion\n", 0) == 0,
+        "batch payload commands then markers");
+  Check(payload.size() >
+            std::string("pwd\nls -la\n").size() +
+                static_cast<size_t>(sshcore::kSftpFlushFillerVersions) * 8,
+        "batch payload filler count");
+  // 标记计数分帧：真标记序号、迟到填充不串话、升级上限。
+  sshcore::SftpMarkerTracker tracker;
+  const long long t1 = tracker.BeginBatch();
+  Check(t1 == 1 && !tracker.BatchDone(t1), "marker target first batch");
+  tracker.received = 1;  // 真标记到达（填充还在缓冲里）
+  Check(tracker.BatchDone(t1), "marker done at target");
+  const long long t2 = tracker.BeginBatch();
+  Check(t2 == 2 + sshcore::kSftpFlushFillerVersions,
+        "marker target skips prior filler");
+  tracker.received = t2 - 1;  // 上一批填充全到、本批真标记未到
+  Check(!tracker.BatchDone(t2), "late filler does not finish batch");
+  tracker.received = t2;
+  Check(tracker.BatchDone(t2), "second batch done at its marker");
+  sshcore::SftpMarkerTracker esc;
+  esc.BeginBatch();
+  int filled = sshcore::kSftpFlushFillerVersions;
+  int add = 0;
+  while ((add = esc.EscalateFiller(filled)) > 0) filled += add;
+  Check(filled == sshcore::kSftpFlushMaxFillerVersions,
+        "filler escalation caps");
+  // 目录缓存：TTL、失效子树、LRU 淘汰、指纹隔离。
+  sshcore::SftpDirCache cache;
+  sshcore::SftpDirCacheEntry entry;
+  entry.cwd = "/a/b";
+  entry.stored_ms = 1000;
+  const std::string key_ab =
+      sshcore::SftpDirCache::Key("h1", "fp1", "/a//b/");
+  cache.Put(key_ab, entry);
+  sshcore::SftpDirCacheEntry got;
+  Check(cache.Get(key_ab, 1000 + sshcore::SftpDirCache::kTtlMs, &got) &&
+            got.cwd == "/a/b",
+        "dir cache hit within ttl");
+  Check(!cache.Get(key_ab, 1001 + sshcore::SftpDirCache::kTtlMs, &got),
+        "dir cache expires after ttl");
+  entry.stored_ms = 5000;
+  cache.Put(sshcore::SftpDirCache::Key("h1", "fp1", "/a"), entry);
+  cache.Put(sshcore::SftpDirCache::Key("h1", "fp1", "/a/b/c"), entry);
+  cache.Put(sshcore::SftpDirCache::Key("h1", "fp1", "/other"), entry);
+  cache.Put(sshcore::SftpDirCache::Key("h1", "fp2", "/a/b"), entry);
+  cache.Invalidate("h1", "fp1", "/a/b");
+  Check(!cache.Get(sshcore::SftpDirCache::Key("h1", "fp1", "/a/b/c"),
+                   6000, &got),
+        "dir cache invalidate subtree");
+  Check(cache.Get(sshcore::SftpDirCache::Key("h1", "fp1", "/a"), 6000,
+                  &got),
+        "dir cache invalidate keeps parent");
+  Check(cache.Get(sshcore::SftpDirCache::Key("h1", "fp1", "/other"),
+                  6000, &got),
+        "dir cache invalidate keeps sibling");
+  Check(cache.Get(sshcore::SftpDirCache::Key("h1", "fp2", "/a/b"), 6000,
+                  &got),
+        "dir cache fingerprint isolated");
+  cache.Invalidate("h1", "fp1", "/");
+  Check(!cache.Get(sshcore::SftpDirCache::Key("h1", "fp1", "/other"),
+                   6000, &got),
+        "dir cache invalidate root clears subtree");
+  sshcore::SftpDirCache big;
+  for (size_t i = 0; i < sshcore::SftpDirCache::kMaxDirs + 5; ++i) {
+    big.Put(sshcore::SftpDirCache::Key("h", "f", "/d" + std::to_string(i)),
+            entry);
+  }
+  Check(big.Size() == sshcore::SftpDirCache::kMaxDirs,
+        "dir cache lru cap");
+  Check(!big.Get(sshcore::SftpDirCache::Key("h", "f", "/d0"), 6000, &got),
+        "dir cache lru evicts oldest");
 }
 
 void TestBenchmarkRound() {

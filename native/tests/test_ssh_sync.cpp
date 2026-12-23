@@ -139,11 +139,18 @@ struct FakeDevice {
   Bundle local;
   Bundle applied;
   bool has_applied = false;
+  int apply_count = 0;
+  bool keys_present = true;   // 模拟 ssh_keys\ 托管副本在/被删
+  bool collect_ok = true;     // 模拟私钥读不出整包采集失败
   PersistedState persisted;
   std::string conflict_copy;
 
   SyncEngine::CollectFn Collect() {
-    return [this](Bundle* out, std::string*) {
+    return [this](Bundle* out, std::string* err) {
+      if (!collect_ok) {
+        if (err) *err = "私钥文件读不出，已取消同步";
+        return false;
+      }
       *out = local;
       return true;
     };
@@ -153,7 +160,15 @@ struct FakeDevice {
       applied = b;
       local = b;  // 模拟恢复后本地即远端内容
       has_applied = true;
+      ++apply_count;
+      keys_present = true;  // 恢复重建托管副本
       return true;
+    };
+  }
+  SyncEngine::LocalKeysPresentFn LocalKeysPresent() {
+    return [this](std::string* err) {
+      if (!keys_present && err) *err = "主机私钥文件缺失或损坏";
+      return keys_present;
     };
   }
   SyncEngine::PersistFn Persist() {
@@ -1166,6 +1181,112 @@ void TestReviewFixes() {
         "MergeBundles prunes orphan keys after tombstone host deletion");
 }
 
+// 删托管副本自动重建：vv 与云端相等、本地干净时核对本地钥
+// 齐全性，缺失自动拉取重建（不误报已同步）；齐全不重复拉取；
+// 重建遇网络失败状态 Pending 明示且退避后重试成功；本地
+// dirty 时不因钥缺失拉取覆盖（走上传采集失败保护）。
+void TestManagedKeyRebuild(ICrypto* crypto) {
+  FakeServer server;
+  FakeDevice dev;
+  dev.local = SampleBundle("示例服务器", kFakeKeyA);
+  SyncEngine::Config cfg;
+  cfg.kdf = FastKdf();
+  {
+    SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                      dev.Persist(), dev.ConflictCopy());
+    engine.SetConfig(cfg);
+    engine.SetLocalKeysPresentFn(dev.LocalKeysPresent());
+    engine.RestoreState(DeviceState(kDeviceA));
+    Check(engine.Unlock(kPassphrase) == SyncError::Ok,
+          "rebuild setup unlock");
+    engine.NotifyLocalChanged(1000);
+    Check(engine.Tick(10000) == SyncError::Ok &&
+              server.upload_count == 1,
+          "rebuild setup upload");
+    Check(engine.state() == SyncState::Synced, "rebuild setup synced");
+  }
+  // 删托管副本后重启解锁：Equal 核对触发自动拉取重建。
+  dev.keys_present = false;
+  {
+    SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                      dev.Persist(), dev.ConflictCopy());
+    engine.SetConfig(cfg);
+    engine.SetLocalKeysPresentFn(dev.LocalKeysPresent());
+    engine.RestoreState(dev.persisted);
+    Check(engine.Unlock(kPassphrase) == SyncError::Ok,
+          "rebuild unlock after key deletion");
+    Check(engine.Tick(20000) == SyncError::Ok,
+          "missing managed key tick ok");
+    Check(dev.apply_count == 1 && dev.keys_present,
+          "missing managed key auto rebuilt from cloud");
+    Check(dev.applied.keys.size() == 1 &&
+              dev.applied.keys[0].content == kFakeKeyA,
+          "rebuilt key content matches cloud");
+    Check(engine.state() == SyncState::Synced &&
+              server.upload_count == 1,
+          "rebuild synced without re-upload");
+    Check(!engine.last_error_message().empty(),
+          "rebuild result message explicit");
+  }
+  // 文件齐全：重启核对不重复拉取。
+  {
+    SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                      dev.Persist(), dev.ConflictCopy());
+    engine.SetConfig(cfg);
+    engine.SetLocalKeysPresentFn(dev.LocalKeysPresent());
+    engine.RestoreState(dev.persisted);
+    engine.Unlock(kPassphrase);
+    Check(engine.Tick(30000) == SyncError::Ok &&
+              dev.apply_count == 1,
+          "keys present no redundant pull");
+    Check(engine.state() == SyncState::Synced,
+          "keys present synced");
+  }
+  // 重建遇网络失败：Pending 明示（不误报已同步）、不标 dirty
+  // 上传队列；网络恢复退避到期后重试重建成功。
+  dev.keys_present = false;
+  server.online = false;
+  {
+    SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                      dev.Persist(), dev.ConflictCopy());
+    engine.SetConfig(cfg);
+    engine.SetLocalKeysPresentFn(dev.LocalKeysPresent());
+    engine.RestoreState(dev.persisted);
+    engine.Unlock(kPassphrase);
+    Check(engine.Tick(40000) == SyncError::Network,
+          "rebuild offline returns network error");
+    Check(engine.state() == SyncState::Pending,
+          "rebuild offline pending not synced");
+    Check(!dev.persisted.dirty,
+          "rebuild offline does not queue upload");
+    Check(!engine.last_error_message().empty(),
+          "rebuild offline message explicit");
+    server.online = true;
+    Check(engine.Tick(40000 + 6000) == SyncError::Ok &&
+              dev.apply_count == 2 && dev.keys_present,
+          "rebuild retries after backoff and succeeds");
+    Check(engine.state() == SyncState::Synced,
+          "rebuild retry synced");
+  }
+  // 本地 dirty + 钥缺失：不拉取覆盖本地，走上传且采集失败
+  // 明示（云端旧版不被缺钥配置覆盖）。
+  dev.keys_present = false;
+  dev.collect_ok = false;
+  {
+    SyncEngine engine(crypto, &server, dev.Collect(), dev.Apply(),
+                      dev.Persist(), dev.ConflictCopy());
+    engine.SetConfig(cfg);
+    engine.SetLocalKeysPresentFn(dev.LocalKeysPresent());
+    engine.RestoreState(dev.persisted);
+    engine.Unlock(kPassphrase);
+    engine.NotifyLocalChanged(50000);
+    Check(engine.SyncNow(51000) == SyncError::InvalidBundle,
+          "dirty missing key upload collect fails explicit");
+    Check(dev.apply_count == 2,
+          "dirty missing key does not pull overwrite local");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1183,6 +1304,7 @@ int main() {
   TestAudit6Sync(crypto.get());
   TestAudit7Sync(crypto.get());
   TestReviewFixes();
+  TestManagedKeyRebuild(crypto.get());
   std::printf("test_ssh_sync: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

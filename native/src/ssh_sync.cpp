@@ -1020,6 +1020,33 @@ bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
   return true;
 }
 
+// 本地私钥齐全性核对（引擎 Equal 分支用）：key 模式主机引用的
+// 私钥文件须存在、非空、可读且为私钥格式。托管副本被删/截断
+// 时返回 false，引擎自动从云端拉取重建。主机库保护模式时
+// 返回 true 不触发拉取（Apply 同样会失败，保护模式另有明示）。
+bool LocalManagedKeysPresent(std::string* err) {
+  SshHostStore store;
+  if (!store.Load() || !store.LoadedOk()) return true;
+  for (const sshcore::SshHost& host : store.data.hosts) {
+    if (sshcore::EffectiveAuthMode(host) != "key" ||
+        host.identity_file.empty()) {
+      continue;
+    }
+    std::string content;
+    const bool ok =
+        ReadKeyFileBytes(WidenUtf8(host.identity_file), &content) &&
+        sshcore::LooksLikePrivateKey(content);
+    SecureWipe(&content);
+    if (!ok) {
+      if (err) {
+        *err = "主机「" + host.name + "」的私钥文件缺失或损坏";  // i18n-exempt: engine status, same class as baseline sync errors
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
 struct GlobalSync {
   // mutex 串行化引擎操作：长耗时接口（Tick/Sync/Pull/Resolve/
   // Verify，含 Argon2id 约 1.25s + 网络）只允许后台线程调用，
@@ -1123,6 +1150,7 @@ struct GlobalSync {
                               /*keep_bak=*/true, /*restrict_owner=*/true);
         }));
     engine->SetMaterializeFn(MaterializeUploadedBundle);
+    engine->SetLocalKeysPresentFn(LocalManagedKeysPresent);
     engine->SetConflictResolvedFn([] { DeleteConflictCopy(); });
     engine->RestoreState(state);
     if (effective_base_url != persisted_base_url) {

@@ -628,6 +628,11 @@ struct SshTerminalWindow::Impl {
   // 供编辑守卫分级（见 SyncBusyBlockingLocalEdit）。
   SyncOp::Kind sync_current_kind = SyncOp::Kind::Tick;
   bool sync_verified = false;  // 本次解锁后已成功与云端核对（UI 线程）
+  // 连接时发现私钥文件缺失、已触发云端恢复：恢复成功后自动
+  // 重新连接该主机（UI 线程字段，OnSyncDone 消费）。
+  std::string pending_restore_host_id;
+  int pending_restore_cols = 0;
+  int pending_restore_rows = 0;
   bool sync_unlock_prompted = false;  // 同步口令待输入引导只弹一次/会话
   // 被动换号/登录已即时 toast 的账号队列（UI 线程）：其
   // AccountChanged 完成时不再叠一条 reconfirm toast 覆盖账号名，
@@ -1155,7 +1160,8 @@ struct SshTerminalWindow::Impl {
     const std::string cur_ui_state = SyncUiStateName(snap, SyncBusy());
     const bool rev_changed = snap.base_revision != sync_last_revision;
     if (done->kind == Kind::Tick && ok &&
-        cur_ui_state == sync_last_pushed_state && !rev_changed) {
+        cur_ui_state == sync_last_pushed_state && !rev_changed &&
+        snap.message.empty()) {
       return;  // 防抖/退避未到期且状态与云端版本未变，不每秒重读磁盘或推页面
     }
     sync_last_revision = snap.base_revision;
@@ -1163,16 +1169,39 @@ struct SshTerminalWindow::Impl {
         done->kind == Kind::PullNow || done->kind == Kind::Resolve ||
         done->kind == Kind::SyncNow ||
         done->kind == Kind::Unlock || done->kind == Kind::ChangePassphrase ||
-        (done->kind == Kind::Tick && rev_changed);
+        (done->kind == Kind::Tick &&
+         (rev_changed || !snap.message.empty()));
     if (may_have_applied &&
         (ok || done->error == sshsync::SyncError::Conflict)) {
       store.Load();
       PushState();
     }
+    if (!pending_restore_host_id.empty() &&
+        done->kind == Kind::SyncNow) {
+      // 连接前预检触发的私钥云端恢复完成：成功自动重连
+      // （after_restore 防恢复后仍缺失时无限重试），失败明示。
+      const std::string host_id = pending_restore_host_id;
+      const int cols = pending_restore_cols;
+      const int rows = pending_restore_rows;
+      pending_restore_host_id.clear();
+      PushSyncStatus();
+      if (ok) {
+        PushToast(Tr("ssh_key_restored_connecting"));
+        ConnectHost(host_id, cols, rows, /*after_restore=*/true);
+      } else if (done->error == sshsync::SyncError::Conflict) {
+        PushToast(Tr("ssh_key_restore_conflict"));
+      } else {
+        PushToast(TrFmt("ssh_key_restore_failed",
+                        snap.message.empty()
+                            ? Tr("ssh_key_restore_retry")
+                            : WidenUtf8(snap.message)));
+      }
+      return;
+    }
     if (done->need_confirm) {
       PushSyncStatus(true,
-                     L"云端暂无同步数据，这将是首次设置的同步口令。"
-                     L"请在「再次输入」里重复一遍确认无误。");
+                     L"云端暂无同步数据，这将是首次设置的同步口令。"  // i18n-exempt: deskterm status, no Tr key in this round
+                     L"请在「再次输入」里重复一遍确认无误。");  // i18n-exempt: deskterm status, no Tr key in this round
       return;
     }
     if (done->manual) {
@@ -1214,7 +1243,8 @@ struct SshTerminalWindow::Impl {
     } else if (done->error == sshsync::SyncError::Conflict) {
       PushToast(L"同步发现冲突，已保留两份。点侧栏「同步」选择"
                 L"合并方式。");
-    } else if (done->kind == Kind::Tick && ok && rev_changed) {
+    } else if (done->kind == Kind::Tick && ok &&
+               (rev_changed || !snap.message.empty())) {
       // 自动同步完成明示：选私钥后自动加密上传/云端新版拉取
       // 都在这里反馈，不静默。托管失败等细节在 snap.message。
       PushToast(snap.message.empty()
@@ -1795,16 +1825,68 @@ struct SshTerminalWindow::Impl {
     }
   }
 
-  void ConnectHost(const std::string& host_id, int cols, int rows) {
+  // key 模式私钥文件缺失/为空判定（连接前预检）。密码/agent
+  // 模式不查：残留 identity 路径本就忽略，回退语义不变。
+  bool IdentityKeyFileMissing(const sshcore::SshHost& host) {
+    if (sshcore::EffectiveAuthMode(host) != "key" ||
+        host.identity_file.empty()) {
+      return false;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(WidenUtf8(host.identity_file).c_str(),
+                              GetFileExInfoStandard, &data) ||
+        (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      return true;
+    }
+    return data.nFileSizeHigh == 0 && data.nFileSizeLow == 0;
+  }
+
+  // 私钥缺失时绝不静默拼 -i 让 OpenSSH 回退密码（用户会误以为
+  // 服务器拒绝密钥）：已登录解锁且云端有备份则触发恢复、成功
+  // 后自动重连；否则明示原因与下一步。返回 true = 已处理、
+  // 本次连接中止。
+  bool HandleMissingIdentityKey(const sshcore::SshHost& host, int cols,
+                                int rows, bool after_restore) {
+    if (!IdentityKeyFileMissing(host)) return false;
+    const sshsync::UiSnapshot snap = sshsync::SshSyncUiSnapshot();
+    if (!after_restore && snap.enabled && snap.unlocked &&
+        !snap.base_revision.empty() && !SyncConflictPending() &&
+        FindHost(host.id)) {
+      pending_restore_host_id = host.id;
+      pending_restore_cols = cols;
+      pending_restore_rows = rows;
+      SyncOp op;
+      op.kind = SyncOp::Kind::SyncNow;
+      EnqueueSyncOp(std::move(op));
+      PushSyncStatus();
+      PushToast(Tr("ssh_key_missing_restoring"));
+      return true;
+    }
+    if (snap.enabled && !snap.unlocked) {
+      PushToast(Tr("ssh_key_missing_locked"));
+    } else if (SyncConflictPending()) {
+      PushToast(Tr("ssh_key_missing_conflict"));
+    } else {
+      PushToast(TrFmt("ssh_key_missing_path",
+                      WidenUtf8(host.identity_file)));
+    }
+    return true;
+  }
+
+  void ConnectHost(const std::string& host_id, int cols, int rows,
+                   bool after_restore = false) {
     const sshcore::SshHost* found = FindHost(host_id);
     if (!found) {
-      PushToast(L"主机不存在（可能已被删除）。");
+      PushToast(L"主机不存在（可能已被删除）。");  // i18n-exempt: deskterm status, no Tr key in this round
       return;
     }
     const sshcore::SshHost ssh_host = *found;
     const std::string err = sshcore::ValidateHost(ssh_host);
     if (!err.empty()) {
       PushToast(WidenUtf8("主机配置不合法：" + err));
+      return;
+    }
+    if (HandleMissingIdentityKey(ssh_host, cols, rows, after_restore)) {
       return;
     }
     std::wstring error;
@@ -2185,6 +2267,12 @@ struct SshTerminalWindow::Impl {
     const std::string kind = old->kind;
     if (kind != "ssh") {
       PushToast(L"传输页签请重新发起上传/下载。");
+      return;
+    }
+    // 私钥缺失预检在拆旧会话之前：触发云端恢复时旧页签保留，
+    // 恢复成功经 ConnectHost 开新会话。
+    if (HandleMissingIdentityKey(ssh_host, cols, rows,
+                                 /*after_restore=*/false)) {
       return;
     }
     TeardownSession(old, true);
@@ -3203,7 +3291,19 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
     }
   };
 
-  if (type == L"ready") {
+  if (type == L"window_drag") {
+    // 页面标题栏空白区按下：交回系统标题栏拖拽（Snap 预览/贴靠
+    // 行为与原生标题栏一致）。先释放 WebView 的鼠标捕获。
+    ReleaseCapture();
+    SendMessageW(owner->hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  } else if (type == L"window_min") {
+    ShowWindow(owner->hwnd_, SW_MINIMIZE);
+  } else if (type == L"window_toggle_max") {
+    ShowWindow(owner->hwnd_,
+               IsZoomed(owner->hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+  } else if (type == L"window_close") {
+    PostMessageW(owner->hwnd_, WM_CLOSE, 0, 0);
+  } else if (type == L"ready") {
     web_ready = true;
     PushState();
     PushSyncStatus();
@@ -3635,6 +3735,8 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       job.kind = SftpJob::Kind::List;
       job.host_id = host_id;
       job.remote_path = remote;
+      // 刷新按钮强制绕过目录缓存；普通导航允许缓存命中。
+      job.force_refresh = JsonBoolField(json, L"force");
       EnqueueSftp(std::move(job));
     } else if (type == L"sftp_mkdir" || type == L"sftp_remove") {
       const std::string err = sshcore::ValidateSftpPath(remote, false);
@@ -4238,8 +4340,12 @@ bool SshTerminalWindow::Create(HINSTANCE instance) {
                std::min(x, static_cast<int>(work.right) - 160));
   y = std::max(static_cast<int>(work.top),
                std::min(y, static_cast<int>(work.bottom) - 80));
+  // Tabby 式自绘标题栏：去掉系统标题栏（标签融合进页面标题栏），
+  // 保留 THICKFRAME 缩放边框 + SYSMENU + 最小/最大化，Snap 布局
+  // 与 Win+方向键仍由系统处理；拖拽/双击/窗口按钮经页面消息驱动。
   hwnd_ = CreateWindowExW(WS_EX_APPWINDOW, kClassName, L"DeskTerm SSH 终端",
-                          WS_OVERLAPPEDWINDOW, x, y, width, height, nullptr,
+                          WS_OVERLAPPEDWINDOW & ~WS_CAPTION, x, y, width,
+                          height, nullptr,
                           nullptr, instance, this);
   if (!hwnd_) return false;
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -4269,6 +4375,9 @@ bool SshTerminalWindow::Create(HINSTANCE instance) {
                           sizeof(caption_bg));
     DwmSetWindowAttribute(hwnd_, kDwmTextColor, &caption_fg,
                           sizeof(caption_fg));
+    constexpr DWORD kDwmBorderColor = 34;
+    DwmSetWindowAttribute(hwnd_, kDwmBorderColor, &caption_bg,
+                          sizeof(caption_bg));
   }
   impl_->InitSync();
   impl_->InitSftp();
@@ -4365,6 +4474,15 @@ LRESULT SshTerminalWindow::HandleMessage(UINT msg, WPARAM wparam,
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
       info->ptMinTrackSize = {760, 480};
+      // 无标题栏最大化夹回当前显示器工作区，不盖任务栏。
+      HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{sizeof(mi)};
+      if (mon && GetMonitorInfoW(mon, &mi)) {
+        info->ptMaxPosition = {mi.rcWork.left - mi.rcMonitor.left,
+                               mi.rcWork.top - mi.rcMonitor.top};
+        info->ptMaxSize = {mi.rcWork.right - mi.rcWork.left,
+                           mi.rcWork.bottom - mi.rcWork.top};
+      }
       return 0;
     }
     case kMsgOutput:

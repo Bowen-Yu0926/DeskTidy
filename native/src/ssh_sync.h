@@ -1683,6 +1683,12 @@ class SyncEngine {
   // 本地路径（原文件移动/删除也不影响），下次打开优先云端。
   using MaterializeFn =
       std::function<bool(const Bundle& bundle, std::string* err)>;
+  // 本地被主机引用的私钥文件是否齐全（存在/非空/可读/私钥格式）。
+  // vv 与云端相等且本地干净时核对：托管副本被删（或整个
+  // ssh_keys\ 被清）时版本向量看不出缺失，不查就会误报
+  // 「已同步」且连接静默回退密码。缺失返回 false，err 给
+  // 可展示原因（主机名，不含私钥内容），引擎自动拉取重建。
+  using LocalKeysPresentFn = std::function<bool(std::string* err)>;
   // 冲突副本落盘（远端密文信封原样存，平台层加仅当前用户 ACL）。
   using ConflictCopyFn = std::function<void(const std::string& envelope_json)>;
 
@@ -1726,6 +1732,9 @@ class SyncEngine {
   }
   void SetMaterializeFn(MaterializeFn fn) {
     materialize_ = std::move(fn);
+  }
+  void SetLocalKeysPresentFn(LocalKeysPresentFn fn) {
+    local_keys_present_ = std::move(fn);
   }
   // 冲突解决成功后清理平台层冲突副本（密文信封 + .bak），
   // 不让冲突副本无限滞留磁盘。
@@ -2021,6 +2030,36 @@ class SyncEngine {
       if (rel == VvRelation::Equal && !state_.dirty) {
         state_.base_revision = remote.revision;
         Persist();
+        // 版本相等只证明云端包没变，证明不了本地托管私钥还在：
+        // 删 ssh_keys\ 托管副本后 vv 仍相等，不查就误报已同步、
+        // 连接静默回退密码。缺失则自动拉取重建（本地干净无
+        // 未同步变更，Apply 带 keep_both_backup，不覆盖本地
+        // 更新的钥；dirty/冲突路径不走这里，既有逻辑不变）。
+        std::string key_err;
+        if (local_keys_present_ && !local_keys_present_(&key_err)) {
+          const SyncError pull = PullRemote(remote, now_ms);
+          if (pull == SyncError::Ok) {
+            last_message_ =
+                "本地托管私钥缺失，已从云端恢复重建。";  // i18n-exempt: pure engine status
+            return pull;
+          }
+          if (state_.dirty) {
+            // 传输层失败把 clean 标成了 dirty 待上传：本地并无
+            // 变更要上传，保留 dirty 会让下一轮走上传并在采集
+            // 时因钥缺失整包失败。还原 clean + 保持待核对，
+            // 退避到期后 Tick 重新走本分支拉取重建；徽标
+            // Pending 而非已同步，原因明示不静默。
+            state_.dirty = false;
+            cloud_check_pending_ = true;
+            Persist();
+            sync_state_ = SyncState::Pending;
+            last_message_ =
+                "本地托管私钥缺失，从云端恢复失败，将自动重试" +  // i18n-exempt: pure engine status
+                (key_err.empty() ? std::string() : "（" + key_err + "）") +
+                "。也可点「从云端拉取恢复」手动恢复。";  // i18n-exempt: pure engine status
+          }
+          return pull;
+        }
         return MarkSynced();
       }
       // 本地支配，或相等但有未同步变更（计数未递增的本地修改）→ 上传。
@@ -2372,7 +2411,17 @@ class SyncEngine {
   // 网络错误进离线队列退避；鉴权错误停自动重试等人工处理。
   SyncError HandleTransportError(SyncError e, long long now_ms) {
     if (e == SyncError::Network || e == SyncError::ServerError) {
-      state_.dirty = true;
+      // 本地干净但托管私钥缺失时，待办是拉取重建不是上传：
+      // 标 dirty 会让重试走上传并在采集时因钥缺失整包失败，
+      // 永远重建不了。保持 clean + 待核对，退避后 Tick 重新
+      // 核对（Equal 分支自动拉取）。本地已有真实变更（dirty）
+      // 时维持原离线上传队列语义。
+      std::string key_err;
+      const bool rebuild_pending =
+          !state_.dirty && local_keys_present_ &&
+          !local_keys_present_(&key_err);
+      if (!rebuild_pending) state_.dirty = true;
+      if (rebuild_pending) cloud_check_pending_ = true;
       if (state_.queued_at_ms == 0) state_.queued_at_ms = now_ms;
       ++state_.attempts;
       long long backoff = cfg_.backoff_base_ms;
@@ -2384,7 +2433,11 @@ class SyncEngine {
       due_ms_ = state_.next_retry_ms;
       Persist();
       last_error_ = e;
-      last_message_ = "网络不可用，已加入待同步队列";
+      last_message_ =
+          rebuild_pending
+              ? "本地托管私钥缺失，网络不可用，恢复后将自动从"  // i18n-exempt: pure engine status
+                "云端重建。也可点「从云端拉取恢复」手动恢复。"  // i18n-exempt: pure engine status
+              : "网络不可用，已加入待同步队列";
       sync_state_ = SyncState::Pending;
       return e;
     }
@@ -2657,6 +2710,7 @@ class SyncEngine {
   PersistFn persist_;
   ConflictCopyFn conflict_copy_;
   MaterializeFn materialize_;
+  LocalKeysPresentFn local_keys_present_;
   ConflictResolvedFn conflict_resolved_;
   bool cloud_check_pending_ = false;
   bool migrated_auto_sync_ = false;

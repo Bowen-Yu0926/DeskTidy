@@ -1,7 +1,8 @@
 #pragma once
 
 // deskTerm SFTP 文件面板的进程管理层：系统 OpenSSH sftp.exe 常驻
-// 子进程（stdin 命令管道 + `version` 输出行分帧），认证口径与
+// 子进程（stdin 命令管道 + `version` 标记计数分帧 + 填充行刷
+// stdout 全缓冲，见 ssh_core::BuildSftpBatchPayload），认证口径与
 // ssh 会话一致（ssh_core::BuildSftpArgs），密码/指纹确认经
 // SSH_ASKPASS 回到 deskTerm 自身弹窗输入——不存储、不进日志。
 // 同一时刻只保持一条连接（切换主机先断旧连），任务串行队列。
@@ -38,6 +39,7 @@ struct SftpJob {
   // 用户已确认覆盖同名目标：续传元数据对不上时整文件 put/get，
   // 未确认则拒绝续传拼接并明示，不静默拼混合文件。
   bool overwrite_confirmed = false;
+  bool force_refresh = false;  // List: 绕过目录缓存强制拉取（刷新按钮）
   long long generation = 0;    // 入队时取消世代（内部，见 CancelAll）
 };
 
@@ -99,9 +101,9 @@ class SftpManager {
     std::thread err_reader;
     std::mutex mu;
     std::condition_variable cv;
-    std::deque<std::string> out_lines;
+    std::deque<std::string> out_lines;  // 非标记行（标记只计数）
     size_t out_bytes = 0;       // out_lines 总字节（封顶防灌爆）
-    bool marker_ready = false;  // reader 已收到 version 标记行
+    sshcore::SftpMarkerTracker markers;  // version 标记计数分帧
     bool out_overflow = false;  // 输出超总量封顶，任务报错断连
     std::string err_tail;       // 最近 stderr（封顶），错误摘要用
     size_t err_mark = 0;        // 任务开始时 err_tail 长度水位
@@ -141,4 +143,8 @@ class SftpManager {
   void* active_job_ = nullptr;      // HANDLE（不拥有）
   std::string current_host_id_;  // mu_ 保护，执行中任务主机
   std::unique_ptr<Conn> conn_;  // 仅工作线程访问
+  // 目录列表缓存：Enqueue（调用方线程）命中即回调不入队，
+  // 工作线程写入/失效，故独立互斥。变更操作失效相关目录。
+  std::mutex cache_mu_;
+  sshcore::SftpDirCache dir_cache_;
 };

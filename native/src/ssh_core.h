@@ -1312,6 +1312,11 @@ inline std::vector<std::string> BuildSftpArgs(const std::string& sftp_exe,
   // 连接超时：面板操作不能无限挂起等网络（密码输入时间不计入
   // ConnectTimeout，它只约束 TCP/握手阶段）。
   detail::AppendOption(&argv, "ConnectTimeout=15");
+  // 常驻连接保活：面板开着闲置时 NAT/防火墙可能静默掐断，
+  // ServerAlive 探测让死连接及时退出（下个任务自动重连），
+  // 而不是下次列目录挂到操作超时。scp 一次性传输不加。
+  detail::AppendOption(&argv, "ServerAliveInterval=30");
+  detail::AppendOption(&argv, "ServerAliveCountMax=3");
   argv.push_back("--");
   argv.push_back(Destination(h));
   return argv;
@@ -1538,6 +1543,146 @@ inline std::vector<std::string> SftpDownloadCommands(
   return {std::string(resume ? "reget -- " : "get -- ") +
           SftpQuote(remote_path) + " " + SftpQuote(local_part_path)};
 }
+
+// 常驻连接刷缓冲：Windows OpenSSH sftp.exe 在重定向管道下 stdout
+// 为 UCRT 全缓冲（约 4KB），小目录输出与 version 标记会卡在缓冲
+// 里不 flush——旧做法每批追加 quit 靠退出刷缓冲，代价是每次列
+// 目录都新起进程重做 TCP+密钥交换+认证（跳板机翻倍），目录
+// 加载慢的主因。改法：每批命令后跟 1 行真标记 version，再跟
+// 一串填充 version（本地命令、无网络往返），填充输出把缓冲
+// 顶满强制 flush，真标记随之到达，进程常驻、认证只做一次。
+// 512 行 × 24B ≈ 12KB 输出，覆盖 4KB 缓冲三倍余量；仍未到达
+// 时调用方按 SftpFlushEscalation 追加填充（stdin 保持打开）。
+inline constexpr int kSftpFlushFillerVersions = 512;
+inline constexpr int kSftpFlushMaxFillerVersions = 8192;
+
+inline std::string SftpVersionFiller(int count) {
+  std::string out;
+  out.reserve(static_cast<size_t>(count) * 8);
+  for (int i = 0; i < count; ++i) out += "version\n";
+  return out;
+}
+
+// 一批命令的完整 stdin 载荷：命令 + 真标记 + 填充。
+inline std::string BuildSftpBatchPayload(
+    const std::vector<std::string>& commands) {
+  std::string payload;
+  for (const std::string& c : commands) payload += c + "\n";
+  payload += "version\n";
+  payload += SftpVersionFiller(kSftpFlushFillerVersions);
+  return payload;
+}
+
+// version 标记计数分帧：真标记与填充标记同形，靠累计计数区分。
+// 每批真标记是「本批之前已发送总数 + 1」号标记；填充标记随后
+// 陆续到达只计数不入队，下一批目标在其后继续累加，迟到的
+// 填充不会串话到下一批的命令输出（命令输出恒在真标记之前
+// 到达，同一 stdout 流保序）。
+struct SftpMarkerTracker {
+  long long sent = 0;      // 已发送 version 行总数（真+填充）
+  long long received = 0;  // 已收到标记行总数
+  // 开始一批：返回真标记序号（received 达到它即本批完成），
+  // 并把真标记与首轮填充计入 sent。
+  long long BeginBatch() {
+    const long long target = sent + 1;
+    sent += 1 + kSftpFlushFillerVersions;
+    return target;
+  }
+  // 追加一轮填充（缓冲比预期大时），返回要写的 version 行数；
+  // 本批填充达上限返回 0（等超时/断线判定，不无限灌）。
+  int EscalateFiller(int already_filled) {
+    if (already_filled >= kSftpFlushMaxFillerVersions) return 0;
+    const int add = std::min(kSftpFlushFillerVersions,
+                             kSftpFlushMaxFillerVersions - already_filled);
+    sent += add;
+    return add;
+  }
+  bool BatchDone(long long target) const { return received >= target; }
+};
+
+// 远端目录列表缓存：进子目录后返回上级/重复进入同一目录直接
+// 命中，不再走网络。键 = host_id + 连接指纹 + 归一目录（主机
+// 改址后指纹变，旧缓存不可达）；TTL 内有效，刷新按钮强制绕过，
+// 变更类操作（新建/改名/删除/上传/下载完成）失效相关目录。
+// 时间由调用方注入（毫秒），纯逻辑可测。
+struct SftpDirCacheEntry {
+  std::string cwd;
+  std::vector<RemoteEntry> entries;
+  bool truncated = false;
+  long long stored_ms = 0;
+};
+
+class SftpDirCache {
+ public:
+  static constexpr long long kTtlMs = 30000;
+  static constexpr size_t kMaxDirs = 64;
+
+  static std::string Key(const std::string& host_id,
+                         const std::string& fingerprint,
+                         const std::string& dir) {
+    return host_id + "\n" + fingerprint + "\n" + NormalizeRemotePath(dir);
+  }
+
+  // 命中且未过期返回 true 并拷出条目；过期条目顺手清掉。
+  bool Get(const std::string& key, long long now_ms,
+           SftpDirCacheEntry* out) {
+    for (auto it = items_.begin(); it != items_.end(); ++it) {
+      if (it->first != key) continue;
+      if (now_ms - it->second.stored_ms > kTtlMs) {
+        items_.erase(it);
+        return false;
+      }
+      *out = it->second;
+      // LRU：命中挪到尾部。
+      auto item = std::move(*it);
+      items_.erase(it);
+      items_.push_back(std::move(item));
+      return true;
+    }
+    return false;
+  }
+
+  void Put(std::string key, SftpDirCacheEntry entry) {
+    for (auto it = items_.begin(); it != items_.end(); ++it) {
+      if (it->first == key) {
+        items_.erase(it);
+        break;
+      }
+    }
+    items_.emplace_back(std::move(key), std::move(entry));
+    while (items_.size() > kMaxDirs) items_.erase(items_.begin());
+  }
+
+  // 失效某主机某目录及其全部子目录缓存（改名/删除目录后，
+  // 子目录路径整体失效）；dir 为空 = 该主机全部失效。
+  void Invalidate(const std::string& host_id,
+                  const std::string& fingerprint,
+                  const std::string& dir) {
+    const std::string host_prefix = host_id + "\n" + fingerprint + "\n";
+    const std::string dir_norm = NormalizeRemotePath(dir);
+    items_.erase(
+        std::remove_if(items_.begin(), items_.end(),
+                       [&](const Item& item) {
+                         if (item.first.rfind(host_prefix, 0) != 0) {
+                           return false;
+                         }
+                         if (dir.empty()) return true;
+                         const std::string cached_dir =
+                             item.first.substr(host_prefix.size());
+                         const std::string subtree =
+                             dir_norm == "/" ? "/" : dir_norm + "/";
+                         return cached_dir == dir_norm ||
+                                cached_dir.rfind(subtree, 0) == 0;
+                       }),
+        items_.end());
+  }
+
+  size_t Size() const { return items_.size(); }
+
+ private:
+  using Item = std::pair<std::string, SftpDirCacheEntry>;
+  std::vector<Item> items_;  // 头部最旧（LRU 淘汰）
+};
 
 // ---------------------------------------------------------------------------
 // 本机落盘文件名净化（SFTP 下载）：远端文件名不可信，只取单段并
