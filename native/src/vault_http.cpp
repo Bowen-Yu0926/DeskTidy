@@ -1150,12 +1150,11 @@ LoginSaveResult SaveLoginSessionMerged(const Session& snapshot,
   const bool key_check_bound =
       !switched && f.has_key_check && !f.key_check.empty() &&
       cur.key_check == f.key_check;
-  // key_check 只在一致或当前为空时回写（F2-9）：同账号但响应 key_check
-  // 与文件现值不一致说明密钥世代已在别处变化，覆盖会让现存 DPAPI
-  // blob 与 key_check 脱绑、且掩盖不一致；保留现值，主密钥 blob 按
-  // key_check_bound=false 在下面清掉，等重新解锁时再统一。
-  if (f.has_key_check &&
-      (out.key_check.empty() || out.key_check == f.key_check)) {
+  // 登录响应是服务端对当前密钥世代的权威来源：同账号在别处改密或
+  // 换钥后 key_check 会变化，此时 key_check_bound=false 已在下方清空
+  // 旧 master_key_dpapi，必须同步更新为服务端新 key_check，否则后续
+  // Unlock(new_password) 仍拿旧 key_check 校验会永久锁死。
+  if (f.has_key_check && !f.key_check.empty()) {
     out.key_check = f.key_check;
   }
   if (f.has_is_admin) out.is_admin = f.is_admin;
@@ -1172,23 +1171,35 @@ LoginSaveResult SaveLoginSessionMerged(const Session& snapshot,
 // 更新的会话、绝不复活已登出会话。其它字段取文件现值合并，避免
 // 快照里的旧 kdf/master_key 回写覆盖兄弟进程更新。拿不到跨进程锁
 // 就放弃本次轮换落盘（旧 token 在服务端宽限内仍可用，下轮重试）。
+void RebindMasterKeyToken(const std::wstring& old_token,
+                          const std::wstring& new_token);
+
 bool SaveRefreshedToken(const std::wstring& old_token,
                         const std::wstring& new_token,
                         const std::string& expires_at,
                         const std::string& refresh_after) {
-  std::lock_guard<std::mutex> lock(g_session_mutex);
-  SessionFileLock file_lock(/*required=*/true);
-  if (!file_lock.ok()) {
-    return false;
+  bool saved = false;
+  {
+    std::lock_guard<std::mutex> lock(g_session_mutex);
+    SessionFileLock file_lock(/*required=*/true);
+    if (!file_lock.ok()) {
+      return false;
+    }
+    Session cur = ParseSessionFromFile(SessionPath());
+    if (cur.token.empty() || cur.token != old_token) {
+      return false;
+    }
+    cur.token = new_token;
+    cur.token_expires_at = expires_at;
+    cur.token_refresh_after = refresh_after;
+    saved = SaveSessionLocked(cur, /*token_rotation=*/true);
   }
-  Session cur = ParseSessionFromFile(SessionPath());
-  if (cur.token.empty() || cur.token != old_token) {
-    return false;
+  if (saved) {
+    // 同账号 token 轮换不改身份，同步更新内存主密钥绑定的 token，
+    // 避免下次 VaultHttpGetMasterKey 因 token 变化误销毁内存主密钥。
+    RebindMasterKeyToken(old_token, new_token);
   }
-  cur.token = new_token;
-  cur.token_expires_at = expires_at;
-  cur.token_refresh_after = refresh_after;
-  return SaveSessionLocked(cur, /*token_rotation=*/true);
+  return saved;
 }
 
 // 同上，但只更新到期元数据（/auth/me 探针学到的），token 不变。
@@ -1856,26 +1867,43 @@ bool VaultHttpLogoutExpected(const std::wstring& expected_login) {
     return false;  // 未删会话：内存主密钥也保留，状态与文件一致
   }
   VaultHttpClearMasterKey();
-  VaultClient client(s.api_base);
-  client.SetToken(s.token);
-  const std::string empty = "{}";
-  HttpResponse resp;
-  client.Request(L"POST", L"auth/logout", &empty, true, &resp);
+  // 本地会话已原子清除；服务端吊销走后台线程，绝不阻塞 UI 线程。
+  std::wstring api_base = std::move(s.api_base);
+  std::wstring token = std::move(s.token);
+  std::thread([api_base = std::move(api_base),
+               token = std::move(token)]() mutable {
+    VaultClient client(api_base);
+    client.SetToken(token);
+    const std::string empty = "{}";
+    HttpResponse resp;
+    client.Request(L"POST", L"auth/logout", &empty, true, &resp);
+    if (!token.empty()) {
+      SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+    }
+  }).detach();
   return true;
 }
 
 bool VaultHttpLogout() {
   Session s = LoadSession();
-  // 先清本地凭据再发网络吊销：避免后台 401 登出在网络慢时返回后，把期间用户
-  // 刚重新登录的新账号 Session 误删（TOCTOU 竞态）。
+  // 先清本地凭据再异步发网络吊销：避免后台 401 登出在网络慢时返回后，
+  // 把期间用户刚重新登录的新账号 Session 误删（TOCTOU 竞态），也不卡 UI。
   VaultHttpClearMasterKey();
   ClearSessionFile();
   if (!s.token.empty()) {
-    VaultClient client(s.api_base);
-    client.SetToken(s.token);
-    const std::string empty = "{}";
-    HttpResponse resp;
-    client.Request(L"POST", L"auth/logout", &empty, true, &resp);
+    std::wstring api_base = std::move(s.api_base);
+    std::wstring token = std::move(s.token);
+    std::thread([api_base = std::move(api_base),
+                 token = std::move(token)]() mutable {
+      VaultClient client(api_base);
+      client.SetToken(token);
+      const std::string empty = "{}";
+      HttpResponse resp;
+      client.Request(L"POST", L"auth/logout", &empty, true, &resp);
+      if (!token.empty()) {
+        SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+      }
+    }).detach();
   }
   return true;
 }
@@ -1946,9 +1974,17 @@ void RefreshSessionWorker(Session snapshot,
   struct InFlightGuard {
     ~InFlightGuard() { g_refresh_in_flight.store(false); }
   } guard;
+  const uint64_t start_gen = g_session_gen.load(std::memory_order_acquire);
   const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  auto set_next_check = [start_gen](int64_t ts) {
+    // 仅当会话代次未变时更新下次检查时间，防止旧账号在途刷新晚返回
+    // 覆写新登录账号的 g_next_refresh_check。
+    if (g_session_gen.load(std::memory_order_acquire) == start_gen) {
+      g_next_refresh_check.store(ts, std::memory_order_release);
+    }
+  };
   auto schedule_retry = [&](const std::string& expires_at) {
-    g_next_refresh_check.store(
+    set_next_check(
         now + vaultrefresh::RefreshRetryDelaySec(now, expires_at));
   };
   VaultClient client(snapshot.api_base);
@@ -1966,7 +2002,7 @@ void RefreshSessionWorker(Session snapshot,
     }
     if (me.status == 401) {
       LogLineA("[vault] session expired; re-login required");
-      g_next_refresh_check.store(now + 86400);
+      set_next_check(now + 86400);
       return;
     }
     if (me.status != 200) {
@@ -1989,7 +2025,7 @@ void RefreshSessionWorker(Session snapshot,
             vaultrefresh::RefreshDecision::Due) {
       // Comfortably valid: re-probe in 6h (metadata now stored, so the
       // next check is local until the refresh window approaches).
-      g_next_refresh_check.store(now + 6 * 3600);
+      set_next_check(now + 6 * 3600);
       return;
     }
   }
@@ -2006,7 +2042,7 @@ void RefreshSessionWorker(Session snapshot,
     // Truly expired/revoked: VaultClient already cleared the session
     // and fired the re-login guidance callback.
     LogLineA("[vault] token refresh rejected (401); re-login required");
-    g_next_refresh_check.store(now + 86400);
+    set_next_check(now + 86400);
     return;
   }
   std::string token;
@@ -2027,14 +2063,14 @@ void RefreshSessionWorker(Session snapshot,
     // A sibling process already rotated / re-logged-in / logged out:
     // its session wins; our freshly issued token is simply orphaned.
     LogLineA("[vault] token refresh superseded by sibling session change");
-    g_next_refresh_check.store(now + 3600);
+    set_next_check(now + 3600);
     return;
   }
   const int64_t refresh_after_epoch =
       vaultrefresh::ParseIso8601Utc(refresh_after);
-  g_next_refresh_check.store(refresh_after_epoch > now
-                                 ? refresh_after_epoch
-                                 : now + 23 * 24 * 3600);
+  set_next_check(refresh_after_epoch > now
+                     ? refresh_after_epoch
+                     : now + 23 * 24 * 3600);
   LogLineA("[vault] session token refreshed");
 }
 
@@ -2091,6 +2127,14 @@ namespace {
 std::mutex g_master_mutex;
 std::vector<BYTE> g_master_key;
 std::wstring g_master_key_token;
+
+void RebindMasterKeyToken(const std::wstring& old_token,
+                          const std::wstring& new_token) {
+  std::lock_guard<std::mutex> mk_lock(g_master_mutex);
+  if (g_master_key.size() == kVaultKeyLen && g_master_key_token == old_token) {
+    g_master_key_token = new_token;
+  }
+}
 }  // namespace
 
 void VaultHttpSetMasterKey(const std::vector<BYTE>& key) {

@@ -70,13 +70,16 @@ class AskpassSecretPipe {
       }
       CloseHandle(tok);
     }
+    // Fail-closed：无法构造仅当前用户可访问的 DACL 时拒绝建管，
+    // 绝不降级使用系统默认安全描述符暴露明文 SSH 凭据。
+    if (!sd) return {};
     HANDLE pipe = CreateNamedPipeW(
         name.c_str(),
         PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED |
             FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1024, 0,
-        0, sd ? &sa : nullptr);
-    if (sd) LocalFree(sd);
+        0, &sa);
+    LocalFree(sd);
     if (pipe == INVALID_HANDLE_VALUE) return {};
 
     HANDLE stop_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -111,23 +114,38 @@ class AskpassSecretPipe {
                       GetOverlappedResult(pipe, &ov, &dummy, FALSE) != FALSE;
                 } else {
                   CancelIoEx(pipe, &ov);
+                  DWORD dummy = 0;
+                  // 必须同步等待内核完成取消后再关闭事件与退栈销毁 ov。
+                  GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                 }
               }
             }
             if (connected && !secret.empty()) {
+              bool write_ok = false;
               OVERLAPPED wov{};
               wov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
               if (wov.hEvent) {
                 DWORD written = 0;
-                if (!WriteFile(pipe, secret.data(),
-                               static_cast<DWORD>(secret.size()), &written,
-                               &wov) &&
-                    GetLastError() == ERROR_IO_PENDING) {
-                  WaitForSingleObject(wov.hEvent, 3000);
+                if (WriteFile(pipe, secret.data(),
+                              static_cast<DWORD>(secret.size()), &written,
+                              &wov)) {
+                  write_ok = true;
+                } else if (GetLastError() == ERROR_IO_PENDING) {
+                  if (WaitForSingleObject(wov.hEvent, 3000) == WAIT_OBJECT_0) {
+                    write_ok =
+                        GetOverlappedResult(pipe, &wov, &written, FALSE) !=
+                        FALSE;
+                  } else {
+                    CancelIoEx(pipe, &wov);
+                    // 必须等待内核彻底放弃对 wov 与 secret 缓冲区的引用。
+                    GetOverlappedResult(pipe, &wov, &written, TRUE);
+                  }
                 }
                 CloseHandle(wov.hEvent);
               }
-              FlushFileBuffers(pipe);
+              if (write_ok) {
+                FlushFileBuffers(pipe);
+              }
               DisconnectNamedPipe(pipe);
             }
             CloseHandle(ov.hEvent);

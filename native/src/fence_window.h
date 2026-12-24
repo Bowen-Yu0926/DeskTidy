@@ -125,8 +125,6 @@ class FenceWindow {
   void AttachToDesktopLayer();
   // Soft-park: content changed while HWND hidden — needs Present after Show.
   bool LayerDirty() const { return layer_dirty_; }
-  // Paint off-screen then soft-hide so the first page visit is Show-only.
-  void WarmLayerOffscreen();
   void SetOnMoved(MovedFn fn) { on_moved_ = std::move(fn); }
   void SetOnPathsDropped(PathsFn fn) { on_paths_dropped_ = std::move(fn); }
   void SetOnDragDone(DragDoneFn fn) { on_drag_done_ = std::move(fn); }

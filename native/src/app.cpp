@@ -376,6 +376,9 @@ void RunShutdownStep(const char* name, const std::function<void()>& body) {
 }
 
 LRESULT CALLBACK PinHintWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+  if (msg == WM_NCHITTEST) {
+    return HTTRANSPARENT;
+  }
   return DefWindowProcW(hwnd, msg, w, l);
 }
 
@@ -392,9 +395,10 @@ void EnsurePinHintWindow(HINSTANCE inst) {
   if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
     return;
   }
+  // 严禁赋予 WS_EX_TOPMOST，且始终启用 WS_EX_TRANSPARENT 避免拦截拖拽/任务栏点击。
   g_pin_hint_hwnd =
-      CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
-                          WS_EX_LAYERED,
+      CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+                          WS_EX_LAYERED | WS_EX_TRANSPARENT,
                       kPinHintClass, L"", WS_POPUP, 0, 0, 16, 16, nullptr,
                       nullptr, inst, nullptr);
 }
@@ -404,13 +408,24 @@ void ShowPinHintWindow(HINSTANCE inst, const std::wstring& text, POINT cursor) {
   if (!g_pin_hint_hwnd) {
     return;
   }
-  const int x = cursor.x + 12;
-  const int y = cursor.y + 12;
+  auto clamp_hint_pos = [](POINT c, int w, int h, int* ox, int* oy) {
+    const RECT work = WorkAreaAtPoint(c);
+    int x = c.x + 12;
+    int y = c.y + 12;
+    if (x + w > work.right) x = c.x - w - 12;
+    if (y + h > work.bottom) y = c.y - h - 12;
+    *ox = (std::max)(static_cast<int>(work.left),
+                     (std::min)(x, static_cast<int>(work.right) - w));
+    *oy = (std::max)(static_cast<int>(work.top),
+                     (std::min)(y, static_cast<int>(work.bottom) - h));
+  };
   static std::wstring s_last_text;
   static int s_last_w = 0;
   static int s_last_h = 0;
   if (text == s_last_text && s_last_w > 0 && s_last_h > 0) {
-    SetWindowPos(g_pin_hint_hwnd, HWND_TOPMOST, x, y, s_last_w, s_last_h,
+    int x = 0, y = 0;
+    clamp_hint_pos(cursor, s_last_w, s_last_h, &x, &y);
+    SetWindowPos(g_pin_hint_hwnd, HWND_TOP, x, y, s_last_w, s_last_h,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
     return;
   }
@@ -499,6 +514,13 @@ void ShowPinHintWindow(HINSTANCE inst, const std::wstring& text, POINT cursor) {
       }
     }
   }
+  int x = 0, y = 0;
+  clamp_hint_pos(cursor, w, h, &x, &y);
+  // Win11 分层窗口规范：先 ShowWindow 再 UpdateLayeredWindow，避免首次空白。
+  if (!IsWindowVisible(g_pin_hint_hwnd)) {
+    SetWindowPos(g_pin_hint_hwnd, HWND_TOP, x, y, w, h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  }
   POINT origin{x, y};
   SIZE size{w, h};
   POINT src{0, 0};
@@ -508,9 +530,6 @@ void ShowPinHintWindow(HINSTANCE inst, const std::wstring& text, POINT cursor) {
   blend.AlphaFormat = AC_SRC_ALPHA;
   UpdateLayeredWindow(g_pin_hint_hwnd, screen, &origin, &size, mem, &src, 0,
                       &blend, ULW_ALPHA);
-  if (!IsWindowVisible(g_pin_hint_hwnd)) {
-    ShowWindow(g_pin_hint_hwnd, SW_SHOWNOACTIVATE);
-  }
   s_last_text = text;
   s_last_w = w;
   s_last_h = h;
@@ -6140,12 +6159,12 @@ void App::SeatAllFencesUnderApps() {
     }
   }
   if (!icons_visible_intent_ && pet_visible_ && pet_.Hwnd()) {
-    const bool healed = seat(pet_.Hwnd());
+    bool healed = seat(pet_.Hwnd());
     if (pet_.PagesHwnd() && IsWindowVisible(pet_.PagesHwnd())) {
-      seat(pet_.PagesHwnd());
+      healed = seat(pet_.PagesHwnd()) || healed;
     }
     if (pet_.MenuHwnd() && IsWindowVisible(pet_.MenuHwnd())) {
-      seat(pet_.MenuHwnd());
+      healed = seat(pet_.MenuHwnd()) || healed;
     }
     if (healed && IsWindowVisible(pet_.Hwnd()) && !IsIconic(pet_.Hwnd())) {
       pet_.RefreshLayer();
@@ -9701,7 +9720,7 @@ bool App::DesktopChromeHealthy() const {
   if (pet_visible_ && pet_.Hwnd() && !mapped_attached(pet_.Hwnd())) {
     return false;
   }
-  if (pet_visible_ && pet_.PagesHwnd() &&
+  if (pet_visible_ && pet_.ShouldShowPages() && pet_.PagesHwnd() &&
       !mapped_attached(pet_.PagesHwnd())) {
     return false;
   }
@@ -9874,7 +9893,11 @@ void App::RestoreDesktopChrome() {
   // host on every settle tick after SetItems had hidden it.
   if (!icons_visible_intent_ && dock_visible_ && dock_.Hwnd() &&
       dock_.HasItems()) {
-    reattach(dock_.Hwnd());
+    const bool need_present = reattach(dock_.Hwnd());
+    if (need_present && IsWindowVisible(dock_.Hwnd()) &&
+        !IsIconic(dock_.Hwnd())) {
+      dock_.RefreshLayer();
+    }
   } else if (dock_.Hwnd() && IsWindowVisible(dock_.Hwnd())) {
     dock_.Hide();
   }
@@ -9887,12 +9910,12 @@ void App::RestoreDesktopChrome() {
     dynamic_island_.SetVisible(false);
   }
   if (!icons_visible_intent_ && pet_visible_ && pet_.Hwnd()) {
-    const bool need_present = reattach(pet_.Hwnd());
+    bool need_present = reattach(pet_.Hwnd());
     if (pet_.PagesHwnd() && IsWindowVisible(pet_.PagesHwnd())) {
-      reattach(pet_.PagesHwnd());
+      need_present = reattach(pet_.PagesHwnd()) || need_present;
     }
     if (pet_.MenuHwnd() && IsWindowVisible(pet_.MenuHwnd())) {
-      reattach(pet_.MenuHwnd());
+      need_present = reattach(pet_.MenuHwnd()) || need_present;
     }
     if (need_present && IsWindowVisible(pet_.Hwnd()) &&
         !IsIconic(pet_.Hwnd())) {
@@ -11102,32 +11125,6 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       }
       if (wparam == kTimerWarmFences) {
         KillTimer(hwnd, kTimerWarmFences);
-        // Warm one dirty soft-parked fence per tick (keeps UI responsive).
-        bool warmed = false;
-        for (auto& fence : self->fences_) {
-          if (!fence || !fence->Hwnd() || !fence->LayerDirty()) {
-            continue;
-          }
-          if (IsWindowVisible(fence->Hwnd()) && !IsIconic(fence->Hwnd())) {
-            continue;
-          }
-          const int page = fence->Page();
-          fence->ApplyPageGeometry(fence->GeometryForPage(page),
-                                   /*present=*/false);
-          fence->WarmLayerOffscreen();
-          warmed = true;
-          break;
-        }
-        if (warmed) {
-          for (const auto& fence : self->fences_) {
-            if (fence && fence->LayerDirty() && fence->Hwnd() &&
-                (!IsWindowVisible(fence->Hwnd()) ||
-                 IsIconic(fence->Hwnd()))) {
-              SetTimer(hwnd, kTimerWarmFences, kWarmFencesTickMs, nullptr);
-              break;
-            }
-          }
-        }
         return 0;
       }
       if (wparam == kTimerClipboard) {
@@ -11515,6 +11512,9 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
         // taskbar toggle-back restores their stored geometry.
         self->dock_.RelayoutForDpi();
         self->pet_.ClampToWorkArea();
+        if (self->public_visible_ && self->public_host_.Hwnd()) {
+          self->public_host_.Reflow();
+        }
       }
       // P2-17: Explorer icon size / spacing changes → refresh fence grids.
       if (wparam == SPI_SETICONMETRICS || wparam == SPI_SETICONS ||

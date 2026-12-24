@@ -801,23 +801,35 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
       host.identity_file = NarrowUtf8(it->second);
     }
   }
-  // 窗口几何不跨设备：保留本机，只采纳字体。
-  restored.settings.win_x = store.data.settings.win_x;
-  restored.settings.win_y = store.data.settings.win_y;
-  restored.settings.win_w = store.data.settings.win_w;
-  restored.settings.win_h = store.data.settings.win_h;
-  store.data = std::move(restored);
-  if (!store.Save(/*allow_empty=*/bundle.store.hosts.empty())) {
-    rollback_keys();
-    if (err) *err = "主机库保存失败";
-    return false;
+  // 写完托管私钥后在主机库锁内重读最新窗口几何并原子落盘，
+  // 防止与 UI 线程并发读写 ssh_hosts.json 冲突。
+  sshcore::StoreData saved_snapshot;
+  {
+    std::lock_guard<std::recursive_mutex> lk(SshHostStoreMutex());
+    if (!store.Load() || !store.LoadedOk()) {
+      rollback_keys();
+      if (err) *err = "主机库处于保护模式，无法恢复";  // i18n-exempt: pure engine status
+      return false;
+    }
+    // 窗口几何不跨设备：保留本机，只采纳字体。
+    restored.settings.win_x = store.data.settings.win_x;
+    restored.settings.win_y = store.data.settings.win_y;
+    restored.settings.win_w = store.data.settings.win_w;
+    restored.settings.win_h = store.data.settings.win_h;
+    store.data = std::move(restored);
+    if (!store.Save(/*allow_empty=*/bundle.store.hosts.empty())) {
+      rollback_keys();
+      if (err) *err = "主机库保存失败";
+      return false;
+    }
+    saved_snapshot = store.data;
   }
   if (!keep_both_backup) {
     for (const WrittenKey& w : written) {
       if (!w.backup.empty()) DeleteFileW(w.backup.c_str());
     }
   }
-  PruneManagedKeys(store.data);
+  PruneManagedKeys(saved_snapshot);
   PruneKeyBackups();
   return true;
 }
@@ -959,10 +971,12 @@ void DeleteConflictCopy() {
 // 同步的同一把），用户原选本地文件移动/删除不影响；本地新
 // 选私钥保存后走同一路径替换云端与托管副本。
 bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
-  SshHostStore store;
-  if (!store.Load() || !store.LoadedOk()) {
-    if (err) *err = "主机库处于保护模式";  // i18n-exempt: pure engine status
-    return false;
+  {
+    SshHostStore probe;
+    if (!probe.Load() || !probe.LoadedOk()) {
+      if (err) *err = "主机库处于保护模式";  // i18n-exempt: pure engine status
+      return false;
+    }
   }
   const std::wstring keys_dir = SshKeysDir();
   CreateDirectoryW(NativeDataDir().c_str(), nullptr);
@@ -986,36 +1000,48 @@ bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
   for (const KeyFile& key : bundle.keys) {
     name_to_content[key.name] = &key.content;  // 指针不复制私钥明文
   }
-  bool changed = false;
-  for (const sshcore::SshHost& bundled : bundle.store.hosts) {
-    if (bundled.identity_file.rfind(prefix, 0) != 0) continue;
-    const std::string key_name =
-        bundled.identity_file.substr(prefix.size());
-    const auto it = name_to_path.find(key_name);
-    if (it == name_to_path.end()) continue;
-    for (sshcore::SshHost& host : store.data.hosts) {
-      if (host.id != bundled.id ||
-          host.identity_file == NarrowUtf8(it->second)) {
-        continue;
-      }
-      // 改指前比对采集源：上传期间用户已换选另一把私钥时，
-      // 当前 identity 与包内钥（名=源 basename+内容哈希）对
-      // 不上，绝不把新选路径改回旧钥托管副本。
-      const auto content = name_to_content.find(key_name);
-      if (content == name_to_content.end() ||
-          MakeBundleKeyName(host.identity_file, *content->second) !=
-              key_name) {
-        continue;
-      }
-      host.identity_file = NarrowUtf8(it->second);
-      changed = true;
+  // 托管私钥写盘完成后再加锁重读最新 ssh_hosts.json 并仅更新
+  // 匹配的 identity_file，绝不覆盖写盘期间 UI 线程保存的新修改。
+  sshcore::StoreData latest_data;
+  {
+    std::lock_guard<std::recursive_mutex> lk(SshHostStoreMutex());
+    SshHostStore store;
+    if (!store.Load() || !store.LoadedOk()) {
+      if (err) *err = "主机库处于保护模式";  // i18n-exempt: pure engine status
+      return false;
     }
+    bool changed = false;
+    for (const sshcore::SshHost& bundled : bundle.store.hosts) {
+      if (bundled.identity_file.rfind(prefix, 0) != 0) continue;
+      const std::string key_name =
+          bundled.identity_file.substr(prefix.size());
+      const auto it = name_to_path.find(key_name);
+      if (it == name_to_path.end()) continue;
+      for (sshcore::SshHost& host : store.data.hosts) {
+        if (host.id != bundled.id ||
+            host.identity_file == NarrowUtf8(it->second)) {
+          continue;
+        }
+        // 改指前比对采集源：上传期间用户已换选另一把私钥时，
+        // 当前 identity 与包内钥（名=源 basename+内容哈希）对
+        // 不上，绝不把新选路径改回旧钥托管副本。
+        const auto content = name_to_content.find(key_name);
+        if (content == name_to_content.end() ||
+            MakeBundleKeyName(host.identity_file, *content->second) !=
+                key_name) {
+          continue;
+        }
+        host.identity_file = NarrowUtf8(it->second);
+        changed = true;
+      }
+    }
+    if (changed && !store.Save(/*allow_empty=*/false)) {
+      if (err) *err = "主机库保存失败";  // i18n-exempt: pure engine status
+      return false;
+    }
+    latest_data = store.data;
   }
-  if (changed && !store.Save(/*allow_empty=*/false)) {
-    if (err) *err = "主机库保存失败";  // i18n-exempt: pure engine status
-    return false;
-  }
-  PruneManagedKeys(store.data);
+  PruneManagedKeys(latest_data);
   PruneKeyBackups();
   return true;
 }

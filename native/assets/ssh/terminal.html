@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-KBTKBuZow/s6kNsixARws9/4S/2DOJZxdOUPVSYjpsI='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-GBqxfwwUfR1kU5+hAB6bgDg86JsD6Qh0JIKZy1oyOfo='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -5109,8 +5109,10 @@ function installImeTextareaGuard(textarea) {
       }
     }, 0);
   };
-  textarea.addEventListener('keydown', () => {
-    clearTimeout(clearTimer);
+  textarea.addEventListener('keydown', (ev) => {
+    // 仅在 IME 组词键进入时取消待清空定时器，避免方向键/Esc/Ctrl+C
+    // 等非输入键打断清理而让旧文本滞留在 textarea 中。
+    if (ev.isComposing || ev.keyCode === 229) clearTimeout(clearTimer);
   });
   textarea.addEventListener('compositionstart', () => {
     composing = true;

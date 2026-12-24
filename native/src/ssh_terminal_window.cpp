@@ -2784,9 +2784,19 @@ void SshTerminalWindow::Impl::ResizeWebView() {
   if (!host || !owner->hwnd_) return;
   RECT rc{};
   GetClientRect(owner->hwnd_, &rc);
-  MoveWindow(host, 0, 0, rc.right, rc.bottom, TRUE);
+  // 非最大化时在客户区顶部预留 4px（按 DPI 缩放）与标题栏同色的
+  // 顶边缩放区，让顶层 WM_NCHITTEST 能命中 HTTOP/HTTOPLEFT/HTTOPRIGHT；
+  // 最大化时归零，标签与窗口按钮贴齐屏幕最顶（Fitts 定律）。
+  int top_inset = 0;
+  if (!IsZoomed(owner->hwnd_)) {
+    const UINT dpi = GetDpiForWindow(owner->hwnd_);
+    top_inset = MulDiv(4, dpi ? dpi : 96, 96);
+  }
+  const int w = std::max<int>(0, static_cast<int>(rc.right));
+  const int h = std::max<int>(0, static_cast<int>(rc.bottom) - top_inset);
+  MoveWindow(host, 0, top_inset, w, h, TRUE);
   if (controller) {
-    RECT bounds{0, 0, rc.right, rc.bottom};
+    RECT bounds{0, 0, w, h};
     static_cast<ICoreWebView2Controller*>(controller)->put_Bounds(bounds);
   }
 }
@@ -2853,8 +2863,10 @@ void SshTerminalWindow::Impl::RunDeferred(DeferredAction* action) {
   switch (action->kind) {
     case DeferredAction::Kind::WindowDrag: {
       // 跳出 WebMessageReceived COM 回调后再进系统拖拽模态循环，
-      // 避免可重入卡死及吞掉标题栏双击最大化。
-      if (owner->hwnd_ && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
+      // 避免可重入卡死及吞掉标题栏双击最大化；兼容左手鼠标换键。
+      const int primary_vk =
+          GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+      if (owner->hwnd_ && (GetAsyncKeyState(primary_vk) & 0x8000) != 0) {
         ReleaseCapture();
         SendMessageW(owner->hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
       }
@@ -4501,12 +4513,52 @@ LRESULT SshTerminalWindow::HandleMessage(UINT msg, WPARAM wparam,
         if (IsZoomed(hwnd_)) {
           const LONG frame_y = std::max<LONG>(0, orig_bottom - nc->rgrc[0].bottom);
           nc->rgrc[0].top = orig_top + frame_y;
+          // 自定义 WM_NCCALCSIZE 最大化时为自动隐藏任务栏留出 2px 唤出边。
+          APPBARDATA abd{};
+          abd.cbSize = sizeof(abd);
+          if ((SHAppBarMessage(ABM_GETSTATE, &abd) & ABS_AUTOHIDE) != 0 &&
+              SHAppBarMessage(ABM_GETTASKBARPOS, &abd)) {
+            HMONITOR win_mon =
+                MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+            HMONITOR bar_mon =
+                MonitorFromRect(&abd.rc, MONITOR_DEFAULTTONEAREST);
+            if (win_mon && win_mon == bar_mon) {
+              constexpr LONG kAutoHideInset = 2;
+              switch (abd.uEdge) {
+                case ABE_TOP:    nc->rgrc[0].top += kAutoHideInset; break;
+                case ABE_BOTTOM: nc->rgrc[0].bottom -= kAutoHideInset; break;
+                case ABE_LEFT:   nc->rgrc[0].left += kAutoHideInset; break;
+                case ABE_RIGHT:  nc->rgrc[0].right -= kAutoHideInset; break;
+                default: break;
+              }
+            }
+          }
         } else {
           nc->rgrc[0].top = orig_top;
         }
         return 0;
       }
       return DefWindowProcW(hwnd_, msg, wparam, lparam);
+    }
+    case WM_NCHITTEST: {
+      const LRESULT hit = DefWindowProcW(hwnd_, msg, wparam, lparam);
+      if (hit == HTCLIENT && !IsZoomed(hwnd_)) {
+        POINT pt{static_cast<short>(LOWORD(lparam)),
+                 static_cast<short>(HIWORD(lparam))};
+        ScreenToClient(hwnd_, &pt);
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        const UINT dpi = GetDpiForWindow(hwnd_);
+        const UINT eff_dpi = dpi ? dpi : 96;
+        const int top_inset = MulDiv(4, eff_dpi, 96);
+        const int corner = MulDiv(10, eff_dpi, 96);
+        if (pt.y >= 0 && pt.y < top_inset) {
+          if (pt.x < corner) return HTTOPLEFT;
+          if (pt.x >= rc.right - corner) return HTTOPRIGHT;
+          return HTTOP;
+        }
+      }
+      return hit;
     }
     case WM_SIZE:
       impl_->ResizeWebView();

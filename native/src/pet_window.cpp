@@ -6291,6 +6291,13 @@ void PetWindow::RefreshLayer() {
   }
   // ULW pptDst + Scaled size in Present() reseats without SetWindowPos wipe.
   Present();
+  // SoftSeat/Raise 引发 SWP_FRAMECHANGED 也会清空附属分页气泡与菜单的 ULW 表面。
+  if (pages_ && IsWindowVisible(pages_)) {
+    PaintPages(nullptr);
+  }
+  if (menu_ && IsWindowVisible(menu_)) {
+    PaintMenu(nullptr);
+  }
 }
 
 void PetWindow::BeginDragFloat() {
@@ -6957,6 +6964,8 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
       // P6: recalc size on monitor DPI change (Per-Monitor V2).
+      InvalidateDisplayGeomCache();
+      const int old_bubble_extra = BubbleVisible() ? BubbleExtraH() : 0;
       const int dpi = HIWORD(wparam);
       current_dpi_ = dpi > 0 ? dpi : SystemDpi();
       StripCachedScaledCels();  // stale-size derived cels, see SetSizeScale
@@ -6964,7 +6973,8 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       const RECT* prc = reinterpret_cast<const RECT*>(lparam);
       if (prc) {
         pos_x_ = static_cast<float>(prc->left);
-        pos_y_ = static_cast<float>(prc->top);
+        // 气泡显示时窗口顶部高于角色本体 BubbleExtraH()，校正回角色顶边。
+        pos_y_ = static_cast<float>(prc->top + old_bubble_extra);
       }
       RebaseFloor();
       {
@@ -6980,6 +6990,8 @@ LRESULT PetWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       chrome_dirty_ = true;
       // Resizing a layered window clears its pixels; repaint immediately.
       Present();
+      PlacePages();
+      PlaceMenu();
       return 0;
     }
     case WM_DESTROY:
@@ -7853,13 +7865,20 @@ void PetWindow::ClampToWorkArea() {
   // vanished lands on a real work area; one merely under a moved
   // taskbar slides the minimum distance back inside.
   rc = ClampRectToExistingWorkAreas(rc);
+  // ClampRectToExistingWorkAreas 仅救援拔掉副屏的窗口；再严格钳制到
+  // 当前显示器 work 区，确保任务栏换边/增高时宠物立即退让、不压任务栏。
+  ClampRectToWorkArea(&rc);
   const bool moved = (rc.left != before.left || rc.top != before.top);
   if (moved) {
     pos_x_ = static_cast<float>(rc.left);
     pos_y_ = static_cast<float>(rc.top);
   }
   RebaseFloor();
-  if (moved) {
+  const bool floor_pulled = pos_y_ > base_y_;
+  if (floor_pulled) {
+    pos_y_ = base_y_;
+  }
+  if (moved || floor_pulled) {
     present_dirty_ = true;
     chrome_dirty_ = true;
     Present();

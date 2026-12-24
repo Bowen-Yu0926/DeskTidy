@@ -81,6 +81,90 @@ std::atomic<HWND> g_cloud_push_notify_hwnd{nullptr};
 constexpr UINT kMsgElevatedSaveDone = WM_APP + 90;
 // 401 会话过期回调（任意请求线程触发）投递到 UI 线程统一 toast/刷新三态。
 constexpr UINT kMsgAccountSessionExpired = WM_APP + 98;
+// 后台 pandoc 导出完成回 UI 线程通知。
+constexpr UINT kMsgPandocExportDone = WM_APP + 109;
+struct PandocExportDone {
+  std::wstring dst;
+  bool started = false;
+  bool timed_out = false;
+  DWORD exit_code = 1;
+};
+
+// 标准 Win32 CRT 命令行参数转义：正确处理内嵌引号与尾随反斜杠（如盘符根目录 C:\）。
+std::wstring QuoteWin32Arg(const std::wstring& arg) {
+  std::wstring out;
+  out.reserve(arg.size() + 4);
+  out.push_back(L'"');
+  size_t backslashes = 0;
+  for (wchar_t ch : arg) {
+    if (ch == L'\\') {
+      ++backslashes;
+    } else if (ch == L'"') {
+      out.append(backslashes * 2 + 1, L'\\');
+      out.push_back(L'"');
+      backslashes = 0;
+    } else {
+      if (backslashes > 0) {
+        out.append(backslashes, L'\\');
+        backslashes = 0;
+      }
+      out.push_back(ch);
+    }
+  }
+  if (backslashes > 0) {
+    out.append(backslashes * 2, L'\\');
+  }
+  out.push_back(L'"');
+  return out;
+}
+
+// 仅从可信安装目录或 PATH 中的绝对目录查找 pandoc.exe，严禁搜索当前笔记目录（防二进制劫持）。
+std::wstring FindTrustedPandocExe() {
+  auto is_existing_file = [](const std::wstring& p) -> bool {
+    const DWORD attr = GetFileAttributesW(p.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES &&
+           (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+  };
+  auto env_var = [](const wchar_t* name) -> std::wstring {
+    const DWORD need = GetEnvironmentVariableW(name, nullptr, 0);
+    if (need == 0) return {};
+    std::wstring buf(need, L'\0');
+    const DWORD got = GetEnvironmentVariableW(name, buf.data(), need);
+    if (got == 0 || got >= need) return {};
+    buf.resize(got);
+    return buf;
+  };
+  for (const wchar_t* root_env :
+       {L"LOCALAPPDATA", L"ProgramFiles", L"ProgramFiles(x86)"}) {
+    const std::wstring base = env_var(root_env);
+    if (!base.empty()) {
+      const std::wstring cand = JoinPath(JoinPath(base, L"Pandoc"), L"pandoc.exe");
+      if (is_existing_file(cand)) return cand;
+    }
+  }
+  const std::wstring path_env = env_var(L"PATH");
+  size_t pos = 0;
+  while (pos < path_env.size()) {
+    size_t semi = path_env.find(L';', pos);
+    if (semi == std::wstring::npos) semi = path_env.size();
+    std::wstring dir = path_env.substr(pos, semi - pos);
+    pos = semi + 1;
+    while (!dir.empty() && (dir.front() == L' ' || dir.front() == L'"')) {
+      dir.erase(dir.begin());
+    }
+    while (!dir.empty() && (dir.back() == L' ' || dir.back() == L'"')) {
+      dir.pop_back();
+    }
+    // 跳过空项与相对路径（如 "."），仅接受带盘符绝对路径。
+    if (dir.size() < 3 || !std::iswalpha(dir[0]) || dir[1] != L':' ||
+        (dir[2] != L'\\' && dir[2] != L'/')) {
+      continue;
+    }
+    const std::wstring cand = JoinPath(dir, L"pandoc.exe");
+    if (is_existing_file(cand)) return cand;
+  }
+  return {};
+}
 struct ElevatedSaveDone {
   std::wstring target;
   unsigned request_id = 0;
@@ -10627,19 +10711,10 @@ void NotesWindow::ExportWithPandoc() {
 
   // P1-20: --resource-path + cwd = note directory so relative images resolve
   // (Python pandoc_export resource_dir).
-  const std::wstring resource_dir = NoteBaseDir();
-  std::wstring cmd = L"pandoc \"" + src + L"\" -o \"" + dst + L"\"";
-  if (!resource_dir.empty()) {
-    cmd += L" --resource-path \"" + resource_dir + L"\"";
-  }
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi{};
-  const BOOL started = CreateProcessW(
-      nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
-      resource_dir.empty() ? nullptr : resource_dir.c_str(), &si, &pi);
-  if (!started) {
-    // pandoc missing → fall back to plain Markdown export (M7).
+  // 先从可信目录解析 pandoc.exe 绝对路径（严禁从当前笔记目录搜相对可执行名），
+  // 未安装时立即走纯 Markdown 降级；找到则放后台线程执行，绝不卡死 UI 60 秒。
+  const std::wstring pandoc_exe = FindTrustedPandocExe();
+  if (pandoc_exe.empty()) {
     std::wstring md_dst = dst;
     const bool had_docx =
         md_dst.size() >= 5 &&
@@ -10665,35 +10740,49 @@ void NotesWindow::ExportWithPandoc() {
     DeleteFileW(src.c_str());
     return;
   }
-  const DWORD wait_rc = WaitForSingleObject(pi.hProcess, 60000);
-  DWORD exit = 1;
-  if (wait_rc == WAIT_TIMEOUT) {
-    TerminateProcess(pi.hProcess, 1);
-    WaitForSingleObject(pi.hProcess, 2000);
-  } else {
-    GetExitCodeProcess(pi.hProcess, &exit);
+  const std::wstring resource_dir = NoteBaseDir();
+  std::wstring cmd =
+      QuoteWin32Arg(pandoc_exe) + L" " + QuoteWin32Arg(src) + L" -o " +
+      QuoteWin32Arg(dst);
+  if (!resource_dir.empty()) {
+    cmd += L" --resource-path " + QuoteWin32Arg(resource_dir);
   }
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
-  DeleteFileW(src.c_str());
-
-  const DWORD attr = GetFileAttributesW(dst.c_str());
-  if (exit != 0 || attr == INVALID_FILE_ATTRIBUTES ||
-      (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-    MistAlert(hwnd_, L"导出", L"pandoc 导出失败，未打开任何文件。",
-              MistMsgTone::Danger);
-    return;
+  if (status_) {
+    SetWindowTextW(status_, Tr("notes_pandoc_exporting").c_str());
   }
-  WIN32_FILE_ATTRIBUTE_DATA fad{};
-  GetFileAttributesExW(dst.c_str(), GetFileExInfoStandard, &fad);
-  const ULONGLONG sz = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) |
-                       fad.nFileSizeLow;
-  if (sz == 0) {
-    MistAlert(hwnd_, L"导出", L"pandoc 导出的文件为空，未打开。",
-              MistMsgTone::Danger);
-    return;
-  }
-  ShellExecuteW(nullptr, L"open", dst.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  ShowToast(Tr("notes_pandoc_exporting"));
+  const HWND notify_hwnd = hwnd_;
+  std::thread([notify_hwnd, pandoc_exe, cmd = std::move(cmd), src, dst,
+               resource_dir]() mutable {
+    auto* res = new PandocExportDone;
+    res->dst = dst;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const BOOL started = CreateProcessW(
+        pandoc_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+        CREATE_NO_WINDOW, nullptr,
+        resource_dir.empty() ? nullptr : resource_dir.c_str(), &si, &pi);
+    res->started = started != FALSE;
+    if (started) {
+      const DWORD wait_rc = WaitForSingleObject(pi.hProcess, 60000);
+      if (wait_rc == WAIT_TIMEOUT) {
+        res->timed_out = true;
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+      } else {
+        GetExitCodeProcess(pi.hProcess, &res->exit_code);
+      }
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
+    DeleteFileW(src.c_str());
+    if (!notify_hwnd || !IsWindow(notify_hwnd) ||
+        !PostMessageW(notify_hwnd, kMsgPandocExportDone, 0,
+                      reinterpret_cast<LPARAM>(res))) {
+      delete res;
+    }
+  }).detach();
 }
 
 void NotesWindow::OpenWithShell() {
@@ -10764,10 +10853,19 @@ void NotesWindow::ToggleToast() {
     {
       POINT pt{};
       GetCursorPos(&pt);
+      const RECT work = WorkAreaAtPoint(pt);
       const int dpi = DpiAtPoint(pt);
-      SetWindowPos(hwnd_, HWND_NOTOPMOST, ScalePxForDpi(40, dpi),
-                   ScalePxForDpi(40, dpi), ScalePxForDpi(280, dpi),
-                   ScalePxForDpi(140, dpi), SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      const int w = ScalePxForDpi(280, dpi);
+      const int h = ScalePxForDpi(140, dpi);
+      const int pad = ScalePxForDpi(40, dpi);
+      int x = work.left + pad;
+      int y = work.top + pad;
+      x = (std::max)(static_cast<int>(work.left),
+                     (std::min)(x, static_cast<int>(work.right) - w));
+      y = (std::max)(static_cast<int>(work.top),
+                     (std::min)(y, static_cast<int>(work.bottom) - h));
+      SetWindowPos(hwnd_, HWND_NOTOPMOST, x, y, w, h,
+                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
     AttachOverlayToDesktop(hwnd_, true);
     PlaceOverlayInDesktopBand(hwnd_, true);
@@ -11848,10 +11946,11 @@ bool NotesWindow::PasteImageToMarkdown() {
       const ULONGLONG sz3 =
           (static_cast<ULONGLONG>(fad3.nFileSizeHigh) << 32) |
           fad3.nFileSizeLow;
-      if (sz3 > 2ull * 1024ull * 1024ull && status_) {
-        SetWindowTextW(status_,
-                       L"图片超过 2 MB：已保存在本地，未同步到云端");
-        ShowToast(L"图片超过 2 MB，未同步到云端（本地已保存）");
+      if (sz3 > 1400000ull) {
+        if (status_) {
+          SetWindowTextW(status_, Tr("notes_asset_cap_alert").c_str());
+        }
+        ShowToast(Tr("notes_asset_cap_alert"));
       }
     }
     const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
@@ -11860,11 +11959,14 @@ bool NotesWindow::PasteImageToMarkdown() {
       if (!in) return;
       std::string raw((std::istreambuf_iterator<char>(in)),
                       std::istreambuf_iterator<char>());
-      constexpr size_t kServerAssetCapBytes = 2u * 1024u * 1024u;
+      constexpr size_t kServerAssetCapBytes = 1400000u;
       if (raw.empty() || raw.size() > kServerAssetCapBytes) return;
       const std::string b64 = NarrowUtf8(EncodeBase64(raw));
-      VaultHttpPutNoteAsset(asset_note_id, name, L"image/png", b64, expected,
-                            nullptr);
+      if (!VaultHttpPutNoteAsset(asset_note_id, name, L"image/png", b64,
+                                 expected, nullptr)) {
+        LogLineA("[notes] pasted bitmap asset upload failed for '%ls' (note %d)",
+                 name.c_str(), asset_note_id);
+      }
     }).detach();
   }
   if (wysiwyg_ && web_.Ready()) {
@@ -14079,8 +14181,11 @@ bool NotesWindow::ShowAccountLoginDialog() {
           VaultLoginError lerr = VaultLoginError::None;
           ok = VaultHttpLoginEx(login, pass, &lerr);
           if (ok) {
-            // 顺手派生并 DPAPI 缓存加密主密钥，使 DeskTidy 验证器自动免密解锁。
-            VaultHttpUnlock(pass);
+            // VaultHttpLoginEx 内部已尝试解锁主密钥；仅当仍未就绪时补一次，
+            // 避免重复执行同步 Argon2id 派生拖慢登录。
+            if (!VaultHttpHasMasterKey()) {
+              VaultHttpUnlock(pass);
+            }
           } else {
             const std::wstring reason = Tr(
                 lerr == VaultLoginError::Network
@@ -20594,6 +20699,34 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         }
         SetWindowTextW(status_, status_msg.c_str());
       }
+      return 0;
+    }
+    case kMsgPandocExportDone: {
+      std::unique_ptr<PandocExportDone> res(
+          reinterpret_cast<PandocExportDone*>(lparam));
+      UpdateStatusBar();
+      if (!res) return 0;
+      const DWORD attr = GetFileAttributesW(res->dst.c_str());
+      if (!res->started || res->timed_out || res->exit_code != 0 ||
+          attr == INVALID_FILE_ATTRIBUTES ||
+          (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        const std::wstring err_msg =
+            res->timed_out ? Tr("notes_pandoc_timeout")
+                           : std::wstring(L"pandoc 导出失败，未打开任何文件。");
+        MistAlert(hwnd_, L"导出", err_msg.c_str(), MistMsgTone::Danger);
+        return 0;
+      }
+      WIN32_FILE_ATTRIBUTE_DATA fad{};
+      GetFileAttributesExW(res->dst.c_str(), GetFileExInfoStandard, &fad);
+      const ULONGLONG sz = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) |
+                           fad.nFileSizeLow;
+      if (sz == 0) {
+        MistAlert(hwnd_, L"导出", L"pandoc 导出的文件为空，未打开。",
+                  MistMsgTone::Danger);
+        return 0;
+      }
+      ShellExecuteW(nullptr, L"open", res->dst.c_str(), nullptr, nullptr,
+                    SW_SHOWNORMAL);
       return 0;
     }
     case kMsgAccountSessionExpired: {

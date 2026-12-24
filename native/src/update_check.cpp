@@ -1339,7 +1339,11 @@ std::wstring RunningSiblings() {
 }
 }  // namespace
 
-bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
+namespace {
+
+bool LaunchInstallerSilentCore(const std::wstring& path,
+                               const std::string& expected_sha256,
+                               std::wstring* err) {
   if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
     if (err) {
       *err = TrFmt("update_err_installer_missing", path);
@@ -1364,6 +1368,18 @@ bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
       if (err) {
         *err = TrFmt("update_canceled_siblings", siblings);
       }
+      return false;
+    }
+  }
+  // 二次 SHA256 校验放在全部交互确认之后、紧邻 ShellExecuteExW 之前，
+  // 彻底封死确认弹窗停留期间的 TOCTOU 替换窗口。
+  if (!expected_sha256.empty()) {
+    std::string cur_hex;
+    if (!ComputeSha256Hex(path, &cur_hex) || cur_hex != expected_sha256) {
+      if (err) {
+        *err = Tr("update_err_reverify_failed");
+      }
+      DeleteFileW(path.c_str());
       return false;
     }
   }
@@ -1398,28 +1414,19 @@ bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
   return true;
 }
 
+}  // namespace
+
+bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
+  return LaunchInstallerSilentCore(path, std::string(), err);
+}
+
 void StartInstallerLaunchAsync(HWND owner, const std::wstring& path,
                                const std::string& expected_sha256) {
   std::thread([owner, path, expected_sha256]() {
     auto* r = new UpdateInstallResult;
     r->path = path;
     std::wstring err;
-    // 启动前二次校验 SHA256，封死确认弹窗停留期间的 TOCTOU 替换窗口。
-    if (!expected_sha256.empty()) {
-      std::string cur_hex;
-      if (!ComputeSha256Hex(path, &cur_hex) || cur_hex != expected_sha256) {
-        r->ok = false;
-        r->error = Tr("update_err_reverify_failed");
-        DeleteFileW(path.c_str());
-        if (g_update_shutdown.load(std::memory_order_acquire) ||
-            !PostMessageW(owner, kMsgUpdateInstallLaunched, 0,
-                          reinterpret_cast<LPARAM>(r))) {
-          delete r;
-        }
-        return;
-      }
-    }
-    r->ok = LaunchInstallerSilent(path, &err);
+    r->ok = LaunchInstallerSilentCore(path, expected_sha256, &err);
     r->error = std::move(err);
     if (g_update_shutdown.load(std::memory_order_acquire) ||
         !PostMessageW(owner, kMsgUpdateInstallLaunched, 0,

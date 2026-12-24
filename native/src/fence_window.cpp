@@ -1992,8 +1992,12 @@ void FenceWindow::SyncShadow() {
   }
   // Seat in the desktop band under the same owner as the fence, so the
   // insert-after z-order below is judged inside one owner group.
-  if (IsAttachedToDesktop(hwnd_) && !IsAttachedToDesktop(shadow_hwnd_)) {
+  // 当分区在 Peek 模式下脱离桌面层时，阴影窗同步 Detach，避免跨 owner 组错乱。
+  const bool fence_attached = IsAttachedToDesktop(hwnd_);
+  if (fence_attached && !IsAttachedToDesktop(shadow_hwnd_)) {
     AttachOverlayToDesktop(shadow_hwnd_, false);
+  } else if (!fence_attached && IsAttachedToDesktop(shadow_hwnd_)) {
+    DetachOverlayFromDesktop(shadow_hwnd_);
   }
   const int pad = S((std::max)(kShadowPad0, shadow_blur_ + shadow_dy_ + 8));
   const int sw = fw + pad * 2;
@@ -2037,7 +2041,14 @@ void FenceWindow::SyncShadow() {
   bool rendered = false;
   bool deferred = false;
   if (need_render) {
-    if (size_changed && !force_render && shadow_dc_ && shadow_shown_) {
+    const int old_w =
+        shadow_ulw_valid_ ? (shadow_ulw_rect_.right - shadow_ulw_rect_.left) : vw;
+    const int old_h =
+        shadow_ulw_valid_ ? (shadow_ulw_rect_.bottom - shadow_ulw_rect_.top) : vh;
+    const bool old_would_bleed =
+        (vx + old_w > work.right) || (vy + old_h > work.bottom);
+    if (size_changed && !force_render && shadow_dc_ && shadow_shown_ &&
+        !old_would_bleed) {
       // Live resize stream: rebuilding the bitmap (two box-blur passes +
       // a full ULW upload) on every intermediate size makes the drag
       // itself stutter. Follow position with the stale bitmap for now;
@@ -3530,37 +3541,7 @@ void FenceWindow::AttachToDesktopLayer() {
     ForceAttachOverlayToDesktop(hwnd_, true);
   }
   RaiseOverlayInDesktopBand(hwnd_);
-}
-
-void FenceWindow::WarmLayerOffscreen() {
-  if (!hwnd_ || !IsWindow(hwnd_) || !layer_dirty_) {
-    return;
-  }
-  if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
-    PresentLayered();
-    return;
-  }
-  RECT wr{};
-  if (!GetWindowRect(hwnd_, &wr) || wr.right <= wr.left ||
-      wr.bottom <= wr.top) {
-    return;
-  }
-  const int w = wr.right - wr.left;
-  const int h = wr.bottom - wr.top;
-  // Show off-screen so ULW sticks, then soft-hide at the real seat.
-  // If SetPage maps us mid-warm, do NOT Hide — that was "click desktop to see".
-  SetWindowPos(hwnd_, nullptr, -32000, -32000, w, h,
-               SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW);
-  PresentLayered();
-  RECT now{};
-  if (!GetWindowRect(hwnd_, &now)) {
-    return;
-  }
-  // Still parked off-screen ⇒ soft-hide back to the saved seat.
-  if (now.left <= -16000 && now.top <= -16000) {
-    SetWindowPos(hwnd_, nullptr, wr.left, wr.top, w, h,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOREDRAW);
-  }
+  SyncShadow();
 }
 
 void FenceWindow::SetViewMode(const std::string& mode) {
@@ -7038,8 +7019,9 @@ void FenceWindow::RepositionRenameEdit() {
                             (std::min)(static_cast<int>(origin.y),
                                        static_cast<int>(work.bottom) - edit_h));
   if (rx != edit_rc.left || ry != edit_rc.top) {
-    SetWindowPos(rename_edit_, HWND_TOPMOST, rx, ry, 0, 0,
-                 SWP_NOSIZE | SWP_NOACTIVATE);
+    // 严禁对桌面覆盖层子/附属编辑窗使用 HWND_TOPMOST，靠 owner 浮于对应分区之上即可。
+    SetWindowPos(rename_edit_, nullptr, rx, ry, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   }
 }
 
@@ -7645,21 +7627,27 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     return 0;
   }
   if (msg == WM_DPICHANGED) {
+    InvalidateDisplayGeomCache();
     // Adopt the DPI the message carries (LOWORD = X DPI); 0 = re-query.
     const int new_dpi = static_cast<int>(LOWORD(wparam));
     dpi_ = new_dpi > 0 ? new_dpi : 0;
     InvalidatePanelChromeCache();
-    if (hwnd_ && collapsed_) {
+    if (hwnd_) {
       RECT rc{};
       GetWindowRect(hwnd_, &rc);
+      if (collapsed_) {
+        rc.bottom = rc.top + S(kCollapsedH0);
+      }
+      ClampRectToWorkArea(&rc);
       SetOverlayScreenPos(hwnd_, rc.left, rc.top, rc.right - rc.left,
-                          S(kCollapsedH0), SWP_NOZORDER);
+                          rc.bottom - rc.top, SWP_NOZORDER);
     }
     // Icon HICONs / premultiplied cache were built at the old DPI size;
     // reload at the new IconSizePx instead of stretching stale bitmaps
     // (AUDIT2/3 P2 DPI 变化不重载图标). Also layouts + presents.
     RebuildIconsForZoom();
     RepositionRenameEdit();
+    return 0;
   }
   if (msg == WM_APP + 60) {
     if ((lparam & 8) != 0) {

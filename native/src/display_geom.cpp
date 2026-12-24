@@ -249,16 +249,14 @@ RECT WorkAreaForRect(const RECT& rc) {
     h.primary = m.primary;
     hits.push_back(h);
   }
-  if (hits.size() >= 2) {
-    for (const auto& h : hits) {
-      if (h.primary) {
-        return h.work;
-      }
-    }
-  }
   if (!hits.empty()) {
+    // 始终按最大重叠面积选屏，避免副屏内侧边缘轻微跨屏被强拉回主屏；
+    // 仅在重叠面积相同时优先主屏。
     std::sort(hits.begin(), hits.end(),
-              [](const Hit& a, const Hit& b) { return a.area > b.area; });
+              [](const Hit& a, const Hit& b) {
+                if (a.area != b.area) return a.area > b.area;
+                return a.primary && !b.primary;
+              });
     return hits.front().work;
   }
   // Fully off-screen / unplugged: nearest to center, else primary.

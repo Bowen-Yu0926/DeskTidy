@@ -85,6 +85,11 @@ class PetWindow {
   // Settings parity with Python desktop_pet.
   void SetShowPageBubbles(bool on);
   bool ShowPageBubbles() const { return show_page_bubbles_; }
+  // 气泡分页栏当前是否应当处于可见状态（供健康检查精准判定，
+  // 避免灵动岛分页模式或拖拽隐藏期间误触发全量重绘与 WorkerW 重扫）。
+  bool ShouldShowPages() const {
+    return show_page_bubbles_ && !chrome_.empty() && !dragging_;
+  }
   // Page-bar preset (prefs page_bar_style, resolved by App): the
   // floating dock derives its whole palette from it at paint time.
   // The preset structs are static (chameleon resolves through a cached

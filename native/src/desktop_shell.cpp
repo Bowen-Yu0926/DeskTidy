@@ -1090,13 +1090,22 @@ void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state,
   if (self_topmost) {
     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
   }
-  // A visible fullscreen cover (game / video / fullscreen browser) owns the
-  // whole monitor: whatever the Z-order walk concludes, the overlay must stay
-  // under it. Sinking to the desktop host is the only correct seat, and the
-  // show-desktop TOP branch below must never fire over a cover.
+  // A visible fullscreen cover (game / video / fullscreen browser) owns its
+  // own monitor: only overlays on that same monitor sink directly behind the
+  // cover window (never behind host.host, which buries them behind wallpaper
+  // on Win11 24H2, and never sinking overlays sitting on other monitors).
   HWND insert_after = HWND_BOTTOM;
+  HWND same_mon_cover = nullptr;
   if (state.fullscreen_cover) {
-    insert_after = host.host ? host.host : HWND_BOTTOM;
+    HWND cover = FindFullscreenCoverWindow();
+    if (cover && IsWindow(cover) &&
+        MonitorFromWindow(cover, MONITOR_DEFAULTTONEAREST) ==
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) {
+      same_mon_cover = cover;
+    }
+  }
+  if (same_mon_cover) {
+    insert_after = same_mon_cover;
   } else {
     // One rule for the desktop band, regardless of show-desktop state:
     //

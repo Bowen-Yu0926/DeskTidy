@@ -178,7 +178,19 @@ int ToastRadius() {
   return ToastScale((std::max)(14, (std::min)(19, r)));
 }
 
+RECT ResolveToastWorkArea(HWND anchor) {
+  if (anchor && IsWindow(anchor)) {
+    RECT ar{};
+    if (GetWindowRect(anchor, &ar)) {
+      return WorkAreaAtPoint(
+          {(ar.left + ar.right) / 2, (ar.top + ar.bottom) / 2});
+    }
+  }
+  return PrimaryWorkArea();
+}
+
 int ResolveToastDpi(HWND anchor) {
+  const RECT work = ResolveToastWorkArea(anchor);
   if (anchor && IsWindow(anchor)) {
     RECT ar{};
     if (GetWindowRect(anchor, &ar)) {
@@ -186,7 +198,6 @@ int ResolveToastDpi(HWND anchor) {
           DpiAtPoint({(ar.left + ar.right) / 2, (ar.top + ar.bottom) / 2}));
     }
   }
-  const RECT work = PrimaryWorkArea();
   return static_cast<int>(
       DpiAtPoint({(work.left + work.right) / 2, (work.top + work.bottom) / 2}));
 }
@@ -198,7 +209,8 @@ int ResolveToastDpi(HWND anchor) {
 // newline rendered as a gap/box and everything after it was clipped
 // or ellipsized away, losing exactly the actionable half. Those now
 // wrap at the width cap and the window grows by lines.
-SIZE MeasureToastSize(HDC hdc, const std::wstring& text, bool clickable) {
+SIZE MeasureToastSize(HDC hdc, const std::wstring& text, bool clickable,
+                      const RECT& work) {
   HFONT font = CreateFontW(-ToastScale(13), 0, 0, 0, FW_MEDIUM, FALSE, FALSE,
                            FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -225,9 +237,9 @@ SIZE MeasureToastSize(HDC hdc, const std::wstring& text, bool clickable) {
     RECT m2{0, 0, out.cx - pad_x, 0};
     DrawTextW(hdc, text.c_str(), -1, &m2,
               DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL);
-    const RECT work = PrimaryWorkArea();
-    const int max_h = (std::max)(ToastScale(120),
-                                 static_cast<int>((work.bottom - work.top) / 2));
+    const int work_h = (std::max)(1, static_cast<int>(work.bottom - work.top));
+    const int fit_h = (std::max)(ToastScale(38), work_h - ToastScale(8));
+    const int max_h = (std::min)(fit_h, (std::max)(ToastScale(120), work_h / 2));
     out.cy = (std::max)(ToastScale(38),
                         (std::min)(static_cast<int>(m2.bottom - m2.top) +
                                        ToastScale(16),
@@ -675,8 +687,9 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   }
   {
     g_dpi = ResolveToastDpi(g_follow);
+    const RECT work = ResolveToastWorkArea(g_follow);
     HDC screen = GetDC(nullptr);
-    const SIZE sz = MeasureToastSize(screen, g_text, g_clickable);
+    const SIZE sz = MeasureToastSize(screen, g_text, g_clickable, work);
     ReleaseDC(nullptr, screen);
     g_ww = sz.cx;
     g_hh = sz.cy;

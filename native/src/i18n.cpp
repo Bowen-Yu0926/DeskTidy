@@ -722,6 +722,8 @@ const std::unordered_map<std::string, std::wstring>& MapZh() {
       {"firstrun_body2", L"一键整理：托盘右键「一键整理」或 Ctrl+Shift+O，按规则把桌面图标钉进分区；新文件会被监视并提示归入。\n\n首次启动已自动整理一次、隐藏系统桌面图标并开启开机自启；不想这样可在设置里关「开机自动启动」，按 Ctrl+Shift+H 可随时显示 / 隐藏系统桌面图标。"},
       {"firstrun_body3", L"· Ctrl+Shift+O：一键整理　Ctrl+Shift+H：系统桌面图标\n· Ctrl+Shift+← / →：切换分页　Ctrl+Space：临时查看分区\n· Ctrl+Alt+1：区域截图　F2：显示截图贴图\n· Ctrl+Alt+3：录屏　Ctrl+Alt+4：搜索　Ctrl+Alt+C：计算器\n\n以上为默认快捷键，设置 → 快捷键 可改绑。"},
       {"firstrun_body4", L"托盘右键：打开设置、一键整理、截图、扩展功能、退出…\n宠物右键只有三项：待机、休息、关闭（换角色在设置 → 桌面宠物）；把文件拖到宠物身上可送进回收站。\n身份验证器在扩展功能里启用，账号可导出为二维码图片备份 / 迁移。此引导只显示一次。"},
+      {"notes_pandoc_exporting", L"正在通过 pandoc 导出…"},
+      {"notes_pandoc_timeout", L"pandoc 导出超时，未打开任何文件。"},
   };
   return m;
 }
@@ -1422,6 +1424,8 @@ const std::unordered_map<std::string, std::wstring>& MapEn() {
       {"firstrun_body2", L"One-click organize: right-click the tray icon or press Ctrl+Shift+O to pin desktop icons into fences by rule; new files are watched and offered a home.\n\nOn first launch DeskTidy already organized once, hid the system desktop icons and enabled start-on-boot. Turn off \u201cStart on boot\u201d in Settings if you prefer, and press Ctrl+Shift+H any time to show or hide the system icons."},
       {"firstrun_body3", L"Ctrl+Shift+O: organize   Ctrl+Shift+H: system icons\nCtrl+Shift+Left/Right: switch page   Ctrl+Space: peek fences\nCtrl+Alt+1: region screenshot   F2: pinned screenshots\nCtrl+Alt+3: record   Ctrl+Alt+4: search   Ctrl+Alt+C: calculator\n\nThese are the defaults; rebind them in Settings > Hotkeys."},
       {"firstrun_body4", L"Tray right-click: Settings, Organize, Screenshot, Extensions, Exit...\nThe pet menu has just three items: idle, rest, close (change character in Settings > Desktop pet). Drop a file on the pet to send it to the Recycle Bin.\nEnable the authenticator under Extensions; accounts can be exported as QR images for backup or migration. This guide shows only once."},
+      {"notes_pandoc_exporting", L"Exporting via pandoc…"},
+      {"notes_pandoc_timeout", L"Pandoc export timed out; no file was opened."},
   };
   return m;
 }

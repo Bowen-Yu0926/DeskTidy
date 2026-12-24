@@ -98,7 +98,13 @@ bool ParseDiskContent(std::string content, sshcore::StoreData* out) {
 
 }  // namespace
 
+std::recursive_mutex& SshHostStoreMutex() {
+  static std::recursive_mutex mu;
+  return mu;
+}
+
 bool SshHostStore::Load() {
+  std::lock_guard<std::recursive_mutex> lk(SshHostStoreMutex());
   const std::wstring path = StorePath();
   recovered_from_bak_ = false;
   std::string content;
@@ -140,6 +146,7 @@ bool SshHostStore::Load() {
 }
 
 bool SshHostStore::Save(bool allow_empty) {
+  std::lock_guard<std::recursive_mutex> lk(SshHostStoreMutex());
   const bool saving_empty = data.hosts.empty();
   if (!guard_.CanSave(/*force=*/false, saving_empty, disk_nonempty_,
                       allow_empty)) {

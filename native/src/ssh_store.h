@@ -3,7 +3,12 @@
 #include "paths_util.h"
 #include "ssh_core.h"
 
+#include <mutex>
 #include <string>
+
+// 进程内主机库互斥锁：串行化 UI 线程与后台同步线程对 ssh_hosts.json 的
+// 读-改-写，防止跨线程覆盖丢失与共享冲突误触发只读保护模式。
+std::recursive_mutex& SshHostStoreMutex();
 
 // SSH 主机列表本地存储（仅 deskTerm.exe 进程使用，主程序不读）。
 // 口径与验证器本地存储一致：

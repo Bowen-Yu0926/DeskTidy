@@ -1027,6 +1027,7 @@ void PublicHost::Layout() {
   auto monitors = CachedMonitorList();
   std::stable_partition(monitors.begin(), monitors.end(),
                         [](const MonitorInfo& m) { return m.primary; });
+  const int sys_dpi = (std::max)(96, SystemDpi());
   int step_x = cell_w;
   int step_y = cell_h;
   for (const auto& mon : monitors) {
@@ -1034,8 +1035,11 @@ void PublicHost::Layout() {
     POINT mid{(work.left + work.right) / 2, (work.top + work.bottom) / 2};
     const int dpi = DpiAtPoint(mid);
     const int margin = ScalePxForDpi(kMargin0, dpi);
-    step_x = cell_w + ScalePxForDpi(kGapX0, dpi);
-    step_y = cell_h + ScalePxForDpi(kGapY0, dpi);
+    // 混合 DPI 多屏：各屏网格单元按该屏 DPI 独立缩放，与文字字体比例保持一致。
+    const int mon_cell_w = (std::max)(48, MulDiv(cell_w, dpi, sys_dpi));
+    const int mon_cell_h = (std::max)(56, MulDiv(cell_h, dpi, sys_dpi));
+    step_x = mon_cell_w + ScalePxForDpi(kGapX0, dpi);
+    step_y = mon_cell_h + ScalePxForDpi(kGapY0, dpi);
     int search_bottom = work.bottom - margin;
     int search_right = work.right - margin;
     for (const RECT& b : blocked_) {
@@ -1064,10 +1068,10 @@ void PublicHost::Layout() {
       }
       mon_blocked.push_back(b);
     }
-    for (int x = work.left + margin; x + cell_w <= search_right; x += step_x) {
-      for (int y = work.top + margin; y + cell_h <= search_bottom;
+    for (int x = work.left + margin; x + mon_cell_w <= search_right; x += step_x) {
+      for (int y = work.top + margin; y + mon_cell_h <= search_bottom;
            y += step_y) {
-        const RECT slot{x, y, x + cell_w, y + cell_h};
+        const RECT slot{x, y, x + mon_cell_w, y + mon_cell_h};
         if (intersects_blocked(mon_blocked, slot)) {
           continue;
         }
@@ -1249,17 +1253,22 @@ void PublicHost::Layout() {
       max_w, (std::max)(cell_w, static_cast<int>(host_rc.right - host_rc.left)));
   const int h = (std::min)(
       max_h, (std::max)(cell_h, static_cast<int>(host_rc.bottom - host_rc.top)));
-  const int icon_pad = (cell_w - icon) / 2;
   for (size_t i = 0; i < slots_.size(); ++i) {
     const RECT& sc = assigned[i];
     const int cx = sc.left - origin_x;
     const int cy = sc.top - origin_y;
-    slots_[i].bounds = {cx, cy, cx + cell_w, cy + cell_h};
-    slots_[i].icon_rc = {cx + icon_pad, cy + 4, cx + icon_pad + icon,
-                         cy + 4 + icon};
+    const int slot_dpi = DpiAtPoint({sc.left, sc.top});
+    const int sc_w = (std::max)(48, static_cast<int>(sc.right - sc.left));
+    const int sc_h = (std::max)(56, static_cast<int>(sc.bottom - sc.top));
+    const int slot_icon =
+        (std::max)(16, MulDiv(icon, slot_dpi, sys_dpi));
+    const int slot_icon_pad = (std::max)(0, (sc_w - slot_icon) / 2);
+    slots_[i].bounds = {cx, cy, cx + sc_w, cy + sc_h};
+    slots_[i].icon_rc = {cx + slot_icon_pad, cy + 4,
+                         cx + slot_icon_pad + slot_icon, cy + 4 + slot_icon};
     // Monitor DPI of the slot, cached so Paint/HitTest don't run
     // MonitorFromPoint + GetDpiForMonitor per caption per frame.
-    slots_[i].dpi = DpiAtPoint({sc.left, sc.top});
+    slots_[i].dpi = slot_dpi;
   }
   ClearRubberBaseCache();
   SetOverlayScreenPos(hwnd_, origin_x, origin_y, w, h,
@@ -3589,6 +3598,11 @@ LRESULT PublicHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
     // click — blank space must pass through.
     return HTTRANSPARENT;
   }
+  if (msg == WM_DPICHANGED) {
+    InvalidateDisplayGeomCache();
+    Reflow();
+    return 0;
+  }
   if (msg == kDeskTidyMsgIconsPreloaded) {
     // STA icon worker finished the cold batch queued by SetItems — re-resolve
     // just those slots from the now-warm master cache and repaint. FillMissingIcons
@@ -4020,11 +4034,28 @@ void PublicHost::Paint(HDC hdc, bool draw_selection, bool draw_rubber) {
     g0.Clear(Gdiplus::Color(0, 0, 0, 0));
     // ULW_ALPHA hit-tests by alpha: fully clear pixels never get mouse input,
     // so rubber-band multi-select on "blank" could not start. Alpha=1 plate is
-    // invisible but hittable (Explorer/Fences-class loose-icon host).
-    RECT wr{};
-    GetClientRect(hwnd_, &wr);
-    g0.FillRectangle(s_hit, 0, 0, static_cast<int>(wr.right - wr.left),
-                     static_cast<int>(wr.bottom - wr.top));
+    // strictly clipped to each monitor's work area so heterogeneous multi-monitor
+    // bounding boxes never leave alpha>0 pixels over any taskbar.
+    RECT screen_wr{};
+    GetWindowRect(hwnd_, &screen_wr);
+    const auto& mons = CachedMonitorList();
+    if (!mons.empty()) {
+      for (const auto& mon : mons) {
+        RECT inter{};
+        if (IntersectRect(&inter, &screen_wr, &mon.work)) {
+          g0.FillRectangle(s_hit,
+                           static_cast<int>(inter.left - screen_wr.left),
+                           static_cast<int>(inter.top - screen_wr.top),
+                           static_cast<int>(inter.right - inter.left),
+                           static_cast<int>(inter.bottom - inter.top));
+        }
+      }
+    } else {
+      RECT wr{};
+      GetClientRect(hwnd_, &wr);
+      g0.FillRectangle(s_hit, 0, 0, static_cast<int>(wr.right - wr.left),
+                       static_cast<int>(wr.bottom - wr.top));
+    }
   }
   // Cut ghost opacity matches fence / Python _CUT_GHOST_OPACITY ≈ 0.42.
   constexpr BYTE kCutOpacity = 107;
