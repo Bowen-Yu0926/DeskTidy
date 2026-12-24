@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-6HkPtOzTFBgqQ4Z7OIC5YQHYM4YfbohJVTlE9HaJBAo=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-4QBfGKw7dvcqoOBsN60G0JQqz6wptWYjZXKZ8wRI22w='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-fafLUml7DEeJSx9Z2O4+jBEvRPJYRm35nW6x1BLatvA=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-4QBfGKw7dvcqoOBsN60G0JQqz6wptWYjZXKZ8wRI22w='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>选择</title>
 <style>
@@ -12,6 +12,10 @@
     --primary: #4A76B8; --primary-hover: #3D68AC; --row: #F3F6F8;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -30,7 +34,7 @@
   .title { font-size: 16px; font-weight: 600; margin: 0; }
   #close {
     width: 28px; height: 28px; border: none; background: transparent; color: var(--muted);
-    font-size: 16px; border-radius: 8px; cursor: pointer; line-height: 1; transition: all 140ms ease; }
+    font-size: 16px; border-radius: 8px; cursor: pointer; line-height: 1; transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease; }
   #close:hover { background: var(--hover, #EDF1F4); color: var(--text); }
   .hint { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.4; word-break: break-all; }
   .hint:empty { display: none; }
@@ -39,7 +43,7 @@
     background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     padding: 12px; overflow: hidden;
   }
-  #list { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+  #list { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; scrollbar-gutter: stable; }
   /* Hierarchy (audit #38): rows rest at normal weight; only the selected
      row is semibold. Hover and selected are separate tiers — hover is the
      neutral hover wash + stronger border, selected is the accent-soft
@@ -62,7 +66,7 @@
   .side { width: 108px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; }
   .btn {
     border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 8px; height: 34px;
-    padding: 0 14px; font: inherit; font-weight: 500; cursor: pointer;
+    padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer;
     transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
   }
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
@@ -73,7 +77,8 @@
   .btn:disabled:hover { background: var(--card, #fff); border-color: var(--border); color: var(--text); }
   .btn.primary:disabled:hover { background: var(--primary); border-color: var(--primary); color: #fff; }
   .foot { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-top: 12px; }
-  #empty { color: var(--muted); text-align: center; padding: 28px 16px; }
+  #empty { color: var(--muted); text-align: center; padding: 28px 16px; text-wrap: pretty; }
+  #empty svg { width: 30px; height: 30px; display: block; margin: 0 auto 7px; color: var(--faint, #8494A3); opacity: .75; }
   #btn-new { display: none; }
   .item-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { display: block; font-size: 11px; color: var(--muted); font-weight: 400; margin-top: 3px; word-break: break-all; }
@@ -109,10 +114,29 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
     }
   }
 </style>
@@ -159,7 +183,7 @@
     document.getElementById('case-row').style.display = caseToggle ? 'flex' : 'none';
     const list = document.getElementById('list');
     if (!items.length) {
-      list.innerHTML = '<div id="empty">暂无条目</div>';
+      list.innerHTML = '<div id="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>暂无条目</div>';
       return;
     }
     list.innerHTML = items.map((n, i) => {

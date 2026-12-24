@@ -8,6 +8,7 @@
 <style>
 :root{--bg:#F3F6F8;--card:#FFFFFF;--border:#DCE3E9;--text:#22303E;--muted:#5C7185;--accent:#4F7EC4;--accent-soft:#E7EEF7;--accent-border:#A9C3E8;--hover:#EDF1F4;}
 *{box-sizing:border-box;}
+[hidden]{display:none !important;}
 body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;font-size:13px;line-height:1.55;color:var(--text);background:var(--bg);margin:14px 16px 20px;}
 h1{font-size:18px;margin:0 0 6px;}
 h2{font-size:15px;margin:0 0 8px;padding-bottom:6px;border-bottom:1px solid var(--border);scroll-margin-top:10px;}
@@ -59,6 +60,17 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
       scroll-behavior: auto !important;
     }
   }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
+    }
+  }
 </style>
 </head>
 <body>
@@ -86,7 +98,6 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td>默认保存位置</td><td>安装目录下的「笔记」文件夹（可在 DeskTidy → 扩展功能里改）。</td></tr>
 <tr><td>窗口关闭</td><td>关闭窗口会保留页签内容，下次打开还会在；关掉某个页签会按规则清理对应草稿 / 笔记文件。</td></tr>
 </table></div>
-<p class="tip">本帮助只讲 DeskNote。DeskTidy 桌面分区等功能请在 DeskTidy 主窗口「帮助」里查看。</p>
 </article>
 
 <article class="manual-chapter" id="manual-tabs_files">
@@ -117,8 +128,8 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td>查看 · 文件树 / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>显示或隐藏侧栏。</td></tr>
 <tr><td>文件夹 · 折叠 / 展开</td><td>点文件夹前的折叠箭头收起或展开子项；折叠状态会记住，下次打开保持。</td></tr>
 <tr><td>双击文件</td><td>打开；若已在页签中则切换过去。</td></tr>
-<tr><td>行尾图标 · ✕ 关闭</td><td>鼠标悬停在文件行上，行尾出现 ✕：点击关闭该文件的页签（不删文件）。</td></tr>
-<tr><td>行尾图标 · 🗑 删除</td><td>悬停时行尾的 🗑：点击删除该文件（会先确认）；若已打开则同时关闭对应页签。批量删除：<kbd>Ctrl</kbd> / <kbd>Shift</kbd> 多选后点底部「删除所选」。</td></tr>
+<tr><td>行尾图标 · 关闭</td><td>鼠标悬停在文件行上，行尾出现关闭图标：点击关闭该文件的页签（不删文件）。</td></tr>
+<tr><td>行尾图标 · 删除</td><td>悬停时行尾的删除图标：点击删除该文件（会先确认）；若已打开则同时关闭对应页签。批量删除：<kbd>Ctrl</kbd> / <kbd>Shift</kbd> 多选后点底部「删除所选」。</td></tr>
 <tr><td>+ / 空白处右键 · 新建 Markdown</td><td>与「文件 · 新建」相同：在笔记根目录新建 <code>.md</code> 并打开。</td></tr>
 <tr><td>文件右键</td><td>与页签右键相同：打开、重命名、置顶、关闭（已打开时）、删除。</td></tr>
 <tr><td>右键 · 重命名 / <kbd>F2</kbd></td><td>只改文件名主体，扩展名（如 .md）保持不变；改完<strong>点击空白处</strong>（或按 <kbd>Enter</kbd>）提交，已打开的页签会跟上新路径。</td></tr>
@@ -127,6 +138,7 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td>搜索结果</td><td>右键菜单与文件树一致（打开 / 重命名 / 置顶 / 关闭 / 删除）。</td></tr>
 <tr><td>标题栏 + / 刷新</td><td>「+」新建 Markdown；「刷新」重载文件夹。</td></tr>
 <tr><td>空白处右键</td><td>新建 Markdown、刷新，或在资源管理器中打开笔记文件夹。</td></tr>
+<tr><td>拖拽排序 / <kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd></td><td>拖动文件行可调整顺序（拖到列表边缘自动滚动，<kbd>Esc</kbd> 取消会回弹原位）；置顶与未置顶不能互跨，无效落点会变淡。键盘可用 <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> 上下移。</td></tr>
 </table></div>
 <p class="tip">专注模式下侧栏会自动隐藏，退出专注后按你的「文件树」开关恢复。</p>
 </article>
@@ -143,7 +155,7 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
 <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>查找下一个 / 上一个。</td></tr>
 <tr><td>状态栏</td><td>区分「已修改 / 已保存 · 待同步 / 已保存 · 已同步」，并显示真实行、列与字数。连续输入也会定期自动保存。</td></tr>
 <tr><td>冲突保护</td><td>云端已有更新版本时不会静默覆盖：保留云端原文，你的修改另存为「（冲突副本）」。文件被其他程序修改时同理，本地修改另存冲突副本。</td></tr>
-<tr><td>图片大小</td><td>超过 2 MB 的图片只保存在本机、不同步云端，插入时会明确提示。</td></tr>
+<tr><td>图片大小</td><td>超过 1.3 MB 的图片只保存在本机、不同步云端，插入时会明确提示；BMP / SVG 图片同样只保存在本机（云端仅同步 PNG / JPG / GIF / WebP）。</td></tr>
 <tr><td>侧栏多选</td><td><kbd>Ctrl</kbd> 点击逐个选、<kbd>Shift</kbd> 点击连选，底部出现批量删除条。搜索覆盖本地与已缓存云笔记的正文。</td></tr>
 </table></div>
 </article>

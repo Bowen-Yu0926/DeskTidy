@@ -13,6 +13,10 @@
     --danger: #D83931; --danger-soft: #FDECEC;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -32,7 +36,7 @@
   #close {
     position: absolute; top: 10px; right: 12px; width: 28px; height: 28px;
     border: none; background: transparent; color: var(--muted); font-size: 16px;
-    border-radius: 8px; cursor: pointer; line-height: 1; transition: all 140ms ease; }
+    border-radius: 8px; cursor: pointer; line-height: 1; transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease; }
   #close:hover { background: var(--hover, #EDF1F4); color: var(--text); }
   #title { margin: 0 28px 6px 0; font-size: 16px; font-weight: 600; }
   #hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.45; }
@@ -41,7 +45,7 @@
     word-break: break-all;
   }
   #folder:empty { display: none; }
-  #hint.error { color: var(--danger); }
+  #hint.error { color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
   #lab { margin: 0 0 6px; font-size: 12px; font-weight: 700; color: var(--text); }
   .row {
     display: flex; align-items: center; gap: 6px; margin-bottom: 14px;
@@ -50,7 +54,7 @@
     flex: 1; min-width: 0; height: 34px; padding: 0 12px;
     border: 1px solid var(--border); border-radius: 10px; font: inherit;
     color: var(--text); background: var(--card, #fff);
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   #val:focus { border-color: var(--accent); }
   #val.error { border-color: var(--danger); }
@@ -62,18 +66,21 @@
   .btn {
     border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 8px; height: 34px;
     padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn.primary:hover { background: var(--primary-hover); color: #fff; }
-  .btn.danger-ghost { color: var(--danger); border-color: var(--danger-soft, #FDECEC); }
-  .btn.danger-ghost:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+  .btn.danger-ghost { color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text));
+    border-color: var(--danger-soft, #FDECEC); }
+  .btn.danger-ghost:hover { background: var(--danger-soft); border-color: var(--danger);
+    color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
   .btn:active:not(:disabled) { transform: scale(0.98); }
   .btn:disabled { opacity: 0.45; cursor: default; }
   .btn:disabled:hover { background: var(--card, #fff); border-color: var(--border); color: var(--text); }
   .btn.primary:disabled:hover { background: var(--primary); border-color: var(--primary); color: #fff; }
-  .btn.danger-ghost:disabled:hover { background: var(--card, #fff); border-color: var(--danger-soft, #FDECEC); color: var(--danger); }
+  .btn.danger-ghost:disabled:hover { background: var(--card, #fff); border-color: var(--danger-soft, #FDECEC);
+    color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
 
   @keyframes mistIn {
     from { opacity: 0; transform: translateY(8px) scale(0.96); }
@@ -104,10 +111,29 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
     }
   }
 </style>

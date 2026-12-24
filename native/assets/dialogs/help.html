@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-LD+BhdlW9bh1pS7YyaijdP1L2t5gA1V42g//pfYnxA8=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-LIsvLUBgvDlSaC1mPhyjr6LEJJ2fV2czgtNLnYQ9X64=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>帮助</title>
 <style>
@@ -11,6 +11,10 @@
     --muted: #5C7185; --accent: #4F7EC4; --accent-soft: #E7EEF7; --primary: #4A76B8;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", "Segoe UI", sans-serif;
@@ -23,7 +27,7 @@
   .btn {
     border: 1px solid var(--border); background: var(--card, #fff); border-radius: 8px; height: 34px;
     padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer; color: var(--text);
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); color: var(--text); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
@@ -36,7 +40,7 @@
   .toc a {
     color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 600;
     border: 1px solid var(--border); border-radius: 999px; padding: 3px 11px;
-    background: var(--card); transition: all 140ms ease;
+    background: var(--card); transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .toc a:hover { color: var(--accent-hover, #3D68AC); background: var(--accent-soft, #E7EEF7); border-color: var(--accent-border, #A9C3E8); }
   .toc a:active { background: var(--accent-soft, #E7EEF7); border-color: var(--accent, #4F7EC4); }
@@ -98,10 +102,29 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
     }
   }
 </style>
@@ -146,12 +169,13 @@
     <ul>
       <li>七只：贝贝 / 小美 / 剑仙 / 蕉蕉 / 墨墨 / 老哲 / 布里茨，各有专属等待动作；换角色在设置里</li>
       <li>五种交互：点击摸摸、拖拽、松手抛落、拖文件到身上删除（进回收站）、专属等待</li>
-      <li>右键菜单三项：待机 / 专属等待 / 关闭</li>
+      <li>右键菜单三项：待机 / 专属等待 / 关闭；菜单打开后可用 <kbd>↑</kbd><kbd>↓</kbd> 或 <kbd>Tab</kbd> 选择、<kbd>Enter</kbd> 确认、<kbd>Esc</kbd> 关闭</li>
     </ul>
     <h2 id="help-tools">工具</h2>
     <ul>
       <li>区域截图：框选后用工具条复制 / 保存 / 贴图；还有录屏、计算器、常用文件夹</li>
-      <li>文件搜索：<kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>Enter</kbd> 打开、<kbd>Ctrl</kbd>+<kbd>Enter</kbd> 打开所在文件夹</li>
+      <li>文件搜索：输入即出结果，磁盘 / 类型筛选切换立即刷新；<kbd>↑</kbd><kbd>↓</kbd> 选择、<kbd>PageUp</kbd> / <kbd>PageDown</kbd> 翻页、<kbd>Enter</kbd> 打开、<kbd>Ctrl</kbd>+<kbd>Enter</kbd> 打开所在文件夹</li>
+      <li>找设置项：主窗口左下「全部设置」可按名称搜（如「宠物大小」），点结果直达对应分组</li>
       <li>验证器：导入先登录 / 解锁，锁定态点击解锁；点一行复制验证码，悬停可复制 / 删除，顶部可搜索；面板头部可导出二维码图片备份（先解锁，二维码等同密钥，勿外传）</li>
     </ul>
     <h2 id="help-extensions">扩展功能</h2>
@@ -178,12 +202,14 @@
       <li>启动时检查更新</li>
       <li>关主窗口驻留托盘，托盘菜单可重新打开或退出</li>
       <li>监视桌面变化，新文件自动刷新显示；归入分区仍等你点一键整理</li>
+      <li>右下角提示条：鼠标悬停暂停消失，点一下立即关闭（带按钮的提示点按执行对应操作）；长提示会完整折行显示，不会被截断</li>
     </ul>
     <h2 id="help-shortcuts">默认快捷键</h2>
     <ul>
       <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> 整理 · <kbd>Ctrl</kbd>+<kbd>Space</kbd> Peek · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> 桌面图标</li>
       <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> 换页</li>
-      <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> 区域截图 · <kbd>2</kbd> 贴图 · <kbd>3</kbd> 录屏 · <kbd>4</kbd> 搜索 · <kbd>C</kbd> 计算器</li>
+      <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> 区域截图 · <kbd>F2</kbd> 显示贴图 · <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>3</kbd> 录屏 · <kbd>4</kbd> 搜索 · <kbd>5</kbd> 灵动岛 · <kbd>6</kbd> 验证器 · <kbd>C</kbd> 计算器</li>
+      <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> 打开 DeskNote</li>
       <li>设置 → 快捷键 可改绑</li>
     </ul>
   </div>
@@ -196,9 +222,21 @@
     try { chrome.webview.postMessage(JSON.stringify(msg)); } catch (e) {}
   }
   document.getElementById('close').onclick = () => post({ type: 'action', id: 'close' });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') post({ type: 'action', id: 'close' });
+  });
   document.getElementById('open-docs').onclick = () => post({ type: 'action', id: 'open_docs' });
   document.getElementById('guide').onclick = () => post({ type: 'action', id: 'guide' });
-  document.getElementById('updates').onclick = () => post({ type: 'action', id: 'updates' });
+  document.getElementById('updates').onclick = (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '正在检查更新…';
+    post({ type: 'action', id: 'updates' });
+    // 结果由宿主弹窗 / 设置页状态呈现，本页无回填通道；超时只恢复按钮，
+    // 不冒充「已是最新」。
+    setTimeout(() => { btn.disabled = false; btn.textContent = '检查更新'; }, 20000);
+  };
   window.applyState = function() {};
   post({ type: 'action', id: 'ready' });
 </script>

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-ArMSkZTGnWlLVQV8uZ8VaQhZxgHWfTFO5oAEdczOZV4=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-PYU0TzYE+86bKah5zLVZTeNMqKzqX/cBGVfbGj2EuQ8=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>录屏设置</title>
 <style>
@@ -12,6 +12,10 @@
     --primary: #4A76B8; --primary-hover: #3D68AC;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -29,7 +33,7 @@
   .field input, .field select {
     width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--border);
     border-radius: 10px; font: inherit; color: var(--text); background: var(--card, #fff);
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .field input:focus, .field select:focus { border-color: var(--accent); }
   .field select {
@@ -42,7 +46,7 @@
   .btn {
     border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 8px; height: 34px;
     padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
@@ -82,10 +86,29 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
     }
   }
 </style>
@@ -167,6 +190,17 @@
     });
   };
   document.getElementById('cancel').onclick = () => post({ type: 'action', id: 'cancel' });
+  // Esc cancels, Enter in a field saves (same semantics as the
+  // other form dialogs); IME composition never triggers either.
+  document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') post({ type: 'action', id: 'cancel' });
+    else if (e.key === 'Enter' && e.target &&
+             /^(INPUT|SELECT)$/.test(e.target.tagName)) {
+      e.preventDefault();
+      document.getElementById('save').click();
+    }
+  });
   try {
     chrome.webview.addEventListener('message', ev => {
       let m = ev.data; if (typeof m === 'string') { try { m = JSON.parse(m); } catch(e) { return; } }

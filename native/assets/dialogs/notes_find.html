@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-avOMRf0XAiBdhGNCtZ3C81ch6x3m9NM30ZshbOg4Ilc=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-1CWnRXzWGW2UmVUvZy94MCwsJaLIunR4Q/rGLsfdA9M=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>查找</title>
 <style>
@@ -16,10 +16,14 @@
     --muted: #5C7185;
     --faint: #607386;
     --hover: #EDF1F4;
-    --primary: #4F7EC4;
+    --primary: #4A76B8;
     --primary-hover: #3D68AC;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -107,12 +111,14 @@
     font-weight: 600; box-shadow: inset 0 0 0 1px rgba(79, 126, 196, 0.35);
   }
 
-  #status {
+  #status { font-variant-numeric: tabular-nums;
     min-height: 16px; margin-top: 6px;
     font-size: 12px; color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
-  #status.not-found { color: var(--danger, #C0392B); font-weight: 600; }
+  #status.not-found { color: var(--danger, #C0392B);
+    color: color-mix(in srgb, var(--danger, #C0392B) 78%, var(--text, #22303E));
+    font-weight: 600; }
 
   .foot {
     display: flex; flex-wrap: wrap; gap: 8px;
@@ -169,6 +175,19 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea { border: 1px solid ButtonText; }
+  }
+  .btn:active:not(:disabled), .icon-btn:active:not(:disabled) { transform: scale(0.98); }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
@@ -342,10 +361,24 @@
     el.classList.toggle('not-found',
       /未找到|not found/i.test(el.textContent || ''));
   }
-  document.getElementById('find').addEventListener('input', syncButtons);
+  // Round-5: a status line describes the previous query/options; the
+  // moment either changes it is stale (a red 未找到 used to sit under a
+  // brand-new keyword). Clear it until the host reports the next find.
+  function clearStaleStatus() {
+    var el = document.getElementById('status');
+    el.textContent = '';
+    el.classList.remove('not-found');
+  }
+  document.getElementById('find').addEventListener('input', function () {
+    syncButtons();
+    clearStaleStatus();
+  });
   chipPairs.forEach(function (p) {
     var box = document.getElementById(p[0]);
-    if (box) box.addEventListener('change', syncChips);
+    if (box) box.addEventListener('change', function () {
+      syncChips();
+      clearStaleStatus();
+    });
   });
 
   var initializedFocus = false;
@@ -380,6 +413,13 @@
     if (e.key === 'Escape' && !e.isComposing) {
       e.preventDefault();
       post({ type: 'action', id: 'close' });
+    }
+    // F3 / Shift+F3: the editor-standard next/previous, alongside
+    // Enter / Shift+Enter in the find box.
+    if (e.key === 'F3' && !e.isComposing &&
+        document.getElementById('find').value) {
+      e.preventDefault();
+      post(payload(e.shiftKey ? 'find_prev' : 'find_next'));
     }
   });
   syncButtons();

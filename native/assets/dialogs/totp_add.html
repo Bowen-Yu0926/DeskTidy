@@ -22,6 +22,10 @@
     --radius: 12px;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -51,7 +55,7 @@
     width: 28px; height: 28px; border: none;
     background: transparent; color: var(--faint); font-size: 16px;
     border-radius: 8px; cursor: pointer; line-height: 1;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   #close:hover { background: var(--hover); color: var(--text); }
   .head-title {
@@ -76,7 +80,7 @@
     width: 100%; height: 34px; padding: 0 10px;
     border: 1px solid var(--border-hover); border-radius: 10px;
     font: inherit; color: var(--text); background: var(--card, #fff);
-    transition: all 140ms ease; user-select: text;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease; user-select: text;
   }
   .field input.mono {
     font-family: "Cascadia Mono", "Consolas", monospace;
@@ -87,10 +91,11 @@
   #error-box {
     display: none; margin-bottom: 12px;
     padding: 8px 12px; border-radius: 10px;
-    background: var(--danger-soft); color: var(--danger);
+    background: var(--danger-soft); color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text));
     font-size: 12px; line-height: 1.45;
   }
-  #error-box.show { display: block; }
+  #error-box.show { display: block; animation: bannerIn 140ms ease; }
+  @keyframes bannerIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
   .actions {
     display: flex; align-items: center; justify-content: flex-end;
     gap: 8px; margin-top: 16px;
@@ -99,7 +104,7 @@
     height: 34px; padding: 0 14px; border-radius: 8px;
     font: inherit; font-weight: 600; cursor: pointer;
     border: 1px solid var(--border-hover); background: var(--card, #fff); color: var(--text);
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .btn:hover { background: var(--hover); }
   .btn.primary {
@@ -117,7 +122,7 @@
     margin: 0 0 4px; padding: 12px;
     border: 1px dashed var(--border-hover); border-radius: 12px;
     background: var(--bg, #F3F6F8); cursor: pointer;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   #scan-zone:hover { border-color: var(--primary); background: var(--accent-soft, #E7EEF7); }
   #scan-zone.dragover {
@@ -141,15 +146,15 @@
     flex: 0 0 auto; height: 28px; padding: 0 12px;
     border: 1px solid var(--border-hover); border-radius: 8px;
     background: var(--card, #fff); color: var(--text); font: inherit; font-size: 12px; font-weight: 600;
-    cursor: pointer; transition: all 140ms ease;
+    cursor: pointer; transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   #scan-zone .scan-btn:hover { background: var(--hover); }
   #scan-status {
     display: none; margin: 6px 0 0; font-size: 12px; line-height: 1.5;
   }
-  #scan-status.show { display: block; }
+  #scan-status.show { display: block; animation: bannerIn 140ms ease; }
   #scan-status.ok { color: var(--success, #1F7A4D); }
-  #scan-status.err { color: var(--danger); }
+  #scan-status.err { color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
   #file-input { display: none; }
 
   /* ── 待导入清单 ── */
@@ -158,7 +163,7 @@
     border: 1px solid var(--border); border-radius: 12px;
     background: var(--hover, #EDF1F4); max-height: 132px; overflow-y: auto;
   }
-  #pending-box.show { display: block; }
+  #pending-box.show { display: block; animation: bannerIn 140ms ease; }
   .pending-head {
     font-size: 12px; font-weight: 600; color: var(--muted);
     margin-bottom: 6px;
@@ -208,10 +213,29 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
     }
   }
 </style>
@@ -219,7 +243,7 @@
 <body>
 <div id="wrap">
   <div id="card">
-    <button id="close" title="关闭">×</button>
+    <button id="close" title="关闭" aria-label="关闭">×</button>
     <h2 class="head-title">添加身份验证器</h2>
     <p class="head-sub">粘贴网站提供的 otpauth:// 链接，或手动输入名称与 Base32 密钥。</p>
 

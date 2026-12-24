@@ -64,9 +64,19 @@
         #manual .manual-toc a {
           display: block; padding: 0.34rem 0.55rem; border-radius: 9px;
           color: var(--m-soft); text-decoration: none; font-size: 0.92rem;
-          transition: background 120ms ease, color 120ms ease;
+          transition: background 140ms ease, color 140ms ease;
         }
         #manual .manual-toc a:hover { color: var(--m-sky-deep); background: var(--m-wash); }
+        #manual .manual-toc a:focus-visible,
+        #manual .manual-search-clear:focus-visible {
+          outline: 2px solid var(--m-sky); outline-offset: 2px;
+        }
+        #manual .manual-table-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+        #manual .manual-table-scroll::-webkit-scrollbar-track { background: transparent; }
+        #manual .manual-table-scroll::-webkit-scrollbar-thumb {
+          background: var(--m-line); border-radius: 999px;
+          border: 2px solid transparent; background-clip: padding-box;
+        }
         #manual .manual-toc a.manual-toc-active {
           color: var(--m-sky-deep); background: var(--m-wash); font-weight: 700;
         }
@@ -76,6 +86,8 @@
           margin-bottom: 1rem; scroll-margin-top: 1rem;
         }
         #manual .manual-chapter[hidden] { display: none; }
+        #manual .manual-toc a.manual-toc-dim { opacity: 0.38; }
+        #manual .manual-table-scroll[hidden] { display: none; }
         #manual .manual-chapter h2 {
           font-family: inherit; font-size: 1.3rem; margin: 0 0 0.7rem;
           color: var(--m-ink); letter-spacing: 0;
@@ -123,7 +135,7 @@
         }
         #manual table.op-table th {
           color: var(--m-muted); font-weight: 600; width: 34%;
-          background: rgba(231, 238, 247, 0.45);
+          background: var(--m-wash);
         }
         #manual table.op-table td:first-child { font-weight: 600; color: var(--m-ink); }
         #manual table.op-table tr[hidden] { display: none; }
@@ -147,9 +159,19 @@
           #manual table.op-table { min-width: 0; font-size: 0.88rem; }
           #manual table.op-table th { width: 38%; }
         }
-        @media (prefers-reduced-motion: reduce) {
-          #manual .manual-search-input, #manual .manual-toc a { transition: none; }
+        @media (forced-colors: active) {
+          #manual :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+          #manual button, #manual input {
+            border: 1px solid ButtonText; forced-color-adjust: none;
+            background: Canvas; color: CanvasText;
+          }
         }
+        @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important; animation: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
       </style>
       <div class="block-head">
         <p class="comment">/* operations handbook */</p>
@@ -255,6 +277,7 @@
 <tr><td>空白处 · 右键</td><td>系统资源管理器菜单（新建、粘贴、排序视图等）。</td></tr>
 <tr><td>标题栏 · 右键</td><td>刷新列表；解散分区（图标回到桌面，不删文件）。</td></tr>
 <tr><td>系统桌面 · 右键 → DeskTidy</td><td>新建分区、刷新、一键整理、截图、搜索、Peek 等入口。</td></tr>
+<tr><td>新建分区 · 布局编辑</td><td>框选进入布局编辑后，<kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> 在页签与工具钮间移动焦点，<kbd>Enter</kbd> / 空格激活，<kbd>Esc</kbd> 取消；分区拖动与缩放仍用鼠标。</td></tr>
 <tr><td>快捷键</td><td><kbd>Ctrl</kbd>+<kbd>Space</kbd> 临时查看分区 · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> 显示 / 隐藏桌面图标</td></tr>
 </table></div>
 <p>分区窗口<strong>不抢系统焦点</strong>。复制 / 粘贴 / 删除：选中分区或公共区图标、或鼠标在其上时由 DeskTidy 接管；
@@ -373,7 +396,7 @@
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd> 区域截图</td><td>冻结画面后框选；工具条完成复制 / 保存 / 贴图。</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>2</kbd> 显示贴图</td><td>把最近一张截图贴到桌面；可叠多张。</td></tr>
+<tr><td><kbd>F2</kbd> 显示贴图</td><td>把最近一张截图贴到桌面；可叠多张。键位可在截图卡弹窗里改绑。</td></tr>
 <tr><td>托盘 · 区域截图</td><td>等同 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>。</td></tr>
 <tr><td>贴图 · 右键</td><td>另存为图片或复制到剪贴板。</td></tr>
 <tr><td>扩展功能 · 区域截图卡弹窗</td><td>同时贴图最多几张（1–5）、截图与显示贴图快捷键；截图常开，没有启用开关。</td></tr>
@@ -403,14 +426,15 @@
 <p class="purpose">按文件名快速定位，常开无开关。使用开源工具 <code>fd</code>（安装版已内置）；结果行显示大小与修改时间。</p>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>4</kbd> 文件搜索</td><td>打开搜索框，输入文件名关键词。</td></tr>
-<tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>在结果列表中上下选择。</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>4</kbd> 文件搜索</td><td>打开搜索框，输入文件名关键词即实时出结果（空格分词，全部命中才显示）；不用等按回车。</td></tr>
+<tr><td><kbd>↑</kbd> / <kbd>↓</kbd> · <kbd>PageUp</kbd> / <kbd>PageDown</kbd></td><td>在结果列表中上下选择；翻页键一次跳 10 条。</td></tr>
 <tr><td><kbd>Enter</kbd></td><td>打开选中的文件。</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>打开选中文件所在的文件夹。</td></tr>
 <tr><td>本地搜索</td><td>默认搜桌面、文档、下载及当前已打开的资源管理器文件夹。</td></tr>
 <tr><td>全局搜索</td><td>本地结果不足时可扫本地磁盘（较慢）。</td></tr>
 <tr><td>扩展功能 · 搜索卡弹窗</td><td>快捷键、是否包含已打开的资源管理器文件夹、是否包含隐藏文件、搜索线程数。</td></tr>
-<tr><td>筛选</td><td>搜索框下方可按磁盘与文件类型（Word / Excel / PPT / PDF 等）筛选，改完重新搜索。</td></tr>
+<tr><td>筛选</td><td>搜索框下方可按磁盘与文件类型（Word / Excel / PPT / PDF 等）筛选，切换后立即按新筛选刷新结果；无结果时会说明是筛选限定还是确实没有。</td></tr>
+<tr><td>最近搜索</td><td>只记录你明确搜过的词（按回车 / 打开结果时），逐键输入的半截词不会进最近列表。</td></tr>
 </table></div>
 </article>
 
@@ -455,7 +479,7 @@
 <h3>右键菜单与设置</h3>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
-<tr><td>宠物 · 右键</td><td>三项：<strong>待机</strong>（站好待命）、<strong>专属等待</strong>（立即进入等待动作）、<strong>关闭</strong>（隐藏宠物）。</td></tr>
+<tr><td>宠物 · 右键</td><td>三项：<strong>待机</strong>（站好待命）、<strong>专属等待</strong>（立即进入等待动作）、<strong>关闭</strong>（隐藏宠物）。菜单打开后可用 <kbd>↑</kbd><kbd>↓</kbd> 或 <kbd>Tab</kbd> 选择、<kbd>Enter</kbd> / 空格确认、<kbd>Esc</kbd> 关闭。</td></tr>
 <tr><td>设置 · 桌面宠物</td><td>启用 / 关闭宠物、换角色、调大小；隐藏后可在这里重新显示到桌面。</td></tr>
 </table></div>
 </article>
@@ -540,7 +564,8 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
 <tr><td>扩展功能 · SSH 终端卡</td><td>默认关闭。卡上拨开开关后，气泡簇 / 灵动岛出现「终端」钮；关闭时若有会话连接中，会先提示确认断开。</td></tr>
-<tr><td>添加主机</td><td>在终端里新建，打开独立配置页签：左侧分组主机树，右侧连接 / 认证 / 启动命令 / 外观四张卡，终端预览与连接摘要实时更新，填错即时红字提示。</td></tr>
+<tr><td>添加主机</td><td>在终端里新建，打开独立配置页签：左侧分类导航（连接 / 认证 / 启动命令 / 外观），右侧对应表单，终端预览与连接摘要实时更新，填错即时红字提示。</td></tr>
+<tr><td>界面布局</td><td>页签融进标题栏；左侧图标轨切换主机 / 文件（SFTP）/ 常用命令 / 配置，面板可收起；<kbd>Ctrl</kbd>+<kbd>K</kbd> 命令面板统一搜主机、页签与命令，底部状态栏显示连接状态。</td></tr>
 <tr><td>快速连接</td><td>侧栏或新建会话页输入一行 <code>user@host</code>、<code>user@host:port</code> 直接连接；可勾选保存为常用主机，临时会话不落盘。</td></tr>
 <tr><td>分组 / 收藏 / 标签</td><td>主机可分组、收藏置顶、打标签，搜索框可按名称、地址、标签过滤；最近连接排前面。</td></tr>
 <tr><td>多页签</td><td>页签旁「+」开新会话；页签可重命名、复制会话、拖拽排序，右键关闭其他 / 关闭右侧；后台页签有新输出时显示活动圆点。</td></tr>
@@ -571,13 +596,13 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
 <h3>常用命令与启动命令</h3>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>功能</th><th>作用</th></tr>
-<tr><td>常用命令</td><td>左侧主机列表下方分区，自己维护名称 + 命令；点击填入当前会话输入行（你按 <kbd>Enter</kbd> 执行），「⏎」填入并执行。密码 / 确认提示时拒绝填入，防误发。随账号加密同步。</td></tr>
+<tr><td>常用命令</td><td>左侧图标轨「命令」面板，自己维护名称 + 命令；点击填入当前会话输入行（你按 <kbd>Enter</kbd> 执行），「⏎」填入并执行。密码 / 确认提示时拒绝填入，防误发。随账号加密同步。</td></tr>
 <tr><td>启动自动命令</td><td>每台主机可编辑多行命令（如 <code>cd /srv/app</code>），连接后 shell 就绪时按顺序自动执行；密码 / 指纹确认提示出现时不会发送。重连会重新执行。请勿填写密码类敏感命令。</td></tr>
-<tr><td>命令广播</td><td>状态栏开启后，输入同步发送到所有已连接会话，适合多台机器执行同一命令。开启时有红色警示条——<strong>密码输入也会同步</strong>，用完及时关。</td></tr>
+<tr><td>命令广播</td><td>开启后标题栏出现红色广播胶囊，输入同步发送到所有已连接会话，适合多台机器执行同一命令。<strong>密码输入也会同步</strong>，用完及时关。</td></tr>
 </table></div>
 
 <h3>SFTP 文件传输（左右双栏）</h3>
-<p>状态栏打开文件面板：<strong>左栏本机目录、右栏服务器目录</strong>并排对比，各自导航、刷新、排序，
+<p>左侧图标轨「文件」在主区打开 SFTP：<strong>左栏本机目录、右栏服务器目录</strong>并排对比，各自导航、刷新、排序，
 同名文件对栏高亮。认证与当前会话一致（密码弹窗输入不保存，密钥用已选私钥）。</p>
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作</th><th>作用</th></tr>
@@ -629,16 +654,18 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
 全局热键也可在本页「全局快捷键」统一改。</p>
 
 <h3>默认行为（无需开关）</h3>
-<p>下面三件事是 DeskTidy 的默认行为，不设开关、不用操心：</p>
+<p>下面四件事是 DeskTidy 的默认行为，不设开关、不用操心：</p>
 <ul>
 <li><strong>启动时检查更新</strong>：有新版本会提示，不会静默替换正在运行的程序。</li>
 <li><strong>关窗驻留托盘</strong>：关主窗口后进系统托盘继续运行；从托盘菜单可重新打开或退出。</li>
 <li><strong>监视桌面变化</strong>：桌面新增 / 删除文件时自动同步分区与分页显示。</li>
+<li><strong>提示条</strong>：右下角提示鼠标悬停时暂停消失，点一下立即关闭；带按钮的提示点按执行对应操作。长提示（如热键冲突清单、文件路径）会完整折行显示，不会被截成一行。</li>
 </ul>
 
 <div class="manual-table-scroll"><table class="op-table">
 <tr><th>操作 / 入口</th><th>作用</th></tr>
 <tr><td>主题</td><td>六套预设 + 跟随壁纸，整套联动（见「主题」）。</td></tr>
+<tr><td>全部设置（找设置项）</td><td>主窗口左下「全部设置」打开目录，可按分组名或设置项名称搜索（如「宠物大小」），命中词高亮，点结果直达对应分组；<kbd>Enter</kbd> 跳第一个命中，<kbd>↓</kbd> 进结果列表，<kbd>Esc</kbd> 关闭。</td></tr>
 <tr><td>桌面宠物</td><td>启用 / 关闭、换角色、调大小（见「桌面宠物」）。</td></tr>
 <tr><td>开机启动</td><td>登录 Windows 后自动运行。</td></tr>
 <tr><td>启用公共区域</td><td>拖出分区的图标是否全分页共享（见「公共区域」）。</td></tr>
@@ -662,7 +689,7 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
 <article class="manual-chapter" id="manual-desknote-pointer">
 <h2>DeskNote（独立帮助）</h2>
 <p class="purpose">DeskNote 是独立记事本，使用说明不放在本页。</p>
-<p>请打开 DeskNote 后按 <kbd>F1</kbd> 查看它的帮助，或在介绍站切换到 DeskNote 页看介绍与手册。</p>
+<p>请打开 DeskNote 后按 <kbd>F1</kbd> 查看它的帮助，或在介绍站切换到 DeskNote 页看介绍。</p>
 </article>
       </div>
       </div>
@@ -744,7 +771,12 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
       Array.prototype.forEach.call(ch.querySelectorAll('tr[hidden]'), function (r) {
         r.hidden = false;
       });
+      Array.prototype.forEach.call(
+        ch.querySelectorAll('.manual-table-scroll[hidden]'), function (w) {
+          w.hidden = false;
+        });
     });
+    tocLinks.forEach(function (a) { a.classList.remove('manual-toc-dim'); });
   }
 
   function search() {
@@ -773,10 +805,20 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
         }
         var any = rows.some(rowHit);
         rows.forEach(function (r) { r.hidden = any && !rowHit(r); });
+        // 整表无命中行（命中在正文段落里）时收起整表，避免无关表格占屏；
+        // 章节标题与命中段落仍在，上下文不丢。
+        var wrap = tb.closest ? tb.closest('.manual-table-scroll') : null;
+        if (wrap) wrap.hidden = !any;
       });
       highlight(ch, terms);
     });
     root.classList.add('manual-searching');
+    // 目录里无命中的章变淡，一眼看出哪几章相关（仍可点，清除搜索后恢复）。
+    tocLinks.forEach(function (a) {
+      var id = (a.getAttribute('href') || '').slice(1);
+      var ch = document.getElementById(id);
+      a.classList.toggle('manual-toc-dim', !ch || ch.hidden);
+    });
     if (status) {
       status.textContent = hitChapters
         ? '找到 ' + hitChapters + ' 章相关内容，命中词已高亮。'
@@ -794,6 +836,19 @@ SSH 主机、私钥、常用命令等先在本机用同步口令加密，再上�
     });
   }
 
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && input.value) {
+      e.preventDefault();
+      input.value = '';
+      search();
+    } else if (e.key === 'Enter') {
+      var first = chapters.filter(function (ch) { return !ch.hidden; })[0];
+      if (first && input.value.trim()) {
+        e.preventDefault();
+        first.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  });
   window.__dtManualSearch = search;
   window.__dtManualClear = function () {
     input.value = '';

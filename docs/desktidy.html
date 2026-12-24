@@ -478,7 +478,7 @@
       backdrop-filter: blur(8px);
       transition: transform 0.18s ease, border-color 0.18s ease, color 0.18s ease;
     }
-    .chips li:hover { transform: translateY(-2px); border-color: var(--sky); color: var(--sky-deep); }
+    /* chips 是静态标签不是按钮：不做 hover 抬升，避免误读可点。 */
     .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; }
     .duo .shot { margin: 0; }
     @media (max-width: 860px) {
@@ -488,13 +488,13 @@
       html { scroll-behavior: auto; }
       .btn, .card, .choice, .theme-list li, .points li, .chips li, .shot img { transition: none; }
       .hero, .hero-shot, .eyebrow::before, .kicker::before, .reveal { animation: none; }
-      .shot:hover img, .points li:hover, .chips li:hover { transform: none; }
+      .shot:hover img, .points li:hover { transform: none; }
     }
 
     /* —— A 精修：章节辨识（每章一色）/ 键帽 / 深色 —— */
     #fences { --acc: #2e7d6b; } #themes { --acc: #b07f2e; }
     #pages { --acc: #4f7ec4; } #pet { --acc: #c96a3b; }
-    #capture { --acc: #35619e; } #vault { --acc: #2e7d6b; }
+    #capture { --acc: #35619e; }
     #extensions { --acc: #7a6fc0; } #desknote { --acc: #0b6e74; }
     #download { --acc: #4f7ec4; }
     .block-head { border-left: 4px solid var(--acc, var(--sky)); padding-left: 1rem; }

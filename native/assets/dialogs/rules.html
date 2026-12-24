@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-e57U8uSQ69mkoMV7Jur/7FVsv7XD9MLZU+/LIwgKcoA=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-4QBfGKw7dvcqoOBsN60G0JQqz6wptWYjZXKZ8wRI22w='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-wgzhRYWWi/ZsTp94Cn1sv78o2gpBjrpIuhRK/JVXwEc=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-4QBfGKw7dvcqoOBsN60G0JQqz6wptWYjZXKZ8wRI22w='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>整理规则</title>
 <style>
@@ -12,6 +12,10 @@
     --primary: #4A76B8; --primary-hover: #3D68AC; --danger: #D83931; --row: #F3F6F8;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -29,7 +33,7 @@
   #list { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
   .item {
     padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
-    background: var(--row); cursor: pointer; transition: all 140ms ease;
+    background: var(--row); cursor: pointer; transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .item:hover { background: var(--hover, #EDF1F4); }
   .item.sel {
@@ -37,7 +41,8 @@
     box-shadow: inset 3px 0 0 var(--accent);
   }
   .item.sel:hover { background: var(--accent-soft); }
-  .pat { font-weight: 600; font-family: Consolas, "Cascadia Mono", monospace; word-break: break-all; }
+  .item .rule-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pat { font-weight: 600; font-family: Consolas, "Cascadia Mono", monospace; }
   .arrow { color: var(--muted); margin: 0 6px; }
   .fence { color: var(--text, #22303E); font-weight: 700; }
   .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
@@ -45,12 +50,13 @@
   .btn {
     border: 1px solid var(--border); background: var(--card, #fff); color: var(--text); border-radius: 8px; height: 34px;
     padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .btn:hover { background: var(--hover, #EDF1F4); border-color: var(--border-hover, #C3CFDA); }
   .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   .btn.primary:hover { background: var(--primary-hover); }
-  .btn.danger { color: var(--danger); border-color: var(--danger-soft, #FDECEC); }
+  .btn.danger { color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text));
+    border-color: var(--danger-soft, #FDECEC); }
   .btn:disabled {
     opacity: 0.45; cursor: not-allowed; pointer-events: none;
   }
@@ -78,7 +84,7 @@
   .field input, .field select {
     width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--border);
     border-radius: 10px; font: inherit; color: var(--text); background: var(--card, #fff);
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .field input:focus, .field select:focus { border-color: var(--accent); }
   .field select {
@@ -117,10 +123,31 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  #list { scrollbar-gutter: stable; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
       scroll-behavior: auto !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
     }
   }
 </style>
@@ -210,8 +237,8 @@
     // 只显分区名，不暴露 fence id；目标分区已不存在时明示并引导
     // 编辑重选（id 仍在数据里，保存时原样带回，不静默改指向）。
     list.innerHTML = items.map((r, i) =>
-      `<div class="item${i===sel?' sel':''}" data-i="${i}" tabindex="0" role="button">
-        <div><span class="pat">${esc(r.pattern)}</span><span class="arrow">→</span><span class="fence">${esc(r.fence_title || '未知分区')}</span></div>
+      `<div class="item${i===sel?' sel':''}" data-i="${i}" tabindex="0" role="button" title="${esc((r.pattern || '') + ' → ' + (r.fence_title || '未知分区'))}">
+        <div class="rule-line"><span class="pat">${esc(r.pattern)}</span><span class="arrow">→</span><span class="fence">${esc(r.fence_title || '未知分区')}</span></div>
         ${r.fence_title ? '' : '<div class="meta">目标分区已不存在，编辑后重新选择分区</div>'}
       </div>`).join('');
     list.querySelectorAll('.item').forEach(el => {
@@ -235,7 +262,13 @@
       `<option value="${esc(f.id)}"${f.id===selected?' selected':''}>${esc(f.title || '未命名分区')}</option>`
     ).join('');
   }
+  let formReturnFocus = null;
+  function closeForm() {
+    document.getElementById('modal').classList.remove('on');
+    if (formReturnFocus) { formReturnFocus.focus(); formReturnFocus = null; }
+  }
   function openForm(edit) {
+    formReturnFocus = document.getElementById(edit ? 'edit' : 'add');
     editMode = !!edit;
     if (edit && (sel < 0 || sel >= items.length)) return;
     document.getElementById('form-title').textContent = edit ? '编辑规则' : '添加规则';
@@ -286,12 +319,12 @@
   }
   document.getElementById('f-pat').addEventListener('input', syncFormOk);
   document.getElementById('f-fence').addEventListener('change', syncFormOk);
-  document.getElementById('form-cancel').onclick = () => document.getElementById('modal').classList.remove('on');
+  document.getElementById('form-cancel').onclick = closeForm;
   document.getElementById('form-ok').onclick = () => {
     const pattern = document.getElementById('f-pat').value.trim();
     const fence = document.getElementById('f-fence').value;
     if (!pattern || !fence) return;
-    document.getElementById('modal').classList.remove('on');
+    closeForm();
     markDirty();
     if (editMode) post({ type: 'action', id: 'edit', index: sel, pattern, fence });
     else post({ type: 'action', id: 'add', pattern, fence });
@@ -302,6 +335,32 @@
       applyState(m);
     });
   } catch (e) {}
+  // Esc closes the inner form first (focus back to Add/Edit), then
+  // cancels the dialog; Enter in the pattern field confirms; Tab
+  // stays inside the modal while it is open.
+  document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const modalOn = document.getElementById('modal').classList.contains('on');
+    if (e.key === 'Escape') {
+      if (modalOn) closeForm();
+      else post({ type: 'action', id: 'cancel' });
+    } else if (modalOn && e.key === 'Enter' &&
+               e.target && e.target.id === 'f-pat') {
+      e.preventDefault();
+      document.getElementById('form-ok').click();
+    } else if (modalOn && e.key === 'Tab') {
+      const els = Array.from(document.querySelectorAll(
+        '#form input, #form select, #form button'))
+        .filter((el) => !el.disabled);
+      if (!els.length) return;
+      const first = els[0], last = els[els.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault(); first.focus();
+      }
+    }
+  });
   render();
   post({ type: 'action', id: 'ready' });
 </script>

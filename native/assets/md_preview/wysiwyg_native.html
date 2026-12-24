@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-fH5dwA+7pk0rV3h47uVNNqajvV4wY31YNKq46l72mSE='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https: http:; font-src 'self' file: data:; media-src 'self' file: data: blob: https: http:; connect-src 'self' https://note.assets; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-KSB/Am5sfuUQVcTPQn21DoyDosf/ZHsQtze24kbxweE='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https: http:; font-src 'self' file: data:; media-src 'self' file: data: blob: https: http:; connect-src 'self' https://note.assets; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>deskNote WYSIWYG</title>
   <!-- Milkdown Crepe, pre-bundled to a single file pair (tools/build_crepe.js).
@@ -10,6 +10,7 @@
   <link rel="preload" href="vendor/desknote-editor.js" as="script" />
   <link rel="stylesheet" href="vendor/desknote-editor.css" />
   <style>
+    [hidden] { display: none !important; }
     html, body {
       height: 100%;
       width: 100%;
@@ -71,8 +72,8 @@
     }
     /* 现代细滚动条 */
     #editor::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
+      width: 8px;
+      height: 8px;
     }
     #editor::-webkit-scrollbar-track {
       background: transparent;
@@ -148,8 +149,7 @@
     /* --- Fixed top toolbar (飞书/钉钉在线文档质感) ---------------------- */
     #editor .milkdown-top-bar {
       padding: 0 18px;
-      background: rgba(255, 255, 255, 0.96);
-      backdrop-filter: blur(8px);
+      background: rgba(255, 255, 255, 0.97);
       border-bottom: 1px solid #D9E1E8;
       min-height: 40px;
       height: 40px;
@@ -330,7 +330,9 @@
       z-index: 9999;
     }
     #editor .milkdown-top-bar .top-bar-item[data-tip]:hover::after,
-    #editor .milkdown-top-bar .top-bar-heading-button[data-tip]:hover::after {
+    #editor .milkdown-top-bar .top-bar-item[data-tip]:focus-visible::after,
+    #editor .milkdown-top-bar .top-bar-heading-button[data-tip]:hover::after,
+    #editor .milkdown-top-bar .top-bar-heading-button[data-tip]:focus-visible::after {
       opacity: 1;
       transition-delay: 120ms;
     }
@@ -436,7 +438,7 @@
     #editor .milkdown .crepe-placeholder::before {
       content: var(--dsk-empty-hint,
         "开始输入…（输入 / 插入块，Ctrl+N 新建，Ctrl+Shift+O 大纲）");
-      color: #9AA7B5;
+      color: #71808F;
     }
     body.theme-dark #editor .milkdown .crepe-placeholder::before {
       color: #6E7B8A;
@@ -446,7 +448,7 @@
     #editor .ProseMirror > p:only-child:has(> br:only-child)::before {
       content: var(--dsk-empty-hint,
         "开始输入…（输入 / 插入块，Ctrl+N 新建，Ctrl+Shift+O 大纲）");
-      color: #9AA7B5;
+      color: #71808F;
       pointer-events: none;
     }
 
@@ -1049,15 +1051,19 @@
       color: var(--text, #22303e);
       font-size: 13px;
     }
-    #dsk-img-ctxmenu.on { display: block; }
+    #dsk-img-ctxmenu.on { display: block; animation: dskMenuIn 140ms cubic-bezier(0.16,1,0.3,1); transform-origin: top left; }
+    @keyframes dskMenuIn {
+      from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+      to { opacity: 1; transform: none; }
+    }
     #dsk-img-ctxmenu button {
       display: flex;
       align-items: center;
       gap: 8px;
       width: 100%;
-      padding: 7px 12px;
+      padding: 7px 10px;
       border: none;
-      border-radius: 6px;
+      border-radius: 8px;
       background: transparent;
       color: inherit;
       font: inherit;
@@ -1067,6 +1073,9 @@
     #dsk-img-ctxmenu button:hover {
       background: var(--hover, #edf1f4);
     }
+    #dsk-img-ctxmenu button:active { transform: scale(0.98); }
+    #dsk-lightbox-bar button:active, #dsk-lightbox-close:active { transform: scale(0.94); }
+    #editor .milkdown-top-bar button:active { transform: scale(0.94); }
     #dsk-copy-toast {
       position: fixed;
       left: 50%;
@@ -1077,8 +1086,8 @@
       border-radius: 999px;
       background: rgba(24, 32, 44, 0.88);
       color: #ffffff;
-      font-size: 12.5px;
-      font-weight: 500;
+      font-size: 12px;
+      font-weight: 600;
       pointer-events: none;
       opacity: 0;
       transition: opacity 160ms ease, transform 160ms ease;
@@ -1090,6 +1099,7 @@
     }
     /* 图片插入浮层（工具栏/斜杠命令触发） */
     #dsk-image-picker {
+      animation: dskMenuIn 140ms cubic-bezier(0.16,1,0.3,1);
       position: fixed;
       z-index: 95;
       display: none;
@@ -1671,6 +1681,17 @@
     white-space: pre;
     overflow-wrap: normal;
   }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
+    }
+  }
 </style>
 </head>
 <body>
@@ -1712,17 +1733,17 @@
           "find_not_found": "未找到",
           "copied_image": "✓ 已复制图片",
           "copied": "✓ 已复制",
-          "ctx_copy_image": "📋 复制图片",
-          "ctx_save_image": "💾 图片另存为…",
+          "ctx_copy_image": "复制图片",
+          "ctx_save_image": "图片另存为…",
           "lb_close": "关闭",
           "lb_zoom_out": "缩小",
           "lb_zoom_in": "放大",
           "lb_reset": "原始比例",
           "lb_rotate": "↻ 旋转",
           "lb_rotate_title": "顺时针旋转 90°",
-          "lb_copy": "📋 复制",
+          "lb_copy": "复制",
           "lb_copy_title": "复制图片 (Ctrl+C)",
-          "lb_save": "💾 另存为",
+          "lb_save": "另存为",
           "lb_save_title": "图片另存为",
           "img_picker_title": "插入图片",
           "img_picker_local": "选择本地图片…",
@@ -1786,17 +1807,17 @@
           "find_not_found": "Not found",
           "copied_image": "✓ Image copied",
           "copied": "✓ Copied",
-          "ctx_copy_image": "📋 Copy image",
-          "ctx_save_image": "💾 Save image as…",
+          "ctx_copy_image": "Copy image",
+          "ctx_save_image": "Save image as…",
           "lb_close": "Close",
           "lb_zoom_out": "Zoom out",
           "lb_zoom_in": "Zoom in",
           "lb_reset": "Actual size",
           "lb_rotate": "↻ Rotate",
           "lb_rotate_title": "Rotate 90° clockwise",
-          "lb_copy": "📋 Copy",
+          "lb_copy": "Copy",
           "lb_copy_title": "Copy image (Ctrl+C)",
-          "lb_save": "💾 Save as",
+          "lb_save": "Save as",
           "lb_save_title": "Save image as",
           "img_picker_title": "Insert image",
           "img_picker_local": "Choose a local image…",

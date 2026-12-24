@@ -358,7 +358,7 @@
             e.preventDefault();
             setHash(product, id);
             const el = document.getElementById(id) || host.querySelector("#" + CSS.escape(id));
-            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+            if (el) el.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
           });
         }
       });
@@ -392,7 +392,11 @@
       });
     }
 
+    let switchSeq = 0;
+    const scrollBehavior = () =>
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
     async function switchProduct(product, section, scroll) {
+      const seq = ++switchSeq;
       if (!PRODUCTS[product]) product = "desktidy";
       const meta = PRODUCTS[product];
       document.body.dataset.product = product;
@@ -403,6 +407,7 @@
 
       try {
         const data = await loadProduct(product);
+        if (seq !== switchSeq) return; // 快速连点页签：旧请求不覆盖新选择
         styleEl.textContent = data.styles
           // Avoid body/html background fighting the shell; keep product component styles.
           .replace(/\bbody\s*\{[^}]*\}/g, "")
@@ -414,28 +419,39 @@
         document.getElementById("side-brand").onclick = (e) => {
           e.preventDefault();
           setHash(product, "top");
-          window.scrollTo({ top: 0, behavior: "smooth" });
+          window.scrollTo({ top: 0, behavior: scrollBehavior() });
         };
         setHash(product, section || "top");
         if (scroll !== false) {
           const id = section || "top";
           requestAnimationFrame(() => {
             if (id === "top") {
-              window.scrollTo({ top: 0, behavior: "smooth" });
+              window.scrollTo({ top: 0, behavior: scrollBehavior() });
               return;
             }
             const el = host.querySelector("#" + CSS.escape(id));
-            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+            if (el) el.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
           });
         }
       } catch (err) {
-        host.innerHTML = '<p class="boot-msg error">' + (err && err.message ? err.message : String(err)) + "</p>";
+        host.innerHTML = '<p class="boot-msg error">介绍页没能加载出来。请检查网络后刷新；' +
+          '若是直接双击本地文件打开，请改从 DeskTidy 主窗口「帮助」进入，或打开同目录的 desktidy.html。</p>';
       }
     }
 
-    document.querySelectorAll(".product-tabs [role='tab']").forEach((btn) => {
+    const tabBtns = Array.from(document.querySelectorAll(".product-tabs [role='tab']"));
+    tabBtns.forEach((btn, i) => {
       btn.addEventListener("click", () => {
         switchProduct(btn.getAttribute("data-product"), "top", true);
+      });
+      btn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" &&
+            e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        e.preventDefault();
+        const dir = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1 : -1;
+        const next = tabBtns[(i + dir + tabBtns.length) % tabBtns.length];
+        next.focus();
+        switchProduct(next.getAttribute("data-product"), "top", true);
       });
     });
 

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-TJBpcBLOjYDJr4FLLRipNOPaXogZIunPkxsYTveUXLY='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-TbkSdEq3c3Wnlx87b9yDfqw7e6uSaInfwlsI03x+n3Q='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
@@ -44,12 +44,18 @@
     --shadow-lg: 0 18px 48px rgba(31, 46, 61, 0.22);
   }
   * { box-sizing: border-box; }
+  /* 首帧守卫：宿主主题注入前页面是浅色默认值，若表面带过渡，注入瞬间
+     会从浅到深淡入闪烁。首次 applyUiTheme 后（或 800ms 兜底）才启用过渡，
+     之后用户切主题仍平滑。 */
+  html:not(.theme-ready) *, html:not(.theme-ready) *::before,
+  html:not(.theme-ready) *::after { transition: none !important; }
   html, body {
     margin: 0; height: 100%;
     -webkit-font-smoothing: antialiased;
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     background: var(--window);
     color: var(--text);
+    transition: background 140ms ease, color 140ms ease;
     font-size: 13px;
   }
   #app { display: flex; height: 100%; }
@@ -57,6 +63,7 @@
     width: 200px; flex-shrink: 0;
     background: var(--sidebar);
     border-right: 1px solid var(--sidebar-line);
+    transition: background 140ms ease, border-color 140ms ease;
     padding: 16px 12px 12px;
     display: flex; flex-direction: column; gap: 16px;
   }
@@ -94,14 +101,19 @@
     margin-top: 2px;
   }
   .brand-ver {
-    color: var(--sidebar-muted); font-size: 12px; margin-top: 2px;
+    color: var(--sidebar-muted);
+    color: color-mix(in srgb, var(--sidebar-muted) 82%, var(--sidebar-text));
+    font-size: 12px; margin-top: 2px;
+    min-height: 15px; font-variant-numeric: tabular-nums;
   }
   .nav-list { display: flex; flex-direction: column; gap: 2px; flex: 1; padding: 6px 0; }
   .nav {
     display: flex; align-items: center; gap: 8px;
     border: 0; background: transparent; text-align: left;
     padding: 8px 12px; border-radius: 10px; cursor: pointer;
-    color: var(--sidebar-muted); font: inherit; font-size: 13px;
+    color: var(--sidebar-muted);
+    color: color-mix(in srgb, var(--sidebar-muted) 82%, var(--sidebar-text));
+    font: inherit; font-size: 13px;
     margin: 0 2px;
     transition: background 140ms ease, color 140ms ease;
   }
@@ -112,7 +124,7 @@
   .nav.active {
     background: var(--sidebar-active);
     box-shadow: inset 3px 0 0 var(--accent);
-    color: var(--nav-active);
+    color: var(--accent-hover, var(--nav-active));
     font-weight: 700;
   }
   .nav.active:hover { background: var(--sidebar-active); }
@@ -153,7 +165,13 @@
     display: none; align-items: center; justify-content: center;
     padding: 24px;
   }
-  .toc-overlay.on { display: flex; }
+  .toc-overlay.on { display: flex; animation: overlayIn 140ms ease; }
+  .toc-overlay.on .toc-panel { animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes mistIn {
+    from { opacity: 0; transform: translateY(8px) scale(0.96); }
+    to { opacity: 1; transform: none; }
+  }
   .toc-panel {
     width: min(720px, 100%); max-height: min(80vh, 640px);
     background: var(--card); border-radius: 16px;
@@ -176,7 +194,7 @@
     width: 28px; height: 28px; flex-shrink: 0;
     border: 0; background: transparent; cursor: pointer; font-size: 16px; line-height: 1;
     color: var(--muted); padding: 0; border-radius: 8px;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .toc-close:hover { background: var(--hover); }
   .toc-body { overflow-y: auto; padding: 12px 20px 20px; }
@@ -191,21 +209,38 @@
     border: 1px solid var(--border); background: var(--card);
     height: 28px; padding: 0 12px; border-radius: 8px; cursor: pointer;
     font: inherit; font-size: 13px; color: var(--text);
-    transition: all 140ms;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .toc-item:hover {
     border-color: var(--primary);
     background: var(--accent-soft);
     color: var(--accent-hover);
   }
+  /* Round-5: TOC search also indexes the setting labels inside each
+     group; the matched label rides along as a muted suffix and the hit
+     itself is highlighted (same mark language as file search). */
+  .toc-item mark {
+    background: var(--accent-soft); color: var(--accent-hover);
+    border-radius: 2px; padding: 0 1px; font-weight: 700;
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .toc-item .toc-hit { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  .toc-item:hover .toc-hit { color: var(--accent-hover); }
+  .toc-count {
+    flex: none; font-size: 12px; color: var(--muted);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
   .toc-empty { padding: 28px 16px; text-align: center; color: var(--faint); font-size: 13px; }
+  .card { scroll-margin-top: 12px; }
 
   .nav.active svg {
     stroke: var(--nav-active);
   }
   .help-btn {
     border: 0; background: transparent; text-align: left;
-    color: var(--sidebar-muted); font: inherit; font-size: 13px;
+    color: var(--sidebar-muted);
+    color: color-mix(in srgb, var(--sidebar-muted) 82%, var(--sidebar-text));
+    font: inherit; font-size: 13px;
     /* Align with the nav text column (12 pad + 18 icon + 8 gap). */
     margin: 0 2px; padding: 8px 12px 8px 38px; border-radius: 10px; cursor: pointer;
     transition: background 140ms ease, color 140ms ease;
@@ -217,6 +252,8 @@
   .main {
     flex: 1; overflow: auto; background: var(--content);
     padding: 20px 28px 28px;
+    scrollbar-gutter: stable;
+    transition: background 140ms ease;
   }
   .page-header { margin-bottom: 18px; }
   .page-title {
@@ -227,7 +264,8 @@
     margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45;
   }
   .panel { display: none; }
-  .panel.active { display: block; }
+  .panel.active { display: block; animation: panelIn 140ms ease; }
+  @keyframes panelIn { from { opacity: 0; } to { opacity: 1; } }
   .card {
     position: relative;
     background: var(--card);
@@ -237,7 +275,7 @@
     margin-bottom: 14px;
     overflow: visible;
     box-shadow: var(--shadow-sm);
-    transition: box-shadow 140ms ease, border-color 140ms ease;
+    transition: box-shadow 140ms ease, border-color 140ms ease, background 140ms ease;
   }
   .card h3 {
     margin: 0; font-size: 15px; font-weight: 600; color: var(--text); letter-spacing: -0.1px;
@@ -265,7 +303,7 @@
   .item:last-child { border-bottom: 0; }
   .item:hover { background: var(--hover); color: var(--text); }
   .item.sel {
-    background: var(--accent-soft); color: var(--nav-active); font-weight: 700;
+    background: var(--accent-soft); color: var(--accent-hover, var(--nav-active)); font-weight: 700;
     box-shadow: inset 3px 0 0 var(--accent);
   }
   .item.sel:hover { background: var(--accent-soft); }
@@ -299,7 +337,14 @@
   button.btn:hover {
     background: var(--accent-soft); border-color: var(--accent); color: var(--accent-hover);
   }
-  button.btn:active { transform: scale(0.975); }
+  button.btn:active:not(:disabled) { transform: scale(0.98); }
+  .nav:active, .help-btn:active { background: var(--sidebar-active); }
+  .subtabs button:active { transform: scale(0.98); }
+  .icon-btn:active:not(:disabled) { transform: scale(0.94); }
+  .toc-item:active { transform: scale(0.97); }
+  .toc-close:active, .ext-sheet-close:active { transform: scale(0.92); }
+  .ext-card:active { transform: translateY(0); }
+  .page-row:active, .fence-tile:active, .pet-char-card:active { transform: scale(0.995); }
   button.btn.primary {
     background: var(--primary); border: 1px solid transparent; color: #fff;
     font-weight: 600; font-size: 13px; padding: 7px 18px; border-radius: 999px;
@@ -310,14 +355,18 @@
     box-shadow: 0 4px 12px rgba(79, 126, 196, 0.32);
   }
   button.btn.danger {
-    color: var(--danger); border-color: rgba(216, 57, 49, 0.28); background: var(--danger-soft);
+    color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text));
+    border-color: rgba(216, 57, 49, 0.28); background: var(--danger-soft);
   }
   button.btn.danger:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--danger-hover); }
   button.btn:disabled { opacity: 0.45; cursor: default; transform: none; box-shadow: none; }
   button.btn:disabled:hover { background: var(--card-sub); border-color: var(--border); color: var(--text); }
   button.btn.primary:disabled:hover { background: var(--primary); border-color: transparent; color: #fff; }
-  button.btn.danger:disabled:hover { background: var(--danger-soft); border-color: rgba(216, 57, 49, 0.28); color: var(--danger); }
-  .toggles { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  button.btn.danger:disabled:hover { background: var(--danger-soft); border-color: rgba(216, 57, 49, 0.28);
+    color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
+  /* Negative side margins pull the switch column flush with card
+     text; the hover plate keeps its 8px breathing room. */
+  .toggles { display: flex; flex-direction: column; gap: 8px; margin: 10px -8px 0; }
   .toggle {
     display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;
     color: var(--text); font-size: 13px; padding: 6px 8px; border-radius: 8px;
@@ -353,15 +402,19 @@
     border-radius: 12px; padding: 10px 14px;
     box-shadow: var(--shadow-sm);
   }
-  .kpi .value { font-size: 22px; font-weight: 700; color: var(--text); line-height: 1.1; }
+  .kpi .value { font-size: 22px; font-weight: 700; color: var(--text); line-height: 1.1; font-variant-numeric: tabular-nums; }
   .kpi .label { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .kpi .tile { transition: background 140ms ease, border-color 140ms ease; }
+  /* 待归入是可行动数：>0 时强调，=0 回到中性，不与已在分区抢层级。 */
+  .kpi .tile.has-pending { border-color: var(--accent-border, var(--border-hover)); }
+  .kpi .tile.has-pending .value { color: var(--accent-hover, var(--nav-active)); }
   .page-header-row {
     display: flex; align-items: flex-start; gap: 10px; margin-bottom: 18px;
   }
   .page-header-row .page-header { margin-bottom: 0; flex: 1; }
   .page-badge {
     margin-top: 4px; padding: 2px 8px; border-radius: 999px;
-    background: var(--accent-soft); color: var(--nav-active); font-size: 11px; font-weight: 700;
+    background: var(--accent-soft); color: var(--accent-hover, var(--nav-active)); font-size: 11px; font-weight: 700;
     white-space: nowrap;
   }
   .card-head {
@@ -392,9 +445,9 @@
   }
   .org-preview-panel .pins li {
     padding: 8px 10px; border-radius: 8px; font-size: 12px; color: var(--text);
-    border-bottom: 1px solid var(--border);
+    background: var(--card); margin-bottom: 6px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .org-preview-panel .pins li:nth-child(even) { background: var(--card); }
   .org-preview-panel .empty-hint { color: var(--muted); font-size: 12px; margin: 0; }
   .files-table {
     width: 100%; border-collapse: collapse; font-size: 13px;
@@ -412,6 +465,9 @@
   }
   .files-table td {
     padding: 8px 10px; border-bottom: 1px solid var(--border); color: var(--text);
+  }
+  .files-table td:nth-child(3), .files-table th:nth-child(3) {
+    text-align: right; font-variant-numeric: tabular-nums;
   }
   .files-table tr:nth-child(even) td { background: var(--card-sub); }
   .files-table tr:hover td { background: var(--accent-soft); }
@@ -469,8 +525,8 @@
   .hk-row .hk-chord:focus {
     border-color: var(--accent); background: var(--accent-soft);
   }
-  .hk-row .hk-chord.listening { border-style: solid; color: var(--danger); }
-  .hk-row .hk-status { font-size: 12px; color: var(--danger); }
+  .hk-row .hk-chord.listening { border-style: solid; color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
+  .hk-row .hk-status { font-size: 12px; color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
   .hk-row .btn { min-height: 28px; height: 28px; padding: 0 12px; }
   .subtabs {
     display: flex; gap: 4px; margin-bottom: 20px; flex-wrap: wrap;
@@ -492,9 +548,9 @@
   }
   .subtabs button.on:hover { background: var(--card); }
   .subpanel { display: none; }
-  .subpanel.on { display: block; }
+  .subpanel.on { display: block; animation: panelIn 140ms ease; }
   .ext-sub { display: none; }
-  .ext-sub.on { display: block; }
+  .ext-sub.on { display: block; animation: panelIn 140ms ease; }
   .pet-char-grid {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px; margin-top: 8px;
@@ -506,10 +562,10 @@
   }
   .pet-char-card:hover { background: var(--hover); border-color: var(--border-hover); }
   .pet-char-card.on {
-    /* 选中框用 inset 阴影而非加粗边框：边框 1px→2px 会让卡内
-       内容抖 1px（审计 #11）。 */
+    /* Selected = accent border + soft fill (nav/item family);
+       no inset ring — with the focus outline it read as a
+       double frame. Border stays 1px so content never jitters. */
     border-color: var(--accent); background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent);
   }
   .pet-char-card.on:hover { background: var(--accent-soft); }
   .pet-char-card .pc-top {
@@ -781,7 +837,8 @@
     background: rgba(15, 23, 42, 0.45); align-items: center; justify-content: center;
     padding: 24px;
   }
-  .fence-dlg-mask.on { display: flex; }
+  .fence-dlg-mask.on { display: flex; animation: overlayIn 140ms ease; }
+  .fence-dlg-mask.on .fence-dlg { animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1); }
   .fence-dlg {
     width: min(420px, 100%); background: var(--card); border-radius: 16px;
     border: 1px solid var(--border); box-shadow: var(--shadow-lg);
@@ -944,7 +1001,7 @@
   .snap-meta-chips .snap-chip {
     display: inline-flex; align-items: center; gap: 4px;
     padding: 2px 9px; border-radius: 999px;
-    background: var(--accent-soft); color: var(--nav-active);
+    background: var(--accent-soft); color: var(--accent-hover, var(--nav-active));
     border: 1px solid transparent;
     font-size: 11px; font-weight: 700; line-height: 1.55; white-space: nowrap;
   }
@@ -960,7 +1017,8 @@
     align-items: center; justify-content: center;
     padding: 24px;
   }
-  .snap-preview-overlay.show { display: flex; }
+  .snap-preview-overlay.show { display: flex; animation: overlayIn 140ms ease; }
+  .snap-preview-overlay.show .snap-preview-card { animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1); }
   .snap-preview-card {
     background:
       radial-gradient(120% 60% at 90% -10%, var(--accent-soft) 0%, transparent 55%),
@@ -988,7 +1046,7 @@
     flex-shrink: 0; width: 30px; height: 30px; border-radius: 999px;
     border: 1px solid var(--border); background: var(--card); color: var(--muted);
     font-size: 16px; line-height: 1; cursor: pointer; padding: 0;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .snap-preview-card .snap-preview-x:hover {
     background: var(--accent-soft); border-color: var(--accent);
@@ -1030,7 +1088,7 @@
     border-radius: 999px; padding: 0 16px;
     font: inherit; font-size: 12.5px; font-weight: 700;
     cursor: pointer; min-height: 30px; height: 30px;
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   .snap-preview-pages button:hover { color: var(--accent-hover); }
   .snap-preview-pages button.on {
@@ -1105,6 +1163,7 @@
   }
   #page-extensions .hk-chord.listening {
     border-style: solid; color: var(--danger) !important;
+    color: color-mix(in srgb, var(--danger) 78%, var(--text)) !important;
   }
   .wl-list {
     border: 1px solid var(--border); border-radius: 12px; background: var(--card);
@@ -1116,7 +1175,7 @@
   }
   .wl-item:last-child { border-bottom: 0; }
   .wl-item:hover { background: var(--accent-soft); }
-  .wl-item.sel { background: var(--accent-soft); color: var(--nav-active); font-weight: 700; }
+  .wl-item.sel { background: var(--accent-soft); color: var(--accent-hover, var(--nav-active)); font-weight: 700; }
   .wl-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12px; }
   #page-extensions .card .row { margin-top: 10px; }
   #page-extensions .card .toggles + .field-row { margin-top: 10px; }
@@ -1133,7 +1192,7 @@
   .ext-card {
     border-radius: 16px; cursor: pointer;
     display: flex; flex-direction: column;
-    transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease;
+    transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease, background 140ms ease;
   }
   .ext-card:hover { transform: translateY(-2px); border-color: var(--border-hover); box-shadow: var(--shadow-md); }
   /* is-off reads via muted title/desc/icon + badge + switch; no whole-card
@@ -1166,7 +1225,7 @@
   .ext-card:has(.ext-state-src:checked) .ext-badge .off,
   .ext-sheet-head:has(.ext-mirror:checked) .ext-badge .off { display: none; }
   .ext-badge.always {
-    background: var(--accent-soft); color: var(--nav-active); border-color: transparent;
+    background: var(--accent-soft); color: var(--accent-hover, var(--nav-active)); border-color: transparent;
   }
   .ext-switch { padding: 2px; margin: -2px -2px 0 0; flex-shrink: 0; }
   .ext-switch:hover { background: transparent; }
@@ -1179,6 +1238,12 @@
     gap: 10px; font-size: 12px; line-height: 1.4; }
   .ext-sum-row[hidden] { display: none; }
   .ext-sum-key { color: var(--faint); overflow-wrap: anywhere; }
+  .ext-sum-val.acct-on::before, .ext-sum-val.acct-locked::before {
+    content: ''; display: inline-block; width: 7px; height: 7px;
+    border-radius: 50%; margin-right: 6px; vertical-align: 1px;
+  }
+  .ext-sum-val.acct-on::before { background: var(--success); }
+  .ext-sum-val.acct-locked::before { background: var(--warn); }
   .ext-sum-val { min-width: 0; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ext-card-foot { margin-top: auto; padding-top: 10px; display: flex; justify-content: flex-end; }
@@ -1191,7 +1256,8 @@
     display: none; align-items: center; justify-content: center;
     padding: 24px;
   }
-  .ext-overlay.on { display: flex; }
+  .ext-overlay.on { display: flex; animation: overlayIn 140ms ease; }
+  .ext-overlay.on .ext-sheet { animation: mistIn 160ms cubic-bezier(0.16, 1, 0.3, 1); }
   .ext-sheet {
     width: min(620px, 100%); max-height: min(88vh, 760px);
     background: var(--card); border: 1px solid var(--border); border-radius: 18px;
@@ -1223,6 +1289,18 @@
     padding: 12px 20px; border-top: 1px solid var(--border);
   }
   .ext-sheet-foot .hint { flex: 1; margin: 0; }
+  @media (max-width: 720px) {
+    .sidebar { width: 64px; padding: 14px 8px 10px; }
+    .brand { justify-content: center; padding-bottom: 8px; }
+    .brand > div:not(.brand-mark), .nav span { display: none; }
+    .nav { justify-content: center; padding: 9px 0; }
+    .help-btn { padding: 8px 0; margin-left: 0; margin-right: 0;
+      text-align: center; font-size: 10.5px; line-height: 1.35;
+      white-space: nowrap; }
+    .kpi { flex-wrap: wrap; }
+    .kpi .tile { flex: 1 1 30%; min-width: 96px; }
+    .kpi .label { white-space: nowrap; }
+  }
   @media (max-width: 640px) {
     .ext-overlay { padding: 12px; }
     .ext-sheet-body .field-row { flex-wrap: wrap; }
@@ -1259,6 +1337,18 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea { border: 1px solid ButtonText; }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
@@ -1311,35 +1401,35 @@
       <div>
         <div class="brand-title">DeskTidy<span class="dev-badge" id="brand-dev-badge" hidden>DEV</span></div>
         <div class="brand-tag">DESK · TIDY</div>
-        <div class="brand-ver" id="brand-ver">…</div>
+        <div class="brand-ver" id="brand-ver"></div>
       </div>
     </div>
     <div class="nav-list">
-      <button class="nav active" data-page="organize">
+      <button class="nav active" data-page="organize" title="整理" data-i18n-title="nav_organize">
         <svg viewBox="0 0 18 18"><path d="M3 5h12M4.5 9h9M6 13h6"/></svg>
         <span data-i18n="nav_organize">整理</span>
       </button>
-      <button class="nav" data-page="fences">
+      <button class="nav" data-page="fences" title="桌面分区" data-i18n-title="nav_fences">
         <svg viewBox="0 0 18 18"><rect x="3" y="4" width="12" height="4" rx="1.5"/><rect x="3" y="10" width="12" height="4" rx="1.5"/></svg>
         <span data-i18n="nav_fences">桌面分区</span>
       </button>
-      <button class="nav" data-page="snapshot">
+      <button class="nav" data-page="snapshot" title="布局快照" data-i18n-title="nav_snapshot">
         <svg viewBox="0 0 18 18"><rect x="3" y="4" width="12" height="11" rx="2"/><path d="M3 7h12"/><circle cx="9" cy="11" r="1.5"/></svg>
         <span data-i18n="nav_snapshot">布局快照</span>
       </button>
-      <button class="nav" data-page="pet">
+      <button class="nav" data-page="pet" title="桌面宠物" data-i18n-title="nav_pet">
         <svg viewBox="0 0 18 18"><circle cx="9" cy="8" r="3.2"/><path d="M5.2 5.2c-.8-1.2.2-2.6 1.5-2.1M12.8 5.2c.8-1.2-.2-2.6-1.5-2.1M4.5 8.8c-1.4-.2-2.2 1.4-1.2 2.2M13.5 8.8c1.4-.2 2.2 1.4 1.2 2.2"/><path d="M5.5 13.5c1.2 1.6 5.8 1.6 7 0"/></svg>
         <span data-i18n="nav_pet">桌面宠物</span>
       </button>
-      <button class="nav" data-page="extensions">
+      <button class="nav" data-page="extensions" title="扩展功能" data-i18n-title="nav_extensions">
         <svg viewBox="0 0 18 18"><rect x="3" y="3" width="5" height="5" rx="1.5"/><rect x="10" y="3" width="5" height="5" rx="1.5"/><rect x="3" y="10" width="5" height="5" rx="1.5"/><path d="M11.5 11.5h3M13 10v3"/></svg>
         <span data-i18n="nav_extensions">扩展功能</span>
       </button>
-      <button class="nav" data-page="settings">
+      <button class="nav" data-page="settings" title="设置" data-i18n-title="nav_settings">
         <svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="2.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.2 4.2l1.4 1.4M12.4 12.4l1.4 1.4M13.8 4.2l-1.4 1.4M5.6 12.4l-1.4 1.4"/></svg>
         <span data-i18n="nav_settings">设置</span>
       </button>
-      <button class="nav" data-page="admin" id="nav-admin" hidden>
+      <button class="nav" data-page="admin" id="nav-admin" title="账号管理" data-i18n-title="nav_admin" hidden>
         <svg viewBox="0 0 18 18"><circle cx="9" cy="6" r="2.6"/><path d="M4 15c0-2.5 2.2-4 5-4s5 1.5 5 4"/><path d="M13.5 3.5l1 1M14.5 3.5l-1 1"/></svg>
         <span data-i18n="nav_admin">账号管理</span>
       </button>
@@ -1356,7 +1446,7 @@
         </div>
       </div>
       <div class="kpi" id="org-kpi">
-        <div class="tile"><div class="value" id="kpi-pending">0</div><div class="label" data-i18n="org_unfiled">未归入</div></div>
+        <div class="tile" id="kpi-pending-tile"><div class="value" id="kpi-pending">0</div><div class="label" data-i18n="org_unfiled">未归入</div></div>
         <div class="tile"><div class="value" id="kpi-organized">0</div><div class="label" data-i18n="org_in_fences">已在分区</div></div>
         <div class="tile"><div class="value" id="kpi-total">0</div><div class="label" data-i18n="org_total">桌面合计</div></div>
       </div>
@@ -1419,7 +1509,7 @@
             <label class="field-inline" style="margin-left:0.6rem;display:inline-flex;align-items:center;gap:0.35rem">
               <span class="hint" style="margin:0" data-i18n="fence_page_display">分页显示</span>
               <select id="ext_page_display_mode" title="二选一：在宠物身旁显示气泡簇 Dock，或在屏幕右侧显示灵动岛" data-i18n-title="fence_page_display_title">
-                <option value="pet" data-i18n="fence_page_display_pet">宠物气泡</option>
+                <option value="pet" data-i18n="fence_page_display_pet">宠物气泡簇</option>
                 <option value="edge" data-i18n="fence_page_display_edge">右侧灵动岛</option>
               </select>
             </label>
@@ -1428,7 +1518,7 @@
         <div class="global-style-row">
           <div class="global-style-head">
             <span class="global-style-label" data-i18n="theme_label">成套主题</span>
-            <p class="hint" data-i18n="theme_hint">六套主题 + 跟随壁纸，一套同时覆盖分区、灵动岛与宠物 Dock；悬停在下方卡片预览，点击应用并同步设置页强调色</p>
+            <p class="hint" data-i18n="theme_hint">六套主题 + 跟随壁纸，整套联动分区、气泡簇 / 灵动岛、菜单与验证器；悬停卡片预览，点击应用，设置页强调色随之切换</p>
           </div>
           <div id="global-style-chips" class="ft-chips"></div>
         </div>
@@ -1508,7 +1598,7 @@
         <div class="field-row">
           <span class="label" data-i18n="pet_size">宠物大小</span>
           <input type="range" id="ext_pet_scale" min="50" max="160" step="5" value="100" style="flex:1" />
-          <span id="ext_pet_scale_lbl" class="hint" style="margin:0;min-width:3rem">100%</span>
+          <span id="ext_pet_scale_lbl" class="hint" style="margin:0;min-width:3rem;text-align:right;font-variant-numeric:tabular-nums">100%</span>
         </div>
         <div class="group" data-i18n="pet_choose">选择宠物形象</div>
         <div id="pet-char-grid" class="pet-char-grid"></div>
@@ -1649,7 +1739,7 @@
             <div class="ext-sheet-desc" data-i18n="ext_totp_desc_local">两步验证码，本机加密保存</div>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_totp_widget_card" data-i18n-aria="ext_totp_enable" aria-label="启用" /></label>
-          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">×</button>
         </div>
         <div class="ext-sheet-body">
           <div class="group" id="totp_account_group" data-i18n="ext_grp_account" hidden>账号与同步</div>
@@ -1677,7 +1767,7 @@
             <div class="ext-sheet-desc" data-i18n="ext_ssh_desc_local">独立进程终端，主机本机加密保存</div>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_ssh_terminal" data-i18n-aria="ext_ssh_enable" aria-label="启用" /></label>
-          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">×</button>
         </div>
         <div class="ext-sheet-body">
           <div class="group" data-i18n="ext_grp_entry">入口与连接</div>
@@ -1700,7 +1790,7 @@
             <div class="ext-sheet-desc" data-i18n="ext_desknote_desc">本地优先的笔记与文档</div>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_notepad" data-i18n-aria="ext_desknote_enable" aria-label="启用" /></label>
-          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">×</button>
         </div>
         <div class="ext-sheet-body">
           <div class="group" data-i18n="ext_grp_folder">文件夹与快捷方式</div>
@@ -1726,7 +1816,7 @@
             <div class="ext-sheet-desc" data-i18n="ext_shot_desc">截图、标注与贴图</div>
           </div>
           <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
-          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">×</button>
         </div>
         <div class="ext-sheet-body">
           <div class="group" data-i18n="ext_grp_pin">贴图</div>
@@ -1762,7 +1852,7 @@
             <div class="ext-sheet-desc" data-i18n="ext_record_desc">录制屏幕，可带麦克风</div>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_record_enabled" data-i18n-aria="ext_record_enable" aria-label="启用" /></label>
-          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">×</button>
         </div>
         <div class="ext-sheet-body">
           <div class="group" data-i18n="ext_grp_display_quality">显示与画质</div>
@@ -1812,7 +1902,7 @@
             <div class="ext-sheet-desc" data-i18n="ext_search_desc">全盘快速查找文件</div>
           </div>
           <span class="ext-badge always" data-i18n="ext_badge_always">常开</span>
-          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">×</button>
         </div>
         <div class="ext-sheet-body">
           <div class="group" data-i18n="ext_grp_hotkeys">快捷键</div>
@@ -1847,7 +1937,7 @@
             <div class="ext-sheet-desc" data-i18n="ext_calc_desc">随手算，灵动岛直达</div>
           </div>
           <label class="toggle ext-switch"><input type="checkbox" class="ext-mirror" data-mirror-for="ext_calc_enabled" data-i18n-aria="ext_calc_enable" aria-label="启用" /></label>
-          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">✕</button>
+          <button type="button" class="ext-sheet-close" data-ext-close data-i18n-aria="ext_close" aria-label="关闭">×</button>
         </div>
         <div class="ext-sheet-body">
           <div class="group" data-i18n="ext_grp_display">显示</div>
@@ -1893,7 +1983,7 @@
           <div class="row" style="margin-top:10px; align-items:center; gap:12px">
             <button class="btn" data-act="updates" title="联网查询 GitHub Releases 是否有新版本" data-i18n-title="set_check_updates_title" data-i18n="set_check_updates">检查更新</button>
             <button class="btn" data-act="export_log" title="导出完整运行日志与环境信息到文件，便于反馈问题" data-i18n-title="set_export_log_title" data-i18n="set_export_log">导出系统日志</button>
-            <span class="hint" id="settings-app-ver" style="margin:0">当前版本 …</span>
+            <span class="hint" id="settings-app-ver" style="margin:0"></span>
             <span class="hint" id="settings-update-status" style="margin:0; color:var(--accent-hover);" aria-live="polite"></span>
           </div>
           <p class="hint" data-i18n="set_tray_hint">关闭窗口后自动驻留系统托盘（托盘菜单可退出）；启动时自动检查更新，也可随时点「检查更新」手动查询。</p>
@@ -2062,8 +2152,9 @@
     <div class="toc-panel">
       <div class="toc-head">
         <h3 data-i18n="toc_all">全部设置</h3>
-        <input class="toc-search" id="toc-search" type="search" placeholder="搜索设置项…" data-i18n-placeholder="toc_search_ph" />
-        <button class="toc-close" id="toc-close" title="关闭" data-i18n-title="common_close">×</button>
+        <input class="toc-search" id="toc-search" type="search" placeholder="搜索设置项…" data-i18n-placeholder="toc_search_ph" data-i18n-aria="toc_search_ph" aria-label="搜索设置项…" />
+        <span class="toc-count" id="toc-count" role="status" aria-live="polite"></span>
+        <button class="toc-close" id="toc-close" title="关闭" aria-label="关闭" data-i18n-title="common_close" data-i18n-aria="common_close">×</button>
       </div>
       <div class="toc-body" id="toc-body"></div>
     </div>
@@ -2241,7 +2332,7 @@
     const first = stem === 'glass' ? 'liquid_glass' : stem;
     const alt = stem === 'glass' ? 'glass' : '';
     return '<span class="ft-pv-ornament">' + dot +
-      '<img class="ft-pv-ornament-img" alt="" draggable="false" ' +
+      '<img class="ft-pv-ornament-img" alt="" draggable="false" decoding="async" ' +
       'src="../ornaments/' + first + '_60.png"' +
       (alt ? ' data-alt="../ornaments/' + alt + '_60.png"' : '') +
       ' /></span>';
@@ -2580,11 +2671,11 @@
       "ext_sum_save": "保存到",
       "ext_sum_scope": "范围",
       "ext_sum_not_signed": "未登录 · 仅本机",
-      "ext_sum_entry_both": "宠物气泡 · 灵动岛",
-      "ext_sum_entry_bubble": "宠物气泡",
+      "ext_sum_entry_both": "气泡簇 · 灵动岛",
+      "ext_sum_entry_bubble": "气泡簇",
       "ext_sum_ssh_pwd": "不保存 · 连接时输入 / 密钥 / Agent",
       "ext_sum_entry_island_tray": "灵动岛 · 托盘",
-      "ext_sum_entry_bubble_tray": "宠物气泡 · 托盘",
+      "ext_sum_entry_bubble_tray": "气泡簇 · 托盘",
       "ext_sum_entry_tray": "托盘",
       "ext_sum_entry_off": "未启用",
       "ext_sum_shortcut_desktop": "仅桌面",
@@ -2614,7 +2705,7 @@
       "rules_save": "保存整理规则",
       "rules_save_hint": "修改后自动保存（失焦 / 回车 / 停顿片刻），也可点保存立即生效；白名单增删即时生效。",
       "theme_label": "成套主题",
-      "theme_hint": "六套主题 + 跟随壁纸，一套同时覆盖分区、灵动岛与宠物 Dock；悬停在下方卡片预览，点击应用并同步设置页强调色",
+      "theme_hint": "六套主题 + 跟随壁纸，整套联动分区、气泡簇 / 灵动岛、菜单与验证器；悬停卡片预览，点击应用，设置页强调色随之切换",
       "common_refresh": "刷新",
       "common_close": "关闭",
       "common_cancel": "取消",
@@ -2648,6 +2739,7 @@
       "toc_all_title": "查看全部设置项的位置",
       "toc_search_ph": "搜索设置项…",
       "toc_empty": "没有匹配的设置项",
+      "toc_count": "{n} 项",
       "doc_title": "DeskTidy 设置",
       "org_unfiled": "未归入",
       "org_in_fences": "已在分区",
@@ -2674,7 +2766,7 @@
       "fence_collapse_expand_title": "一键折叠/展开当前页所有分区",
       "fence_page_display": "分页显示",
       "fence_page_display_title": "二选一：在宠物身旁显示气泡簇 Dock，或在屏幕右侧显示灵动岛",
-      "fence_page_display_pet": "宠物气泡",
+      "fence_page_display_pet": "宠物气泡簇",
       "fence_page_display_edge": "右侧灵动岛",
       "fence_pages_col": "分页",
       "fence_quick_folders": "快捷文件夹",
@@ -2949,11 +3041,11 @@
       "ext_sum_save": "Save to",
       "ext_sum_scope": "Scope",
       "ext_sum_not_signed": "Not signed in · This PC only",
-      "ext_sum_entry_both": "Pet bubble · Island",
-      "ext_sum_entry_bubble": "Pet bubble",
+      "ext_sum_entry_both": "Bubble cluster · Island",
+      "ext_sum_entry_bubble": "Bubble cluster",
       "ext_sum_ssh_pwd": "Not saved · entered at connect / key / agent",
       "ext_sum_entry_island_tray": "Island · Tray",
-      "ext_sum_entry_bubble_tray": "Pet bubble · Tray",
+      "ext_sum_entry_bubble_tray": "Bubble cluster · Tray",
       "ext_sum_entry_tray": "Tray",
       "ext_sum_entry_off": "Disabled",
       "ext_sum_shortcut_desktop": "Desktop only",
@@ -2983,7 +3075,7 @@
       "rules_save": "Save organize rules",
       "rules_save_hint": "Changes save automatically (on blur / Enter / brief pause); or click Save to apply now. Whitelist add/remove applies immediately.",
       "theme_label": "Theme bundle",
-      "theme_hint": "Six themes + Wallpaper; one bundle covers fences, the island and the pet Dock. Hover to preview below, click to apply (settings accent follows)",
+      "theme_hint": "Six themes + Wallpaper, applied as one bundle across fences, the bubble cluster / island, menus and the authenticator. Hover a card to preview, click to apply; the settings accent follows",
       "common_refresh": "Refresh",
       "common_close": "Close",
       "common_cancel": "Cancel",
@@ -3017,6 +3109,7 @@
       "toc_all_title": "See where every setting lives",
       "toc_search_ph": "Search settings…",
       "toc_empty": "No matching settings",
+      "toc_count": "{n} items",
       "doc_title": "DeskTidy Settings",
       "org_unfiled": "Unfiled",
       "org_in_fences": "In fences",
@@ -3515,6 +3608,7 @@
   }
 
   let _fenceEditIndex = -1;
+  let _fenceEditReturnFocus = null;
   function openFenceEdit(card) {
     const mask = document.getElementById('fence-edit-mask');
     const nameEl = document.getElementById('fence-edit-name');
@@ -3528,13 +3622,20 @@
     const kinds = Array.isArray(card.organize_kinds) ? card.organize_kinds.map(String) : [];
     iconEl.checked = kinds.indexOf('icon') >= 0;
     fileEl.checked = kinds.indexOf('file') >= 0;
+    _fenceEditReturnFocus = document.activeElement;
     mask.classList.add('on');
     setTimeout(() => { try { nameEl.focus(); nameEl.select(); } catch (e) {} }, 0);
   }
   function closeFenceEdit() {
     const mask = document.getElementById('fence-edit-mask');
+    const wasOn = !!(mask && mask.classList.contains('on'));
     if (mask) mask.classList.remove('on');
     _fenceEditIndex = -1;
+    if (wasOn && _fenceEditReturnFocus &&
+        document.contains(_fenceEditReturnFocus)) {
+      try { _fenceEditReturnFocus.focus({ preventScroll: true }); } catch (e) {}
+    }
+    _fenceEditReturnFocus = null;
   }
   function saveFenceEdit() {
     if (_fenceEditIndex < 0) { closeFenceEdit(); return; }
@@ -4014,10 +4115,16 @@
     });
   }
 
+  let snapPreviewReturnFocus = null;
   function hideSnapPreview() {
     const ov = document.getElementById('snap-preview-overlay');
+    const wasShown = !!(ov && ov.classList.contains('show'));
     if (ov) ov.classList.remove('show');
     state._snap_preview_index = -1;
+    if (wasShown && snapPreviewReturnFocus) {
+      try { snapPreviewReturnFocus.focus({ preventScroll: true }); } catch (e) {}
+    }
+    snapPreviewReturnFocus = null;
   }
 
   function showSnapPreview(index) {
@@ -4088,7 +4195,12 @@
     }
     paintSnapThumb(thumb, it, true, state._snap_preview_page);
     const ov = document.getElementById('snap-preview-overlay');
-    if (ov) ov.classList.add('show');
+    if (ov && !ov.classList.contains('show')) {
+      snapPreviewReturnFocus = document.activeElement;
+      ov.classList.add('show');
+      const x = document.getElementById('snap-preview-x');
+      if (x) x.focus();
+    }
     // 布局完成后再量一次 thumb，letterbox 才准。
     requestAnimationFrame(() => {
       if (state._snap_preview_index === index) {
@@ -4406,9 +4518,10 @@
       row.className = 'pf-row';
       row.innerHTML =
         '<div class="pf-body"><div class="pf-name"></div><div class="pf-path"></div></div>' +
-        '<button type="button" class="icon-btn danger" data-pf-del title="' + tx('common_delete') + '">✕</button>';
+        '<button type="button" class="icon-btn danger" data-pf-del title="' + tx('common_delete') + '">×</button>';
       row.querySelector('.pf-name').textContent = it.name || tx('common_folder');
       row.querySelector('.pf-path').textContent = it.path || '';
+      row.title = it.path || it.name || '';
       row.querySelector('[data-pf-del]').addEventListener('click', () => {
         if (!confirm(tx('pf_remove_confirm', { name: it.name || tx('common_folder') }))) return;
         post({ type: 'action', id: 'folder_remove', index: i });
@@ -4425,6 +4538,12 @@
     setText('kpi-pending', String(pending));
     setText('kpi-organized', String(organized));
     setText('kpi-total', String(total));
+    const pendTile = document.getElementById('kpi-pending-tile');
+    if (pendTile) pendTile.classList.toggle('has-pending', pending > 0);
+    const orgRun = document.querySelector('[data-act="org_virtual"]');
+    if (orgRun) orgRun.disabled = pending <= 0;
+    const orgRe = document.querySelector('[data-act="org_reassign"]');
+    if (orgRe) orgRe.disabled = total <= 0;
 
     const files = Array.isArray(state.org_files) ? state.org_files : [];
     const empty = document.getElementById('files-empty');
@@ -4471,6 +4590,7 @@
         preview.forEach((line) => {
           const li = document.createElement('li');
           li.textContent = line;
+          li.title = line;
           pins.appendChild(li);
         });
       }
@@ -4665,6 +4785,19 @@
         btn.textContent = h3.textContent.trim();
         btn.dataset.page = pageName;
         btn.dataset.target = h3.textContent.trim();
+        // Round-5: index the setting labels inside the group too —
+        // searching 宠物大小 used to find nothing because only group
+        // titles were searchable. Labels only (no hints: too noisy).
+        const card = h3.closest('.card') || panel;
+        const labels = [];
+        card.querySelectorAll('.label, .toggle > span, .ext-desc')
+          .forEach((el) => {
+            const t = el.textContent.trim();
+            if (t && labels.indexOf(t) < 0) labels.push(t);
+          });
+        btn.dataset.labels = JSON.stringify(labels);
+        btn.dataset.search = (btn.dataset.target + ' ' +
+          labels.join(' ')).toLowerCase();
         btn.addEventListener('click', () => {
           gotoSection(pageName, h3);
         });
@@ -4698,18 +4831,20 @@
     }
 
     // 3) 滚动到分组并短暂高亮
-    hideToc();
+    hideToc(false);
     setTimeout(() => {
       const card = h3.closest('.card') || h3;
       try {
-        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        card.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
       } catch (e) {
         card.scrollIntoView();
       }
       const prev = card.style.boxShadow;
       const prevT = card.style.transition;
       card.style.transition = 'box-shadow 200ms';
-      card.style.boxShadow = '0 0 0 2px rgba(79,126,196,.45)';
+      card.style.boxShadow =
+        '0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent)';
       setTimeout(() => {
         card.style.boxShadow = prev;
         card.style.transition = prevT;
@@ -4717,27 +4852,55 @@
     }, 60);
   };
 
+  let tocReturnFocus = null;
   const showToc = () => {
     buildToc();
+    tocReturnFocus = document.querySelector('[data-act="toc"]');
     const ov = document.getElementById('toc-overlay');
     if (ov) ov.classList.add('on');
     const inp = document.getElementById('toc-search');
     if (inp) { inp.value = ''; setTimeout(() => inp.focus(), 30); }
   };
-  const hideToc = () => {
+  const hideToc = (restoreFocus) => {
     const ov = document.getElementById('toc-overlay');
+    const wasOn = ov && ov.classList.contains('on');
     if (ov) ov.classList.remove('on');
+    if (wasOn && restoreFocus !== false && tocReturnFocus) {
+      tocReturnFocus.focus();
+    }
+    if (wasOn) tocReturnFocus = null;
   };
 
-  // 搜索过滤
+  // 搜索过滤（分组名 + 组内设置标签，命中高亮）
+  const tocMark = (text, q) => {
+    const i = text.toLowerCase().indexOf(q);
+    if (!q || i < 0) return esc(text);
+    return esc(text.slice(0, i)) + '<mark>' +
+      esc(text.slice(i, i + q.length)) + '</mark>' +
+      esc(text.slice(i + q.length));
+  };
   document.addEventListener('input', (ev) => {
     if (!ev.target || ev.target.id !== 'toc-search') return;
     const q = ev.target.value.trim().toLowerCase();
     let visible = 0;
     document.querySelectorAll('#toc-body .toc-item').forEach((btn) => {
-      const hit = !q || btn.textContent.toLowerCase().includes(q);
+      const title = btn.dataset.target || '';
+      const hit = !q || (btn.dataset.search || title.toLowerCase()).includes(q);
       btn.style.display = hit ? '' : 'none';
-      if (hit) visible++;
+      if (hit) {
+        visible++;
+        if (!q) {
+          btn.textContent = title;
+        } else if (title.toLowerCase().includes(q)) {
+          btn.innerHTML = tocMark(title, q);
+        } else {
+          let labels = [];
+          try { labels = JSON.parse(btn.dataset.labels || '[]'); } catch (e) {}
+          const lab = labels.find((t) => t.toLowerCase().includes(q)) || '';
+          btn.innerHTML = esc(title) + (lab
+            ? '<span class="toc-hit">' + tocMark(lab, q) + '</span>' : '');
+        }
+      }
     });
     // 整组无匹配时隐藏该组标题
     document.querySelectorAll('#toc-body .toc-section').forEach((sec) => {
@@ -4747,6 +4910,8 @@
     });
     const empty = document.getElementById('toc-empty');
     if (empty) empty.style.display = visible ? 'none' : 'block';
+    const count = document.getElementById('toc-count');
+    if (count) count.textContent = q ? tx('toc_count', { n: visible }) : '';
   });
 
   document.addEventListener('click', (ev) => {
@@ -4759,7 +4924,42 @@
     if (t.matches && t.matches('[data-act="toc"]')) { showToc(); return; }
   });
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') hideToc();
+    const ov = document.getElementById('toc-overlay');
+    if (!ov || !ov.classList.contains('on')) return;
+    if (ev.key === 'Escape') { hideToc(); return; }
+    // Keyboard flow: Enter jumps to the first hit, ↓ enters the list,
+    // ↑ from the first hit returns to the search box.
+    const visibleItems = () => Array.from(
+      ov.querySelectorAll('.toc-item'))
+      .filter((b) => b.style.display !== 'none');
+    if (ev.target && ev.target.id === 'toc-search' &&
+        (ev.key === 'Enter' || ev.key === 'ArrowDown')) {
+      const first = visibleItems()[0];
+      if (first) {
+        ev.preventDefault();
+        if (ev.key === 'Enter') first.click(); else first.focus();
+      }
+      return;
+    }
+    if (ev.key === 'ArrowUp' && ev.target &&
+        ev.target.classList && ev.target.classList.contains('toc-item') &&
+        visibleItems()[0] === ev.target) {
+      ev.preventDefault();
+      const inp = document.getElementById('toc-search');
+      if (inp) inp.focus();
+      return;
+    }
+    if (ev.key !== 'Tab') return;
+    const els = Array.from(ov.querySelectorAll(
+      'input, button:not([style*="display: none"])'))
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!els.length) return;
+    const first = els[0], last = els[els.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault(); last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault(); first.focus();
+    }
   });
 
   // ── 账号管理（管理员）──────────────────────────────────────
@@ -4986,7 +5186,7 @@
       const src = '../pets/' + encodeURIComponent(id) + '_idle.png';
       card.innerHTML =
         '<div class="pc-top">' +
-          '<img class="pc-preview" alt="" src="' + src + '" />' +
+          '<img class="pc-preview" alt="" decoding="async" src="' + src + '" />' +
         '</div>' +
         '<div class="pc-title">' + escHtml(metaName) + '</div>' +
         '<div class="pc-blurb">' + escHtml(metaBlurb) + '</div>';
@@ -5039,6 +5239,10 @@
     }
     // 宿主 ui_theme 变量会盖掉 accent 家族；成套主题 accent 随后重注入。
     applyThemeAccent();
+    if (!root.classList.contains('theme-ready')) {
+      requestAnimationFrame(() => requestAnimationFrame(
+        () => root.classList.add('theme-ready')));
+    }
   }
   window.applyUiTheme = applyUiTheme;
 
@@ -5213,9 +5417,27 @@
   window.applyState = applyState;
   // Update-check/download progress lives next to the 检查更新 button — no
   // desktop toast or popup over the fences.
+  let updateCheckTimer = null;
   window.applyUpdateStatus = function (text) {
     const el = document.getElementById('settings-update-status');
-    if (el) el.textContent = text || '';
+    if (!el) return;
+    const s = text || '';
+    el.textContent = s;
+    // 失败/最新/进行中三态分色（语义色向 text 混，沿用第四轮口径）；
+    // 宿主文案中英都认。终态恢复按钮，下载/安装进行中保持禁用防重复触发。
+    const failed = /失败|无法|错误|fail|error/i.test(s);
+    const latest = /已是最新|latest|up to date/i.test(s);
+    const busy = /正在|下载|安装|启动|checking|downloading|installing|starting/i.test(s);
+    el.style.color = failed
+      ? 'color-mix(in srgb, var(--danger) 78%, var(--text))'
+      : latest
+        ? 'color-mix(in srgb, var(--success) 78%, var(--text))'
+        : 'var(--accent-hover)';
+    const btn = document.querySelector('[data-act="updates"]');
+    if (btn) btn.disabled = busy;
+    if (!busy && updateCheckTimer) {
+      clearTimeout(updateCheckTimer); updateCheckTimer = null;
+    }
   };
   if (window.__desktidyPendingState) {
     applyState(window.__desktidyPendingState);
@@ -5259,8 +5481,18 @@
       // Immediate feedback for the network-bound check; the host pushes the
       // real result/progress into #settings-update-status when it lands.
       if (btn.dataset.act === 'updates') {
+        if (btn.disabled) return;
+        btn.disabled = true;
         const st = document.getElementById('settings-update-status');
-        if (st) st.textContent = tx('set_checking_updates');
+        if (st) { st.textContent = tx('set_checking_updates'); st.style.color = 'var(--accent-hover)'; }
+        // 发现新版本时宿主弹确认框、不回填状态；超时恢复按钮并清掉
+        // 过期的「正在检查…」，不冒充结果。
+        clearTimeout(updateCheckTimer);
+        updateCheckTimer = setTimeout(() => {
+          btn.disabled = false;
+          const el = document.getElementById('settings-update-status');
+          if (el && el.textContent === tx('set_checking_updates')) el.textContent = '';
+        }, 30000);
       }
       post({ type: 'action', id: btn.dataset.act });
     });
@@ -5346,6 +5578,13 @@
     extSumSet('ext_sum_totp_entry', entryText(!!state.totp_widget_enabled, true));
     extSumSet('ext_sum_ssh_account', accountStatusText());
     extSumSet('ext_sum_note_account', accountStatusText());
+    ['ext_sum_totp_cloud', 'ext_sum_ssh_account', 'ext_sum_note_account']
+      .forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.toggle('acct-on', signedIn && !!state.totp_account_unlocked);
+        el.classList.toggle('acct-locked', signedIn && !state.totp_account_unlocked);
+      });
     extSumSet('ext_sum_ssh_entry', entryText(!!state.ssh_terminal_enabled, true));
     extSumSet('ext_sum_ssh_pwd', tx('ext_sum_ssh_pwd'));
     extSumSet('ext_sum_note_folder', state.notepad_folder_exists
@@ -5672,6 +5911,23 @@
     fenceEditMask.addEventListener('click', (ev) => {
       if (ev.target === fenceEditMask) closeFenceEdit();
     });
+    fenceEditMask.addEventListener('keydown', (ev) => {
+      if (!fenceEditMask.classList.contains('on')) return;
+      if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault(); closeFenceEdit(); return;
+      }
+      if (ev.key !== 'Tab') return;
+      const items = Array.from(fenceEditMask.querySelectorAll(
+        'button, input, select, [tabindex]'))
+        .filter((el) => !el.disabled && el.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (ev.shiftKey && document.activeElement === first) {
+        ev.preventDefault(); last.focus();
+      } else if (!ev.shiftKey && document.activeElement === last) {
+        ev.preventDefault(); first.focus();
+      }
+    });
   }
   const fenceEditName = document.getElementById('fence-edit-name');
   if (fenceEditName) {
@@ -5729,6 +5985,20 @@
     snapOv.addEventListener('click', (e) => {
       if (e.target === snapOv) hideSnapPreview();
     });
+    snapOv.addEventListener('keydown', (e) => {
+      if (!snapOv.classList.contains('show')) return;
+      if (e.key === 'Escape') { e.preventDefault(); hideSnapPreview(); return; }
+      if (e.key !== 'Tab') return;
+      const items = Array.from(snapOv.querySelectorAll('button'))
+        .filter((el) => !el.disabled && el.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault(); first.focus();
+      }
+    });
   }
 
   function isLegacyDefaultPages(arr) {
@@ -5755,6 +6025,7 @@
   renderFenceCards();
   renderSnapshots();
   post({ type: 'ready' });
+  setTimeout(() => document.documentElement.classList.add('theme-ready'), 800);
   // Host OnReady / DeferredOpenSettings already push full state — do not storm
   // fences_refresh/snap_refresh here (each rebuilds a large JSON on the UI thread).
   // Restore the last viewed nav page when the host did not request a specific

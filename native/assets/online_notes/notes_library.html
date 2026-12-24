@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-WQ0z+/RLc0WBl8tLOUeg/HhtmfVpVRMQ6nBiztbbFGc=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-+bcQOvEUxz8p9Ze0yH7jVKyxdDupHWgO4VC1FKM6k0g='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-tF77fDBFXUlWRpj7ImLb6/jdxoBJC6wqGcWiBIb6ps8=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-fMjzEbXzJok55HLYOXwA7MoUhyremOr7UMljeA8Ma4k='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>笔记库</title>
 <style>
@@ -18,6 +18,10 @@
     --shadow-md: 0 4px 12px rgba(31, 46, 61, 0.08), 0 2px 4px rgba(31, 46, 61, 0.06);
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -27,6 +31,7 @@
   #wrap { height: 100%; display: flex; flex-direction: column; position: relative; }
   #list {
     flex: 1; min-height: 0; overflow: auto; padding: 2px 6px 12px;
+    scrollbar-gutter: stable;
     scrollbar-gutter: stable;
   }
   /* Section headers stick while scrolling a long library; chevron collapses
@@ -47,9 +52,9 @@
   .sec .chev svg, .folder-head .chev svg { width: 10px; height: 10px; display: block; }
   .sec.closed .chev, .folder-head.closed .chev { transform: rotate(-90deg); }
   .sec .count, .folder-head .count {
-    margin-left: auto; font-size: 10px; font-weight: 600; line-height: 1;
+    margin-left: auto; font-size: 11px; font-weight: 600; line-height: 1;
     color: var(--muted); background: var(--hover, rgba(31,46,61,.06));
-    border-radius: 999px; padding: 3px 7px; letter-spacing: 0;
+    border-radius: 999px; padding: 2px 7px; letter-spacing: 0;
     font-variant-numeric: tabular-nums;
   }
   /* Folder groups (local section, no search): collapsible header + guide
@@ -110,7 +115,8 @@
     /* 静息态仅保留右侧云标宽度（本地笔记仅留 10px），让窄侧栏标题完整可读；
        悬停/聚焦时操作按钮组再从右侧平滑覆盖展开（VS Code 资源管理器风格）。 */
     padding: 6px 32px 6px 8px; margin: 1px 0; cursor: pointer;
-    transition: background 120ms ease, border-color 120ms ease;
+    transition: background 140ms ease, border-color 140ms ease,
+      opacity 140ms ease;
     content-visibility: auto; contain-intrinsic-size: auto 36px;
   }
   .row.local { padding-right: 10px; }
@@ -162,7 +168,7 @@
     display: flex; align-items: center; gap: 1px;
     padding-left: 4px; border-radius: 7px;
     pointer-events: none;
-    transition: background 120ms ease;
+    transition: background 140ms ease;
   }
   .row-actions button { pointer-events: auto; }
   .row:hover .row-actions, .row:focus-within .row-actions {
@@ -176,18 +182,22 @@
       var(--accent-soft, #E7EEF7) 28%);
   }
   .act-btn {
-    flex: none; display: none; align-items: center; justify-content: center;
+    flex: none; display: inline-flex; align-items: center; justify-content: center;
     width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
     background: transparent; color: var(--muted); cursor: pointer; opacity: 0;
-    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+    visibility: hidden;
+    transition: opacity 140ms ease, background 140ms ease, color 140ms ease,
+      visibility 140ms;
   }
   .act-btn svg { width: 13px; height: 13px; display: block; }
   .row:hover .act-btn, .row:focus-within .act-btn {
-    display: inline-flex; opacity: 1;
+    opacity: 1; visibility: visible;
   }
+  .act-btn:active, .more:active, .cloud-icon:active { transform: scale(0.92); }
   .act-close:hover { background: var(--hover, rgba(31, 46, 61, 0.08)); color: var(--text); }
   .act-delete:hover {
     background: rgba(216, 57, 49, 0.10); color: var(--danger, #D83931);
+    color: color-mix(in srgb, var(--danger, #D83931) 78%, var(--text, #22303E));
   }
   .cloud-icon {
     flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
@@ -199,13 +209,12 @@
     width: 13px; height: 13px; display: block;
   }
   .row.local .cloud-icon {
-    display: none;
     background: transparent; color: var(--faint, #607386);
-    opacity: 0;
+    opacity: 0; visibility: hidden;
     border: 1px solid transparent;
   }
   .row.local:hover .cloud-icon, .row.local:focus-within .cloud-icon {
-    display: inline-flex; opacity: 0.85;
+    opacity: 0.85; visibility: visible;
   }
   .cloud-icon:hover {
     transform: scale(1.08);
@@ -230,38 +239,81 @@
     padding: 7px 10px; border-top: 1px solid var(--border);
     background: var(--card, #fff); font-size: 12px; color: var(--muted);
   }
-  #batch-bar.on { display: flex; }
+  #batch-bar.on { display: flex; animation: batchIn 140ms ease; }
+  @keyframes batchIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  #batch-bar button:active { transform: scale(0.97); }
+  .sec:active, .folder-head:active { background: var(--row-hover); }
+  .row:active { background: var(--accent-soft); }
   #batch-bar button {
     border: 1px solid var(--border); background: transparent; color: var(--text);
-    border-radius: 7px; padding: 4px 10px; font: inherit; cursor: pointer;
+    border-radius: 8px; padding: 4px 10px; font: inherit; cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
   }
   #batch-bar button.danger {
-    color: var(--danger, #D83931); border-color: rgba(216, 57, 49, 0.35);
+    color: var(--danger, #D83931);
+    color: color-mix(in srgb, var(--danger, #D83931) 78%, var(--text, #22303E));
+    border-color: rgba(216, 57, 49, 0.35);
     font-weight: 600;
   }
   #batch-bar button.danger:hover { background: rgba(216, 57, 49, 0.08); }
   #batch-bar button:hover { background: var(--row-hover); }
   .row-meta {
     color: var(--muted); font-size: 11px; margin-top: 1px; margin-left: 20px;
+    font-variant-numeric: tabular-nums;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   /* Drag-to-reorder feedback. The whole row is the drag handle; the ghost
      fades and a thin rule shows where it will land. */
   .row[draggable="true"] { cursor: grab; }
+  /* Round-5 drag feedback: the source row reads as the landing slot
+     (accent-soft plate + dashed rule), rows that cannot accept the drop
+     (other section/folder, across the pinned boundary) dim out, and the
+     landed row flashes once so the eye can follow the commit. Sibling
+     shifts are FLIP-animated in JS (140ms, family rhythm). */
   .row.dragging {
-    opacity: .45; outline: 1px dashed var(--accent-border, #A9C3E8);
+    opacity: .55; outline: 1px dashed var(--accent, #4F7EC4);
     outline-offset: -1px; cursor: grabbing;
+    background: var(--accent-soft, #E7EEF7);
   }
   .row.dragging .row-actions { pointer-events: none; }
+  #list.drag-active .row.drag-invalid { opacity: .38; }
+  .row.just-dropped { animation: dropFlash 650ms ease; }
+  @keyframes dropFlash {
+    0% { background: var(--accent-soft, #E7EEF7);
+         box-shadow: inset 0 0 0 1px var(--accent-border, #A9C3E8); }
+    100% { background: transparent; box-shadow: none; }
+  }
+  .drag-ghost {
+    position: fixed; top: -1000px; left: 0; z-index: 99;
+    background: var(--card, #fff); border: 1px solid var(--border);
+    border-radius: 9px; box-shadow: var(--shadow-md, 0 8px 24px rgba(31,46,61,.16));
+    opacity: .96; pointer-events: none;
+  }
+  .cloud-icon.pending { opacity: .45 !important; pointer-events: none; }
+  /* First-frame skeleton: row-shaped placeholders instead of a lone
+     loading line, so the rail does not jump when state lands. */
+  .skel-wrap { padding: 10px 8px; }
+  .skel-row {
+    height: 34px; border-radius: 9px; margin: 6px 0;
+    background: linear-gradient(90deg, var(--hover, rgba(31,46,61,.06)) 25%,
+      var(--accent-soft, rgba(79,126,196,.14)) 50%,
+      var(--hover, rgba(31,46,61,.06)) 75%);
+    background-size: 200% 100%; animation: skelSlide 1.2s ease-in-out infinite;
+  }
+  .skel-row:nth-child(2) { width: 82%; } .skel-row:nth-child(3) { width: 64%; }
+  .skel-row:nth-child(5) { width: 74%; } .skel-row:nth-child(6) { width: 58%; }
+  @keyframes skelSlide { from { background-position: 120% 0; }
+                         to { background-position: -80% 0; } }
   .more {
-    flex: none; display: none; align-items: center; justify-content: center;
+    flex: none; display: inline-flex; align-items: center; justify-content: center;
     width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
     background: transparent; color: var(--muted); font-size: 14px; line-height: 1;
-    cursor: pointer; letter-spacing: 1px; opacity: 0;
-    transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+    cursor: pointer; letter-spacing: 1px; opacity: 0; visibility: hidden;
+    transition: opacity 140ms ease, background 140ms ease, color 140ms ease,
+      visibility 140ms;
   }
   .row:hover .more, .row:focus-within .more {
-    display: inline-flex; opacity: 1;
+    opacity: 1; visibility: visible;
   }
   .more:hover { background: var(--hover, rgba(31, 46, 61, 0.06)); color: var(--text); }
   #menu-backdrop {
@@ -270,18 +322,26 @@
   }
   #menu {
     display: none; position: fixed; z-index: 20; min-width: 156px;
-    background: var(--card, #fff); border: 1px solid var(--border); border-radius: 12px;
+    background: var(--card, #fff); border: 1px solid var(--border); border-radius: 10px;
+    animation: menuIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    transform-origin: top center;
     box-shadow: var(--shadow-lg, var(--shadow-md, 0 8px 24px rgba(31, 46, 61, 0.12)));
     padding: 4px;
   }
   #menu button {
     display: block; width: 100%; text-align: left; border: 0; background: transparent;
     font: inherit; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--text);
-    transition: all 140ms ease;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease, opacity 140ms ease;
   }
   #menu button:hover, #menu button:focus-visible { background: var(--accent-soft); }
-  #menu button:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px var(--accent); }
-  #menu button.danger { color: var(--danger, #D83931); }
+  #menu button:active { background: var(--accent-soft); transform: scale(0.98); }
+  @keyframes menuIn {
+    from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+  #menu button:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+  #menu button.danger { color: var(--danger, #D83931);
+    color: color-mix(in srgb, var(--danger, #D83931) 78%, var(--text, #22303E)); }
   #menu button.danger:hover { background: rgba(216, 57, 49, 0.07); }
   #menu .menu-title {
     padding: 6px 10px 2px; font-size: 11px; font-weight: 700; color: var(--muted);
@@ -317,6 +377,18 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted, #5C7185); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea { border: 1px solid ButtonText; }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
@@ -327,7 +399,11 @@
 </head>
 <body>
 <div id="wrap">
-  <div id="list"><div id="empty" data-i18n="empty_library">（笔记库为空）</div></div>
+  <div id="list"><div class="skel-wrap" aria-hidden="true">
+    <div class="skel-row"></div><div class="skel-row"></div>
+    <div class="skel-row"></div><div class="skel-row"></div>
+    <div class="skel-row"></div><div class="skel-row"></div></div>
+    <div id="empty" data-i18n="loading_library">正在加载笔记库…</div></div>
   <div id="batch-bar"><span id="batch-count"></span>
     <button type="button" id="batch-del" class="danger" data-i18n="batch_delete">删除所选</button>
     <button type="button" id="batch-clear" data-i18n="cancel">取消</button></div>
@@ -342,6 +418,7 @@
       "zh": {
           "doc_title": "笔记库",
           "empty_library": "（笔记库为空）",
+          "loading_library": "正在加载笔记库…",
           "batch_delete": "删除所选",
           "cancel": "取消",
           "selected_n": "已选 {n} 篇",
@@ -366,7 +443,7 @@
           "more": "更多",
           "row_close": "关闭",
           "row_delete": "删除",
-          "cloud_tip_synced": "☁ 已云同步 — 点击转为本机文件",
+          "cloud_tip_synced": "已云同步 — 点击转为本机文件",
           "cloud_tip_local": "本机文件 — 点击转为云同步",
           "untitled": "未命名",
           "pinned": "已置顶",
@@ -383,6 +460,7 @@
       "en": {
           "doc_title": "Notes library",
           "empty_library": "(Library is empty)",
+          "loading_library": "Loading library…",
           "batch_delete": "Delete selected",
           "cancel": "Cancel",
           "selected_n": "{n} selected",
@@ -407,7 +485,7 @@
           "more": "More",
           "row_close": "Close",
           "row_delete": "Delete",
-          "cloud_tip_synced": "☁ Cloud-synced — click to make it a local file",
+          "cloud_tip_synced": "Cloud-synced — click to make it a local file",
           "cloud_tip_local": "Local file — click to sync to cloud",
           "untitled": "Untitled",
           "pinned": "Pinned",
@@ -795,8 +873,9 @@
     const tip = esc(it.title || tx('untitled')) +
       (rawMeta ? ' — ' + esc(rawMeta) : '');
 
+    const dragAttr = (state.query || '').trim() ? '' : ' draggable="true"';
     return '<div class="' + cls + on + '" ' + data +
-      ' draggable="true" tabindex="0" title="' + tip + '">'
+      dragAttr + ' tabindex="0" title="' + tip + '">'
       + '<span class="row-actions">' + closeBtn + trashBtn + cloudBadge + more + '</span>'
       + '<div class="row-title"><span class="nicon">' +
         typeIcon(it.path || (kind === 'online' ? 'note.md' : '')) + '</span>' +
@@ -889,6 +968,16 @@
     if (cloudBtn) {
       cloudBtn.onclick = (e) => {
         e.stopPropagation();
+        if (cloudBtn.disabled) return;
+        // Optimistic pending: block a second click racing the opposite
+        // toggle before the host state push rebuilds the row. The render
+        // replaces this button; the timeout only covers a lost push.
+        cloudBtn.disabled = true;
+        cloudBtn.classList.add('pending');
+        setTimeout(() => {
+          cloudBtn.disabled = false;
+          cloudBtn.classList.remove('pending');
+        }, 3000);
         const act = (kind === 'online' || kind === 'synced') ? 'to_local' : 'to_cloud';
         post({
           type: 'action',
@@ -979,48 +1068,180 @@
   }
 
   var dragEl = null;
+  var dragDropped = false;
+  var dragOrigin = null;   // {parent, next} for cancel-revert
+  var dragPointer = { x: 0, y: 0 };
+  var dragScrollRaf = 0;
   function sectionOf(el) {
     var k = el.dataset.kind || 'local';
     return (k === 'online' || k === 'synced') ? 'online' : 'local';
   }
+  // A row may only land among rows of the same section + folder and on
+  // the same side of the pinned boundary (applyOrder re-pins, so
+  // crossing it used to snap back on commit with no explanation).
+  function dragValidTarget(el) {
+    if (!dragEl || !el || el === dragEl) return false;
+    if (sectionOf(dragEl) !== sectionOf(el)) return false;
+    if ((dragEl.dataset.folder || '') !== (el.dataset.folder || '')) return false;
+    if ((dragEl.dataset.pinned || '') !== (el.dataset.pinned || '')) return false;
+    return true;
+  }
+  // FLIP: siblings glide to their new slots instead of jumping.
+  function flipInsert(parent, insertFn) {
+    var reduce = window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var rows = reduce ? [] : Array.prototype.slice.call(
+      parent.querySelectorAll(':scope > .row'));
+    var before = rows.map(function (r) { return r.getBoundingClientRect().top; });
+    insertFn();
+    rows.forEach(function (r, i) {
+      if (r === dragEl || !r.animate) return;
+      var dy = before[i] - r.getBoundingClientRect().top;
+      if (dy) r.animate(
+        [{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }],
+        { duration: 140, easing: 'ease' });
+    });
+  }
+  function moveDragOver(el, clientY) {
+    if (!dragValidTarget(el)) return;
+    var r = el.getBoundingClientRect();
+    var after = (clientY - r.top) > r.height / 2;
+    if (after) {
+      if (dragEl.previousSibling === el) return;
+      flipInsert(el.parentNode, function () {
+        el.parentNode.insertBefore(dragEl, el.nextSibling);
+      });
+    } else {
+      if (dragEl.nextSibling === el) return;
+      flipInsert(el.parentNode, function () {
+        el.parentNode.insertBefore(dragEl, el);
+      });
+    }
+  }
+  // Edge auto-scroll: HTML5 drag gives no scroll of its own, so a long
+  // library could not be reordered past one screenful. While the pointer
+  // sits in the top/bottom 40px the list scrolls (speed ∝ depth) and the
+  // insertion point is re-evaluated under the stationary pointer.
+  function dragScrollStep() {
+    dragScrollRaf = 0;
+    if (!dragEl) return;
+    var list = document.getElementById('list');
+    if (list) {
+      var r = list.getBoundingClientRect();
+      var edge = 40, dy = 0;
+      if (dragPointer.y < r.top + edge) {
+        dy = -Math.ceil((r.top + edge - dragPointer.y) / 4);
+      } else if (dragPointer.y > r.bottom - edge) {
+        dy = Math.ceil((dragPointer.y - (r.bottom - edge)) / 4);
+      }
+      if (dy) {
+        list.scrollTop += dy;
+        var under = document.elementFromPoint(dragPointer.x, dragPointer.y);
+        var row = under && under.closest ? under.closest('.row') : null;
+        if (row) moveDragOver(row, dragPointer.y);
+      }
+    }
+    dragScrollRaf = requestAnimationFrame(dragScrollStep);
+  }
+  function endDragVisuals() {
+    var list = document.getElementById('list');
+    if (list) list.classList.remove('drag-active');
+    document.querySelectorAll('.row.drag-invalid').forEach(function (r) {
+      r.classList.remove('drag-invalid');
+    });
+    if (dragScrollRaf) cancelAnimationFrame(dragScrollRaf);
+    dragScrollRaf = 0;
+  }
   function bindDrag(el) {
     el.addEventListener('dragstart', function (e) {
+      if ((state.query || '').trim()) { e.preventDefault(); return; }
       dragEl = el;
+      dragDropped = false;
+      dragOrigin = { parent: el.parentNode, next: el.nextSibling };
       el.classList.add('dragging');
       try { e.dataTransfer.setData('text/plain', rowKeyOf(el)); } catch (_) {}
       e.dataTransfer.effectAllowed = 'move';
+      // Card-like ghost (full opacity, shadow) instead of the browser's
+      // snapshot of the faded placeholder row.
+      try {
+        if (e.dataTransfer.setDragImage) {
+          var rect = el.getBoundingClientRect();
+          var ghost = el.cloneNode(true);
+          ghost.classList.remove('dragging', 'on');
+          ghost.classList.add('drag-ghost');
+          ghost.style.width = rect.width + 'px';
+          var acts = ghost.querySelector('.row-actions');
+          if (acts) acts.remove();
+          document.body.appendChild(ghost);
+          e.dataTransfer.setDragImage(ghost, 18, Math.round(rect.height / 2));
+          setTimeout(function () { ghost.remove(); }, 0);
+        }
+      } catch (_) {}
+      var list = document.getElementById('list');
+      if (list) list.classList.add('drag-active');
+      document.querySelectorAll('#list .row').forEach(function (r) {
+        if (r !== el && !dragValidTarget(r)) r.classList.add('drag-invalid');
+      });
+      dragPointer = { x: e.clientX || 0, y: e.clientY || 0 };
+      if (!dragScrollRaf) dragScrollRaf = requestAnimationFrame(dragScrollStep);
       // No stopPropagation: the row also has a click handler, and swallowing
       // the event here made selection feel unresponsive.
     });
     el.addEventListener('dragend', function () {
       el.classList.remove('dragging');
+      endDragVisuals();
+      if (!dragDropped && dragOrigin && dragOrigin.parent &&
+          dragOrigin.parent.isConnected && el.isConnected) {
+        // Cancelled (Esc / dropped outside): live reorder had already
+        // moved the DOM, so put the row back where it started instead
+        // of leaving an uncommitted order on screen.
+        var next = (dragOrigin.next && dragOrigin.next.parentNode ===
+          dragOrigin.parent) ? dragOrigin.next : null;
+        if (el.parentNode !== dragOrigin.parent || el.nextSibling !== next) {
+          flipInsert(dragOrigin.parent, function () {
+            dragOrigin.parent.insertBefore(el, next);
+          });
+        }
+      }
       dragEl = null;
+      dragOrigin = null;
     });
     el.addEventListener('dragover', function (e) {
       if ((state.query || '').trim()) return;
       if (!dragEl || !dragEl.isConnected) return;
-      if (sectionOf(dragEl) !== sectionOf(el)) return;
-      if ((dragEl.dataset.folder || '') !== (el.dataset.folder || '')) return;
+      dragPointer = { x: e.clientX, y: e.clientY };
+      if (el !== dragEl && !dragValidTarget(el)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
-      if (dragEl === el) return;
-      var r = el.getBoundingClientRect();
-      var after = (e.clientY - r.top) > r.height / 2;
-      if (after) {
-        if (dragEl.previousSibling === el) return;
-        el.parentNode.insertBefore(dragEl, el.nextSibling);
-      } else {
-        if (dragEl.nextSibling === el) return;
-        el.parentNode.insertBefore(dragEl, el);
-      }
+      moveDragOver(el, e.clientY);
     });
     el.addEventListener('drop', function (e) {
       e.preventDefault();
       e.stopPropagation();
+      dragDropped = true;
       // dragEl (the row that moved), not el (the row it was dropped on).
       commitOrder(dragEl);
     });
   }
+  // Dropping on blank list space / a section head commits the current
+  // live position (previously only a row drop committed; anything else
+  // silently kept the moved DOM without saving the order).
+  (function bindListDrop() {
+    var list = document.getElementById('list');
+    if (!list) return;
+    list.addEventListener('dragover', function (e) {
+      if (!dragEl || (state.query || '').trim()) return;
+      dragPointer = { x: e.clientX, y: e.clientY };
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    });
+    list.addEventListener('drop', function (e) {
+      if (!dragEl) return;
+      e.preventDefault();
+      dragDropped = true;
+      commitOrder(dragEl);
+    });
+  })();
   function commitOrder(draggedEl) {
     if (!draggedEl || (state.query || '').trim()) {
       dragEl = null;
@@ -1091,7 +1312,13 @@
       order: merged
     });
     dragEl = null;
+    var landedKey = rowKeyOf(draggedEl);
     render();
+    // One flash on the landed row: the commit is optimistic (host only
+    // persists), so make the result easy to spot after the rebuild.
+    document.querySelectorAll('#list .row').forEach(function (r) {
+      if (rowKeyOf(r) === landedKey) r.classList.add('just-dropped');
+    });
   }
 
   // --- collapse state (sections + local folders), persisted per profile ---
@@ -1486,6 +1713,22 @@
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       t.click();
+    } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+               t.classList.contains('row')) {
+      // Alt+↑↓ reorders without the mouse (same commit path as drag).
+      e.preventDefault();
+      const sibs = Array.from(t.parentNode.querySelectorAll(':scope > .row'));
+      const si = sibs.indexOf(t);
+      const swap = sibs[si + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (swap && (t.dataset.pinned || '') === (swap.dataset.pinned || '')) {
+        const key = rowKeyOf(t);
+        if (e.key === 'ArrowDown') t.parentNode.insertBefore(swap, t);
+        else t.parentNode.insertBefore(t, swap);
+        commitOrder(t);
+        document.querySelectorAll('#list .row').forEach((r) => {
+          if (rowKeyOf(r) === key) { r.focus(); r.scrollIntoView({ block: 'nearest' }); }
+        });
+      }
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const next = items[idx + (e.key === 'ArrowDown' ? 1 : -1)];

@@ -8,6 +8,7 @@
 <style>
 :root{--bg:#F3F6F8;--card:#FFFFFF;--border:#DCE3E9;--text:#22303E;--muted:#5C7185;--accent:#4F7EC4;--accent-soft:#E7EEF7;--accent-border:#A9C3E8;--hover:#EDF1F4;}
 *{box-sizing:border-box;}
+[hidden]{display:none !important;}
 body{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:13px;line-height:1.55;color:var(--text);background:var(--bg);margin:14px 16px 20px;}
 h1{font-size:18px;margin:0 0 6px;}
 h2{font-size:15px;margin:0 0 8px;padding-bottom:6px;border-bottom:1px solid var(--border);scroll-margin-top:10px;}
@@ -59,6 +60,17 @@ nav.toc a:hover{color:var(--accent-hover,#3D68AC);background:var(--accent-soft);
       scroll-behavior: auto !important;
     }
   }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
+    }
+  }
 </style>
 </head>
 <body>
@@ -87,7 +99,6 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <tr><td>Default save location</td><td>The Notes folder under the install directory (changeable in DeskTidy → Extensions).</td></tr>
 <tr><td>Window close</td><td>Closing the window keeps tab contents for next launch; closing a tab cleans up its draft/note file per rules.</td></tr>
 </table></div>
-<p class="tip">This help covers DeskNote only. DeskTidy desktop-section features are in the DeskTidy main-window Help.</p>
 </article>
 
 <article class="manual-chapter" id="manual-tabs_files">
@@ -95,7 +106,7 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <p class="purpose">One window can hold several tabs, like Notepad++.</p>
 <div class="table-scroll"><table class="op-table">
 <tr><th>Action</th><th>Notes</th></tr>
-<tr><td>File · New / <kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>Opens a file-type picker first (searchable, recent types pinned): Blank .md, Word .docx, Excel .xlsx, PowerPoint .pptx, Markdown .md, Plain text .txt, CSV .csv, Rich text .rtf, To-do list, Journal. All are real files of that format; md/txt/csv/rtf open in DeskNote, docx/xlsx/pptx open with the system association. Arrow keys + Enter to create, Esc cancels without creating a file; names are type + date, auto-numbered on collision.</td></tr>
+<tr><td>File · New / <kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>Opens a file-type picker first (searchable, recent types pinned): Blank .md, Word .docx, Excel .xlsx, PowerPoint .pptx, Markdown .md, Plain text .txt, CSV .csv, Rich text .rtf, To-do list, Journal. All are real files of that format; md/txt/csv/rtf open in DeskNote, docx/xlsx/pptx open with the system association. Arrow keys + <kbd>Enter</kbd> to create, <kbd>Esc</kbd> cancels without creating a file; names are type + date, auto-numbered on collision.</td></tr>
 <tr><td>Double-click empty tab bar</td><td>Same — create a new file in the notes folder.</td></tr>
 <tr><td>File · Open / <kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open text, Markdown, and common code/config files.</td></tr>
 <tr><td>Drop files</td><td>Drag text / Markdown / code files into the window to open them as tabs.</td></tr>
@@ -118,8 +129,8 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <tr><td>View · File tree / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Show or hide the sidebar.</td></tr>
 <tr><td>Folder · collapse / expand</td><td>Click the arrow before a folder to collapse or expand its children; the state is remembered next launch.</td></tr>
 <tr><td>Double-click a file</td><td>Open it; if already open, switch to that tab.</td></tr>
-<tr><td>Row-end icon · ✕ close</td><td>Hover a file row and a ✕ appears at the row end: click to close that file's tab (the file is kept).</td></tr>
-<tr><td>Row-end icon · 🗑 delete</td><td>The 🗑 at the row end on hover: click to delete the file (confirmation first); if open, its tab closes too. For batch delete, multi-select with <kbd>Ctrl</kbd> / <kbd>Shift</kbd> and use Delete Selected in the bottom bar.</td></tr>
+<tr><td>Row-end icon · Close</td><td>Hover a file row and a close icon appears at the row end: click to close that file's tab (the file is kept).</td></tr>
+<tr><td>Row-end icon · Delete</td><td>The delete icon at the row end on hover: click to delete the file (confirmation first); if open, its tab closes too. For batch delete, multi-select with <kbd>Ctrl</kbd> / <kbd>Shift</kbd> and use Delete Selected in the bottom bar.</td></tr>
 <tr><td>+ / right-click blank · New Markdown</td><td>Same as File · New: create a <code>.md</code> in the notes root and open it.</td></tr>
 <tr><td>File right-click</td><td>Same as tab right-click: open, rename, pin, close (if open), delete.</td></tr>
 <tr><td>Right-click · Rename / <kbd>F2</kbd></td><td>Renames only the filename stem; the extension (.md etc.) is kept. <strong>Click blank space</strong> (or press <kbd>Enter</kbd>) to commit; open tabs follow the new path.</td></tr>
@@ -128,6 +139,7 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <tr><td>Search results</td><td>Right-click menu matches the file tree (open / rename / pin / close / delete).</td></tr>
 <tr><td>Header + / Refresh</td><td>“+” creates a Markdown file; Refresh reloads the folder.</td></tr>
 <tr><td>Blank-area right-click</td><td>New Markdown, refresh, or open the notes folder in Explorer.</td></tr>
+<tr><td>Drag to reorder / <kbd>Alt</kbd>+<kbd>↑</kbd><kbd>↓</kbd></td><td>Drag a file row to reorder (auto-scrolls at the list edges; <kbd>Esc</kbd> cancels and the row springs back). Pinned and unpinned rows cannot cross — invalid drop targets dim. Keyboard: <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> moves the row.</td></tr>
 </table></div>
 <p class="tip">In focus mode the sidebar auto-hides; exiting focus restores it per your File-tree toggle.</p>
 </article>
@@ -144,7 +156,7 @@ with a note-library sidebar, source / WYSIWYG editing, focus/typewriter modes an
 <tr><td><kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd></td><td>Find next / previous.</td></tr>
 <tr><td>Status bar</td><td>Distinguishes “Modified / Saved · pending sync / Saved · synced” and shows the real line, column and word count. Continuous typing also auto-saves periodically.</td></tr>
 <tr><td>Conflict protection</td><td>A newer cloud version is never silently overwritten: the cloud original is kept and your edit is saved as a conflict copy. The same applies when another program modifies the file.</td></tr>
-<tr><td>Image size</td><td>Images over 2 MB stay on this device only and are not synced to the cloud; inserting one says so explicitly.</td></tr>
+<tr><td>Image size</td><td>Images over 1.3 MB stay on this device only and are not synced to the cloud; inserting one says so explicitly. BMP / SVG images also stay local (cloud sync covers PNG / JPG / GIF / WebP only).</td></tr>
 <tr><td>Sidebar multi-select</td><td><kbd>Ctrl</kbd>-click to pick rows one by one, <kbd>Shift</kbd>-click for a range; a batch-delete bar appears at the bottom. Search covers local notes and cached cloud-note bodies.</td></tr>
 </table></div>
 </article>

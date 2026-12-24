@@ -15,6 +15,7 @@
   <script src="vendor/mermaid.min.js"></script>
   <style>
     ::selection { background: rgba(79, 126, 196, 0.18); }
+    [hidden] { display: none !important; }
     ::-webkit-scrollbar { width: 8px; height: 8px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb {
@@ -23,13 +24,23 @@
     }
     ::-webkit-scrollbar-thumb:hover { background: #5C7185; background-clip: padding-box; }
     .markdown-body a:focus-visible {
-      outline: 2px solid #4F7EC4; outline-offset: 2px; border-radius: 2px;
+      outline: 2px solid #4A76B8; outline-offset: 2px; border-radius: 2px;
     }
     .markdown-body a { overflow-wrap: anywhere; text-underline-offset: 2px; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
-  </style>
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea {
+      border: 1px solid ButtonText; forced-color-adjust: none;
+      background: Canvas; color: CanvasText;
+    }
+    [aria-selected="true"], .item.sel, .on, .primary {
+      background: Highlight; color: HighlightText;
+    }
+  }
+</style>
   <script src="bridge_native.js"></script>
 </head>
 <body>

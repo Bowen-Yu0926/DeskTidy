@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-pPva9Y7C7yUE7t/3ri8gKWXefJGiFEzVicbKmBiAZko=' 'sha256-y8CYDPYssBLurgek2pnLjSpsgQ7LS0VzylCECBgVtJc='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-7EFEIPy0wgPhY+UeBrkuaAGm0K2JLClnDAcgn/M5kbM=' 'sha256-y8CYDPYssBLurgek2pnLjSpsgQ7LS0VzylCECBgVtJc='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>文件搜索</title>
 <style>
@@ -16,18 +16,18 @@
     --border: #E2E2E6;
     --text: #27272A;
     --muted: #71717A;
-    --accent: #52525B;
-    --accent-soft: rgba(82, 82, 91, 0.12);
-    --accent-deep: #3F3F46;
-    --accent-border: rgba(82, 82, 91, 0.45);
-    --primary: #52525B;
+    --accent: #4F7EC4;
+    --accent-soft: rgba(79, 126, 196, 0.12);
+    --accent-deep: #3D68AC;
+    --accent-border: rgba(79, 126, 196, 0.45);
+    --primary: #4A76B8;
     --on-accent: #FFFFFF;
     --row: rgba(82, 82, 91, 0.07);
     --row-hover: rgba(82, 82, 91, 0.09);
     --chip: rgba(82, 82, 91, 0.07);
     --chip-on: rgba(82, 82, 91, 0.14);
     --chip-on-border: rgba(82, 82, 91, 0.42);
-    --mark-bg: rgba(82, 82, 91, 0.18);
+    --mark-bg: rgba(79, 126, 196, 0.22);
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.14);
     --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.18);
     --radius-card: 18px;
@@ -35,6 +35,10 @@
     --radius-tile: 10px;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%; overflow: hidden;
     font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -98,7 +102,10 @@
     transition: background .14s, border-color .14s, color .14s, box-shadow .14s, transform 140ms, opacity 140ms;
   }
   .btn:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent-border); }
-  .btn:active:not(:disabled) { transform: scale(0.975); }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .chip:active { transform: scale(0.97); }
+  .item:active { background: var(--chip-on); }
+  #clear:active, #hide:active { transform: scale(0.92); }
   .btn.primary {
     background: linear-gradient(145deg, var(--primary, var(--accent)), var(--accent-deep));
     border-color: transparent; color: var(--on-accent);
@@ -148,13 +155,29 @@
     100% { transform: translateX(320%); }
   }
   /* 结果行：发丝分隔（内缩对齐文字区），无 plate/边框/色条三重装饰 */
-  #list { flex: 1; overflow: auto; padding: 2px 2px 10px; margin: 0 -2px; }
+  #list { flex: 1; overflow: auto; padding: 2px 2px 10px; margin: 0 -2px; scrollbar-gutter: stable; }
   .item {
     display: flex; align-items: center; gap: 12px;
     padding: 9px 10px; border: 1px solid transparent; border-radius: var(--radius-row);
     cursor: pointer; position: relative;
-    transition: background 140ms ease, border-color 140ms ease;
+    transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+    content-visibility: auto; contain-intrinsic-size: auto 58px;
   }
+  /* Round-5: while a newer query is in flight the old results dim
+     instead of posing as current; searching with no hits yet shows
+     row skeletons rather than a lone spinner ring. */
+  #list.stale .item { opacity: .5; }
+  .skel-list { padding: 6px 2px; }
+  .skel-item {
+    height: 54px; border-radius: var(--radius-row); margin: 4px 0;
+    background: linear-gradient(90deg, var(--row) 25%,
+      var(--accent-soft) 50%, var(--row) 75%);
+    background-size: 200% 100%; animation: skelSlide 1.2s ease-in-out infinite;
+  }
+  .skel-item:nth-child(2) { width: 88%; } .skel-item:nth-child(3) { width: 72%; }
+  .skel-item:nth-child(5) { width: 80%; }
+  @keyframes skelSlide { from { background-position: 120% 0; }
+                         to { background-position: -80% 0; } }
   .item + .item::before {
     content: ""; position: absolute; left: 62px; right: 10px; top: -1px;
     border-top: 1px solid var(--border); opacity: 0.65;
@@ -178,7 +201,7 @@
     font-size: 11.5px; color: var(--muted); margin-top: 2px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .item .meta { flex: none; text-align: right; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+  .item .meta { flex: none; text-align: right; color: var(--muted); font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; }
   .item .meta .sz { color: var(--text); font-weight: 600; font-size: 12px; }
   mark.hit {
     background: var(--mark-bg, var(--accent-soft)); color: inherit;
@@ -221,6 +244,18 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
+  @media (forced-colors: active) {
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+    button, input, select, textarea { border: 1px solid ButtonText; }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
     .bar.indeterminate > i { animation: slide 1.1s ease-in-out infinite !important; }
@@ -237,14 +272,14 @@
       <div class="t">文件搜索</div>
       <div id="status">输入文件名</div>
     </div>
-    <button id="hide" title="关闭（Esc）">×</button>
+    <button id="hide" title="关闭（Esc）" aria-label="关闭">×</button>
   </div>
   <div class="body">
     <div class="searchbox">
       <svg class="mag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
-      <input id="q" type="text" placeholder="文件名关键词，空格分隔多个词…" list="recentQueries" autocomplete="off" />
+      <input id="q" type="text" placeholder="文件名关键词，空格分隔多个词…" list="recentQueries" autocomplete="off" aria-label="文件名关键词" />
       <datalist id="recentQueries"></datalist>
-      <button id="clear" title="清除" tabindex="-1">×</button>
+      <button id="clear" title="清除" aria-label="清除" tabindex="-1">×</button>
       <button class="btn primary" id="go">搜索</button>
     </div>
     <div class="filters" id="filters">
@@ -435,6 +470,7 @@
         renderDrives();
         searchedQuery = null;  // 筛选变了，Enter 应按新筛选重搜而非打开旧结果
         post({ type: 'action', id: 'drives', drives: selectedDrives.slice() });
+        if (document.getElementById('q').value.trim()) doSearch(false);
       };
     });
   }
@@ -470,11 +506,13 @@
     document.getElementById('clear').classList.toggle(
       'show', document.getElementById('q').value.length > 0);
   }
-  function doSearch() {
+  function doSearch(recordRecent) {
     const q = document.getElementById('q').value;
     searchedQuery = q;
     hasSearched = q.trim().length > 0;
-    try {
+    // Live (per-keystroke) searches must not pollute the recent list
+    // with partial queries; only explicit searches record.
+    if (recordRecent !== false && q.trim()) try {
       const recent = JSON.parse(localStorage.getItem('desktidySearchRecent') || '[]');
       const next = [q, ...recent.filter(x => x !== q)].slice(0, 8);
       localStorage.setItem('desktidySearchRecent', JSON.stringify(next));
@@ -507,22 +545,28 @@
   function emptyHtml() {
     const mag = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>`;
     if (searching) {
-      return `<div id="empty"><div class="ring">${mag}</div>
-        <div class="h">正在搜索…</div>
-        <div class="s">结果会陆续出现，↑↓ 可先选已找到的项。</div></div>`;
+      return `<div class="skel-list" aria-hidden="true">
+        <div class="skel-item"></div><div class="skel-item"></div>
+        <div class="skel-item"></div></div>
+        <div id="empty" style="height:auto;padding-top:8px">
+        <div class="s">正在搜索，结果会陆续出现，↑↓ 可先选已找到的项。</div></div>`;
     }
     if (!hasSearched) {
       return `<div id="empty"><div class="ring">${mag}</div>
         <div class="h">搜索文件</div>
         <div class="s">输入文件名关键词，空格分隔多个词（同时命中）。<br/>未勾选磁盘时按设置范围搜索，可用上方 chips 限定磁盘与文件类型。</div></div>`;
     }
+    const filterCount = selectedTypes().length + selectedDrives.length;
     return `<div id="empty"><div class="ring">${mag}</div>
       <div class="h">没找到「${esc(lastQuery)}」</div>
-      <div class="s">试试更短的关键词，或放宽磁盘与文件类型范围。</div>
+      <div class="s">${filterCount
+        ? '当前限定了 ' + filterCount + ' 个筛选条件（磁盘 / 类型），放宽后可能就有结果；也可以试试更短的关键词。'
+        : '试试更短的关键词，或检查拼写与空格分词。'}</div>
       <button class="btn" id="widen">放宽范围再搜</button></div>`;
   }
   function render() {
     const list = document.getElementById('list');
+    list.classList.remove('stale');
     if (!items.length) {
       sel = -1;
       list.innerHTML = emptyHtml();
@@ -545,7 +589,7 @@
       const meta = (sz || dt)
         ? `<div class="meta">${sz ? `<div class="sz">${esc(sz)}</div>` : ''}${dt ? `<div>${esc(dt)}</div>` : ''}</div>`
         : '';
-      return `<div class="item${i===sel?' sel':''}" data-i="${i}" role="option" aria-selected="${i===sel}" title="${esc(it.p)}">
+      return `<div class="item${i===sel?' sel':''}" id="item-${i}" data-i="${i}" role="option" aria-selected="${i===sel}" title="${esc(it.p)}">
         ${tileHtml(it)}
         <div class="main">
           <div class="name">${highlight(baseName(it.p), lastQuery)}</div>
@@ -617,7 +661,28 @@
     q.focus();
     doSearch();
   };
-  document.getElementById('q').addEventListener('input', syncClear);
+  // Live search: the host already debounces search actions (180ms,
+  // generation-cancelled), but the page never sent them — typing left
+  // stale results posing as current until Enter. Send per keystroke
+  // (IME composition excluded), dim stale results meanwhile.
+  let composing = false;
+  const qEl = document.getElementById('q');
+  function liveSearch() {
+    syncClear();
+    if (composing) return;
+    if (qEl.value === searchedQuery) {
+      document.getElementById('list').classList.remove('stale');
+      return;
+    }
+    if (items.length) document.getElementById('list').classList.add('stale');
+    document.getElementById('status').textContent = '正在搜索…';
+    doSearch(false);
+  }
+  qEl.addEventListener('input', liveSearch);
+  qEl.addEventListener('compositionstart', () => { composing = true; });
+  qEl.addEventListener('compositionend', () => {
+    composing = false; liveSearch();
+  });
   document.getElementById('more').onclick = () => {
     const f = document.getElementById('filters');
     f.classList.toggle('expanded');
@@ -642,6 +707,7 @@
       searchedQuery = null;
       syncTypeChips();
       post({ type: 'action', id: 'types', types: selectedTypes() });
+      if (document.getElementById('q').value.trim()) doSearch(false);
     };
   });
   document.getElementById('open').onclick = () => postResult('open');
@@ -652,10 +718,13 @@
   document.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
     const q = document.getElementById('q');
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' ||
+        e.key === 'PageDown' || e.key === 'PageUp') {
       if (!items.length) return;
       e.preventDefault();
-      select(sel + (e.key === 'ArrowDown' ? 1 : -1), true);
+      const step = e.key === 'PageDown' ? 10 : e.key === 'PageUp' ? -10
+        : e.key === 'ArrowDown' ? 1 : -1;
+      select(sel + step, true);
     } else if (e.key === 'Enter' && e.ctrlKey) {
       if (sel >= 0) { e.preventDefault(); postResult('reveal'); }
     } else if (e.key === 'Enter' && e.target && e.target.tagName === 'BUTTON') {

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-bxXEY5AAR3+k2aEdsqHtItFKqoONAMmQxPCGeU75aU4=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-xwOP9h0dyZZ2QwPaXtraOXhw9zIcr2/H1LFDHF1ji4M=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>登录云同步账号</title>
 <style>
@@ -28,6 +28,10 @@
     --radius: 14px;
   }
   * { box-sizing: border-box; }
+  /* Author display:* rules override UA [hidden]; hidden always wins
+     (same guard as settings.html, round-1 admin-entry bug class). */
+  [hidden] { display: none !important; }
+
   html, body {
     margin: 0; height: 100%;
     font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
@@ -75,17 +79,19 @@
     display: none; margin-bottom: 12px; padding: 8px 12px; border-radius: 10px;
     font-size: 12px; line-height: 1.5;
   }
-  .banner.show { display: flex; align-items: center; gap: 8px; }
+  .banner.show { display: flex; align-items: center; gap: 8px; animation: bannerIn 140ms ease; }
+  @keyframes bannerIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
   .banner svg {
     width: 16px; height: 16px; flex-shrink: 0;
     stroke: currentColor; fill: none; stroke-width: 1.8;
     stroke-linecap: round; stroke-linejoin: round;
   }
-  #status-box { background: var(--accent-soft); color: var(--nav-active); }
+  #status-box { background: var(--accent-soft); color: var(--accent-hover, var(--nav-active)); }
   #error-box {
     background: var(--danger-soft);
     background: color-mix(in srgb, var(--danger) 12%, transparent);
     color: var(--danger);
+    color: color-mix(in srgb, var(--danger) 78%, var(--text));
   }
   /* 已登录未解锁：账号卡（头像首字母 + 账号名 + 已登录徽标）。 */
   .account-card {
@@ -96,7 +102,7 @@
   }
   .acct-avatar {
     width: 38px; height: 38px; flex-shrink: 0; border-radius: 50%;
-    background: var(--accent-soft); color: var(--nav-active);
+    background: var(--accent-soft); color: var(--accent-hover, var(--nav-active));
     display: flex; align-items: center; justify-content: center;
     font-size: 16px; font-weight: 600; text-transform: uppercase;
   }
@@ -128,7 +134,7 @@
   .link-btn:hover { background: var(--hover); }
   .link-btn:disabled { opacity: 0.5; cursor: default; }
   .link-btn:disabled:hover { background: none; }
-  .link-btn.danger { color: var(--danger); }
+  .link-btn.danger { color: var(--danger); color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
   .adv { margin: 2px 0 12px; font-size: 12px; color: var(--muted); }
   .adv summary { cursor: pointer; color: var(--muted); padding: 4px 2px; border-radius: 6px; }
   .adv summary:hover { color: var(--text); }
@@ -186,7 +192,7 @@
   #caps-hint {
     height: 16px; margin: -4px 0 4px; font-size: 11.5px;
     color: var(--warn);
-    color: color-mix(in srgb, var(--warn) 78%, var(--text));
+    color: color-mix(in srgb, var(--warn) 68%, var(--text));
     visibility: hidden;
   }
   #caps-hint.show { visibility: visible; }
@@ -210,7 +216,8 @@
     display: flex; align-items: center; justify-content: center; gap: 7px;
   }
   #submit:hover { background: var(--primary-hover); }
-  #submit:active { transform: scale(0.98); }
+  #submit:active:not(:disabled) { transform: scale(0.98); }
+  .btn-cancel:active:not(:disabled), #close:active { transform: scale(0.98); }
   #submit:disabled { opacity: 0.55; cursor: default; transform: none; }
   .spin {
     display: none; width: 14px; height: 14px; flex-shrink: 0;
@@ -278,7 +285,12 @@
     display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     font-size: 11.5px; color: var(--muted); margin-bottom: 14px;
   }
-  .wait-meta .left { color: var(--faint); white-space: normal; overflow-wrap: anywhere; }
+  .wait-meta .left { color: var(--faint); white-space: normal; overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums; }
+  /* 最后 10 秒：进度条与剩余秒数转 warn 色，克制提醒不过期焦虑。 */
+  #wait-box.urgent #wait-bar { background: var(--warn); }
+  #wait-box.urgent .wait-meta .left {
+    color: color-mix(in srgb, var(--warn) 78%, var(--text)); font-weight: 600; }
   .wait-btn {
     width: 100%; height: 38px; border-radius: 10px; font: inherit;
     font-size: 13px; font-weight: 600; cursor: pointer;
@@ -330,6 +342,14 @@
     border-radius: 999px; border: 2px solid transparent; background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
+  /* Round-3: caret/placeholder/accent follow the theme; headings balance,
+     long hints avoid orphan words (progressive, ignored where unsupported). */
+  input, textarea { caret-color: var(--accent, #4F7EC4); }
+  input::placeholder, textarea::placeholder { color: var(--faint, #71808F);
+    color: color-mix(in srgb, var(--faint, #71808F) 85%, var(--text, #22303E)); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent, #4F7EC4); }
+  h1, h2, h3 { text-wrap: balance; }
+  .hint, .sub, .desc { text-wrap: pretty; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition: none !important; animation: none !important;
@@ -700,11 +720,18 @@
   // 等待授权：90 秒倒计时与宿主 VaultHttpBrowserHandoffLogin 的
   // deadline 同口径；到 0 后仍等宿主结果回填，不自行解锁表单。
   function renderWaitLeft() {
-    const left = Math.max(0,
-      Math.ceil((waitDeadline - Date.now()) / 1000));
-    $('wait-left').textContent = tx('wait_left').replace('{n}', left);
-    $('wait-bar').style.width = (left / 90 * 100) + '%';
-    $('wait-progress').setAttribute('aria-valuenow', left);
+    const msLeft = Math.max(0, waitDeadline - Date.now());
+    const left = Math.ceil(msLeft / 1000);
+    const leftEl = $('wait-left');
+    const label = tx('wait_left').replace('{n}', left);
+    if (leftEl.textContent !== label) leftEl.textContent = label;
+    // 进度条按毫秒分数走（250ms 一步 + 线性过渡），不再整秒跳格。
+    $('wait-bar').style.width = (msLeft / 900) + '%';
+    $('wait-box').classList.toggle('urgent', left <= 10);
+    const prog = $('wait-progress');
+    if (prog.getAttribute('aria-valuenow') !== String(left)) {
+      prog.setAttribute('aria-valuenow', left);
+    }
   }
   function startWait() {
     $('form-block').classList.add('hidden');
@@ -939,10 +966,16 @@
         $('inp-pass').focus();
         return;
       }
-      showError(msg.message || tx('err_fallback'));
-      // 浏览器授权失败不染红密码框；账号保留不清空。
-      if (!wasBrowser) $('inp-pass').classList.add('error');
-      $('inp-pass').select();
+      const errText = msg.message || '';
+      showError(errText || tx('err_fallback'));
+      // 只有凭据类错误才染红密码框：断网/服务器错误（如「无法连接
+      // 服务器」）标红密码会误导用户改密码。浏览器授权失败同样不染。
+      const credErr = !errText ||
+        /密码|账号|凭据|password|credential|incorrect/i.test(errText);
+      if (!wasBrowser && credErr) {
+        $('inp-pass').classList.add('error');
+        $('inp-pass').select();
+      }
       $('inp-pass').focus();
     }
   };
