@@ -214,13 +214,13 @@ SIZE MeasureToastSize(HDC hdc, const std::wstring& text, bool clickable) {
     // 上限放宽到 620：长路径靠 DT_PATH_ELLIPSIS 中间省略保住文件名，
     // 宽度太窄时省略点会吃掉过多目录层级、看不出保存位置。
     out.cx = (std::max)(ToastScale(280),
-                        (std::min)((m.right - m.left) + pad_x, max_w));
+                        (std::min)(static_cast<int>(m.right - m.left) + pad_x, max_w));
   } else {
     RECT m{0, 0, max_w - pad_x, 0};
     DrawTextW(hdc, text.c_str(), -1, &m,
               DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL);
     out.cx = (std::max)(ToastScale(280),
-                        (std::min)((m.right - m.left) + pad_x, max_w));
+                        (std::min)(static_cast<int>(m.right - m.left) + pad_x, max_w));
     // Re-measure at the chosen width: a narrower box wraps more.
     RECT m2{0, 0, out.cx - pad_x, 0};
     DrawTextW(hdc, text.c_str(), -1, &m2,
