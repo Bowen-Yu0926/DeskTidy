@@ -269,7 +269,7 @@ bool HttpGetJson(std::string* body, std::wstring* err) {
   WinHttpCloseHandle(conn);
   WinHttpCloseHandle(session);
   if (!read_ok) {
-    *err = L"下载更新信息中断";
+    *err = Tr("update_err_info_interrupted");
     return false;
   }
   if (status < 200 || status >= 300) {
@@ -342,7 +342,7 @@ bool HttpResolveLatestTagFromWeb(std::wstring* tag, std::wstring* html_url,
   const std::wstring marker = L"/releases/tag/";
   const size_t pos = loc.find(marker);
   if (pos == std::wstring::npos) {
-    if (err) *err = L"未找到发布标签重定向";
+    if (err) *err = Tr("update_err_no_release_redirect");
     return false;
   }
   std::wstring t = loc.substr(pos + marker.size());
@@ -351,7 +351,7 @@ bool HttpResolveLatestTagFromWeb(std::wstring* tag, std::wstring* html_url,
     t.resize(cut);
   }
   if (t.empty()) {
-    if (err) *err = L"发布标签为空";
+    if (err) *err = Tr("update_err_empty_tag");
     return false;
   }
   if (tag) *tag = t;
@@ -398,7 +398,7 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
   std::wstring cur_url = url;
   for (int hop = 0; hop < 6; ++hop) {
     if (!AllowedDownloadHost(cur_url)) {
-      *err = L"拒绝从非白名单主机下载";
+      *err = Tr("update_err_host_not_allowed");
       WinHttpCloseHandle(session);
       return false;
     }
@@ -406,7 +406,7 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
     std::wstring target;
     INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
     if (!CrackUrlForRequest(cur_url, &host, &port, &target)) {
-      *err = L"无法解析链接";
+      *err = Tr("update_err_bad_url");
       WinHttpCloseHandle(session);
       return false;
     }
@@ -448,7 +448,7 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
       WinHttpCloseHandle(req);
       WinHttpCloseHandle(conn);
       if (!has_loc) {
-        *err = L"重定向缺少 Location";
+        *err = Tr("update_err_redirect_no_location");
         WinHttpCloseHandle(session);
         return false;
       }
@@ -484,7 +484,7 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
     WinHttpCloseHandle(conn);
     WinHttpCloseHandle(session);
     if (!read_ok) {
-      *err = L"下载校验信息中断";
+      *err = Tr("update_err_checksum_interrupted");
       return false;
     }
     if (status < 200 || status >= 300) {
@@ -495,7 +495,7 @@ bool HttpGetTextUrl(const std::wstring& url, std::string* body,
     return true;
   }
   WinHttpCloseHandle(session);
-  *err = L"重定向次数过多";
+  *err = Tr("update_err_too_many_redirects");
   return false;
 }
 
@@ -634,7 +634,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
   bool connected = false;
   for (int hop = 0; hop < 6; ++hop) {
     if (!AllowedDownloadHost(cur_url)) {
-      *err = L"拒绝从非白名单主机下载";
+      *err = Tr("update_err_host_not_allowed");
       WinHttpCloseHandle(session);
       return false;
     }
@@ -642,7 +642,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
     std::wstring target;
     INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
     if (!CrackUrlForRequest(cur_url, &host, &port, &target)) {
-      *err = L"无法解析下载地址";
+      *err = Tr("update_err_bad_download_url");
       WinHttpCloseHandle(session);
       return false;
     }
@@ -660,7 +660,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
     if (!req || !WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                     WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
-      *err = L"下载失败";
+      *err = Tr("update_err_download_failed");
       if (req) WinHttpCloseHandle(req);
       if (conn) WinHttpCloseHandle(conn);
       WinHttpCloseHandle(session);
@@ -681,7 +681,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
       req = nullptr;
       conn = nullptr;
       if (!has_loc) {
-        *err = L"重定向缺少 Location";
+        *err = Tr("update_err_redirect_no_location");
         WinHttpCloseHandle(session);
         return false;
       }
@@ -699,7 +699,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
     break;
   }
   if (!connected) {
-    *err = L"重定向次数过多";
+    *err = Tr("update_err_too_many_redirects");
     WinHttpCloseHandle(session);
     return false;
   }
@@ -724,7 +724,7 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
   }
   std::ofstream out(tmp_path, std::ios::binary);
   if (!out) {
-    *err = L"无法写入安装包";
+    *err = Tr("update_err_write_installer");
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(conn);
     WinHttpCloseHandle(session);
@@ -777,13 +777,13 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
   WinHttpCloseHandle(session);
   if (!ok) {
     DeleteFileW(tmp_path.c_str());
-    *err = L"下载中断";
+    *err = Tr("update_err_download_interrupted");
     return false;
   }
   if (!MoveFileExW(tmp_path.c_str(), final_path.c_str(),
                    MOVEFILE_REPLACE_EXISTING)) {
     DeleteFileW(tmp_path.c_str());
-    *err = L"保存安装包失败";
+    *err = Tr("update_err_save_installer");
     return false;
   }
   if (progress_hwnd) {
@@ -990,7 +990,7 @@ void StartUpdateCheckAsync(HWND owner, bool force, bool interactive) {
     if (r->latest.empty() || r->current.empty()) {
       r->status = 0;
       if (r->error.empty()) {
-        r->error = L"无法解析最新版本信息";
+        r->error = Tr("update_err_parse_latest");
       }
     } else if (IsNewer(r->latest, r->current)) {
       r->status = 2;
@@ -1033,7 +1033,7 @@ void StartUpdateInstallAsync(HWND owner,
       }
     }
     if (body.empty() && !used_web_fallback) {
-      r->error = L"获取更新信息失败：" + err;
+      r->error = TrFmt("update_err_fetch_info", err);
     } else {
       std::string asset_name;
       std::wstring asset_url;
@@ -1096,7 +1096,7 @@ void StartUpdateInstallAsync(HWND owner,
         if (checksum.empty()) {
           r->verify_ok = false;
           r->has_checksum = false;
-          r->error = L"该版本未提供 sha256 校验值，已取消下载与安装";
+          r->error = Tr("update_err_no_sha256");
           LogLine(L"[update] no digest before download — refuse install");
         } else {
           const std::wstring dir = JoinPath(NativeDataDir(), L"updates");
@@ -1118,7 +1118,7 @@ void StartUpdateInstallAsync(HWND owner,
           std::wstring dest;
           long long bytes = 0;
           if (!DownloadAsset(asset_url, dir, owner, &err, &dest, &bytes)) {
-            r->error = L"下载失败：" + err;
+            r->error = TrFmt("update_err_download_detail", err);
             if (!dest.empty()) {
               DeleteFileW(dest.c_str());
             }
@@ -1168,12 +1168,12 @@ void StartUpdateInstallAsync(HWND owner,
                         L"signature check SKIPPED (digest only)");
               } else if (!have_sig_urls) {
                 sig_ok = false;
-                r->error = L"该版本未提供更新签名（manifest/.sig），已取消安装";
+                r->error = Tr("update_err_no_signature");
                 LogLine(L"[update] manifest/sig asset missing — refuse");
               } else if (!HttpGetTextUrl(manifest_url, &manifest, &serr) ||
                          !HttpGetTextUrl(sig_url, &sig_b64, &serr)) {
                 sig_ok = false;
-                r->error = L"获取更新签名失败：" + serr;
+                r->error = TrFmt("update_err_fetch_signature", serr);
                 LogLine(L"[update] manifest fetch failed: %s", serr.c_str());
               } else {
                 // Trim trailing CR/LF the .sig file may carry.
@@ -1191,7 +1191,7 @@ void StartUpdateInstallAsync(HWND owner,
                   LogLine(L"[update] manifest signature %s",
                           sig_ok ? L"ok" : L"FAIL");
                   if (!sig_ok) {
-                    r->error = L"更新签名校验未通过，已拒绝安装该更新";
+                    r->error = Tr("update_err_signature_invalid");
                   }
                 }
                 // Bind the signature to the FILE we actually downloaded.
@@ -1219,13 +1219,13 @@ void StartUpdateInstallAsync(HWND owner,
                   }
                   if (signed_hex.empty()) {
                     sig_ok = false;
-                    r->error = L"更新签名清单缺少 exe_sha256，已拒绝安装";
+                    r->error = Tr("update_err_manifest_no_hash");
                     LogLine(L"[update] signed manifest has no exe_sha256 — "
                             L"refuse (cannot bind signature to file)");
                   } else if (signed_hex != hex) {
                     sig_ok = false;
                     r->error =
-                        L"安装包与签名清单中的哈希不一致，已拒绝安装";
+                        Tr("update_err_hash_mismatch");
                     LogLine(L"[update] manifest exe_sha256 != downloaded "
                             L"digest — refuse (signature/file mismatch)");
                   } else {
@@ -1244,7 +1244,7 @@ void StartUpdateInstallAsync(HWND owner,
                     if (signed_ver.empty() ||
                         !IsNewer(Widen(signed_ver), NativeProductVersion())) {
                       sig_ok = false;
-                      r->error = L"更新签名清单版本号不高于当前版本，已拒绝降级安装";
+                      r->error = Tr("update_err_downgrade");
                       LogLine(L"[update] signed manifest version '%ls' <= current '%ls' — refuse rollback",
                               Widen(signed_ver).c_str(),
                               NativeProductVersion().c_str());
@@ -1283,7 +1283,7 @@ void StartUpdateInstallAsync(HWND owner,
               DeleteFileW(dest.c_str());
               r->path.clear();
               if (r->error.empty()) {
-                r->error = L"安装包 sha256 校验未通过，已删除文件";
+                r->error = Tr("update_err_sha256_failed");
               }
             } else {
               r->expected_sha256 = hex;
@@ -1342,7 +1342,7 @@ std::wstring RunningSiblings() {
 bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
   if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
     if (err) {
-      *err = L"安装包不存在：" + path;
+      *err = TrFmt("update_err_installer_missing", path);
     }
     return false;
   }
@@ -1378,8 +1378,8 @@ bool LaunchInstallerSilent(const std::wstring& path, std::wstring* err) {
   sei.nShow = SW_SHOWNORMAL;
   if (!ShellExecuteExW(&sei)) {
     if (err) {
-      *err = L"启动安装程序失败（错误码 " +
-             std::to_wstring(GetLastError()) + L"）";
+      *err = TrFmt("update_err_launch_failed_code",
+                   std::to_wstring(GetLastError()));
     }
     // P2-7: failed launch — drop the package so it cannot accumulate.
     DeleteFileW(path.c_str());
@@ -1409,7 +1409,7 @@ void StartInstallerLaunchAsync(HWND owner, const std::wstring& path,
       std::string cur_hex;
       if (!ComputeSha256Hex(path, &cur_hex) || cur_hex != expected_sha256) {
         r->ok = false;
-        r->error = L"安装前复验安装包哈希失败，文件可能已被篡改，已中止安装";
+        r->error = Tr("update_err_reverify_failed");
         DeleteFileW(path.c_str());
         if (g_update_shutdown.load(std::memory_order_acquire) ||
             !PostMessageW(owner, kMsgUpdateInstallLaunched, 0,

@@ -559,6 +559,7 @@ class FenceWindow {
   std::wstring typeahead_;
   DWORD typeahead_tick_ = 0;
   POINT drag_offset_{};
+  RECT drag_start_rc_{};  // seat at drag start, for Esc cancel-revert
   POINT press_client_{};
   RECT resize_start_rc_{};
   POINT resize_start_pt_{};

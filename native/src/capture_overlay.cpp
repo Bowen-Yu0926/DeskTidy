@@ -2170,6 +2170,13 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
   if (on_done_) {
     on_done_(path);
   }
+  if (copied) {
+    // Success feedback parity with recording (toast/dialog): the
+    // overlay vanishing was the only signal, and nothing taught the
+    // F2 pin/history entry. Clipboard-failure keeps its alert below.
+    ShowToast(Tr(action == FinishAction::Save ? "cap_done_saved"
+                                               : "cap_done_copied"));
+  }
   if (!copied) {
     // The file is saved (recent-shot stack / chosen path); only the
     // clipboard copy failed — say so instead of silently leaving the
@@ -2308,18 +2315,20 @@ void CaptureOverlay::PaintToolbar(HDC hdc) {
   auto paint_btn = [&](int id, bool active) {
     RECT r = TbButtonRect(id);
     const bool hover = (tb_hover_id_ == id);
+    const bool pressed = (tb_press_id_ == id);
     const bool disabled = (id == TbUndo && !can_undo);
-    // 选中工具与完成钮 accent 填充（层级最强），hover 淡洗一档。
+    // 选中工具与完成钮 accent 填充（层级最强），hover 淡洗一档，
+    // pressed 再深一档（与气泡/菜单药丸同口径）。
     const bool filled = active || id == TbCopy;
-    if (filled || (hover && !disabled)) {
+    if (filled || ((hover || pressed) && !disabled)) {
       auto gp = [](COLORREF c, BYTE a = 255) {
         return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
       };
       Gdiplus::SolidBrush hi(
           filled ? (themed ? gp(theme_surface::ButtonFill(pal.accent))
                            : Gdiplus::Color(255, 7, 193, 96))
-                 : (themed ? gp(pal.accent, 40)
-                           : Gdiplus::Color(40, 0, 0, 0)));
+                 : (themed ? gp(pal.accent, pressed ? 96 : 40)
+                           : Gdiplus::Color(pressed ? 72 : 40, 0, 0, 0)));
       Gdiplus::GraphicsPath cell;
       const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(r.left);
       const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(r.top);
@@ -2412,10 +2421,37 @@ LRESULT CaptureOverlay::HandleToolbar(UINT msg, WPARAM wparam, LPARAM lparam) {
       tb_tracking_leave_ = false;
       UpdateToolbarHover(0);
       return 0;
-    case WM_LBUTTONUP: {
+    case WM_LBUTTONDOWN: {
+      // Pressed state + capture, like the pet bubbles/menu pills:
+      // only the button the press started on fires, so pressing on
+      // the overlay and sliding onto ✓/✕ no longer completes or
+      // cancels the shot on release. Disabled undo takes no press.
       const int id = HitToolbar(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
-      if (id) {
+      tb_press_id_ =
+          (id == TbUndo && annotations_.empty()) ? 0 : id;
+      if (tb_press_id_) {
+        SetCapture(toolbar_);
+        InvalidateRect(toolbar_, nullptr, FALSE);
+      }
+      return 0;
+    }
+    case WM_CAPTURECHANGED:
+      if (tb_press_id_) {
+        tb_press_id_ = 0;
+        InvalidateRect(toolbar_, nullptr, FALSE);
+      }
+      return 0;
+    case WM_LBUTTONUP: {
+      const int pressed = tb_press_id_;
+      tb_press_id_ = 0;
+      if (GetCapture() == toolbar_) {
+        ReleaseCapture();
+      }
+      const int id = HitToolbar(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      if (pressed && id == pressed) {
         OnToolbarCommand(id);
+      } else if (toolbar_) {
+        InvalidateRect(toolbar_, nullptr, FALSE);
       }
       if (hwnd_) {
         SetFocus(hwnd_);

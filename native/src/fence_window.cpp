@@ -744,8 +744,11 @@ void FenceWindow::EnsureFooterFormat() {
   }
   if (!footer_brush_ || footer_brush_color_ != caption_color_) {
     delete footer_brush_;
+    // α215 (was 190): footer count sat at 3.08-3.33:1 panel-only on
+    // cloud/celadon worst-case wallpaper; 215 matches the unselected
+    // tab ink and stays below the 255 caption.
     footer_brush_ = new Gdiplus::SolidBrush(Gdiplus::Color(
-        190, GetRValue(caption_color_), GetGValue(caption_color_),
+        215, GetRValue(caption_color_), GetGValue(caption_color_),
         GetBValue(caption_color_)));
     footer_brush_color_ = caption_color_;
   }
@@ -933,7 +936,7 @@ void FenceWindow::TogglePageMembership(int page) {
   // A locked page must not gain or lose fences — same invariant App enforces
   // for create/delete/move of whole fences.
   if (page_locked_query_ && page_locked_query_(page)) {
-    ShowToast(L"该页面已锁定，无法变更分区归属");
+    ShowToast(Tr("fence_page_locked_move"));
     return;
   }
   if (OnPage(page)) {
@@ -2337,6 +2340,14 @@ void FenceWindow::TickIdleFade() {
     KillTimer(hwnd_, kTimerIdleFade);
     return;
   }
+  if (SystemReducedMotion()) {
+    // Snap to the idle alpha instead of stepping (island/dock口径);
+    // the dimmed state itself is a user setting, only the tween goes.
+    fade_alpha_ = target;
+    BlitLayerAtAlpha(fade_alpha_);
+    KillTimer(hwnd_, kTimerIdleFade);
+    return;
+  }
   const int step = (target > fade_alpha_) ? kIdleFadeStep : -kIdleFadeStep;
   int next = static_cast<int>(fade_alpha_) + step;
   next = (std::min)(255, (std::max)(static_cast<int>(kIdleFadeAlpha), next));
@@ -3201,14 +3212,14 @@ bool FenceWindow::TitleLabelRect(RECT* out) const {
   consider(collapse_rc);
   consider(lock_rc);
   consider(dissolve_rc);
-  chrome_right = (std::max)(0, chrome_right - 6);
+  chrome_right = (std::max)(0, chrome_right - S(6));
   const int title_top = S(6);
   const int title_px = S(13);
   const int title_left = TitleTextLeftPx(rc.right - rc.left, portal_up_rc);
   out->left = title_left;
   out->top = title_top;
   out->right = chrome_right;
-  out->bottom = title_top + title_px + 6;
+  out->bottom = title_top + title_px + S(6);
   return out->right > out->left && out->bottom > out->top;
 }
 
@@ -3315,7 +3326,7 @@ void FenceWindow::UpdateHoverTip(int index) {
   POINT pt{};
   GetCursorPos(&pt);
   SendMessageW(tip_, TTM_TRACKPOSITION, 0,
-               MAKELPARAM(pt.x + 12, pt.y + 16));
+               MAKELPARAM(pt.x + S(12), pt.y + S(16)));
   SendMessageW(tip_, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&ti));
 }
 
@@ -3848,7 +3859,7 @@ void FenceWindow::SetSortDescending(bool desc) {
   }
   // Same guard as SetSortBy: re-sorting is a content mutation.
   if (content_locked_) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("fence_content_locked"));
     return;
   }
   if (sort_by_ == "manual") {
@@ -3995,7 +4006,7 @@ void FenceWindow::SetSortBy(const std::string& sort_by) {
   // Content lock freezes the icon set AND its order, so re-sorting is a
   // content mutation. Guarding here covers every caller (menu, settings page).
   if (content_locked_ && next != sort_by_) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("fence_content_locked"));
     return;
   }
   const bool entering_manual = (next == "manual" && sort_by_ != "manual");
@@ -4737,7 +4748,7 @@ void FenceWindow::CreateNewFolder() {
     return;
   }
   if (content_locked_) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("fence_content_locked"));
     return;
   }
   const std::wstring parent =
@@ -4829,8 +4840,45 @@ void FenceWindow::HandleFenceHotkey(int vk, bool ctrl, bool shift) {
       EndFilter();
       return;
     }
+    // Esc cancels an in-flight window drag/resize and reverts to the
+    // start seat (Explorer window-drag口径) instead of falling
+    // through to ClearSelection while the gesture keeps running.
+    if (resizing_) {
+      resizing_ = false;
+      resize_edge_ = Edge::None;
+      last_resize_ms_ = 0;
+      if (!collapsed_) {
+        expanded_h_ = (std::max)(
+            kFenceExpandedFloor,
+            static_cast<int>(resize_start_rc_.bottom - resize_start_rc_.top));
+      }
+      SetOverlayScreenPos(
+          hwnd_, resize_start_rc_.left, resize_start_rc_.top,
+          resize_start_rc_.right - resize_start_rc_.left,
+          collapsed_ ? S(kCollapsedH0)
+                     : static_cast<int>(resize_start_rc_.bottom -
+                                        resize_start_rc_.top),
+          SWP_NOZORDER);
+      LayoutCells();
+      PresentLayered();
+      if (GetCapture() == hwnd_) {
+        ReleaseCaptureSelf();
+      }
+      return;
+    }
+    if (dragging_) {
+      dragging_ = false;
+      drag_moved_ = false;
+      MoveOverlayScreen(hwnd_, drag_start_rc_.left, drag_start_rc_.top);
+      PresentLayered();
+      if (GetCapture() == hwnd_) {
+        ReleaseCaptureSelf();
+      }
+      return;
+    }
     if (rubber_) {
       rubber_ = false;
+      rubber_additive_ = false;
       ReleaseCaptureSelf();
       PresentLayered();
       return;
@@ -5272,7 +5320,7 @@ void FenceWindow::ActivateHeaderBtn(HeaderBtn btn) {
     // accent dot on the button + its own checked menu item (audit #37).
     // Name it in the toast so the click never reads as a generic "lock".
     SetPositionLocked(!position_locked_);
-    ShowToast(position_locked_ ? L"已锁定分区位置" : L"已解锁分区位置");
+    ShowToast(Tr(position_locked_ ? "fence_pos_locked" : "fence_pos_unlocked"));
   } else if (btn == HeaderBtn::Dissolve) {
     // Defer: the callback destroys this FenceWindow synchronously. Calling it
     // from WM_LBUTTONUP left the handler touching freed `this` afterwards.
@@ -5355,7 +5403,7 @@ void FenceWindow::BeginIconDrag(int index) {
     return;
   }
   if (content_locked_) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("fence_content_locked"));
     return;
   }
   if (cells_[static_cast<size_t>(index)].item.path.empty()) {
@@ -6128,7 +6176,7 @@ void FenceWindow::ApplySelectionCommand(int cmd, int clicked) {
   }
   if (cmd == 3) {
     if (content_locked_) {
-      ShowToast(L"该分区已锁定内容，无法移出");
+      ShowToast(Tr("fence_locked_cannot_move_out"));
       return;
     }
     // Menu「移出分区」: auto-pack floats (Fences); do not seat at menu cursor.
@@ -6141,11 +6189,11 @@ void FenceWindow::ApplySelectionCommand(int cmd, int clicked) {
   }
   if (cmd == 4 || cmd == 5) {
     if (cmd == 5 && content_locked_) {
-      ShowToast(L"该分区已锁定内容，无法剪切");
+      ShowToast(Tr("fence_locked_cannot_cut"));
       return;
     }
     if (ClipboardSetFiles(hwnd_, paths, cmd == 5)) {
-      ShowToast(cmd == 5 ? L"已剪切到剪贴板" : L"已复制到剪贴板");
+      ShowToast(Tr(cmd == 5 ? "fence_cut_clipboard" : "fence_copied_clipboard"));
       PresentLayered();
     }
     return;
@@ -6243,7 +6291,7 @@ void FenceWindow::ShowIconMenu(int index, POINT screen) {
     // mutation, so it must not run while locked. Same predicate the caller
     // already uses to decide whether a rescan is needed.
     if (content_locked_ && ShellVerbNeedsDesktopRescan(verb)) {
-      ShowToast(L"分区内容已锁定，请先解锁");
+      ShowToast(Tr("fence_content_locked"));
       verb_ran = false;
       last_verb.clear();
       return;
@@ -6544,7 +6592,7 @@ bool FenceWindow::PortalGoForward() {
 void FenceWindow::CopySelection() {
   const auto paths = SelectedPaths();
   if (!paths.empty() && ClipboardSetFiles(hwnd_, paths, false)) {
-    ShowToast(L"已复制到剪贴板");
+    ShowToast(Tr("fence_copied_clipboard"));
     // Clear cut-ghost dimming after Preferred DropEffect flips to copy.
     PresentLayered();
   }
@@ -6552,7 +6600,7 @@ void FenceWindow::CopySelection() {
 
 void FenceWindow::CutSelection() {
   if (content_locked_) {
-    ShowToast(L"该分区已锁定内容，无法剪切");
+    ShowToast(Tr("fence_locked_cannot_cut"));
     return;
   }
   const auto paths = SelectedPaths();
@@ -6568,7 +6616,7 @@ void FenceWindow::DeleteSelection(bool permanent) {
     return;
   }
   if (content_locked_) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("fence_content_locked"));
     return;
   }
   // Explorer: after delete, keep keyboard focus on the next surviving icon.
@@ -6829,7 +6877,7 @@ void FenceWindow::CommitRenameAndAdvance(int delta) {
 
 void FenceWindow::BeginInlineRename() {
   if (content_locked_) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("fence_content_locked"));
     return;
   }
   // Explorer / Fences: F2 renames the anchor (or first selected) even when
@@ -7071,7 +7119,7 @@ void FenceWindow::FinishInlineRename(bool commit, bool focus_loss) {
   // _wcsicmp exemption: a case-only rename's dest "exists" (it is itself).
   if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
       GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    ShowToast(L"该名称已存在");
+    ShowToast(Tr("rename_name_exists"));
     if (focus_loss) {
       close_edit();
     } else {
@@ -7085,9 +7133,9 @@ void FenceWindow::FinishInlineRename(bool commit, bool focus_loss) {
   if (!MoveFileW(old_path.c_str(), plan.dest.c_str())) {
     const DWORD err = GetLastError();
     if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
-      ShowToast(L"文件正在使用中，请先关闭占用程序后重试");
+      ShowToast(Tr("rename_file_in_use"));
     } else {
-      ShowToast(L"无法重命名，文件可能被占用");
+      ShowToast(Tr("rename_failed_in_use"));
     }
     return;
   }
@@ -7100,13 +7148,13 @@ void FenceWindow::FinishInlineRename(bool commit, bool focus_loss) {
 
 void FenceWindow::PasteClipboardFiles(bool as_link) {
   if (content_locked_) {
-    ShowToast(L"分区内容已锁定，请先解锁");
+    ShowToast(Tr("fence_content_locked"));
     return;
   }
   std::vector<std::wstring> paths;
   bool cut = false;
   if (!ClipboardGetFilesWithEffect(&paths, &cut) || paths.empty()) {
-    ShowToast(L"剪贴板里没有文件");
+    ShowToast(Tr("fence_clipboard_no_files"));
     return;
   }
   if (on_pasted_) {
@@ -7938,6 +7986,7 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       ClientToScreen(hwnd_, &pt);
       RECT rc{};
       GetWindowRect(hwnd_, &rc);
+      drag_start_rc_ = rc;
       drag_offset_.x = pt.x - rc.left;
       drag_offset_.y = pt.y - rc.top;
       SetCapture(hwnd_);
@@ -8177,7 +8226,7 @@ LRESULT FenceWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           POINT pt{};
           GetCursorPos(&pt);
           SendMessageW(tip_, TTM_TRACKPOSITION, 0,
-                       MAKELPARAM(pt.x + 12, pt.y + 16));
+                       MAKELPARAM(pt.x + S(12), pt.y + S(16)));
         }
         return 0;
       }
@@ -8763,7 +8812,7 @@ void FenceWindow::Paint(HDC hdc) {
     consider(collapse_rc);
     consider(lock_rc);
     consider(dissolve_rc);
-    return (std::max)(title_left, leftmost - 6);
+    return (std::max)(title_left, leftmost - S(6));
   }();
   if (show_title_) {
     // Ornament badge （标题左侧徽记位）: theme PNG at 30×30 (@96dpi, DPI
@@ -8880,14 +8929,15 @@ void FenceWindow::Paint(HDC hdc) {
                                             static_cast<BYTE>((ar + 255) / 2),
                                             static_cast<BYTE>((ag + 255) / 2),
                                             static_cast<BYTE>((ab + 255) / 2)),
-              1.0f);
+              1.0f * static_cast<float>(S(100)) / 100.f);
           g.DrawPath(&rim, &path);
           g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
           // Bottom luminous accent bar inside active tab
-          const float bar_w = (std::max)(12.f, rf.Width * 0.36f);
+          const float bar_u = static_cast<float>(S(100)) / 100.f;
+          const float bar_w = (std::max)(12.f * bar_u, rf.Width * 0.36f);
           const float bar_x = rf.X + (rf.Width - bar_w) * 0.5f;
-          const float bar_y = rf.GetBottom() - 2.5f;
-          Gdiplus::Pen bar_pen(Gdiplus::Color(235, ar, ag, ab), 2.0f);
+          const float bar_y = rf.GetBottom() - 2.5f * bar_u;
+          Gdiplus::Pen bar_pen(Gdiplus::Color(235, ar, ag, ab), 2.0f * bar_u);
           bar_pen.SetStartCap(Gdiplus::LineCapRound);
           bar_pen.SetEndCap(Gdiplus::LineCapRound);
           g.DrawLine(&bar_pen, bar_x, bar_y, bar_x + bar_w, bar_y);
@@ -8915,14 +8965,19 @@ void FenceWindow::Paint(HDC hdc) {
             Gdiplus::Pen hpen(
                 light_panel_ ? Gdiplus::Color(40, 34, 48, 62)
                              : Gdiplus::Color(65, 255, 255, 255),
-                1.0f);
+                1.0f * static_cast<float>(S(100)) / 100.f);
             g.DrawPath(&hpen, &path);
           }
           g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
           }
         }
+        // Resting ink α215 (was 190): unselected tab labels sat at
+        // 3.51:1 (cloud) / 3.63 (celadon) / 4.19 (sunset) worst-case
+        // panel-only; 215 lifts them to 4.18/4.45/4.84 while staying
+        // visibly below hover (235) and selected (255). 琉璃 relies
+        // on the halo below, as before.
         Gdiplus::SolidBrush ink(
-            Gdiplus::Color(on ? 255 : (hov ? 235 : 190),
+            Gdiplus::Color(on ? 255 : (hov ? 235 : 215),
                            GetRValue(title_color_), GetGValue(title_color_),
                            GetBValue(title_color_)));
         // 标签左右内缩：旧口径整胶囊宽绘制，长标签省略号贴到圆角
@@ -9023,8 +9078,11 @@ void FenceWindow::Paint(HDC hdc) {
         bp.AddArc(bx, by, bh, bh, 90.f, 180.f);
         bp.AddArc(bx + bw - bh, by, bh, bh, 270.f, 180.f);
         bp.CloseFigure();
+        // Light alpha 20 (was 36): the accent wash darkened celadon's
+        // badge enough to drop its count ink to 4.16:1 worst-case;
+        // 20 keeps the pill visible at 4.82:1 (cloud/glass higher).
         Gdiplus::SolidBrush bfill(
-            light_panel_ ? Gdiplus::Color(36, ar, ag, ab)
+            light_panel_ ? Gdiplus::Color(20, ar, ag, ab)
                          : Gdiplus::Color(64, ar, ag, ab));
         g.FillPath(&bfill, &bp);
         const Gdiplus::StringFormat& bfmt = *paint_fmt_cc_;
@@ -9455,24 +9513,24 @@ void FenceWindow::Paint(HDC hdc) {
       const int chrome_rad = S((std::min)(plate_radius_, 8));
       if (is_sel) {
         PaintSelectionChrome(g, chrome_sel_brush, &chrome_sel_pen,
-                             b.left + 2, b.top + 1, b.right - 2,
-                             b.bottom - 1, chrome_rad);
+                             b.left + S(2), b.top + S(1), b.right - S(2),
+                             b.bottom - S(1), chrome_rad);
         if (is_anchor) {
           PaintSelectionChrome(g, chrome_anchor_brush, &chrome_anchor_pen,
-                               b.left + 2 + S(2), b.top + 1 + S(2),
-                               b.right - 2 - S(2), b.bottom - 1 - S(2),
+                               b.left + S(4), b.top + S(3),
+                               b.right - S(4), b.bottom - S(3),
                                (std::max)(2, chrome_rad - S(2)));
         }
       } else if (is_focus) {
         // Ctrl+Arrow focus (not selected) — lighter ring than full selection.
         PaintSelectionChrome(g, chrome_focus_brush, &chrome_focus_pen,
-                             b.left + 2, b.top + 1, b.right - 2,
-                             b.bottom - 1, chrome_rad);
+                             b.left + S(2), b.top + S(1), b.right - S(2),
+                             b.bottom - S(1), chrome_rad);
       } else if (is_hover) {
         // Hover 淡晕无描边（去框版口径）。
         PaintSelectionChrome(g, chrome_hover_brush, nullptr,
-                             b.left + 2, b.top + 1, b.right - 2,
-                             b.bottom - 1, chrome_rad);
+                             b.left + S(2), b.top + S(1), b.right - S(2),
+                             b.bottom - S(1), chrome_rad);
       }
       const int iy = b.top + ((b.bottom - b.top) - icon) / 2;
       if (cell.icon) {
@@ -9602,9 +9660,13 @@ void FenceWindow::Paint(HDC hdc) {
       const wchar_t* hint = hint_text.c_str();
       // alpha 115→150 并补 caption 同款光晕：云白/琉璃高透面板压
       // 深色壁纸时，旧口径深色弱字无光晕近乎不可见（标题/标签
-      // 都有光晕，唯独空状态提示漏了）。
+      // 都有光晕，唯独空状态提示漏了）。Round 4: 150→205 — this
+      // hint is the empty fence's only next-step instruction, and at
+      // 150 it sat at 2.50-2.89:1 (halo neighbourhood) on the light
+      // themes; 205 lifts it to 3.67-4.67 while staying below the
+      // 215 footer / 255 caption hierarchy.
       Gdiplus::SolidBrush hint_brush(Gdiplus::Color(
-          150, GetRValue(caption_color_), GetGValue(caption_color_),
+          205, GetRValue(caption_color_), GetGValue(caption_color_),
           GetBValue(caption_color_)));
       Gdiplus::RectF hint_box(
           static_cast<Gdiplus::REAL>(pad),
@@ -9644,7 +9706,7 @@ void FenceWindow::Paint(HDC hdc) {
       Gdiplus::Pen edge(
           Gdiplus::Color(200, GetRValue(accent_), GetGValue(accent_),
                          GetBValue(accent_)),
-          1.0f);
+          1.0f * chrome_u);
       g.DrawRectangle(&edge, l, t, r - l - 1, b - t - 1);
     }
   }
@@ -9666,8 +9728,8 @@ void FenceWindow::Paint(HDC hdc) {
           static_cast<float>(S(2)));
       edge.SetLineJoin(Gdiplus::LineJoinRound);
       if (list) {
-        PaintSelectionChrome(g, fill, &edge, b.left + 2, b.top + 1,
-                             b.right - 2, b.bottom - 1,
+        PaintSelectionChrome(g, fill, &edge, b.left + S(2), b.top + S(1),
+                             b.right - S(2), b.bottom - S(1),
                              S((std::min)(plate_radius_, 8)));
       } else {
         const GridCellGeom geom = GridGeom(b);
@@ -9688,6 +9750,11 @@ void FenceWindow::Paint(HDC hdc) {
         (icon_dragging_ && !drag_left_) ? drag_insert_ : drop_insert_;
     const int insert =
         (std::min)(raw_insert, static_cast<int>(cells_.size()));
+    // The bar marks the seat, so it stays centred on the reference
+    // cell — it used to follow the cursor along its axis, floating
+    // over the header/footer and reading as a free-floating line
+    // rather than the landing slot. (tip kept for the empty-fence
+    // fallback below, where there is no cell to anchor to.)
     const POINT tip =
         (icon_dragging_ && !drag_left_) ? drag_pt_ : drop_pt_;
     Gdiplus::Pen pen(Gdiplus::Color(235, GetRValue(accent_), GetGValue(accent_),
@@ -9708,7 +9775,7 @@ void FenceWindow::Paint(HDC hdc) {
                         : (header + pad);
       int mid_x = ref ? (ref->left + ref->right) / 2
                       : (rc.left + pad + cell_w / 2);
-      if (tip.x > 0) {
+      if (!ref && tip.x > 0) {
         mid_x = tip.x;
       }
       g.DrawLine(&pen, mid_x - bar / 2, y, mid_x + bar / 2, y);
@@ -9718,7 +9785,7 @@ void FenceWindow::Paint(HDC hdc) {
                         : (rc.left + pad);
       int mid_y = ref ? (GridGeom(*ref).icon_y + icon / 2)
                       : (header + pad + icon / 2);
-      if (tip.y > header) {
+      if (!ref && tip.y > header) {
         mid_y = tip.y;
       }
       g.DrawLine(&pen, x, mid_y - bar / 2, x, mid_y + bar / 2);
@@ -9759,8 +9826,11 @@ void FenceWindow::Paint(HDC hdc) {
       // accent copied by ApplyStyle, so this tracks theme + chameleon.
       const COLORREF badge_fill = theme_surface::ButtonFill(accent_);
       const COLORREF badge_ink = theme_surface::OnAccentInk(badge_fill);
+      // Opaque (was α230): over a white wallpaper the wash lifted
+      // cloud's fill enough to drop its white count to 3.82:1;
+      // opaque is the ButtonFill pairing's 4.55:1.
       Gdiplus::SolidBrush fill(Gdiplus::Color(
-          230, GetRValue(badge_fill), GetGValue(badge_fill),
+          255, GetRValue(badge_fill), GetGValue(badge_fill),
           GetBValue(badge_fill)));
       g.FillEllipse(&fill, bx, by, badge, badge);
       Gdiplus::Pen ring(

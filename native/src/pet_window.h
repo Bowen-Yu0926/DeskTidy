@@ -37,6 +37,13 @@ class PetWindow {
   HWND Hwnd() const { return hwnd_; }
   HWND PagesHwnd() const { return pages_; }
   HWND MenuHwnd() const { return menu_; }
+  // Right-click panel keyboard routing: the panel is NOACTIVATE and
+  // never receives key messages, so App's single LL keyboard hook
+  // posts WM_APP+64 here while this is true (island keyboard-mode
+  //口径, desktop-foreground gated in the hook).
+  bool MenuOpen() const {
+    return menu_open_ && menu_ && IsWindowVisible(menu_);
+  }
   void AttachToDesktopLayer();
   // Re-upload ULW after SoftSeat/Raise (same cure as FenceWindow::RefreshLayer).
   void RefreshLayer();
@@ -49,6 +56,11 @@ class PetWindow {
   void SetOnCreateFence(PageFn fn) { on_create_fence_ = std::move(fn); }
   // Push sprite below overlapping fence bottoms (P1-17).
   void NudgeClearOfFenceBottoms(const std::vector<RECT>& fence_screen_rects);
+  // Work-area / topology changed (taskbar moved or resized, monitor
+  // unplugged): pull the pet back inside an existing work area and
+  // re-seat the bubble cluster / menu. No-op while dragging/falling
+  // (the mouse / physics own the position then).
+  void ClampToWorkArea();
   // Float-bar tools hosted on the pet (Python: pages + tools on pet).
   void SetOnTool(std::function<void(const std::wstring&)> fn) {
     on_tool_ = std::move(fn);
@@ -224,6 +236,8 @@ class PetWindow {
   // blocks at pet scale and fought the straight-alpha fix-up pass.
   void EnsureParticleBitmaps();
   void StampHearts(BYTE* bits, int w, int h);
+  // Drop-hover ground ring (premultiplied stamp, sprite-area coords).
+  void StampDropHover(BYTE* bits, int w, int h);
   void AdvanceFrames(DWORD elapsed_ms, DWORD now, bool* frame_changed);
   void StepPhysics(DWORD elapsed_ms);
   // Drag chrome: Detach+TOPMOST while moving (Progman-owned blanks mid-drag);
@@ -269,6 +283,10 @@ class PetWindow {
   void ToggleMenuPanel();
   void CloseMenuPanel();
   void ActivatePanelItem(const PanelItem& item);
+  // Keyboard cursor over the panel pills (vk + shift, posted by the
+  // App LL hook as WM_APP+64): Esc closes, Up/Down/Tab cycle,
+  // Enter/Space activates the cursor pill.
+  void HandleMenuKey(UINT vk, bool shift);
   static LRESULT CALLBACK MenuProc(HWND, UINT, WPARAM, LPARAM);
   void RebuildChromeItems();
   void LayoutChrome(std::vector<RECT>* out_rects, int* out_w, int* out_h) const;
@@ -334,6 +352,10 @@ class PetWindow {
   int drag_sample_n_ = 0;
   int drag_sample_i_ = 0;
   PathDropTarget* drop_target_ = nullptr;
+  // File drag hovering the pet (accepted OLE drag): Present stamps a
+  // ground ring so the delete-on-drop affordance is visible before
+  // release — previously only the cursor effect hinted at it.
+  bool drop_hover_ = false;
   TrashFn on_trash_;
   PageFn on_page_;
   PageFn on_create_fence_;
@@ -343,11 +365,14 @@ class PetWindow {
   HWND menu_ = nullptr;
   bool menu_open_ = false;
   int menu_hover_ = -1;  // hovered pill index, -1 = none
+  int menu_press_ = -1;  // pressed pill index (visual + up-target check)
+  int menu_kb_ = -1;     // keyboard-cursor pill index, -1 = none yet
   int pose_hold_ticks_ = 0;
   std::vector<std::wstring> page_names_;
   std::vector<ChromeItem> chrome_;
   std::vector<FolderChip> folders_;
   int chrome_hover_ = -1;
+  int chrome_press_ = -1;  // pressed bubble/tool index, -1 = none
   int current_page_ = 0;
   bool tool_record_ = false;
   bool tool_calculator_ = false;

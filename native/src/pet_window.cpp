@@ -497,9 +497,12 @@ void DrawDockFolderIcon(Gdiplus::Graphics& g, float x, float y,
   g.DrawPolygon(&pen, pts, 6);
 }
 
-// Small line icon per tool, in a 12px box at (x, y). One stroke weight
-// and round caps throughout so the set reads as one family next to the
-// folder icon; colour is the caller's (accent, or on-accent on hover).
+// Small line icon per tool, in a 12px box at (x, y). Same glyphs as
+// the island's DrawToolIcon (round 3: note/record/totp had drifted
+// into different drawings per surface — shield vs key for the same
+// 验证 entry). One stroke weight and round caps throughout;
+// colour is the caller's (accent, or on-accent on hover). The
+// record dot stays red on both surfaces (recording semantics).
 void DrawDockToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id,
                       float x, float y, Gdiplus::Color color) {
   Gdiplus::Pen pen(color, 1.4f);
@@ -512,13 +515,24 @@ void DrawDockToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id,
     AddRoundRectPath(path, Gdiplus::RectF(x + rx, y + ry, rw, rh), rad);
     g.DrawPath(&pen, &path);
   };
-  if (tool_id == L"note") {  // page with two text lines
+  if (tool_id == L"note") {  // page, binding line, text lines (island)
     round_rect(2.f, 0.5f, 8.f, 11.f, 1.5f);
-    g.DrawLine(&pen, x + 4.f, y + 4.f, x + 8.f, y + 4.f);
-    g.DrawLine(&pen, x + 4.f, y + 7.5f, x + 8.f, y + 7.5f);
-  } else if (tool_id == L"record") {  // ring + record dot
-    g.DrawEllipse(&pen, x + 1.f, y + 1.f, 10.f, 10.f);
-    g.FillEllipse(&fill, x + 4.f, y + 4.f, 4.f, 4.f);
+    g.DrawLine(&pen, x + 4.2f, y + 0.5f, x + 4.2f, y + 11.5f);
+    g.DrawLine(&pen, x + 6.f, y + 4.f, x + 8.6f, y + 4.f);
+    g.DrawLine(&pen, x + 6.f, y + 7.f, x + 8.6f, y + 7.f);
+    g.DrawLine(&pen, x + 6.f, y + 10.f, x + 7.6f, y + 10.f);
+  } else if (tool_id == L"record") {  // ring + red dot + outer arc
+    g.DrawEllipse(&pen, x + 1.2f, y + 1.2f, 9.6f, 9.6f);
+    Gdiplus::SolidBrush rec(Gdiplus::Color(
+        color.GetA(), 234, 84, 84));
+    g.FillEllipse(&rec, x + 4.2f, y + 4.2f, 3.6f, 3.6f);
+    Gdiplus::Pen arc(color, 1.1f);
+    arc.SetStartCap(Gdiplus::LineCapRound);
+    arc.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawArc(&arc, x - 0.6f, y - 0.6f, 13.2f, 13.2f, -55.f, 90.f);
+  } else if (tool_id == L"search") {  // magnifier (island)
+    g.DrawEllipse(&pen, x + 1.f, y + 1.f, 8.f, 8.f);
+    g.DrawLine(&pen, x + 8.f, y + 8.f, x + 11.f, y + 11.f);
   } else if (tool_id == L"calculator") {  // body, display, key dots
     round_rect(2.f, 0.5f, 8.f, 11.f, 1.5f);
     g.DrawLine(&pen, x + 4.f, y + 3.5f, x + 8.f, y + 3.5f);
@@ -535,11 +549,14 @@ void DrawDockToolIcon(Gdiplus::Graphics& g, const std::wstring& tool_id,
                                        {x + 3.f, y + 8.2f}};
     g.DrawLines(&pen, prompt, 3);
     g.DrawLine(&pen, x + 6.8f, y + 8.6f, x + 9.4f, y + 8.6f);
-  } else if (tool_id == L"totp") {  // key: bow + stem + teeth
-    g.DrawEllipse(&pen, x + 0.5f, y + 3.5f, 5.5f, 5.5f);
-    g.DrawLine(&pen, x + 5.5f, y + 5.f, x + 11.f, y + 1.5f);
-    g.DrawLine(&pen, x + 9.f, y + 2.8f, x + 10.2f, y + 5.f);
-    g.DrawLine(&pen, x + 11.f, y + 1.5f, x + 11.f, y + 4.2f);
+  } else if (tool_id == L"totp") {  // shield + keyhole (island)
+    const Gdiplus::PointF shield[6] = {
+        {x + 6.f, y + 0.5f},  {x + 10.5f, y + 2.2f},
+        {x + 10.5f, y + 6.5f}, {x + 6.f, y + 11.5f},
+        {x + 1.5f, y + 6.5f},  {x + 1.5f, y + 2.2f}};
+    g.DrawPolygon(&pen, shield, 6);
+    g.FillEllipse(&fill, x + 4.7f, y + 3.6f, 2.6f, 2.6f);
+    g.DrawLine(&pen, x + 6.f, y + 5.8f, x + 6.f, y + 8.6f);
   } else {
     g.FillEllipse(&fill, x + 4.f, y + 4.f, 4.f, 4.f);
   }
@@ -3802,7 +3819,7 @@ bool PetWindow::DockCapsuleRect(const std::vector<RECT>& segs, float* x,
   float cw = static_cast<float>(r.right - r.left);
   float ch = static_cast<float>(r.bottom - r.top);
   float e = 1.f;
-  if (dock_slide_tick_ != 0) {
+  if (dock_slide_tick_ != 0 && !SystemReducedMotion()) {
     const DWORD el = GetTickCount() - dock_slide_tick_;
     if (el < kDockAnimMs) {
       const float t = el / static_cast<float>(kDockAnimMs);
@@ -3827,13 +3844,18 @@ bool PetWindow::DockAnimInProgress() const {
   if (!pages_) {
     return false;
   }
-  const DWORD now = GetTickCount();
-  const DWORD window = kDockAnimMs + kDockAnimGraceMs;
-  if (pages_show_tick_ != 0 && (now - pages_show_tick_) < window) {
-    return true;
-  }
-  if (dock_slide_tick_ != 0 && (now - dock_slide_tick_) < window) {
-    return true;
+  // Reduced motion: appear/slide snap (painted settled), so they
+  // must not keep the 33ms timer alive; only an avoidance-fade
+  // mismatch counts, and the timer handler snaps that in one step.
+  if (!SystemReducedMotion()) {
+    const DWORD now = GetTickCount();
+    const DWORD window = kDockAnimMs + kDockAnimGraceMs;
+    if (pages_show_tick_ != 0 && (now - pages_show_tick_) < window) {
+      return true;
+    }
+    if (dock_slide_tick_ != 0 && (now - dock_slide_tick_) < window) {
+      return true;
+    }
   }
   const float fade_target = DockAvoiding() ? 0.f : 1.f;
   if (std::fabs(dock_fade_ - fade_target) > 0.01f) {
@@ -4214,14 +4236,22 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
   const Gdiplus::Color on_accent = CrColor(pal.on_accent, 255);
   const Gdiplus::Color shadow_ink = CrColor(theme_surface::RgbOf(pal.shadow),
                                             255);
-  const Gdiplus::Color acc_hi = BlendCr(st.accent, RGB(255, 255, 255), 0.22f,
-                                        255);
-  const Gdiplus::Color acc_lo = BlendCr(st.accent, RGB(0, 0, 0), 0.12f, 255);
+  // Selected fill follows the island口径 (button_fill base, light
+  // themes lighten only 0.04 since round 3): the old raw-accent
+  // +0.22 white top put white ink at 2.93:1 (cloud) at the gradient
+  // top; 0.08 gave top 3.93 / glyph-top ~4.25; 0.04 gives cloud
+  // top 4.25, glyph-top 4.49, centre 4.76 (six-theme recalc in
+  // desktidy_ui_polish3 notes).
+  const Gdiplus::Color acc_hi = BlendCr(
+      pal.button_fill, RGB(255, 255, 255), st.light ? 0.04f : 0.18f, 255);
+  const Gdiplus::Color acc_mid = CrColor(pal.button_fill, 255);
+  const Gdiplus::Color acc_lo =
+      BlendCr(pal.button_fill, RGB(0, 0, 0), 0.10f, 255);
 
   // ---- Appear fade/rise + avoidance fade (one alpha for all) ----
   float alpha_s = dock_fade_;
   float dy = 0.f;
-  if (pages_show_tick_ != 0) {
+  if (pages_show_tick_ != 0 && !SystemReducedMotion()) {
     const DWORD el = GetTickCount() - pages_show_tick_;
     if (el < kDockAnimMs) {
       const float t = el / static_cast<float>(kDockAnimMs);
@@ -4377,7 +4407,12 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
       const bool current =
           item.kind == ChromeItem::Kind::Page && item.page_index == cur;
       const bool hov = (i == hover);
-      const float lift = hov && !current ? -2.f * s : 0.f;
+      // Pressed (previously LBUTTONUP activated with no press visual
+      // at all): sink the hover lift and thicken the rim; dragging
+      // off the bubble drops hover, which cancels the press visual
+      // and the up-activation (PagesProc checks the same index).
+      const bool pressed = hov && i == chrome_press_;
+      const float lift = hov && !current && !pressed ? -2.f * s : 0.f;
       if (item.kind == ChromeItem::Kind::Tool) {
         const float d = static_cast<float>(r.right - r.left);
         Gdiplus::RectF c(static_cast<float>(r.left),
@@ -4386,7 +4421,7 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
         glass_fill(c, d * 0.5f, glass_top, glass_mid, glass_bot);
         Gdiplus::Pen rim(WithAlphaF(hov ? CrColor(st.accent, 230) : edge,
                                     alpha_s),
-                         (hov ? 1.8f : 1.1f) * s);
+                         (pressed ? 2.4f : hov ? 1.8f : 1.1f) * s);
         g.DrawEllipse(&rim, c);
         Gdiplus::Pen arc(WithAlphaF(sheen, alpha_s), 1.4f * s);
         g.DrawArc(&arc, c.X + 2.f * s, c.Y + 2.f * s, c.Width - 4.f * s,
@@ -4421,7 +4456,7 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
       const float rad = b.Height * 0.5f;
       if (current && !sliding) {
         shadow_pill(b, rad, acc, 1.6f);  // accent glow
-        glass_fill(b, rad, acc_hi, acc, acc_lo);
+        glass_fill(b, rad, acc_hi, acc_mid, acc_lo);
         Gdiplus::Pen rim(WithAlphaF(
                              Gdiplus::Color(st.light ? 150 : 110, 255, 255,
                                             255),
@@ -4430,6 +4465,20 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
         Gdiplus::GraphicsPath path;
         AddRoundRectPath(path, b, rad);
         g.DrawPath(&rim, &path);
+        if (pressed) {
+          // Selected+pressed confirmation ring (island口径): the
+          // fill is already accent, so press reads as an inner
+          // on-accent ring, not a colour change.
+          Gdiplus::GraphicsPath inner;
+          AddRoundRectPath(
+              inner,
+              Gdiplus::RectF(b.X + 1.5f * s, b.Y + 1.5f * s,
+                             b.Width - 3.f * s, b.Height - 3.f * s),
+              (b.Height - 3.f * s) * 0.5f);
+          Gdiplus::Pen inner_rim(
+              WithAlphaF(CrColor(pal.on_accent, 200), alpha_s), 1.2f * s);
+          g.DrawPath(&inner_rim, &inner);
+        }
       } else {
         shadow_pill(b, rad, shadow_ink, hov ? 1.35f : 1.f);
         glass_fill(b, rad, glass_top, glass_mid, glass_bot);
@@ -4437,7 +4486,7 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
         AddRoundRectPath(path, b, rad);
         Gdiplus::Pen rim(WithAlphaF(
                              hov ? CrColor(st.accent, 225) : edge, alpha_s),
-                         (hov ? 1.8f : 1.1f) * s);
+                         (pressed ? 2.4f : hov ? 1.8f : 1.1f) * s);
         g.DrawPath(&rim, &path);
         Gdiplus::Pen arc(WithAlphaF(sheen, alpha_s), 1.4f * s);
         g.DrawArc(&arc, b.X + 3.f * s, b.Y + 2.f * s, b.Width - 6.f * s,
@@ -4490,8 +4539,8 @@ void PetWindow::PaintPages(HDC, const RECT* target_rect) {
       Gdiplus::LinearGradientBrush fill(
           Gdiplus::PointF(cap.X, cap.Y),
           Gdiplus::PointF(cap.X, cap.Y + cap.Height),
-          WithAlphaF(CrColor(st.accent, 150), alpha_s),
-          WithAlphaF(CrColor(st.accent, 150), alpha_s));
+          WithAlphaF(CrColor(pal.button_fill, 150), alpha_s),
+          WithAlphaF(CrColor(pal.button_fill, 150), alpha_s));
       g.FillPath(&fill, &path);
     }
   });
@@ -4539,12 +4588,20 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
   }
   if (msg == WM_TIMER && wparam == kDockAnimTimerId) {
     // Dock animation drive: appear fade, selected-bubble transition,
-    // avoidance fade (drag/fall/hold; trash keeps the cluster),
-    // float micro-motion. Float
-    // stops under reduced-motion / game suspension; the timer then
-    // only runs while a one-shot transition is in flight.
+    // avoidance fade (drag/fall/hold; trash keeps the cluster).
+    // Under reduced motion every transition snaps (round 3: this
+    // cluster previously animated regardless, unlike island/dock);
+    // the timer then paints one settled frame and stops.
     const DWORD now = GetTickCount();
     const float target = self->DockAvoiding() ? 0.f : 1.f;
+    if (SystemReducedMotion()) {
+      // Snap instead of fading (island/dock口径); the stop check
+      // below then kills the timer after this one settled paint.
+      self->dock_fade_ = target;
+      if (target == 0.f) {
+        self->chrome_hover_ = -1;
+      }
+    }
     if (self->dock_fade_tick_ == 0) {
       self->dock_fade_tick_ = now;
     }
@@ -4601,10 +4658,40 @@ LRESULT CALLBACK PetWindow::PagesProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     return 0;
   }
+  if (msg == WM_LBUTTONDOWN) {
+    // Press visual + up-target check: previously any LBUTTONUP over
+    // a bubble activated it, even when the press started on the
+    // desktop/pet and slid in. Capture so an up outside the cluster
+    // still clears the press instead of leaving it stuck.
+    self->chrome_press_ =
+        self->HitTestChrome(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+    if (self->chrome_press_ >= 0) {
+      self->chrome_hover_ = self->chrome_press_;
+      SetCapture(hwnd);
+      self->PaintPages(nullptr);
+    }
+    return 0;
+  }
+  if (msg == WM_CAPTURECHANGED) {
+    if (self->chrome_press_ >= 0) {
+      self->chrome_press_ = -1;
+      self->PaintPages(nullptr);
+    }
+    return 0;
+  }
   if (msg == WM_LBUTTONUP) {
     const int index =
         self->HitTestChrome(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
-    self->ActivateChrome(index);
+    const int pressed = self->chrome_press_;
+    self->chrome_press_ = -1;
+    if (GetCapture() == hwnd) {
+      ReleaseCapture();
+    }
+    if (index >= 0 && index == pressed) {
+      self->ActivateChrome(index);
+    } else if (pressed >= 0) {
+      self->PaintPages(nullptr);  // clear the cancelled press visual
+    }
     return 0;
   }
   if (msg == WM_RBUTTONUP) {
@@ -4820,13 +4907,21 @@ void PetWindow::PlaceMenu() {
       stack_top = (std::min)(stack_top, static_cast<int>(bubble.top));
     }
   }
+  // Same DPI/size scale LayoutPanel/LayoutDock use: the gap and the
+  // Dock shadow margins below were raw 96-DPI px, so at 150/200% the
+  // panel sat closer to the pet and the obstacle rect over-claimed
+  // transparent margin as visual bar.
+  const float dpi_s = (current_dpi_ > 0 ? current_dpi_ : 96) / 96.f;
+  const float sc = dpi_s * (std::max)(0.85f, (std::min)(1.2f, size_scale_));
+  auto Spx = [sc](int v) { return static_cast<int>(std::lround(v * sc)); };
   if (pages_ && show_page_bubbles_ && IsWindowVisible(pages_)) {
     RECT dr{};
     if (GetWindowRect(pages_, &dr)) {
       // Visual bar only: the window's shadow margins are transparent
       // and may underlap the panel without a visible collision.
-      const RECT bar{dr.left + kDockShadowX, dr.top + kDockShadowTop,
-                     dr.right - kDockShadowX, dr.bottom - kDockShadowBottom};
+      const RECT bar{dr.left + Spx(kDockShadowX), dr.top + Spx(kDockShadowTop),
+                     dr.right - Spx(kDockShadowX),
+                     dr.bottom - Spx(kDockShadowBottom)};
       if (bar.right > bar.left && bar.bottom > bar.top) {
         obstacles.push_back(bar);
         stack_top = (std::min)(stack_top, static_cast<int>(bar.top));
@@ -4835,7 +4930,7 @@ void PetWindow::PlaceMenu() {
       }
     }
   }
-  constexpr int kGap = 8;
+  const int kGap = Spx(8);
   const int cx = pet_x + pet_w / 2;
   struct Cand {
     int x;
@@ -4918,6 +5013,8 @@ void PetWindow::ToggleMenuPanel() {
   // pill only when the pack has a wait/sleep pose.
   menu_open_ = !menu_open_;
   menu_hover_ = -1;
+  menu_press_ = -1;
+  menu_kb_ = -1;
   PlaceMenu();
 }
 
@@ -4927,11 +5024,52 @@ void PetWindow::CloseMenuPanel() {
   }
   menu_open_ = false;
   menu_hover_ = -1;
+  menu_press_ = -1;
+  menu_kb_ = -1;
   PlaceMenu();
 }
 
 void PetWindow::ActivatePanelItem(const PanelItem& item) {
   RunMenuAction(item.index);  // closes the panel itself
+}
+
+void PetWindow::HandleMenuKey(UINT vk, bool shift) {
+  if (!menu_open_) {
+    return;
+  }
+  if (vk == VK_ESCAPE) {
+    CloseMenuPanel();
+    return;
+  }
+  std::vector<PanelItem> items;
+  LayoutPanel(&items, nullptr, nullptr);
+  if (items.empty()) {
+    return;
+  }
+  const int n = static_cast<int>(items.size());
+  int pos = -1;
+  for (int i = 0; i < n; ++i) {
+    if (items[static_cast<size_t>(i)].index == menu_kb_) {
+      pos = i;
+      break;
+    }
+  }
+  if (vk == VK_DOWN || (vk == VK_TAB && !shift)) {
+    pos = (pos < 0) ? 0 : (pos + 1) % n;
+  } else if (vk == VK_UP || (vk == VK_TAB && shift)) {
+    pos = (pos < 0) ? n - 1 : (pos + n - 1) % n;
+  } else if (vk == VK_RETURN || vk == VK_SPACE) {
+    // No cursor yet: Enter/Space must not guess a pill (the hot pill
+    // is the current state, not a default action).
+    if (pos >= 0) {
+      ActivatePanelItem(items[static_cast<size_t>(pos)]);
+    }
+    return;
+  } else {
+    return;
+  }
+  menu_kb_ = items[static_cast<size_t>(pos)].index;
+  PaintMenu(nullptr);
 }
 
 void PetWindow::PaintMenu(HDC) {
@@ -4995,7 +5133,7 @@ void PetWindow::PaintMenu(HDC) {
           Gdiplus::Color(52, 255, 255, 255), Gdiplus::Color(0, 255, 255, 255));
       g.FillRectangle(&sheen, bg);
       g.ResetClip();
-      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f);
+      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f * sc);
       g.DrawPath(&pen, &path);
     }
     Gdiplus::FontFamily family(L"Microsoft YaHei UI");
@@ -5038,30 +5176,75 @@ void PetWindow::PaintMenu(HDC) {
           static_cast<float>(item.rc.right - item.rc.left),
           static_cast<float>(item.rc.bottom - item.rc.top));
       const bool hover = item.index == menu_hover_;
+      const bool pressed = hover && item.index == menu_press_;
       Gdiplus::GraphicsPath chip;
       AddRoundRectPath(chip, r, r.Height * 0.5f);
       if (item.hot) {
-        // Resting: accent gradient fill (selected-bubble language).
+        // Selected pill: opaque button_fill gradient (island/bubble
+        //口径). The old raw-accent fill at alpha 235→200 washed out
+        // over the light bubble surface — white ink bottomed at
+        // 3.00:1 (cloud) / 3.71–4.10 (liquid/obsidian) worst-case;
+        // opaque button_fill centre is 4.76–6.83 (light lighten
+        // 0.04, round 3). Hover/pressed on
+        // the hot pill (previously indistinguishable from resting)
+        // read as an inner on-accent ring, stronger when pressed.
+        const Gdiplus::Color hi = BlendCr(
+            pal.button_fill, RGB(255, 255, 255),
+            pal.light ? 0.04f : 0.18f, 255);
+        const Gdiplus::Color lo =
+            BlendCr(pal.button_fill, RGB(0, 0, 0), 0.10f, 255);
         Gdiplus::LinearGradientBrush fill(
             Gdiplus::PointF(r.X, r.Y), Gdiplus::PointF(r.X, r.Y + r.Height),
-            CrColor(pal.accent, 235), CrColor(pal.accent, 200));
+            hi, lo);
         g.FillPath(&fill, &chip);
+        if (hover) {
+          Gdiplus::GraphicsPath inner;
+          AddRoundRectPath(
+              inner,
+              Gdiplus::RectF(r.X + 1.5f * sc, r.Y + 1.5f * sc,
+                             r.Width - 3.f * sc, r.Height - 3.f * sc),
+              (r.Height - 3.f * sc) * 0.5f);
+          Gdiplus::Pen inner_rim(
+              CrColor(pal.on_accent, pressed ? 255 : 170),
+              (pressed ? 1.8f : 1.2f) * sc);
+          g.DrawPath(&inner_rim, &inner);
+        }
       } else {
+        // Muted （关闭） must be weaker than resting: PlateArgb(36)
+        // is a floor, so celadon (plate α77) / cloud (α66) muted
+        // pills were as strong as — or stronger than — other
+        // themes' resting pills. AtMost caps it at 36.
         Gdiplus::SolidBrush fill(
-            hover ? CrColor(pal.accent, 64)
-                  : ArgbColor(pal.PlateArgb(item.muted ? 36 : 70)));
+            pressed ? CrColor(pal.accent, 104)
+            : hover ? CrColor(pal.accent, 64)
+            : item.muted ? ArgbColor(pal.PlateArgbAtMost(36))
+                         : ArgbColor(pal.PlateArgb(70)));
         g.FillPath(&fill, &chip);
       }
       Gdiplus::Pen pen(
           item.hot || hover ? CrColor(pal.accent, 220)
                             : ArgbColor(pal.plate_edge),
-          item.hot || hover ? 1.5f : 1.0f);
+          (pressed ? 2.0f : item.hot || hover ? 1.5f : 1.0f) * sc);
       g.DrawPath(&pen, &chip);
       Gdiplus::SolidBrush ink(CrColor(
           item.hot ? pal.on_accent
                    : (item.muted && !hover ? pal.muted : pal.ink),
           255));
       g.DrawString(item.label.c_str(), -1, &pill_font, r, &fmt, &ink);
+      if (item.index == menu_kb_) {
+        // Keyboard cursor: accent ring outside the pill (pad 10 /
+        // gap 6 leave room), distinct from hover fill and from the
+        // hot pill's inner on-accent ring. Accent on the bubble
+        // surface is 3.97:1 worst-case (cloud) — graphic ring ≥3.
+        Gdiplus::GraphicsPath ring;
+        AddRoundRectPath(
+            ring,
+            Gdiplus::RectF(r.X - 2.5f * sc, r.Y - 2.5f * sc,
+                           r.Width + 5.f * sc, r.Height + 5.f * sc),
+            (r.Height + 5.f * sc) * 0.5f);
+        Gdiplus::Pen ring_pen(CrColor(pal.accent, 255), 2.f * sc);
+        g.DrawPath(&ring_pen, &ring);
+      }
     }
   });
 }
@@ -5069,6 +5252,8 @@ void PetWindow::PaintMenu(HDC) {
 void PetWindow::RunMenuAction(int index) {
   menu_open_ = false;
   menu_hover_ = -1;
+  menu_press_ = -1;
+  menu_kb_ = -1;
   PlaceMenu();
   const DWORD now = GetTickCount();
   const bool resting =
@@ -5162,6 +5347,12 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
   if (msg == WM_MOUSEACTIVATE) {
     return MA_NOACTIVATE;
   }
+  if (msg == WM_APP + 64) {
+    // Keyboard key posted by the App LL hook (vk + shift flag); the
+    // NOACTIVATE panel itself never receives WM_KEYDOWN.
+    self->HandleMenuKey(static_cast<UINT>(wparam), lparam != 0);
+    return 0;
+  }
   if (msg == WM_PAINT) {
     PAINTSTRUCT ps{};
     BeginPaint(hwnd, &ps);
@@ -5180,7 +5371,10 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
         break;
       }
     }
-    if (hover != self->menu_hover_) {
+    // Mouse takes over from the keyboard cursor (island口径).
+    const bool kb_cleared = self->menu_kb_ != -1;
+    self->menu_kb_ = -1;
+    if (hover != self->menu_hover_ || kb_cleared) {
       self->menu_hover_ = hover;
       self->PaintMenu(nullptr);
     }
@@ -5195,18 +5389,57 @@ LRESULT CALLBACK PetWindow::MenuProc(HWND hwnd, UINT msg, WPARAM wparam,
     }
     return 0;
   }
-  if (msg == WM_LBUTTONUP) {
+  if (msg == WM_LBUTTONDOWN) {
     if (!self->menu_open_) {
       return 0;
     }
     const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
     std::vector<PanelItem> items;
     self->LayoutPanel(&items, nullptr, nullptr);
+    self->menu_press_ = -1;
     for (const auto& item : items) {
       if (PtInRect(&item.rc, pt)) {
-        self->ActivatePanelItem(item);
+        self->menu_press_ = item.index;
+        self->menu_hover_ = item.index;
         break;
       }
+    }
+    if (self->menu_press_ >= 0) {
+      SetCapture(hwnd);
+      self->PaintMenu(nullptr);
+    }
+    return 0;
+  }
+  if (msg == WM_CAPTURECHANGED) {
+    if (self->menu_press_ >= 0) {
+      self->menu_press_ = -1;
+      self->PaintMenu(nullptr);
+    }
+    return 0;
+  }
+  if (msg == WM_LBUTTONUP) {
+    if (!self->menu_open_) {
+      return 0;
+    }
+    // Activate only the pill the press started on (dragging off
+    // cancels, matching the press visual); previously any up over
+    // a pill fired it even if the press began outside the panel.
+    const int pressed = self->menu_press_;
+    self->menu_press_ = -1;
+    if (GetCapture() == hwnd) {
+      ReleaseCapture();
+    }
+    const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    std::vector<PanelItem> items;
+    self->LayoutPanel(&items, nullptr, nullptr);
+    for (const auto& item : items) {
+      if (item.index == pressed && PtInRect(&item.rc, pt)) {
+        self->ActivatePanelItem(item);
+        return 0;
+      }
+    }
+    if (pressed >= 0) {
+      self->PaintMenu(nullptr);
     }
     return 0;
   }
@@ -5229,6 +5462,7 @@ void PetWindow::EnsureDropTarget() {
                  pose_names_.end();
         };
         falling_ = false;
+        drop_hover_ = false;
         bool ok = false;
         if (on_trash_) {
           ok = on_trash_(paths);
@@ -5286,6 +5520,19 @@ void PetWindow::EnsureDropTarget() {
   // AIGC START
   drop_target_->SetFileDropSemantics(FileDropSemantics::PreferMove);
   // AIGC END
+  // Live drop feedback, same channel fences use for their insert bar:
+  // an accepted file drag over the pet stamps a ground ring (the drop
+  // deletes to the Recycle Bin — that must read before release, not
+  // only from the OLE cursor). DragOver fires per mouse move; only
+  // the enter/leave transitions repaint.
+  drop_target_->SetDragOverFn([this](POINTL, bool active) {
+    if (drop_hover_ == active) {
+      return;
+    }
+    drop_hover_ = active;
+    present_dirty_ = true;
+    Present();
+  });
   if (!RegisterPathDropTarget(hwnd_, drop_target_)) {
     drop_target_->Release();
     drop_target_ = nullptr;
@@ -5975,7 +6222,9 @@ void PetWindow::Show() {
 }
 
 void PetWindow::Hide() {
+  drop_hover_ = false;
   menu_open_ = false;
+  menu_kb_ = -1;
   if (hwnd_) {
     ShowWindow(hwnd_, SW_HIDE);
   }
@@ -6465,8 +6714,9 @@ void PetWindow::Tick() {
   // A running pose transition dissolves every tick (60fps at the 16ms tick).
   const bool trans_present = PoseTransFrac() > 0.f && PoseTransFrac() < 1.f;
   // The bubble's 180ms pop-in animates even when the cel itself is still.
-  const bool bubble_present =
-      BubbleVisible() && (now - bubble_show_tick_) < 200;
+  const bool bubble_present = BubbleVisible() &&
+                              (now - bubble_show_tick_) < 200 &&
+                              !SystemReducedMotion();
   bool need_present = !deep_occluded &&
                       (present_dirty_ || frame_changed || hearts_active ||
                        had_hearts || crossfade_present || trans_present ||
@@ -7348,7 +7598,7 @@ bool PetWindow::EnsureBubbleBitmap() {
       Gdiplus::REAL pos[3] = {0.f, pal.mid_pos, 1.f};
       fill.SetInterpolationColors(stops, pos, 3);
       g.FillPath(&fill, &p);
-      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f);
+      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f * s);
       g.DrawPath(&pen, &p);
     }
     // Tail: centered, tip at the bottom of the bubble band (the sprite's
@@ -7367,7 +7617,7 @@ bool PetWindow::EnsureBubbleBitmap() {
           static_cast<BYTE>(pal.AlphaBottom(pal.bubble_alpha)));
       Gdiplus::SolidBrush br(tail_c);
       g.FillPolygon(&br, pts, 3);
-      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f);
+      Gdiplus::Pen pen(ArgbColor(pal.edge), 1.f * s);
       g.DrawLine(&pen, pts[0], pts[2]);
       g.DrawLine(&pen, pts[2], pts[1]);
       Gdiplus::Pen seam(tail_c, 1.5f * s);
@@ -7414,7 +7664,7 @@ void PetWindow::StampBubble(BYTE* bits, int w, int total_h) {
   const DWORD el = GetTickCount() - bubble_show_tick_;
   int alpha = 235;
   int rise = 0;
-  if (el < 180) {
+  if (el < 180 && !SystemReducedMotion()) {
     const float t = el / 180.f;
     const float e = 1.f - (1.f - t) * (1.f - t);
     alpha = static_cast<int>(110.f + (235.f - 110.f) * e);
@@ -7540,6 +7790,80 @@ void PetWindow::StampHearts(BYTE* bits, int w, int h) {
                  dw, dh, alpha, false);
     }
   }
+}
+
+void PetWindow::StampDropHover(BYTE* bits, int w, int h) {
+  if (!bits || w <= 0 || h <= 0) {
+    return;
+  }
+  // Ground ellipse under the feet: accent ring with a white outer
+  // halo (caption-halo口径) so it reads on bright and dark wallpaper
+  // alike, plus a soft accent wash inside. Premultiplied-over stamp
+  // in sprite-area coordinates, like StampHearts.
+  const FenceStylePreset& st =
+      page_bar_preset_ ? *page_bar_preset_ : DefaultFenceStyle();
+  const COLORREF accent = st.accent;
+  const int ar = GetRValue(accent);
+  const int ag = GetGValue(accent);
+  const int ab = GetBValue(accent);
+  const double cx = w * 0.5;
+  const double cy = h - (std::max)(6.0, h * 0.045);
+  const double rx = w * 0.42;
+  const double ry = (std::max)(7.0, h * 0.055);
+  const int x0 = (std::max)(0, static_cast<int>(cx - rx - 4));
+  const int x1 = (std::min)(w - 1, static_cast<int>(cx + rx + 4));
+  const int y0 = (std::max)(0, static_cast<int>(cy - ry - 4));
+  const int y1 = (std::min)(h - 1, static_cast<int>(cy + ry + 4));
+  auto stamp = [&](int x, int y, int r, int g, int b, int alpha) {
+    if (alpha <= 0) {
+      return;
+    }
+    BYTE* d = bits + (static_cast<size_t>(y) * w + x) * 4;
+    const int inv = 255 - alpha;
+    d[0] = static_cast<BYTE>(b * alpha / 255 + d[0] * inv / 255);
+    d[1] = static_cast<BYTE>(g * alpha / 255 + d[1] * inv / 255);
+    d[2] = static_cast<BYTE>(r * alpha / 255 + d[2] * inv / 255);
+    d[3] = static_cast<BYTE>(alpha + d[3] * inv / 255);
+  };
+  for (int y = y0; y <= y1; ++y) {
+    for (int x = x0; x <= x1; ++x) {
+      const double dx = (x - cx) / rx;
+      const double dy = (y - cy) / ry;
+      const double q = std::sqrt(dx * dx + dy * dy);
+      if (q < 0.86) {
+        stamp(x, y, ar, ag, ab, 36);  // soft wash inside the ring
+      } else if (q <= 1.0) {
+        stamp(x, y, ar, ag, ab, 235);  // accent ring
+      } else if (q <= 1.10) {
+        stamp(x, y, 255, 255, 255, 200);  // white halo outside
+      }
+    }
+  }
+}
+
+void PetWindow::ClampToWorkArea() {
+  if (!hwnd_ || dragging_ || falling_) {
+    return;
+  }
+  RECT rc{static_cast<LONG>(pos_x_), static_cast<LONG>(pos_y_),
+          static_cast<LONG>(pos_x_) + ScaledW(),
+          static_cast<LONG>(pos_y_) + ScaledH()};
+  const RECT before = rc;
+  // Existing-areas clamp (not nearest-monitor): a pet whose monitor
+  // vanished lands on a real work area; one merely under a moved
+  // taskbar slides the minimum distance back inside.
+  rc = ClampRectToExistingWorkAreas(rc);
+  RebaseFloor();
+  if (rc.left == before.left && rc.top == before.top) {
+    return;
+  }
+  pos_x_ = static_cast<float>(rc.left);
+  pos_y_ = static_cast<float>(rc.top);
+  present_dirty_ = true;
+  chrome_dirty_ = true;
+  Present();
+  PlacePages();
+  PlaceMenu();
 }
 
 void PetWindow::PresentMoveOnly() {
@@ -7819,6 +8143,9 @@ void PetWindow::Present() {
       static_cast<BYTE*>(bits) + static_cast<size_t>(extra) * w * 4;
   StampOverlayProps(sprite_bits, w, sh);
   StampHearts(sprite_bits, w, sh);
+  if (drop_hover_) {
+    StampDropHover(sprite_bits, w, sh);
+  }
   StampBubble(static_cast<BYTE*>(bits), w, h);
   POINT origin{ox, oy};
   SIZE size{w, h};

@@ -610,12 +610,45 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wparam, LPARAM lparam) {
   // Esc closes the TOTP card. Post only, never swallow: Esc still
   // belongs to whatever app/fence has focus. The card itself is
   // WS_EX_NOACTIVATE and never receives key messages.
+  // ...but not when a higher transient surface owns this Esc: the
+  // pet menu / island keyboard mode below swallow Esc to close
+  // themselves, and posting the TOTP hide as well closed both
+  // layers on one keypress.
   if ((wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN) &&
       g_app_for_hook && g_app_for_hook->MessageHwnd() &&
-      g_app_for_hook->TotpPanelVisible()) {
+      g_app_for_hook->TotpPanelVisible() &&
+      !g_app_for_hook->PetMenuOpen() &&
+      !g_app_for_hook->IslandKeyboardModeActive()) {
     const auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
     if (kb && kb->vkCode == VK_ESCAPE) {
       PostMessageW(g_app_for_hook->MessageHwnd(), kMsgTotpHide, 0, 0);
+    }
+  }
+  // Pet right-click menu keyboard cursor: the panel is NOACTIVATE
+  // and never sees keys, so route Esc/Up/Down/Tab/Enter/Space
+  // through this same single hook (no second hook, nothing resident
+  // beyond the menu_open flag check). Same gates as the island:
+  // plain keys only (Shift allowed for reverse Tab) and only while
+  // the desktop shell is foreground — an app/game/IME in front
+  // keeps its keys untouched and the menu still closes by mouse.
+  // Ahead of the island/fence paths: an open menu is the topmost
+  // transient surface and owns these keys while it is up.
+  if ((wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN) &&
+      g_app_for_hook && g_app_for_hook->PetMenuOpen() &&
+      g_app_for_hook->PetMenuHwnd()) {
+    const auto* kb = reinterpret_cast<KBDLLHOOKSTRUCT*>(lparam);
+    const bool menu_key =
+        kb && (kb->vkCode == VK_ESCAPE || kb->vkCode == VK_UP ||
+               kb->vkCode == VK_DOWN || kb->vkCode == VK_TAB ||
+               kb->vkCode == VK_RETURN || kb->vkCode == VK_SPACE);
+    const bool plain = (GetAsyncKeyState(VK_CONTROL) & 0x8000) == 0 &&
+                       (GetAsyncKeyState(VK_MENU) & 0x8000) == 0 &&
+                       (GetAsyncKeyState(VK_LWIN) & 0x8000) == 0 &&
+                       (GetAsyncKeyState(VK_RWIN) & 0x8000) == 0;
+    if (menu_key && plain && ForegroundIsDesktopShell()) {
+      PostMessageW(g_app_for_hook->PetMenuHwnd(), WM_APP + 64, kb->vkCode,
+                   (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ? 1 : 0);
+      return 1;
     }
   }
   // Island keyboard mode (hotkey-pinned open): arrows/Tab/Enter/Esc drive
@@ -4052,8 +4085,13 @@ void App::ReloadFencesFromState(const AppState& state, bool heal_geometry,
   SyncFenceTabGroups();
   ApplyPageVisibility();
   dock_.SetVisible(!icons_visible_intent_ && dock_visible_);
+  // Display converge / snapshot restore: re-seat the edge-anchored
+  // Dock and pull the pet inside an existing work area (its monitor
+  // may be the one that vanished).
+  dock_.RelayoutForDpi();
   dynamic_island_.SetVisible(IslandShouldShow());
   pet_.SetVisible(!icons_visible_intent_ && pet_visible_);
+  pet_.ClampToWorkArea();
   NudgePetClearOfFences(pet_, fences_, current_page_);
 }
 
@@ -6330,14 +6368,15 @@ void App::OnUpdateCheckDone(UpdateCheckResult* r) {
           r->latest.c_str(), r->error.c_str());
   if (r->status == 0) {
     if (r->interactive) {
-      settings_.SetUpdateStatus(L"检查更新失败：" +
-                                (r->error.empty() ? L"网络不可用" : r->error));
+      settings_.SetUpdateStatus(TrFmt(
+          "update_status_check_failed",
+          r->error.empty() ? Tr("update_network_unavailable") : r->error));
     }
     return;
   }
   if (r->status == 1) {
     if (r->interactive) {
-      settings_.SetUpdateStatus(L"已是最新版本（" + r->current + L"）");
+      settings_.SetUpdateStatus(TrFmt("update_status_up_to_date", r->current));
     }
     return;
   }
@@ -6444,7 +6483,8 @@ void App::OnUpdateProgress(int pct) {
     return;
   }
   update_progress_last_pct_ = pct;
-  settings_.SetUpdateStatus(L"正在下载 " + std::to_wstring(pct) + L"%");
+  settings_.SetUpdateStatus(
+      TrFmt("update_status_downloading_pct", std::to_wstring(pct)));
 }
 
 void App::ApplyChromeTheme() {
@@ -6885,7 +6925,8 @@ void App::ApplyTrayThemeIcon() {
   }
   last_accent = accent;
   HICON old = nid_.hIcon;
-  nid_.hIcon = CreateBrandMarkIcon(32, accent);
+  nid_.hIcon = CreateBrandMarkIcon(
+      (std::max)(32, GetSystemMetrics(SM_CXSMICON)), accent);
   if (!nid_.hIcon) {
     nid_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   }
@@ -10313,20 +10354,19 @@ void App::DissolveFence(FenceWindow* fence) {
   const std::string id = fence->Id();
   // P2-13: system fences cannot be dissolved (Python protection tip).
   if (id.rfind("system_", 0) == 0) {
-    MistAlert(settings_.Hwnd(), L"解散分区",
-              L"系统分区不可删除。\n\n可清空内容或隐藏，但不会删除系统分区本身。",
-              MistMsgTone::Info);
+    MistAlert(settings_.Hwnd(), Tr("fence_dissolve").c_str(),
+              Tr("fence_dissolve_system").c_str(), MistMsgTone::Info);
     return;
   }
   if (PageLockedForFences(fence->Page())) {
     ShowToast(Tr("toast_page_locked_delete_fence"));
     return;
   }
-  const std::wstring tip =
-      L"确定删除分区「" + fence->Title() +
-      L"」？\n\n钉选图标将回到桌面，分区本身会被删除。";
-  if (!MistConfirm(settings_.Hwnd(), L"删除分区", tip.c_str(),
-                   MistMsgTone::Danger)) {
+  // Term matches the menu entry （解散分区） that led here; the body
+  // still spells out that the fence itself is deleted, files kept.
+  const std::wstring tip = TrFmt("fence_dissolve_ask", fence->Title());
+  if (!MistConfirm(settings_.Hwnd(), Tr("fence_dissolve").c_str(),
+                   tip.c_str(), MistMsgTone::Danger)) {
     return;
   }
   // A recreated fence may reuse this object's address; drop its
@@ -10423,8 +10463,9 @@ void App::CreateTrayIcon() {
   nid_.uID = 1;
   nid_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
   nid_.uCallbackMessage = kTrayMsg;
-  // Prefer 16px for classic tray; shell may pick a larger source on HiDPI.
-  nid_.hIcon = CreateBrandMarkIcon(32);
+  // Tray small-icon metric (DPI-scaled); 32 floor keeps 100% crisp.
+  nid_.hIcon =
+      CreateBrandMarkIcon((std::max)(32, GetSystemMetrics(SM_CXSMICON)));
   if (!nid_.hIcon) {
     nid_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   }
@@ -11274,6 +11315,10 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
                     Tr("help").c_str());
 
         AppendMenuW(menu, MF_STRING, 29, Tr("exit").c_str());
+        // Bold default = the tray double-click action （打开设置）,
+        // the standard tray-menu convention; previously no item was
+        // marked default, so the primary action read like the rest.
+        SetMenuDefaultItem(menu, 1, FALSE);
         SetForegroundWindow(hwnd);
         const int cmd =
             TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
@@ -11462,6 +11507,14 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           self->dynamic_island_.SetPages(self->page_names_, self->current_page_);
           self->dynamic_island_.RefreshLayer();
         }
+        // Taskbar moved/resized: the island re-seats above, but the
+        // Dock (edge-anchored) and the pet kept their old seats and
+        // could sit under the taskbar until the fingerprint watch
+        // reloaded fences (and even then neither was re-seated).
+        // Fences deliberately wait for the profile converge so a
+        // taskbar toggle-back restores their stored geometry.
+        self->dock_.RelayoutForDpi();
+        self->pet_.ClampToWorkArea();
       }
       // P2-17: Explorer icon size / spacing changes → refresh fence grids.
       if (wparam == SPI_SETICONMETRICS || wparam == SPI_SETICONS ||

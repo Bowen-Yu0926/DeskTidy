@@ -4,6 +4,7 @@
 #include "desktop_shell.h"
 #include "display_geom.h"
 #include "fence_style.h"
+#include "i18n.h"
 #include "paths_util.h"
 #include "theme_surface.h"
 
@@ -1032,11 +1033,11 @@ LRESULT DynamicIsland::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       HMENU menu = CreatePopupMenu();
       if (!folder_path.empty()) {
-        AppendMenuW(menu, MF_STRING, 2, L"打开文件夹");
-        AppendMenuW(menu, MF_STRING, 3, L"在资源管理器中定位");
+        AppendMenuW(menu, MF_STRING, 2, Tr("island_open_folder").c_str());
+        AppendMenuW(menu, MF_STRING, 3, Tr("island_reveal_explorer").c_str());
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
       }
-      AppendMenuW(menu, MF_STRING, 1, L"隐藏右侧灵动岛");
+      AppendMenuW(menu, MF_STRING, 1, Tr("island_hide").c_str());
       int cmd = 0;
       {
         ScopedDesktopPopupMenuGuard menu_guard(hwnd_);
@@ -1207,15 +1208,24 @@ void DynamicIsland::Present() {
     }
 
     Gdiplus::SolidBrush ink_main(CrColor(pal.ink, 255));
-    Gdiplus::SolidBrush ink_muted(CrColor(pal.muted, 255));
+    // Date line only: pal.muted is calibrated against bg_mid, but the
+    // date sits in the header over the bg_top end of the gradient,
+    // where sunset's warm top drops it to ~3.9-4.3:1. Blend 35%
+    // toward ink locally (top stop >=4.56 all six) instead of
+    // touching the shared muted definition.
+    Gdiplus::SolidBrush ink_muted(CrColor(
+        theme_surface::Blend(pal.muted, pal.ink, 0.35f), 255));
     // 强调色底（选中页胶囊）上的文字，按 button_fill 亮度选白/深墨。
     // 渐变以 button_fill 为基（云白 raw accent 白字仅 4.24:1），且
-    // 浅色提亮收窄 0.28→0.08：旧渐变顶端白字只有 2.65–3.24:1
-    // （云白/青瓷/琉璃），新口径文字带中心六套均 ≥4.6:1；深色压暗
-    // 0.16→0.10 保曜石深墨字底端 ≥4.9:1（旧 4.33:1）。
+    // 浅色提亮收窄 0.28→0.08→0.04：0.08 时云白渐变顶端白字
+    // 3.93:1、字形上缘（约 25% 高）4.25:1；0.04 时顶端 4.25:1、
+    // 字形上缘 4.49:1、中心 4.76:1（青瓷/琉璃顶端 5.16/5.27）。
+    // 顶端仍非文字带（字形不贴顶），且 +4% 白→−10% 黑的跨度加
+    // 光泽层仍保留玻璃纵深；深色提亮 0.18 不动（深墨字在顶端
+    // 最安全，7.15–8.00:1），压暗 0.10 保底端 ≥4.9:1。
     Gdiplus::SolidBrush on_accent_ink(CrColor(pal.on_accent, 255));
     const Gdiplus::Color acc_hi = BlendCr(
-        pal.button_fill, RGB(255, 255, 255), light ? 0.08f : 0.18f, 255);
+        pal.button_fill, RGB(255, 255, 255), light ? 0.04f : 0.18f, 255);
     const Gdiplus::Color acc_lo =
         BlendCr(pal.button_fill, RGB(0, 0, 0), 0.10f, 255);
 
@@ -1267,11 +1277,12 @@ void DynamicIsland::Present() {
       GetLocalTime(&lt);
       wchar_t time_buf[16]{};
       swprintf_s(time_buf, L"%02u:%02u", lt.wHour, lt.wMinute);
-      static constexpr const wchar_t* kWeekdays[7] = {
-          L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
+      static constexpr const char* kWeekdayKeys[7] = {
+          "weekday_sun", "weekday_mon", "weekday_tue", "weekday_wed",
+          "weekday_thu", "weekday_fri", "weekday_sat"};
       wchar_t date_buf[32]{};
       swprintf_s(date_buf, L"%u/%u %s", lt.wMonth, lt.wDay,
-                 kWeekdays[lt.wDayOfWeek % 7]);
+                 Tr(kWeekdayKeys[lt.wDayOfWeek % 7]).c_str());
 
       const Gdiplus::Font& f_time = *font_time_;
       const Gdiplus::Font& f_date = *font_date_;
@@ -1305,7 +1316,11 @@ void DynamicIsland::Present() {
           const float my = bcy - ms * 0.5f;
           const Gdiplus::Color dc = ArgbColor(st.decor_color);
           if (st.title_dot == FenceTitleDot::kSeal) {
-            Gdiplus::SolidBrush seal(CrColor(st.accent, 255));
+            // Seal carries the 瓷 glyph in on_accent ink: fill from
+            // button_fill (the ink's paired surface), not raw accent.
+            // Celadon is the only seal preset and its button_fill is
+            // the raw accent, so this is consistency, not a recolour.
+            Gdiplus::SolidBrush seal(CrColor(pal.button_fill, 255));
             Gdiplus::GraphicsPath sp;
             AddRoundRectPath(&sp, mx, my, ms, ms, 3.f * u);
             g.FillPath(&seal, &sp);
@@ -1434,10 +1449,10 @@ void DynamicIsland::Present() {
                          on ? CrColor(pal.on_accent, 255)
                             : CrColor(st.accent, 235),
                          1.35f * u);
-          const std::wstring& lbl =
+          const std::wstring lbl =
               hs.index < static_cast<int>(page_names_.size())
                   ? page_names_[static_cast<size_t>(hs.index)]
-                  : L"页";
+                  : Tr("island_page_fallback");
           const float text_x = rx + static_cast<float>(S(26));
           // 右预留与文件夹行统一 S(8)；仅选中页为右端圆点让 S(16)，
           // 未选中长页名不再无谓提前省略。
@@ -1488,8 +1503,9 @@ void DynamicIsland::Present() {
           const bool on_selected = hs.kind == SlotKind::Page &&
                                    hs.index == current_page_;
           Gdiplus::GraphicsPath ring;
-          AddRoundRectPath(&ring, rx + 1.f, ry + 1.f, rw - 2.f, rh - 2.f,
-                           (rh - 2.f) * 0.5f);
+          AddRoundRectPath(&ring, rx + 1.f * u, ry + 1.f * u,
+                           rw - 2.f * u, rh - 2.f * u,
+                           (rh - 2.f * u) * 0.5f);
           Gdiplus::Pen ring_pen(
               CrColor(on_selected ? pal.on_accent : st.accent, 255),
               2.f * u);

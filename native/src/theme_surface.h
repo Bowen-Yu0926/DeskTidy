@@ -272,6 +272,25 @@ inline uint32_t Fingerprint(const FenceStylePreset& p) {
       (static_cast<uint32_t>(p.title_dot) << 8) |
       (static_cast<uint32_t>(p.sheen) << 16) |
       (static_cast<uint32_t>(p.edge) << 24));
+  // Ornament/texture/alpha stops: the island draws the ornament PNG
+  // from the preset, so a preset differing only there must not hit
+  // the fingerprint early-out and keep the old motif.
+  mix(static_cast<uint32_t>(p.ornament) |
+      (static_cast<uint32_t>(p.ornament_size) << 8) |
+      (static_cast<uint32_t>(p.texture) << 16) |
+      (static_cast<uint32_t>(p.texture_alpha) << 24));
+  mix(p.ornament_color);
+  if (p.ornament_id) {
+    for (const char* c = p.ornament_id; *c; ++c) {
+      mix(static_cast<uint32_t>(static_cast<unsigned char>(*c)));
+    }
+  }
+  mix(static_cast<uint32_t>(p.alpha_top) |
+      (static_cast<uint32_t>(p.alpha_mid) << 8) |
+      (static_cast<uint32_t>(p.alpha_bottom) << 16) |
+      (static_cast<uint32_t>(p.specular) << 24));
+  mix(static_cast<uint32_t>(p.shadow_blur) |
+      (static_cast<uint32_t>(p.shadow_dy) << 8));
   return h;
 }
 

@@ -145,11 +145,14 @@ void ApplyBrandWindowIcons(HWND hwnd) {
   // Avoid names "small"/"big" — rpcndr.h macros break MSVC.
   static HICON icon_lg = nullptr;
   static HICON icon_sm = nullptr;
+  // System icon metrics are already DPI-scaled for this process:
+  // fixed 32/16 got shell-upscaled (blurry) on 150-200% displays.
   if (!icon_lg) {
-    icon_lg = CreateBrandMarkIcon(32);
+    icon_lg = CreateBrandMarkIcon((std::max)(32, GetSystemMetrics(SM_CXICON)));
   }
   if (!icon_sm) {
-    icon_sm = CreateBrandMarkIcon(16);
+    icon_sm =
+        CreateBrandMarkIcon((std::max)(16, GetSystemMetrics(SM_CXSMICON)));
   }
   if (icon_lg) {
     SendMessageW(hwnd, WM_SETICON, ICON_BIG,

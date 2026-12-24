@@ -359,8 +359,10 @@ bool SettingsWindow::Create(HINSTANCE instance) {
     wc.hbrBackground = nullptr;
     wc.lpszClassName = kClassName;
     // Brand icons on the class so the taskbar never falls back to a live preview.
-    wc.hIcon = CreateBrandMarkIcon(32);
-    wc.hIconSm = CreateBrandMarkIcon(16);
+    wc.hIcon =
+        CreateBrandMarkIcon((std::max)(32, GetSystemMetrics(SM_CXICON)));
+    wc.hIconSm =
+        CreateBrandMarkIcon((std::max)(16, GetSystemMetrics(SM_CXSMICON)));
     RegisterClassExW(&wc);
     s_class_registered = true;
   }

@@ -146,6 +146,9 @@ class App {
     return dynamic_island_.KeyboardModeActive();
   }
   HWND IslandHwnd() const { return dynamic_island_.Hwnd(); }
+  // 宠物右键菜单键盘光标：LL 钩子据此路由 Esc/方向/Tab/Enter。
+  bool PetMenuOpen() const { return pet_.MenuOpen(); }
+  HWND PetMenuHwnd() const { return pet_.MenuHwnd(); }
   // SSH 终端：拉起/聚焦独立进程 deskTerm.exe（主程序零终端开销）。
   void OpenSshTerminal();
   bool TotpPanelVisible() const { return totp_widget_.IsVisible(); }

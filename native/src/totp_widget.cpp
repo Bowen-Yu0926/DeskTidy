@@ -455,7 +455,14 @@ void TotpWidget::SetVisible(bool on) {
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   }
   AttachToDesktopLayer();
-  SetTimer(hwnd_, kTimerTick, 1000, nullptr);
+  // Align the 1s tick to the wall-clock second boundary: the ring and
+  // code repaint from time(nullptr), so a free-running timer started
+  // mid-second showed the old code for up to ~1s after rollover.
+  {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    SetTimer(hwnd_, kTimerTick, 1000 - st.wMilliseconds, nullptr);
+  }
   Present();
 }
 
@@ -1163,7 +1170,7 @@ bool TotpWidget::RemoveAt(size_t index) {
     const VaultExpectedSession expected = VaultHttpCaptureExpectedSession();
     if (!VaultHttpTotpDelete(id, expected, nullptr)) {
       LogLine(L"%s", L"TOTP: 云端删除失败");
-      ShowToast(L"删除失败，请检查网络连接");
+      ShowToast(Tr("totp_delete_failed_network"));
       return false;
     }
     entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(index));
@@ -1203,18 +1210,19 @@ bool TotpWidget::RemoveAt(size_t index) {
   ClampScrollOffset();
   UpdateSizeForContent();
   Present();
-  ShowToast(L"已删除：" + (title.empty() ? std::wstring(L"验证器") : title));
+  ShowToast(TrFmt("totp_deleted",
+                  title.empty() ? Tr("tray_authenticator") : title));
   return true;
 }
 
 void TotpWidget::ConfirmAndRemoveAt(size_t index) {
   if (index >= entries_.size()) return;
   if (export_pending_ || exporting_) {
-    ShowToast(L"正在导出验证器，稍后再删除");
+    ShowToast(Tr("totp_exporting_delete_later"));
     return;
   }
   if (Importing()) {
-    ShowToast(L"正在导入验证器，稍后再删除");
+    ShowToast(Tr("totp_importing_delete_later"));
     return;
   }
   // 模态弹窗期间后台刷新/导入/换号可能变化，提前快照稳定标识与当前账号。
@@ -1224,10 +1232,11 @@ void TotpWidget::ConfirmAndRemoveAt(size_t index) {
   const std::wstring target_issuer = entries_[index].issuer;
   const std::wstring login_before =
       target_id > 0 ? VaultHttpSessionLogin() : std::wstring();
-  const std::wstring name = target_title.empty() ? L"该验证器" : target_title;
-  const std::wstring msg =
-      L"确定要删除“" + name + L"”吗？\n删除后将无法恢复，请确保已备份密钥。";
-  if (!MistConfirm(hwnd_, L"删除验证器", msg.c_str(), MistMsgTone::Danger)) {
+  const std::wstring name =
+      target_title.empty() ? Tr("tray_authenticator") : target_title;
+  const std::wstring msg = TrFmt("totp_delete_ask", name);
+  if (!MistConfirm(hwnd_, Tr("totp_delete_title").c_str(), msg.c_str(),
+                   MistMsgTone::Danger)) {
     return;
   }
   if (target_id > 0 &&
@@ -1694,7 +1703,7 @@ std::wstring ResolveGroupName(const VaultHttpTotp& item) {
     g = TrimGroupText(item.title.substr(0, colon));
     if (!g.empty()) return g;
   }
-  return L"其他";
+  return Tr("totp_group_other");
 }
 
 }  // namespace
@@ -1740,7 +1749,7 @@ void TotpWidget::BuildDisplayRows(std::vector<DisplayRow>* out,
       GroupBucket b;
       b.key = key;
       b.label = label;
-      b.is_other = (label == L"其他");
+      b.is_other = (label == Tr("totp_group_other"));
       groups.push_back(std::move(b));
     }
     if (entries_[i].pinned) groups[found].has_pinned = true;
@@ -2024,10 +2033,12 @@ void TotpWidget::Present() {
 
     const float tx = bx + badge + static_cast<float>(S(10));
     Gdiplus::SolidBrush title_brush(text_main);
-    g.DrawString(L"验证器", -1, &font_title,
-                 Gdiplus::RectF(tx, static_cast<float>(S(9)),
-                                static_cast<float>(S(110)),
-                                static_cast<float>(S(26))),
+    g.DrawString(Tr("tray_authenticator").c_str(), -1, &font_title,
+                 Gdiplus::RectF(
+                     tx, static_cast<float>(S(9)),
+                     static_cast<float>(ExportButtonRect(w).left) - tx -
+                         static_cast<float>(S(10)),
+                     static_cast<float>(S(26))),
                  &sf_left, &title_brush);
 
     // 状态词带账号名（过程态优先）；未登录不显示账号状态，
@@ -2085,7 +2096,7 @@ void TotpWidget::Present() {
       Gdiplus::Pen pen(hover_export_ ? accent : border, 1.f);
       g.DrawPath(&pen, &p);
       Gdiplus::SolidBrush text_brush(text_main);
-      g.DrawString(L"导出二维码", -1, font_grp_,
+      g.DrawString(Tr("totp_export_qr").c_str(), -1, font_grp_,
                    Gdiplus::RectF(static_cast<float>(exp_rc.left),
                                   static_cast<float>(exp_rc.top),
                                   static_cast<float>(exp_rc.right - exp_rc.left),
@@ -2105,7 +2116,7 @@ void TotpWidget::Present() {
                          accent.GetB()));
       g.FillPath(&fill, &p);
       Gdiplus::SolidBrush text_brush(on_accent);
-      g.DrawString(L"+ 新增", -1, font_grp_,
+      g.DrawString(Tr("totp_add").c_str(), -1, font_grp_,
                    Gdiplus::RectF(static_cast<float>(add_rc.left),
                                   static_cast<float>(add_rc.top),
                                   static_cast<float>(add_rc.right - add_rc.left),
@@ -2147,28 +2158,29 @@ void TotpWidget::Present() {
     const int body_top = HeaderHeight();
     const int body_h = h - body_top - FooterHeight();
     if (importing_) {
-      draw_empty_state(L"…", L"正在导入验证器…",
-                       L"导入完成后会自动显示在这里", body_top, body_h);
+      draw_empty_state(L"…", Tr("totp_empty_importing").c_str(),
+                       Tr("totp_empty_importing_hint").c_str(), body_top,
+                       body_h);
     } else if (loading_remote_) {
-      draw_empty_state(L"…", L"正在同步云端验证器…",
-                       L"账号较多时需要几秒", body_top, body_h);
+      draw_empty_state(L"…", Tr("totp_empty_syncing").c_str(),
+                       Tr("totp_empty_syncing_hint").c_str(), body_top,
+                       body_h);
     } else if (cloud_locked_) {
-      draw_empty_state(L"锁", L"云端验证器已锁定",
-                       L"点击此处输入密码解锁，账号不会丢失", body_top,
+      draw_empty_state(L"锁", Tr("totp_empty_locked").c_str(),
+                       Tr("totp_empty_locked_hint").c_str(), body_top,
                        body_h);
     } else if (cloud_pull_failed_) {
       draw_empty_state(L"!", Tr("totp_cloud_failed_title").c_str(),
                        Tr("totp_cloud_failed_hint").c_str(),
                        body_top, body_h);
     } else {
-      draw_empty_state(L"钥", L"还没有验证器",
-                       L"点击此处添加，或用右上角「+ 新增」导入二维码",
-                       body_top, body_h);
+      draw_empty_state(L"钥", Tr("totp_empty_none").c_str(),
+                       Tr("totp_empty_none_hint").c_str(), body_top, body_h);
     }
-    draw_footer(cloud_locked_ ? L"解锁后可查看与导出云端账号"
+    draw_footer(cloud_locked_ ? Tr("totp_footer_locked").c_str()
                 : cloud_pull_failed_
                     ? Tr("totp_cloud_failed_footer").c_str()
-                    : L"添加后点击任意一行即可复制验证码");
+                    : Tr("totp_footer_add_copy").c_str());
     submit();
     return;
   }
@@ -2208,7 +2220,8 @@ void TotpWidget::Present() {
       Gdiplus::SolidBrush ph_brush(
           Gdiplus::Color(170, text_dim.GetR(), text_dim.GetG(),
                          text_dim.GetB()));
-      g.DrawString(L"搜索账号或应用…", -1, &font_search, trect, &sf_left,
+      g.DrawString(Tr("totp_search_placeholder").c_str(), -1, &font_search,
+                     trect, &sf_left,
                    &ph_brush);
     } else {
       Gdiplus::SolidBrush q_brush(text_main);
@@ -2251,9 +2264,9 @@ void TotpWidget::Present() {
   ClampScrollOffset();
 
   if (display_rows.empty()) {
-    draw_empty_state(L"搜", L"未找到匹配的账号",
-                     L"换个关键词，或清除搜索再看", list_top, body_h);
-    draw_footer(L"点击任意一行复制验证码 · 悬停出现复制/删除");
+    draw_empty_state(L"搜", Tr("totp_no_match").c_str(),
+                     Tr("totp_no_match_hint").c_str(), list_top, body_h);
+    draw_footer(Tr("totp_footer_click_copy").c_str());
     submit();
     return;
   }
@@ -2284,7 +2297,8 @@ void TotpWidget::Present() {
                                   static_cast<float>(w - S(110) - scroll_pad_r),
                                   static_cast<float>(dr.h)),
                    &sf_left, &grp_brush);
-      const std::wstring cnt_str = std::to_wstring(dr.group_count) + L" 项";
+      const std::wstring cnt_str =
+          TrFmt("totp_group_items", std::to_wstring(dr.group_count));
       g.DrawString(cnt_str.c_str(), -1, &font_cnt,
                    Gdiplus::RectF(static_cast<float>(w - S(70) - scroll_pad_r),
                                   top, static_cast<float>(S(52)),
@@ -2373,7 +2387,7 @@ void TotpWidget::Present() {
         (code.size() >= 8) ? *font_code_sm_ : *font_code_lg_;
     Gdiplus::SolidBrush code_brush(expiring ? danger : text_main);
     const std::wstring code_text =
-        code.empty() ? L"密钥错误" : totp::FormatCode(code);
+        code.empty() ? Tr("totp_secret_error") : totp::FormatCode(code);
     g.DrawString(code_text.c_str(), -1, &font_code,
                  Gdiplus::RectF(code_x, top, code_w,
                                 static_cast<float>(row_h)),
@@ -2507,7 +2521,7 @@ void TotpWidget::Present() {
 
   draw_footer(keyboard_row_ >= 0
                   ? Tr("totp_footer_keys").c_str()
-                  : L"点击任意一行复制验证码 · 悬停出现复制/删除");
+                  : Tr("totp_footer_click_copy").c_str());
   submit();
 }
 
@@ -2723,7 +2737,7 @@ void TotpWidget::CopyCodeAt(size_t index) {
     copied_row_ = static_cast<int>(index);
     copied_tick_ = GetTickCount64();
     Present();
-    ShowToast(L"验证码已复制：" + totp::FormatCode(code));
+    ShowToast(TrFmt("totp_copied", totp::FormatCode(code)));
   }
 }
 
@@ -2735,16 +2749,17 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
   const bool has_row =
       hit_row >= 0 && static_cast<size_t>(hit_row) < entries_.size();
   if (has_row) {
-    AppendMenuW(menu, MF_STRING, kCmdCopy, L"复制验证码");
+    AppendMenuW(menu, MF_STRING, kCmdCopy, Tr("totp_menu_copy").c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   }
-  AppendMenuW(menu, MF_STRING, kCmdAdd, L"新增验证器…");
-  AppendMenuW(menu, MF_STRING, kCmdExport, L"导出二维码…");
-  AppendMenuW(menu, MF_STRING, kCmdReload, L"重新加载");
-  AppendMenuW(menu, MF_STRING, kCmdHide, L"隐藏");
+  AppendMenuW(menu, MF_STRING, kCmdAdd, Tr("totp_menu_add").c_str());
+  AppendMenuW(menu, MF_STRING, kCmdExport, Tr("totp_menu_export").c_str());
+  AppendMenuW(menu, MF_STRING, kCmdReload, Tr("totp_menu_reload").c_str());
+  AppendMenuW(menu, MF_STRING, kCmdHide, Tr("totp_menu_hide").c_str());
   if (has_row) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    const std::wstring label = L"删除“" + entries_[hit_row].title + L"”";
+    const std::wstring label =
+        TrFmt("totp_menu_delete", entries_[hit_row].title);
     AppendMenuW(menu, MF_STRING, kCmdDelete, label.c_str());
   }
 
@@ -2769,7 +2784,7 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
       break;
     case kCmdReload:
       if (exporting_) {
-        ShowToast(L"正在导出验证器，完成后可重新加载");
+        ShowToast(Tr("totp_exporting_reload_later"));
         break;
       }
       if (on_reload_) {
@@ -2782,7 +2797,7 @@ void TotpWidget::ShowContextMenu(POINT screen, int hit_row) {
       break;
     case kCmdHide:
       if (exporting_) {
-        ShowToast(L"正在导出验证器，完成后可收起面板");
+        ShowToast(Tr("toast_totp_exporting_hide"));
         break;
       }
       Hide();
@@ -2895,6 +2910,14 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
 
     case WM_TIMER:
       if (wparam == kTimerTick) {
+        // Re-arm on the boundary (first tick may have been partial;
+        // timer drift otherwise accumulates off-phase again).
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        SetTimer(hwnd_, kTimerTick,
+                 st.wMilliseconds < 50 ? 1000
+                                       : 1000 - st.wMilliseconds + 1000,
+                 nullptr);
         Tick();
       } else if (wparam == kTimerCaret) {
         if (search_focused_ && IsWindowVisible(hwnd_)) {
@@ -2921,7 +2944,7 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         if (!search_query_.empty()) {
           ClearSearch();
         } else if (exporting_) {
-          ShowToast(L"正在导出验证器，完成后可收起面板");
+          ShowToast(Tr("toast_totp_exporting_hide"));
         } else {
           Hide();
           if (on_hide_) on_hide_();

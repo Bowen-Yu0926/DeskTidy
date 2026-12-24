@@ -2,6 +2,7 @@
 
 #include "desktop_shell.h"
 #include "display_geom.h"
+#include "i18n.h"
 #include "icon_actions.h"
 #include "shell_context_menu.h"
 #include "toast.h"
@@ -638,11 +639,11 @@ void DockWindow::FinishInlineRename(bool commit) {
   }
   if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
       GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    ShowToast(L"该名称已存在");
+    ShowToast(Tr("rename_name_exists"));
     return;
   }
   if (!MoveFileW(old_path.c_str(), plan.dest.c_str())) {
-    ShowToast(L"无法重命名，文件可能被占用");
+    ShowToast(Tr("rename_failed_in_use"));
     return;
   }
   SHChangeNotify(SHCNE_RENAMEITEM, SHCNF_PATHW, old_path.c_str(),
@@ -946,8 +947,9 @@ void DockWindow::PaintBackground(HDC hdc, int w, int h) {
     }
     g.Restore(clip_state);
 
+    const float dpi_u = (std::max)(96, metrics_.dpi) / 96.f;
     if (themed) {
-      Gdiplus::Pen edge(argb(pal.edge), 1.15f);
+      Gdiplus::Pen edge(argb(pal.edge), 1.15f * dpi_u);
       g.DrawPath(&edge, &path);
     } else {
       Gdiplus::LinearGradientBrush rim_b(
@@ -963,31 +965,33 @@ void DockWindow::PaintBackground(HDC hdc, int w, int h) {
       };
       Gdiplus::REAL rim_pos[4] = {0.0f, 0.35f, 0.72f, 1.0f};
       rim_b.SetInterpolationColors(rim_colors, rim_pos, 4);
-      Gdiplus::Pen edge(&rim_b, 1.15f);
+      Gdiplus::Pen edge(&rim_b, 1.15f * dpi_u);
       g.DrawPath(&edge, &path);
     }
 
-    // 1px 内折射边
-    if (w > 4 && h > 4) {
+    // 内折射边：内缩随 DPI（旧裸 1px 在 150/200% 下贴边过近，
+    // 与已缩放的描边宽不一致）。
+    const float inset = dpi_u;
+    if (w > 4 * inset && h > 4 * inset) {
       Gdiplus::GraphicsPath inner;
-      const int ir = (std::max)(2, pill_rad - 1);
+      const int ir = (std::max)(2, pill_rad - static_cast<int>(inset + 0.5f));
       const int id = ir * 2;
-      const float iw = static_cast<float>(w - 2);
-      const float ih = static_cast<float>(h - 2);
-      inner.AddArc(1.f, 1.f, static_cast<float>(id), static_cast<float>(id), 180.f, 90.f);
-      inner.AddArc(1.f + iw - id, 1.f, static_cast<float>(id), static_cast<float>(id), 270.f, 90.f);
-      inner.AddArc(1.f + iw - id, 1.f + ih - id, static_cast<float>(id), static_cast<float>(id), 0.f, 90.f);
-      inner.AddArc(1.f, 1.f + ih - id, static_cast<float>(id), static_cast<float>(id), 90.f, 90.f);
+      const float iw = static_cast<float>(w) - 2.f * inset;
+      const float ih = static_cast<float>(h) - 2.f * inset;
+      inner.AddArc(inset, inset, static_cast<float>(id), static_cast<float>(id), 180.f, 90.f);
+      inner.AddArc(inset + iw - id, inset, static_cast<float>(id), static_cast<float>(id), 270.f, 90.f);
+      inner.AddArc(inset + iw - id, inset + ih - id, static_cast<float>(id), static_cast<float>(id), 0.f, 90.f);
+      inner.AddArc(inset, inset + ih - id, static_cast<float>(id), static_cast<float>(id), 90.f, 90.f);
       inner.CloseFigure();
       if (themed) {
-        Gdiplus::Pen inner_pen(argb(pal.plate_edge), 1.0f);
+        Gdiplus::Pen inner_pen(argb(pal.plate_edge), 1.0f * dpi_u);
         g.DrawPath(&inner_pen, &inner);
       } else {
         Gdiplus::LinearGradientBrush inner_b(
             Gdiplus::PointF(0.f, 0.f), Gdiplus::PointF(0.f, static_cast<float>(h)),
             Gdiplus::Color(40, 255, 255, 255),
             Gdiplus::Color(10, 255, 255, 255));
-        Gdiplus::Pen inner_pen(&inner_b, 1.0f);
+        Gdiplus::Pen inner_pen(&inner_b, 1.0f * dpi_u);
         g.DrawPath(&inner_pen, &inner);
       }
     }
@@ -1066,9 +1070,11 @@ void DockWindow::PaintForeground(HDC hdc, int w, int h) {
             Gdiplus::Point(hx, hy), Gdiplus::Point(hx, hy + btn), glow_top,
             glow_bot);
         g.FillPath(&glow_br, &hpath);
-        Gdiplus::Pen hrim(themed ? cr(pal.accent, a_rim)
-                                 : Gdiplus::Color(a_rim, 255, 255, 255),
-                          pressed ? 1.5f : 1.0f);
+        Gdiplus::Pen hrim(
+            themed ? cr(pal.accent, a_rim)
+                   : Gdiplus::Color(a_rim, 255, 255, 255),
+            (pressed ? 1.5f : 1.0f) *
+                ((std::max)(96, metrics_.dpi) / 96.f));
         g.DrawPath(&hrim, &hpath);
       }
     }

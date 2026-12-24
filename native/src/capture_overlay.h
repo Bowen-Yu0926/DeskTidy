@@ -126,6 +126,7 @@ class CaptureOverlay {
   HWND toolbar_ = nullptr;
   HWND tip_hwnd_ = nullptr;
   int tb_hover_id_ = 0;
+  int tb_press_id_ = 0;  // pressed toolbar button (visual + up-target)
   bool tb_tracking_leave_ = false;
   HWND text_edit_ = nullptr;
   WNDPROC text_edit_prev_ = nullptr;

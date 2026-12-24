@@ -4,6 +4,7 @@
 
 #include "app_prefs.h"
 #include "display_geom.h"
+#include "i18n.h"
 #include "log.h"
 #include "paths_util.h"
 #include "update_check.h"
@@ -11,6 +12,7 @@
 
 #include <windowsx.h>
 
+#include <algorithm>
 #include <fstream>
 #include <string>
 
@@ -20,26 +22,45 @@ constexpr wchar_t kTipClass[] = L"DeskTidyNativeFirstRunTip";
 bool g_tip_class = false;
 
 struct TipCtx {
-  const wchar_t* body = nullptr;
+  std::wstring body;
   int step = 0;
-  int total = 3;
+  int total = 4;
   bool done = false;
   bool next = false;
   bool skip = false;
   bool open_settings = false;
+  int dpi = 96;
+  int pressed = -1;  // 0 = next, 1 = skip, -1 = none
   RECT btn_next{};
   RECT btn_skip{};
 };
 
+int S(const TipCtx* ctx, int v) {
+  return MulDiv(v, ctx ? ctx->dpi : 96, 96);
+}
+
+HFONT TipFont(int px, int weight) {
+  return CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                     L"Microsoft YaHei UI");
+}
+
 // 首运行引导仅 accent 联动（底维持中性，DESIGN）：主按钮 accent 底
 // + on-accent 字；无预设槽时原 mist 蓝兜底。
-void DrawMistButton(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) {
+void DrawMistButton(HDC hdc, const TipCtx* ctx, const RECT& rc,
+                    const std::wstring& text, bool primary, bool pressed) {
   theme_surface::Palette pal;
   const bool themed = theme_surface::CurrentPalette(&pal);
-  const COLORREF fill =
-      primary ? (themed ? theme_surface::ButtonFill(pal.accent)
-                        : RGB(0x4F, 0x7E, 0xC4))
-              : RGB(0xFF, 0xFF, 0xFF);
+  COLORREF fill = primary ? (themed ? theme_surface::ButtonFill(pal.accent)
+                                    : RGB(0x4F, 0x7E, 0xC4))
+                          : RGB(0xFF, 0xFF, 0xFF);
+  if (pressed) {
+    // Pressed wash toward ink (same direction as toast/capture
+    // pressed states); previously the card fired on button-up with
+    // no press visual at all.
+    fill = theme_surface::Blend(fill, RGB(0x22, 0x30, 0x3E), 0.16f);
+  }
   const COLORREF border = primary ? fill : RGB(0xDC, 0xE3, 0xE9);
   const COLORREF fg =
       primary ? (themed ? pal.on_accent : RGB(0xFF, 0xFF, 0xFF))
@@ -48,15 +69,29 @@ void DrawMistButton(HDC hdc, const RECT& rc, const wchar_t* text, bool primary) 
   HPEN pen = CreatePen(PS_SOLID, 1, border);
   HGDIOBJ oldb = SelectObject(hdc, br);
   HGDIOBJ oldp = SelectObject(hdc, pen);
-  RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 10, 10);
+  const int rad = S(ctx, 10);
+  RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, rad, rad);
   SelectObject(hdc, oldb);
   SelectObject(hdc, oldp);
   DeleteObject(br);
   DeleteObject(pen);
   SetBkMode(hdc, TRANSPARENT);
   SetTextColor(hdc, fg);
+  HFONT font = TipFont(S(ctx, 13), FW_MEDIUM);
+  HGDIOBJ oldf = SelectObject(hdc, font);
   RECT tr = rc;
-  DrawTextW(hdc, text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  DrawTextW(hdc, text.c_str(), -1, &tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  SelectObject(hdc, oldf);
+  DeleteObject(font);
+}
+
+void ActivateNext(HWND hwnd, TipCtx* ctx) {
+  ctx->next = true;
+  if (ctx->step + 1 >= ctx->total) {
+    ctx->open_settings = true;
+  }
+  DestroyWindow(hwnd);
 }
 
 LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -78,12 +113,14 @@ LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       FillRect(hdc, &rc, bg);
       DeleteObject(bg);
 
-      RECT card{10, 10, rc.right - 10, rc.bottom - 10};
+      const int m = S(ctx, 10);
+      RECT card{m, m, rc.right - m, rc.bottom - m};
       HBRUSH card_br = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
       HPEN card_pen = CreatePen(PS_SOLID, 1, RGB(0xDC, 0xE3, 0xE9));
       HGDIOBJ oldb = SelectObject(hdc, card_br);
       HGDIOBJ oldp = SelectObject(hdc, card_pen);
-      RoundRect(hdc, card.left, card.top, card.right, card.bottom, 14, 14);
+      const int rad = S(ctx, 14);
+      RoundRect(hdc, card.left, card.top, card.right, card.bottom, rad, rad);
       SelectObject(hdc, oldb);
       SelectObject(hdc, oldp);
       DeleteObject(card_br);
@@ -94,60 +131,122 @@ LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       const bool themed = theme_surface::CurrentPalette(&pal);
       HBRUSH inl =
           CreateSolidBrush(themed ? pal.accent : RGB(0x4F, 0x7E, 0xC4));
-      RECT ir{card.left, card.top + 8, card.left + 3, card.bottom - 8};
+      RECT ir{card.left, card.top + S(ctx, 8),
+              card.left + (std::max)(2, S(ctx, 3)), card.bottom - S(ctx, 8)};
       FillRect(hdc, &ir, inl);
       DeleteObject(inl);
 
       SetBkMode(hdc, TRANSPARENT);
       SetTextColor(hdc, RGB(0x22, 0x30, 0x3E));
-      wchar_t head[64];
-      swprintf_s(head, L"DeskTidy 引导  %d / %d", ctx ? ctx->step + 1 : 1,
-                 ctx ? ctx->total : 3);
-      RECT hr{card.left + 18, card.top + 14, card.right - 18, card.top + 40};
-      HFONT font = CreateFontW(16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
-                               L"Microsoft YaHei UI");
+      const std::wstring head = TrFmt(
+          "firstrun_title", std::to_wstring(ctx ? ctx->step + 1 : 1),
+          std::to_wstring(ctx ? ctx->total : 4));
+      RECT hr{card.left + S(ctx, 18), card.top + S(ctx, 14),
+              card.right - S(ctx, 18), card.top + S(ctx, 40)};
+      HFONT font = TipFont(S(ctx, 16), FW_BOLD);
       HGDIOBJ oldf = SelectObject(hdc, font);
-      DrawTextW(hdc, head, -1, &hr, DT_LEFT | DT_SINGLELINE);
+      DrawTextW(hdc, head.c_str(), -1, &hr,
+                DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
       SelectObject(hdc, oldf);
       DeleteObject(font);
 
       SetTextColor(hdc, RGB(0x5C, 0x71, 0x85));
-      RECT br{card.left + 18, card.top + 48, card.right - 18, card.bottom - 60};
-      if (ctx && ctx->body) {
-        DrawTextW(hdc, ctx->body, -1, &br, DT_LEFT | DT_WORDBREAK);
+      RECT br{card.left + S(ctx, 18), card.top + S(ctx, 48),
+              card.right - S(ctx, 18), card.bottom - S(ctx, 60)};
+      if (ctx && !ctx->body.empty()) {
+        HFONT body_font = TipFont(S(ctx, 13), FW_NORMAL);
+        HGDIOBJ old_body = SelectObject(hdc, body_font);
+        DrawTextW(hdc, ctx->body.c_str(), -1, &br, DT_LEFT | DT_WORDBREAK);
+        SelectObject(hdc, old_body);
+        DeleteObject(body_font);
       }
 
       if (ctx) {
-        ctx->btn_next = {card.right - 210, card.bottom - 48, card.right - 112,
-                         card.bottom - 18};
-        ctx->btn_skip = {card.right - 104, card.bottom - 48, card.right - 18,
-                         card.bottom - 18};
-        const wchar_t* next_label =
-            ctx->step + 1 >= ctx->total ? L"打开设置" : L"下一步";
-        DrawMistButton(hdc, ctx->btn_next, next_label, true);
-        DrawMistButton(hdc, ctx->btn_skip, L"跳过", false);
+        // Button widths sized for the longer English labels
+        // ("Open Settings" / "Skip"); zh labels centre as before.
+        ctx->btn_next = {card.right - S(ctx, 232), card.bottom - S(ctx, 48),
+                         card.right - S(ctx, 112), card.bottom - S(ctx, 18)};
+        ctx->btn_skip = {card.right - S(ctx, 104), card.bottom - S(ctx, 48),
+                         card.right - S(ctx, 18), card.bottom - S(ctx, 18)};
+        const std::wstring next_label =
+            ctx->step + 1 >= ctx->total ? Tr("firstrun_open_settings")
+                                        : Tr("firstrun_next");
+        DrawMistButton(hdc, ctx, ctx->btn_next, next_label, true,
+                       ctx->pressed == 0);
+        DrawMistButton(hdc, ctx, ctx->btn_skip, Tr("firstrun_skip"), false,
+                       ctx->pressed == 1);
       }
       EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_LBUTTONDOWN: {
+      if (!ctx) {
+        return 0;
+      }
+      POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      ctx->pressed = PtInRect(&ctx->btn_next, pt)   ? 0
+                     : PtInRect(&ctx->btn_skip, pt) ? 1
+                                                    : -1;
+      if (ctx->pressed >= 0) {
+        SetCapture(hwnd);
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
       return 0;
     }
     case WM_LBUTTONUP: {
       if (!ctx) {
         return 0;
       }
+      // Fire only the button the press started on (drag-off cancels),
+      // matching the bubble/menu/capture pressed semantics.
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      if (PtInRect(&ctx->btn_next, pt)) {
-        ctx->next = true;
-        if (ctx->step + 1 >= ctx->total) {
-          ctx->open_settings = true;
-        }
-        DestroyWindow(hwnd);
-      } else if (PtInRect(&ctx->btn_skip, pt)) {
+      const int pressed = ctx->pressed;
+      ctx->pressed = -1;
+      if (GetCapture() == hwnd) {
+        ReleaseCapture();
+      }
+      if (pressed == 0 && PtInRect(&ctx->btn_next, pt)) {
+        ActivateNext(hwnd, ctx);
+      } else if (pressed == 1 && PtInRect(&ctx->btn_skip, pt)) {
         ctx->skip = true;
         DestroyWindow(hwnd);
+      } else {
+        InvalidateRect(hwnd, nullptr, FALSE);
       }
       return 0;
     }
+    case WM_CAPTURECHANGED:
+      if (ctx && ctx->pressed >= 0) {
+        ctx->pressed = -1;
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+    case WM_KEYDOWN:
+      // Keyboard exit parity with the layout editor: Enter = next,
+      // Esc = skip. Previously only Alt+F4 (WM_CLOSE) escaped.
+      if (ctx && wparam == VK_RETURN) {
+        ActivateNext(hwnd, ctx);
+        return 0;
+      }
+      if (ctx && wparam == VK_ESCAPE) {
+        ctx->skip = true;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    case WM_COMMAND:
+      // IsDialogMessage may translate Enter/Esc into IDOK/IDCANCEL
+      // before WM_KEYDOWN is seen.
+      if (ctx && LOWORD(wparam) == IDOK) {
+        ActivateNext(hwnd, ctx);
+        return 0;
+      }
+      if (ctx && LOWORD(wparam) == IDCANCEL) {
+        ctx->skip = true;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
     case WM_CLOSE:
       if (ctx) {
         ctx->skip = true;
@@ -175,13 +274,22 @@ bool ShowTipCard(HWND owner, TipCtx* ctx) {
     RegisterClassExW(&wc);
     g_tip_class = true;
   }
-  const int ww = 440;
-  const int hh = 300;
   const RECT work = PrimaryWorkArea();
+  // The card used to be a fixed 440x300 device px with fixed fonts:
+  // at 150-200% it rendered at half size with tiny text. Scale the
+  // whole card by the work-area DPI (paint metrics go through S()).
+  ctx->dpi = DpiAtPoint(
+      {(work.left + work.right) / 2, (work.top + work.bottom) / 2});
+  if (ctx->dpi <= 0) {
+    ctx->dpi = 96;
+  }
+  const int ww = S(ctx, 440);
+  const int hh = S(ctx, 300);
   HWND tip = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kTipClass, L"引导",
-      WS_POPUP | WS_CLIPCHILDREN, work.left + 48, work.top + 72, ww, hh, owner,
-      nullptr, GetModuleHandleW(nullptr), ctx);
+      WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kTipClass,
+      Tr("firstrun_window_title").c_str(), WS_POPUP | WS_CLIPCHILDREN,
+      work.left + S(ctx, 48), work.top + S(ctx, 72), ww, hh, owner, nullptr,
+      GetModuleHandleW(nullptr), ctx);
   if (!tip) {
     return false;
   }
@@ -238,39 +346,17 @@ void MaybeShowFirstRun(HWND owner) {
   }
 
   // 文案口径与现行实现对齐（hotkey_store 默认值 / 托盘菜单 / 宠物
-  // 右键三项 / 气泡簇·灵动岛二选一 / 六主题 / 验证器二维码导出）。
-  // 首次整理、藏系统图标、默认开机自启在 app.cpp 启动流程里先于
-  // 本引导执行，跳过引导不取消它们——第 2 卡明示且给出关闭路径，
-  // 真正的「跳过即不整理」需 app.cpp 配合（见审计 #7）。
-  const wchar_t* bodies[] = {
-      L"分区贴在桌面层：把图标拖进分区即可钉选，拖边角缩放。\n\n"
-      L"分页切换在宠物身旁的气泡簇里（也可在设置里改成右侧\n"
-      L"灵动岛）；六套主题 + 跟随壁纸在设置 → 桌面分区切换，\n"
-      L"分区、气泡簇 / 灵动岛与宠物 Dock 一起换装。",
-
-      L"一键整理：托盘右键「一键整理」或 Ctrl+Shift+O，按规则\n"
-      L"把桌面图标钉进分区；新文件会被监视并提示归入。\n\n"
-      L"首次启动已自动整理一次、隐藏系统桌面图标并开启开机\n"
-      L"自启；不想这样可在设置里关「开机自动启动」，按\n"
-      L"Ctrl+Shift+H 可随时显示 / 隐藏系统桌面图标。",
-
-      L"· Ctrl+Shift+O：一键整理　Ctrl+Shift+H：系统桌面图标\n"
-      L"· Ctrl+Shift+← / →：切换分页　Ctrl+Space：临时查看分区\n"
-      L"· Ctrl+Alt+1：区域截图　F2：显示截图贴图\n"
-      L"· Ctrl+Alt+3：录屏　Ctrl+Alt+4：搜索　Ctrl+Alt+C：计算器\n\n"
-      L"以上为默认快捷键，设置 → 快捷键 可改绑。",
-
-      L"托盘右键：打开设置、一键整理、截图、扩展功能、退出…\n"
-      L"宠物右键只有三项：待机、休息、关闭（换角色在设置 →\n"
-      L"桌面宠物）；把文件拖到宠物身上可送进回收站。\n"
-      L"身份验证器在扩展功能里启用，账号可导出为二维码图片\n"
-      L"备份 / 迁移。此引导只显示一次。",
-  };
+  // 右键三项 / 气泡簇·灵动岛二选一 / 六主题 / 验证器二维码导出），
+  // 中英走 i18n 词典 firstrun_body1..4。首次整理、藏系统图标、默认
+  // 开机自启在 app.cpp 启动流程里先于本引导执行，跳过引导不取消
+  // 它们——第 2 卡明示且给出关闭路径。
+  const char* body_keys[] = {"firstrun_body1", "firstrun_body2",
+                             "firstrun_body3", "firstrun_body4"};
 
   bool open_settings = false;
   for (int i = 0; i < 4; ++i) {
     TipCtx ctx;
-    ctx.body = bodies[i];
+    ctx.body = Tr(body_keys[i]);
     ctx.step = i;
     ctx.total = 4;
     const bool cont = ShowTipCard(owner, &ctx);

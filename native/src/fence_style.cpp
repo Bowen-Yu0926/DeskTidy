@@ -305,6 +305,12 @@ void SampleWallpaperHue(double* hue, double* value, bool* has_chroma, bool* ok) 
   // Hue histogram: 24 buckets × 15°. Saturation-weighted so a big grey field
   // does not drown the actual coloured content.
   double bucket_w[24] = {};
+  // Weighted circular sums per bucket: the winning hue is refined from
+  // the actual sample angles (best bucket ± neighbours) instead of
+  // snapping to the 15° bucket centre, which could shift the whole
+  // palette by up to 7.5° from the wallpaper's real dominant hue.
+  double bucket_cos[24] = {};
+  double bucket_sin[24] = {};
   double lum_sum = 0.0;
   int samples = 0;
 
@@ -316,9 +322,11 @@ void SampleWallpaperHue(double* hue, double* value, bool* has_chroma, bool* ok) 
         bmp.GetHeight() > 0) {
       const UINT w = bmp.GetWidth();
       const UINT h = bmp.GetHeight();
-      // 12×12 sparse grid: enough to find the dominant hue, cheap on 4K.
-      const UINT step_x = (std::max)(1u, w / 12);
-      const UINT step_y = (std::max)(1u, h / 12);
+      // 24×24 sparse grid: 12×12 aliased against stripes/checkerboard
+      // textures (every sample landing on the same phase); 576 GetPixel
+      // calls are still trivial next to the full-image decode.
+      const UINT step_x = (std::max)(1u, w / 24);
+      const UINT step_y = (std::max)(1u, h / 24);
       for (UINT y = step_y / 2; y < h; y += step_y) {
         for (UINT x = step_x / 2; x < w; x += step_x) {
           Gdiplus::Color c;
@@ -337,7 +345,11 @@ void SampleWallpaperHue(double* hue, double* value, bool* has_chroma, bool* ok) 
             continue;  // near-grey carries no usable hue
           }
           int idx = static_cast<int>(hh / 15.0) % 24;
-          bucket_w[idx] += ss * vv;
+          const double weight = ss * vv;
+          bucket_w[idx] += weight;
+          const double rad = hh * 3.141592653589793 / 180.0;
+          bucket_cos[idx] += weight * std::cos(rad);
+          bucket_sin[idx] += weight * std::sin(rad);
         }
       }
     }
@@ -371,7 +383,24 @@ void SampleWallpaperHue(double* hue, double* value, bool* has_chroma, bool* ok) 
     }
   }
   if (best >= 0 && best_w > 0.0) {
-    *hue = best * 15.0 + 7.5;
+    double cx = 0.0;
+    double cy = 0.0;
+    for (int d = -1; d <= 1; ++d) {
+      const int idx = (best + d + 24) % 24;
+      cx += bucket_cos[idx];
+      cy += bucket_sin[idx];
+    }
+    double refined = std::atan2(cy, cx) * 180.0 / 3.141592653589793;
+    if (refined < 0.0) {
+      refined += 360.0;
+    }
+    // Guard: a bimodal neighbour set must not drag the result out of
+    // the winning bucket's neighbourhood.
+    double delta = refined - (best * 15.0 + 7.5);
+    if (delta > 180.0) delta -= 360.0;
+    if (delta < -180.0) delta += 360.0;
+    *hue = (delta >= -22.5 && delta <= 22.5) ? refined
+                                             : best * 15.0 + 7.5;
     *has_chroma = true;
     store_cache();
     return;
@@ -408,14 +437,59 @@ void RefreshChameleonPalette() {
     return RGB(r, g, b);
   };
   p.ornament_size = 30;
-  if (value >= 0.55) {
+  // Hysteresis around the light/dark flip: a mid-tone or bimodal
+  // wallpaper (mean ≈ threshold) otherwise flip-flops the whole
+  // material language on every slideshow tick / re-sample. Inside
+  // [0.50, 0.60) keep the previous state once one exists; the first
+  // sample still uses the plain 0.55 threshold.
+  const bool light_state =
+      (g_chameleon_ready && value >= 0.50 && value < 0.60)
+          ? p.light
+          : value >= 0.55;
+  if (light_state) {
     // ---- 浅态：云白语言 ----
     p.bg_top = hsv(0.02, 1.00);
     p.bg_mid = hsv(0.05, 0.98);
     p.background = hsv(0.10, 0.94);
     p.mid_pos = 50;
     p.accent = hsv(0.58, 0.70);
-    p.title = hsv(0.42, 0.22);
+    // Yellow/green hues at this saturation/value are luminous: as a
+    // graphic (icons, focus/insert rings) on the near-white panel the
+    // raw accent fell to 2.18:1 (hue 60, panel over white). Darken
+    // toward black — hue preserved — until it clears 3.4:1 against
+    // bg_mid; blue/red hues already pass and stay untouched.
+    {
+      auto luminance = [](COLORREF c) {
+        auto f = [](int v) {
+          const double s = v / 255.0;
+          return s <= 0.03928 ? s / 12.92
+                              : std::pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * f(GetRValue(c)) + 0.7152 * f(GetGValue(c)) +
+               0.0722 * f(GetBValue(c));
+      };
+      const COLORREF base = hsv(0.05, 0.98);
+      const double base_lum = luminance(base);
+      for (int step = 0; step <= 45; step += 2) {
+        const double t = step / 100.0;
+        const COLORREF c =
+            RGB(static_cast<int>(GetRValue(p.accent) * (1.0 - t) + 0.5),
+                static_cast<int>(GetGValue(p.accent) * (1.0 - t) + 0.5),
+                static_cast<int>(GetBValue(p.accent) * (1.0 - t) + 0.5));
+        const double lum = luminance(c);
+        const double ratio =
+            (std::max)(lum, base_lum) + 0.05;
+        const double denom = (std::min)(lum, base_lum) + 0.05;
+        if (ratio / denom >= 3.4 || step == 45) {
+          p.accent = c;
+          break;
+        }
+      }
+    }
+    // v 0.22 → 0.19: title over a locally-black patch of an otherwise
+    // light wallpaper (panel α156) was 4.17:1 at yellow hues; 0.19
+    // lifts the worst hue to ≈4.65:1 before the caption halo.
+    p.title = hsv(0.42, 0.19);
     p.alpha = 156;
     p.alpha_top = 158;
     p.alpha_mid = 156;

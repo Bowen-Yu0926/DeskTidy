@@ -62,6 +62,15 @@ int g_hover_kind = HoverNone;
 int g_hover_idx = -1;
 bool g_tracking_leave = false;
 
+// Keyboard focus over the chrome (same kind/idx identity as hover):
+// Tab/Shift+Tab cycle the enabled controls in visual order,
+// Space/Enter activates the focused one. -1/none until the first
+// Tab or chrome click, so Enter keeps its round-2 meaning
+// (apply) when nothing is focused. Canvas fences are not in the
+// Tab order (drag/resize/selection stay mouse, as before).
+int g_focus_kind = HoverNone;
+int g_focus_idx = -1;
+
 // Unified UI font (Microsoft YaHei UI, as the rest of the app), cached
 // per DPI and released on WM_DESTROY.
 HFONT g_font = nullptr;
@@ -291,8 +300,28 @@ void LayoutChrome(HWND hwnd) {
   const int ty = Sx(hwnd, 30);
   const int th = Sx(hwnd, 22);
   if (g_state) {
+    // Natural tab widths, capped as a strip: 12 pages with long names
+    // used to run past the window's right edge, taking the later tabs
+    // and the "+" tab off-screen with no way to reach them. Shrink
+    // every tab proportionally (DrawMistBtn ellipsizes) so the whole
+    // strip plus "+" always fits the client width.
+    std::vector<int> widths;
+    int total = 0;
     for (size_t i = 0; i < g_state->page_names.size(); ++i) {
       const int w = TextWidth(hdc, g_state->page_names[i]) + Sx(hwnd, 24);
+      widths.push_back(w);
+      total += w + Sx(hwnd, 4);
+    }
+    const int avail = (std::max)(
+        Sx(hwnd, 48), static_cast<int>(rc.right) - Sx(hwnd, 12) - tx -
+                          Sx(hwnd, 24) - Sx(hwnd, 4));
+    if (total > avail && total > 0) {
+      const int min_w = Sx(hwnd, 40);
+      for (int& w : widths) {
+        w = (std::max)(min_w, w * avail / total);
+      }
+    }
+    for (int w : widths) {
       g_page_tabs.push_back({tx, ty, tx + w, ty + th});
       tx += w + Sx(hwnd, 4);
     }
@@ -388,6 +417,58 @@ int HitFooter(POINT pt) {
     }
   }
   return 0;
+}
+
+// One focusable chrome control. Disabled controls (style chips /
+// visibility toggle / selection-scoped footer actions with no
+// selection) are excluded, matching their muted paint.
+struct FocusItem {
+  int kind;
+  int idx;
+  RECT rc;
+};
+
+std::vector<FocusItem> FocusList() {
+  std::vector<FocusItem> out;
+  for (size_t i = 0; i < g_page_tabs.size(); ++i) {
+    out.push_back({HoverPageTab, static_cast<int>(i), g_page_tabs[i]});
+  }
+  out.push_back({HoverNewPage, -1, g_new_page_tab});
+  const bool has_sel = HasSelection();
+  if (has_sel) {
+    for (size_t i = 0; i < g_style_chips.size(); ++i) {
+      out.push_back({HoverChip, static_cast<int>(i), g_style_chips[i]});
+    }
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (i == 0 && !has_sel) {
+      continue;
+    }
+    out.push_back({HoverToggle, i, g_toggle_btns[i]});
+  }
+  for (int i = 0; i < 7; ++i) {
+    if (i >= 3 && !has_sel) {
+      continue;
+    }
+    out.push_back({HoverFooter, i, g_footer_btns[i]});
+  }
+  return out;
+}
+
+// Position of the current focus in `list`, or -1 (none / the focused
+// control became disabled or shifted away).
+int FocusPos(const std::vector<FocusItem>& list) {
+  for (size_t i = 0; i < list.size(); ++i) {
+    if (list[i].kind == g_focus_kind && list[i].idx == g_focus_idx) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+void ClearFocus() {
+  g_focus_kind = HoverNone;
+  g_focus_idx = -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,7 +624,7 @@ void AddFence() {
   }
   FenceLayout fl;
   fl.id = MakeFenceId();
-  fl.title = L"新分区";
+  fl.title = Tr("layout_new_fence_title");
   const RECT work = PrimaryWorkArea();
   const int count = static_cast<int>(PageFenceIndices().size());
   fl.x = work.left + 80 + count * 24;
@@ -613,10 +694,12 @@ void BrowsePortal() {
     }
   }
   if (any_portal) {
-    const MistMsgResult r = MistMessage(
-        g_hwnd, L"门户文件夹",
-        L"所选分区已是门户。\n\n是 = 更换门户文件夹\n否 = 取消门户（转回普通分区）\n取消 = 返回",
-        MistMsgKind::YesNoCancel, MistMsgTone::Warn);
+    const std::wstring portal_title = Tr("layout_portal_title");
+    const std::wstring portal_ask = Tr("layout_portal_ask");
+    const MistMsgResult r = MistMessage(g_hwnd, portal_title.c_str(),
+                                        portal_ask.c_str(),
+                                        MistMsgKind::YesNoCancel,
+                                        MistMsgTone::Warn);
     if (!g_state || r == MistMsgResult::Cancel) {
       return;
     }
@@ -629,9 +712,10 @@ void BrowsePortal() {
       return;
     }
   }
+  const std::wstring browse_title = Tr("layout_portal_title");
   BROWSEINFOW bi{};
   bi.hwndOwner = g_hwnd;
-  bi.lpszTitle = L"门户文件夹";
+  bi.lpszTitle = browse_title.c_str();
   bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
   PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
   if (!pidl) {
@@ -698,11 +782,13 @@ void EditOrganizeKindsMenu(HWND hwnd) {
     break;
   }
   HMENU m = CreatePopupMenu();
-  AppendMenuW(m, MF_STRING | (has_icon ? MF_CHECKED : 0), 1, L"图标（.lnk/.exe）");
-  AppendMenuW(m, MF_STRING | (has_file ? MF_CHECKED : 0), 2, L"文档（其他文件）");
+  AppendMenuW(m, MF_STRING | (has_icon ? MF_CHECKED : 0), 1,
+              Tr("layout_kind_icon").c_str());
+  AppendMenuW(m, MF_STRING | (has_file ? MF_CHECKED : 0), 2,
+              Tr("layout_kind_doc").c_str());
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING, 3, L"两者皆可");
-  AppendMenuW(m, MF_STRING, 4, L"清除（沿用扩展名规则）");
+  AppendMenuW(m, MF_STRING, 3, Tr("layout_kind_both").c_str());
+  AppendMenuW(m, MF_STRING, 4, Tr("layout_kind_clear").c_str());
   POINT pt{};
   GetCursorPos(&pt);
   SetForegroundWindow(hwnd);
@@ -767,7 +853,7 @@ void AddPage() {
     return;
   }
   if (g_state->page_names.size() >= static_cast<size_t>(kMaxPages)) {
-    ShowToast(L"最多 12 页。");
+    ShowToast(Tr("toast_max_pages"));
     return;
   }
   g_state->page_names.push_back(
@@ -786,7 +872,8 @@ void RenamePage(int page) {
   }
   const std::wstring cur_name = g_state->page_names[static_cast<size_t>(page)];
   const std::wstring name =
-      PromptText(g_hwnd, Tr("rename_page").c_str(), L"页面名称", cur_name);
+      PromptText(g_hwnd, Tr("rename_page").c_str(),
+                 Tr("rename_page_label").c_str(), cur_name);
   if (!name.empty() && g_state && page >= 0 &&
       page < static_cast<int>(g_state->page_names.size())) {
     g_state->page_names[static_cast<size_t>(page)] = name;
@@ -809,6 +896,28 @@ void DeletePage(int page) {
       g_state->page_locked[static_cast<size_t>(page)]) {
     ShowToast(Tr("layout_page_locked"));
     return;
+  }
+  // Same confirm as App::DeletePageAt when the page holds fences: the
+  // editor works on a copy (Cancel undoes everything), but a page
+  // delete buried in a long editing session was otherwise silent
+  // until Apply rebuilt the desktop without it.
+  {
+    int content = 0;
+    for (const auto& f : g_state->fences) {
+      if (FenceOnPage(f, page)) {
+        ++content;
+      }
+    }
+    if (content > 0) {
+      const std::wstring ask = TrFmt(
+          "layout_page_delete_ask", std::to_wstring(content),
+          g_state->page_names[static_cast<size_t>(page)]);
+      if (!MistConfirm(g_hwnd, Tr("layout_page_delete").c_str(),
+                       ask.c_str(), MistMsgTone::Danger) ||
+          !g_state || page >= static_cast<int>(g_state->page_names.size())) {
+        return;
+      }
+    }
   }
   // Reindex per-page geometry after removing the page; fences only on `page`
   // move to page 0.
@@ -865,6 +974,7 @@ void DeletePage(int page) {
   g_sel.clear();
   g_drag = -1;
   g_resize = -1;
+  ClearFocus();  // tab indices shifted; a stale idx would ring a wrong tab
 }
 
 void PageTabContextMenu(HWND hwnd, int page) {
@@ -874,9 +984,11 @@ void PageTabContextMenu(HWND hwnd, int page) {
   const bool locked = (page == 0 || page == 1);
   enum { CmdNew = 1, CmdRename, CmdDelete };
   HMENU m = CreatePopupMenu();
-  AppendMenuW(m, MF_STRING, CmdNew, L"在此新建分区");
-  AppendMenuW(m, MF_STRING | (locked ? MF_GRAYED : 0), CmdRename, L"重命名页面");
-  AppendMenuW(m, MF_STRING | (locked ? MF_GRAYED : 0), CmdDelete, L"删除页面");
+  AppendMenuW(m, MF_STRING, CmdNew, Tr("layout_page_new_fence").c_str());
+  AppendMenuW(m, MF_STRING | (locked ? MF_GRAYED : 0), CmdRename,
+              Tr("rename_page").c_str());
+  AppendMenuW(m, MF_STRING | (locked ? MF_GRAYED : 0), CmdDelete,
+              Tr("layout_page_delete").c_str());
   POINT pt{};
   GetCursorPos(&pt);
   SetForegroundWindow(hwnd);
@@ -909,6 +1021,75 @@ void RenameFence(int idx) {
   }
 }
 
+// Activate one chrome control (mouse click and keyboard Space/Enter
+// share this). Returns false when the control is disabled, so the
+// mouse path keeps its old fall-through to the canvas; the keyboard
+// path never offers disabled controls (FocusList excludes them).
+// Footer apply/cancel destroy the window — callers must not touch
+// editor state after a true return without re-checking IsWindow.
+bool ActivateChrome(HWND hwnd, int kind, int idx) {
+  if (kind == HoverNewPage) {
+    AddPage();
+    return true;
+  }
+  if (kind == HoverPageTab) {
+    SwitchPage(idx);
+    return true;
+  }
+  if (kind == HoverToggle) {
+    if (idx == 0) {
+      if (!HasSelection()) {
+        return false;
+      }
+      ToggleVisible();
+    } else if (idx == 1) {
+      g_grid_on = !g_grid_on;
+    } else if (idx == 2) {
+      g_snap_on = !g_snap_on;
+    } else {
+      return false;
+    }
+    return true;
+  }
+  if (kind == HoverChip) {
+    if (!HasSelection()) {
+      return false;
+    }
+    ApplyStyleToSelection(idx);
+    return true;
+  }
+  if (kind == HoverFooter) {
+    switch (idx) {
+      case 0:
+      case 1:
+        g_ok = (idx == 0);
+        if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
+          EnableWindow(ow, TRUE);
+        }
+        DestroyWindow(hwnd);
+        return true;
+      case 2:
+        AddFence();
+        return true;
+      case 3:
+        DeleteSelected();
+        return true;
+      case 4:
+        BrowsePortal();
+        return true;
+      case 5:
+        MoveToPageMenu(hwnd);
+        return true;
+      case 6:
+        EditOrganizeKindsMenu(hwnd);
+        return true;
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // Painting.
 // ---------------------------------------------------------------------------
@@ -936,10 +1117,15 @@ void DrawMistBtn(HWND hwnd, HDC hdc, const RECT& rc, const wchar_t* text,
     border = fill;
     fg = pal.on_accent;
   } else {
+    // Disabled must be weaker than resting: max(plate,36) is a
+    // floor, so celadon (plate α77) / cloud (α66) disabled buttons
+    // were as strong as their resting state. Cap at 36 instead
+    // (PlateArgbAtMost口径); resting keeps the 70 floor.
     const int plate_alpha =
-        disabled ? (std::max)(theme_surface::AlphaOf(pal.plate), 36)
-                 : (std::max)(theme_surface::AlphaOf(pal.plate), 70) +
-                       (hover ? 42 : 0);
+        disabled ? theme_surface::AlphaOf(pal.PlateArgbAtMost(36))
+                 : (std::min)(255, (std::max)(theme_surface::AlphaOf(pal.plate),
+                                              70) +
+                                       (hover ? 42 : 0));
     fill = theme_surface::CompositeOver(theme_surface::RgbOf(pal.plate),
                                         plate_alpha, pal.bg_mid);
     border = theme_surface::CompositeOver(
@@ -998,8 +1184,8 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   SetTextColor(hdc, pal.muted);
   RECT title{Sx(hwnd, 12), Sx(hwnd, 6), rc.right - Sx(hwnd, 12),
              Sx(hwnd, 26)};
-  DrawTextW(hdc, L"拖动移动 · 右下角缩放 · 双击改名 · Ctrl点选多选 · 页签右键分页管理",
-            -1, &title, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  DrawTextW(hdc, Tr("layout_hint").c_str(), -1, &title,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   LayoutChrome(hwnd);
   const bool has_sel = HasSelection();
@@ -1048,7 +1234,7 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     const RECT work = VirtualScreenRect();
     const int vw = (std::max)(1, static_cast<int>(work.right - work.left));
     const int cw = (std::max)(1, static_cast<int>(canvas.right - canvas.left));
-    HPEN gp = CreatePen(PS_DOT, 1,
+    HPEN gp = CreatePen(PS_DOT, (std::max)(1, Sx(hwnd, 1)),
                         theme_surface::Blend(desk_c, pal.ink, 0.16f));
     HGDIOBJ oldg = SelectObject(hdc, gp);
     for (int vx = work.left; vx <= work.right; vx += kGridPx) {
@@ -1146,7 +1332,8 @@ void PaintEditor(HWND hwnd, HDC hdc) {
         const int handle = Sx(hwnd, kHandle);
         RECT hnd{r.right - handle, r.bottom - handle, r.right, r.bottom};
         HBRUSH hb = CreateSolidBrush(pal.accent);
-        HPEN hp = CreatePen(PS_SOLID, 1, pal.accent);
+        HPEN hp = CreatePen(PS_SOLID, (std::max)(1, Sx(hwnd, 1)),
+                            pal.accent);
         HGDIOBJ oldb = SelectObject(hdc, hb);
         HGDIOBJ oldp = SelectObject(hdc, hp);
         Ellipse(hdc, hnd.left, hnd.top, hnd.right, hnd.bottom);
@@ -1166,7 +1353,7 @@ void PaintEditor(HWND hwnd, HDC hdc) {
       }
       std::wstring label = f.title;
       if (!geo.visible) {
-        label += L" (隐藏)";
+        label += Tr("layout_hidden_suffix");
       }
       // 标题圆徽记点（accent）+ title 墨，与分区标题同语言。
       {
@@ -1175,7 +1362,7 @@ void PaintEditor(HWND hwnd, HDC hdc) {
         HBRUSH dot_br = CreateSolidBrush(
             geo.visible ? fst.accent
                         : theme_surface::Blend(fst.accent, desk_c, 0.55f));
-        HPEN dot_pen = CreatePen(PS_SOLID, 1,
+        HPEN dot_pen = CreatePen(PS_SOLID, (std::max)(1, Sx(hwnd, 1)),
                                  geo.visible ? fst.accent
                                              : theme_surface::Blend(
                                                    fst.accent, desk_c, 0.55f));
@@ -1226,7 +1413,10 @@ void PaintEditor(HWND hwnd, HDC hdc) {
       border = theme_surface::CompositeOver(
           theme_surface::RgbOf(spal.plate_edge),
           theme_surface::AlphaOf(spal.plate_edge), pal.bg_mid);
-      fg = theme_surface::Blend(st->title, pal.bg_mid, 0.35f);
+      // 0.22 (was 0.35): disabled chip names are still information
+      // (which styles exist) and sat at 4.02-4.33:1 on celadon/cloud;
+      // the 45%-blended fill already carries the disabled read.
+      fg = theme_surface::Blend(st->title, pal.bg_mid, 0.22f);
     } else {
       fill = hover ? theme_surface::Blend(st->bg_mid, st->accent, 0.16f)
                    : st->bg_mid;
@@ -1269,20 +1459,21 @@ void PaintEditor(HWND hwnd, HDC hdc) {
   // actual visibility （显示中 = on, 已隐藏 = off, 部分隐藏 = mixed,
   // no selection = disabled), never merely "something is selected".
   const VisState vis = SelectionVisibility();
-  const wchar_t* vis_label = vis == VisAllShown    ? L"显示中"
-                             : vis == VisAllHidden ? L"已隐藏"
-                             : vis == VisMixed     ? L"部分隐藏"
-                                                   : L"显示/隐藏";
+  const std::wstring vis_label =
+      vis == VisAllShown    ? Tr("layout_vis_shown")
+      : vis == VisAllHidden ? Tr("layout_vis_hidden")
+      : vis == VisMixed     ? Tr("layout_vis_mixed")
+                            : Tr("layout_vis_toggle");
   const BtnState vis_state = vis == VisAllShown    ? BtnActive
                              : vis == VisAllHidden ? BtnResting
                              : vis == VisMixed     ? BtnMixed
                                                    : BtnDisabled;
-  DrawMistBtn(hwnd, hdc, g_toggle_btns[0], vis_label, vis_state,
+  DrawMistBtn(hwnd, hdc, g_toggle_btns[0], vis_label.c_str(), vis_state,
               IsHover(HoverToggle, 0), pal);
-  DrawMistBtn(hwnd, hdc, g_toggle_btns[1], L"网格",
+  DrawMistBtn(hwnd, hdc, g_toggle_btns[1], Tr("layout_grid").c_str(),
               g_grid_on ? BtnActive : BtnResting, IsHover(HoverToggle, 1),
               pal);
-  DrawMistBtn(hwnd, hdc, g_toggle_btns[2], L"吸附",
+  DrawMistBtn(hwnd, hdc, g_toggle_btns[2], Tr("layout_snap").c_str(),
               g_snap_on ? BtnActive : BtnResting, IsHover(HoverToggle, 2),
               pal);
 
@@ -1297,12 +1488,47 @@ void PaintEditor(HWND hwnd, HDC hdc) {
               BtnResting, IsHover(HoverFooter, 2), pal);
   DrawMistBtn(hwnd, hdc, g_footer_btns[3], Tr("layout_delete").c_str(),
               sel_state, IsHover(HoverFooter, 3), pal);
-  DrawMistBtn(hwnd, hdc, g_footer_btns[4], L"门户…", sel_state,
+  DrawMistBtn(hwnd, hdc, g_footer_btns[4], Tr("layout_portal").c_str(),
+              sel_state,
               IsHover(HoverFooter, 4), pal);
-  DrawMistBtn(hwnd, hdc, g_footer_btns[5], L"移到页…", sel_state,
+  DrawMistBtn(hwnd, hdc, g_footer_btns[5],
+              Tr("layout_move_page").c_str(), sel_state,
               IsHover(HoverFooter, 5), pal);
-  DrawMistBtn(hwnd, hdc, g_footer_btns[6], L"整理规则…", sel_state,
+  DrawMistBtn(hwnd, hdc, g_footer_btns[6], Tr("layout_rules").c_str(),
+              sel_state,
               IsHover(HoverFooter, 6), pal);
+
+  // Keyboard focus ring: accent outline 2px outside the control
+  // (gaps are 4–8px, so it never touches a neighbour), radius
+  // following the control family. Accent on bg_mid is 3.97:1
+  // worst-case (cloud) — graphic ring ≥3. Drawn last so hover
+  // wash / active fill cannot cover it; a focus that became
+  // disabled (e.g. after Delete) simply does not paint.
+  {
+    const std::vector<FocusItem> list = FocusList();
+    const int pos = FocusPos(list);
+    if (pos >= 0) {
+      const FocusItem& f = list[static_cast<size_t>(pos)];
+      const int inset = Sx(hwnd, 2);
+      RECT fr{f.rc.left - inset, f.rc.top - inset, f.rc.right + inset,
+              f.rc.bottom + inset};
+      const int base_radius =
+          (f.kind == HoverPageTab || f.kind == HoverNewPage)
+              ? pal.tab_radius
+              : pal.plate_radius;
+      const int radius =
+          (std::min)(Sx(hwnd, base_radius) + inset,
+                     static_cast<int>(fr.bottom - fr.top) / 2);
+      HPEN pen = CreatePen(PS_SOLID, (std::max)(2, Sx(hwnd, 2)), pal.accent);
+      HGDIOBJ oldp = SelectObject(hdc, pen);
+      HGDIOBJ oldb = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+      RoundRect(hdc, fr.left, fr.top, fr.right, fr.bottom, radius * 2,
+                radius * 2);
+      SelectObject(hdc, oldb);
+      SelectObject(hdc, oldp);
+      DeleteObject(pen);
+    }
+  }
 
   if (old_font) {
     SelectObject(hdc, old_font);
@@ -1387,84 +1613,43 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     case WM_LBUTTONDOWN: {
       POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-      // Chrome hit-testing (priority: tabs > toggles > chips > slider > footer).
+      // Chrome hit-testing (priority: tabs > toggles > chips > footer),
+      // shared with keyboard activation. A clicked enabled control
+      // also takes keyboard focus, so Tab continues from there.
       const int tab = HitPageTab(pt);
-      if (tab == -2) {
-        AddPage();
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (tab >= 0) {
-        SwitchPage(tab);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
       const int tg = HitToggle(pt);
-      if (tg == 0 && HasSelection()) {
-        ToggleVisible();
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (tg == 1) {
-        g_grid_on = !g_grid_on;
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (tg == 2) {
-        g_snap_on = !g_snap_on;
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
       const int chip = HitStyleChip(pt);
-      if (chip >= 0 && HasSelection()) {
-        ApplyStyleToSelection(chip);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
       const int btn = HitFooter(pt);
-      if (btn == 1) {
-        g_ok = true;
-        if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
-          EnableWindow(ow, TRUE);
+      int kind = HoverNone;
+      int idx = -1;
+      if (tab == -2) {
+        kind = HoverNewPage;
+      } else if (tab >= 0) {
+        kind = HoverPageTab;
+        idx = tab;
+      } else if (tg >= 0) {
+        kind = HoverToggle;
+        idx = tg;
+      } else if (chip >= 0) {
+        kind = HoverChip;
+        idx = chip;
+      } else if (btn >= 1) {
+        kind = HoverFooter;
+        idx = btn - 1;
+      }
+      if (kind != HoverNone && ActivateChrome(hwnd, kind, idx)) {
+        if (IsWindow(hwnd)) {
+          g_focus_kind = kind;
+          g_focus_idx = idx;
+          InvalidateRect(hwnd, nullptr, FALSE);
         }
-        DestroyWindow(hwnd);
-        return 0;
-      }
-      if (btn == 2) {
-        g_ok = false;
-        if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
-          EnableWindow(ow, TRUE);
-        }
-        DestroyWindow(hwnd);
-        return 0;
-      }
-      if (btn == 3) {
-        AddFence();
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (btn == 4) {
-        DeleteSelected();
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (btn == 5) {
-        BrowsePortal();
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (btn == 6) {
-        MoveToPageMenu(hwnd);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-      }
-      if (btn == 7) {
-        EditOrganizeKindsMenu(hwnd);
-        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
       }
 
-      // Canvas fence selection / drag.
+      // Canvas fence selection / drag. Focus moves to the canvas:
+      // the chrome ring must not linger over a control the user
+      // has clicked away from.
+      ClearFocus();
       bool on_se = false;
       const int hit = HitFence(hwnd, pt.x, pt.y, &on_se);
       if (hit >= 0 && g_state) {
@@ -1613,6 +1798,93 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     }
+    case WM_KEYDOWN: {
+      // Modal keyboard: Esc = 取消 always. Tab/Shift+Tab cycle the
+      // enabled chrome controls (focus ring in PaintEditor),
+      // Space/Enter activates the focused control. With nothing
+      // focused Enter keeps its round-2 meaning （应用）, so the
+      // fast path is unchanged until the user Tabs. This window
+      // runs its own modal loop (no IsDialogMessage), so Tab
+      // arrives here directly. Ctrl/Alt chords are left alone.
+      const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+      const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+      const bool repeat = ((lparam >> 30) & 1) != 0;
+      if (wparam == VK_ESCAPE && (g_drag >= 0 || g_resize >= 0)) {
+        // Esc during a canvas drag/resize cancels the gesture and
+        // reverts it (window-drag口径) instead of discarding the
+        // whole editing session with every earlier change in it.
+        if (g_drag >= 0) {
+          for (const auto& o : g_drag_origins) {
+            SetFencePos(o.first, o.second.x, o.second.y);
+          }
+        }
+        if (g_resize >= 0) {
+          FencePageGeometry geo = GeomOf(g_resize);
+          geo.w = static_cast<int>(g_start_size.cx);
+          geo.h = static_cast<int>(g_start_size.cy);
+          SetGeom(g_resize, geo);
+        }
+        g_drag = -1;
+        g_resize = -1;
+        g_drag_origins.clear();
+        if (GetCapture() == hwnd) {
+          ReleaseCapture();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
+      if (wparam == VK_ESCAPE) {
+        g_ok = false;
+        if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
+          EnableWindow(ow, TRUE);
+        }
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      if (wparam == VK_TAB && !ctrl && !alt) {
+        const std::vector<FocusItem> list = FocusList();
+        if (!list.empty()) {
+          const bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+          const int pos = FocusPos(list);
+          const int n = static_cast<int>(list.size());
+          const int next = (pos < 0) ? (back ? n - 1 : 0)
+                                     : (pos + (back ? n - 1 : 1)) % n;
+          g_focus_kind = list[static_cast<size_t>(next)].kind;
+          g_focus_idx = list[static_cast<size_t>(next)].idx;
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+      }
+      if ((wparam == VK_RETURN || wparam == VK_SPACE) && !alt) {
+        if (repeat) {
+          return 0;  // holding the key must not re-toggle/re-apply
+        }
+        const std::vector<FocusItem> list = FocusList();
+        const int pos = FocusPos(list);
+        if (pos >= 0 && !ctrl) {
+          const FocusItem f = list[static_cast<size_t>(pos)];
+          ActivateChrome(hwnd, f.kind, f.idx);
+          if (IsWindow(hwnd)) {
+            // The action may have disabled the focused control
+            // (Delete clears the selection): drop stale focus.
+            if (FocusPos(FocusList()) < 0) {
+              ClearFocus();
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+          }
+          return 0;
+        }
+        if (wparam == VK_RETURN) {
+          g_ok = true;
+          if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
+            EnableWindow(ow, TRUE);
+          }
+          DestroyWindow(hwnd);
+        }
+        return 0;
+      }
+      break;
+    }
     case WM_CLOSE:
       if (HWND ow = GetWindow(hwnd, GW_OWNER); ow && IsWindow(ow)) {
         EnableWindow(ow, TRUE);
@@ -1623,6 +1895,7 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       g_hwnd = nullptr;
       g_hover_kind = HoverNone;
       g_hover_idx = -1;
+      ClearFocus();
       g_tracking_leave = false;
       ReleaseFonts();
       return 0;
@@ -1653,6 +1926,7 @@ bool ShowLayoutEditor(HWND owner, AppState* state) {
   g_snap_on = true;
   g_hover_kind = HoverNone;
   g_hover_idx = -1;
+  ClearFocus();
   g_tracking_leave = false;
   g_sel.clear();
   g_edit_page = g_state ? g_state->current_page : 0;

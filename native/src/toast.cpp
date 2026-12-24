@@ -30,6 +30,16 @@ std::function<void()> g_on_click;
 bool g_clickable = false;
 bool g_hover = false;    // pointer over the toast: dismiss timer paused
 bool g_pressed = false;  // clickable toast held down
+// Enter/exit fade (round 3): the toast used to pop in/out instantly
+// while the bubble cluster fades+rises over 180ms ease-out. Alpha
+// only (the window is LWA_ALPHA), timer 3 runs only during the
+// 180ms enter / 160ms exit; reduced motion snaps straight to the
+// target, as on the island/dock.
+BYTE g_alpha_target = 235;
+bool g_fade_active = false;
+bool g_fading_out = false;
+DWORD g_fade_tick = 0;
+int g_fade_from = 235;
 int g_ww = 280;
 int g_hh = 38;
 int g_dpi = 96;
@@ -181,23 +191,48 @@ int ResolveToastDpi(HWND anchor) {
       DpiAtPoint({(work.left + work.right) / 2, (work.top + work.bottom) / 2}));
 }
 
-int MeasureToastWidth(HDC hdc, const std::wstring& text, bool clickable) {
-  RECT m{0, 0, 0, 0};
+// Toast size. Single-line text keeps the 38px pill (long paths rely
+// on DT_PATH_ELLIPSIS to keep the file name). Text with explicit
+// newlines (hotkey conflicts, installer path, log export, missing
+// deskTerm) used to be drawn DT_SINGLELINE into that pill: the
+// newline rendered as a gap/box and everything after it was clipped
+// or ellipsized away, losing exactly the actionable half. Those now
+// wrap at the width cap and the window grows by lines.
+SIZE MeasureToastSize(HDC hdc, const std::wstring& text, bool clickable) {
   HFONT font = CreateFontW(-ToastScale(13), 0, 0, 0, FW_MEDIUM, FALSE, FALSE,
                            FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
   HGDIOBJ old_f = SelectObject(hdc, font);
-  DrawTextW(hdc, text.c_str(), -1, &m, DT_CALCRECT | DT_SINGLELINE);
+  const int pad_x = ToastScale(clickable ? 52 : 36);
+  const int max_w = ToastScale(620);
+  SIZE out{0, ToastScale(38)};
+  if (text.find(L'\n') == std::wstring::npos) {
+    RECT m{0, 0, 0, 0};
+    DrawTextW(hdc, text.c_str(), -1, &m, DT_CALCRECT | DT_SINGLELINE);
+    // 可点击时右侧预留「›」行动暗示的位置，文字不与箭头挤在一起。
+    // 上限放宽到 620：长路径靠 DT_PATH_ELLIPSIS 中间省略保住文件名，
+    // 宽度太窄时省略点会吃掉过多目录层级、看不出保存位置。
+    out.cx = (std::max)(ToastScale(280),
+                        (std::min)((m.right - m.left) + pad_x, max_w));
+  } else {
+    RECT m{0, 0, max_w - pad_x, 0};
+    DrawTextW(hdc, text.c_str(), -1, &m,
+              DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL);
+    out.cx = (std::max)(ToastScale(280),
+                        (std::min)((m.right - m.left) + pad_x, max_w));
+    // Re-measure at the chosen width: a narrower box wraps more.
+    RECT m2{0, 0, out.cx - pad_x, 0};
+    DrawTextW(hdc, text.c_str(), -1, &m2,
+              DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL);
+    out.cy = (m2.bottom - m2.top) + ToastScale(16);
+  }
   SelectObject(hdc, old_f);
   DeleteObject(font);
-  // 可点击时右侧预留「›」行动暗示的位置，文字不与箭头挤在一起。
-  const int need =
-      (m.right - m.left) + ToastScale(clickable ? 52 : 36);
-  // 上限放宽到 620：长路径靠 DT_PATH_ELLIPSIS 中间省略保住文件名，
-  // 宽度太窄时省略点会吃掉过多目录层级、看不出保存位置。
-  return (std::max)(ToastScale(280), (std::min)(need, ToastScale(620)));
+  return out;
 }
+
+bool ToastIsMultiline() { return g_text.find(L'\n') != std::wstring::npos; }
 
 void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
   if (!hwnd) {
@@ -252,6 +287,46 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
   }
 }
 
+void ApplyToastAlpha(HWND hwnd, int alpha) {
+  alpha = (std::max)(0, (std::min)(255, alpha));
+  SetLayeredWindowAttributes(hwnd, 0, static_cast<BYTE>(alpha), LWA_ALPHA);
+}
+
+int CurrentToastAlpha() {
+  if (!g_fade_active) {
+    return g_alpha_target;
+  }
+  const DWORD dur = g_fading_out ? 160 : 180;
+  const DWORD el = GetTickCount() - g_fade_tick;
+  if (el >= dur) {
+    return g_fading_out ? 0 : g_alpha_target;
+  }
+  const float t = el / static_cast<float>(dur);
+  const float e = 1.f - (1.f - t) * (1.f - t);  // ease-out, bubble口径
+  const int to = g_fading_out ? 0 : g_alpha_target;
+  return static_cast<int>(g_fade_from + (to - g_fade_from) * e + 0.5f);
+}
+
+void StartToastFade(HWND hwnd, bool out) {
+  g_fade_from = CurrentToastAlpha();
+  g_fading_out = out;
+  g_fade_active = true;
+  g_fade_tick = GetTickCount();
+  SetTimer(hwnd, 3, 16, nullptr);
+}
+
+// Hover/click during the exit fade means the user still wants the
+// toast: cancel the fade and restore full alpha (the dismiss timer
+// stays paused by hover, re-armed on leave as before).
+void CancelToastFadeOut(HWND hwnd) {
+  if (g_fade_active && g_fading_out) {
+    g_fade_active = false;
+    g_fading_out = false;
+    KillTimer(hwnd, 3);
+    ApplyToastAlpha(hwnd, g_alpha_target);
+  }
+}
+
 void ArmDismissTimer(HWND hwnd, UINT ms) {
   if (g_timer) {
     KillTimer(hwnd, g_timer);
@@ -283,6 +358,7 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       break;
     case WM_MOUSEMOVE:
+      CancelToastFadeOut(hwnd);
       if (!g_hover) {
         // 悬停暂停消失计时：长文案/可点 toast 读到一半被收走是
         // 最常见的 toast UE 问题；离开后给一段续读/决策时间。
@@ -308,6 +384,7 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     case WM_LBUTTONDOWN:
+      CancelToastFadeOut(hwnd);
       if (g_clickable) {
         g_pressed = true;
         InvalidateRect(hwnd, nullptr, TRUE);
@@ -318,7 +395,10 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       DestroyWindow(hwnd);
       return 0;
     case WM_LBUTTONUP:
-      if (g_clickable && g_on_click) {
+      // Fire only when the press started on the toast: previously a
+      // press begun elsewhere and released over a clickable toast
+      // triggered its action with no press visual ever shown.
+      if (g_clickable && g_pressed && g_on_click) {
         auto fn = std::move(g_on_click);
         g_on_click = nullptr;
         g_clickable = false;
@@ -362,9 +442,16 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       const COLORREF fill_c =
           g_pressed ? theme_surface::Blend(bg_c, action_c, 0.18f) : bg_c;
       HBRUSH br = CreateSolidBrush(fill_c);
+      // Hover thickens the rim for plain toasts too: hover pauses
+      // the dismiss timer and click dismisses, but neither had any
+      // visual signal on a non-clickable toast.
       const int pen_w = (std::max)(
-          1, ToastScale(g_pressed ? 2 : (g_hover && g_clickable ? 2 : 1)));
-      HPEN pen = CreatePen(PS_SOLID, pen_w, g_clickable ? action_c : edge_c);
+          1, ToastScale(g_pressed ? 2 : (g_hover ? 2 : 1)));
+      HPEN pen = CreatePen(PS_SOLID, pen_w,
+                           g_clickable ? action_c
+                           : g_hover   ? theme_surface::Blend(edge_c,
+                                                              action_c, 0.45f)
+                                       : edge_c);
       HGDIOBJ old_br = SelectObject(hdc, br);
       HGDIOBJ old_pen = SelectObject(hdc, pen);
       const int rad = ToastRadius() * 2;  // 直径，与窗体 region 一致
@@ -380,10 +467,11 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                        theme_surface::RgbOf(pal.sheen),
                        theme_surface::AlphaOf(pal.sheen), fill_c)
                  : RGB(70, 84, 110);
-      HPEN glow = CreatePen(PS_SOLID, 1, sheen_c);
+      HPEN glow = CreatePen(PS_SOLID, (std::max)(1, ToastScale(1)),
+                            sheen_c);
       HGDIOBJ old_glow = SelectObject(hdc, glow);
-      MoveToEx(hdc, rc.left + rad / 2, rc.top + 1, nullptr);
-      LineTo(hdc, rc.right - rad / 2, rc.top + 1);
+      MoveToEx(hdc, rc.left + rad / 2, rc.top + ToastScale(1), nullptr);
+      LineTo(hdc, rc.right - rad / 2, rc.top + ToastScale(1));
       SelectObject(hdc, old_glow);
       DeleteObject(glow);
 
@@ -396,21 +484,40 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       SetBkMode(hdc, TRANSPARENT);
       SetTextColor(hdc, themed ? pal.ink : RGB(238, 242, 247));
       RECT text = rc;
-      InflateRect(&text, -ToastScale(12), -ToastScale(4));
+      // Multiline: DT_VCENTER is single-line only, so centre by
+      // insetting half the measured slack (window = text + 16).
+      InflateRect(&text, -ToastScale(12),
+                  -ToastScale(ToastIsMultiline() ? 8 : 4));
       if (g_clickable) {
         text.right -= ToastScale(16);  // 「›」预留位（见测宽）
       }
       // DT_PATH_ELLIPSIS 中间省略：长路径保住末尾文件名，长文案
       // 保住结尾的行动词（如「— 点击更新」），不像尾省略那样
       // 把最关键的信息切掉。
-      DrawTextW(hdc, g_text.c_str(), -1, &text,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+      if (ToastIsMultiline()) {
+        DrawTextW(hdc, g_text.c_str(), -1, &text,
+                  DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_EDITCONTROL);
+      } else {
+        DrawTextW(hdc, g_text.c_str(), -1, &text,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+      }
       if (g_clickable) {
-        SetTextColor(hdc, action_c);
-        RECT chev{rc.right - ToastScale(24), rc.top, rc.right - ToastScale(8),
-                  rc.bottom};
-        DrawTextW(hdc, L"›", -1, &chev,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        // Vector chevron instead of the › glyph: the font glyph sat
+        // on the text baseline (optically high in the 38px pill)
+        // and its stroke weight varied with the fallback font.
+        const int cx = rc.right - ToastScale(16);
+        const int cy = (rc.top + rc.bottom) / 2;
+        const int hw = ToastScale(3);
+        const int hh = ToastScale(5);
+        HPEN chev_pen = CreatePen(
+            PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+            (std::max)(1, ToastScale(2)), action_c);
+        HGDIOBJ old_chev = SelectObject(hdc, chev_pen);
+        MoveToEx(hdc, cx - hw, cy - hh, nullptr);
+        LineTo(hdc, cx + hw, cy);
+        LineTo(hdc, cx - hw, cy + hh);
+        SelectObject(hdc, old_chev);
+        DeleteObject(chev_pen);
       }
       SelectObject(hdc, old_f);
       DeleteObject(font);
@@ -423,7 +530,26 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
           KillTimer(hwnd, g_timer);
           g_timer = 0;
         }
-        DestroyWindow(hwnd);
+        if (SystemReducedMotion() || g_hover) {
+          DestroyWindow(hwnd);
+        } else {
+          StartToastFade(hwnd, /*out=*/true);
+        }
+      } else if (wparam == 3) {
+        const DWORD dur = g_fading_out ? 160 : 180;
+        if (!g_fade_active || GetTickCount() - g_fade_tick >= dur) {
+          const bool out = g_fading_out;
+          g_fade_active = false;
+          g_fading_out = false;
+          KillTimer(hwnd, 3);
+          if (out) {
+            DestroyWindow(hwnd);
+          } else {
+            ApplyToastAlpha(hwnd, g_alpha_target);
+          }
+        } else {
+          ApplyToastAlpha(hwnd, CurrentToastAlpha());
+        }
       } else if (wparam == 2) {
         if (g_follow && IsWindow(g_follow)) {
           PlaceToastWindow(hwnd, g_follow, g_clear_above);
@@ -449,6 +575,8 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         g_clickable = false;
         g_hover = false;
         g_pressed = false;
+        g_fade_active = false;
+        g_fading_out = false;
         g_rgn_ww = 0;
         g_rgn_hh = 0;
         g_last_x = 0x7fffffff;
@@ -466,6 +594,27 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   if (text.empty()) {
     return;
   }
+  // Same toast again while it is still up (repeated organize/lock
+  // feedback, double hotkey): coalesce into the visible one — cancel
+  // any exit fade and re-arm the dismiss timer instead of destroying
+  // and re-fading an identical pill (flicker + repeated UIA announce).
+  // Clickable toasts only coalesce when the new one is also clickable
+  // with the same text; its action replaces the old one.
+  if (g_hwnd && IsWindow(g_hwnd) && text == g_text &&
+      static_cast<bool>(on_click) == g_clickable) {
+    CancelToastFadeOut(g_hwnd);
+    if (on_click) {
+      g_on_click = std::move(on_click);
+    }
+    UINT ms = duration_ms;
+    if (ms == 0) {
+      ms = g_clickable ? kActionMs : kDefaultMs;
+    }
+    if (!g_hover) {
+      ArmDismissTimer(g_hwnd, ms);
+    }
+    return;
+  }
   // 1. 先安全销毁旧 toast 实例，避免 DestroyWindow 同步触发 WM_DESTROY 冲掉新状态
   if (g_hwnd) {
     HWND old = g_hwnd;
@@ -479,6 +628,7 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
       g_timer = 0;
     }
     KillTimer(old, 2);
+    KillTimer(old, 3);
     DestroyWindow(old);
   }
   // 2. 赋值本次最新的跟随与显示状态
@@ -503,10 +653,11 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   }
   {
     g_dpi = ResolveToastDpi(g_follow);
-    g_hh = ToastScale(38);
     HDC screen = GetDC(nullptr);
-    g_ww = MeasureToastWidth(screen, g_text, g_clickable);
+    const SIZE sz = MeasureToastSize(screen, g_text, g_clickable);
     ReleaseDC(nullptr, screen);
+    g_ww = sz.cx;
+    g_hh = sz.cy;
   }
   // Anchored toasts must SoftSeat to Progman/WorkerW (same as the pet).
   // Creating with the anchor as owner does NOT put the popup in the
@@ -524,12 +675,23 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   PlaceToastWindow(g_hwnd, g_follow, g_clear_above);
   {
     // 整窗 alpha = bubble_alpha（云白 232 … 琉璃 196 … 曜石 244）；
-    // 无主题槽时保持原 235。
+    // 无主题槽时保持原 235。进场从约 110/235 比例淡入（说话气泡
+    // pop-in 同口径），reduced-motion 直达目标 alpha。
     theme_surface::Palette pal;
-    const BYTE alpha = theme_surface::CurrentPalette(&pal)
-                           ? static_cast<BYTE>(pal.bubble_alpha)
-                           : static_cast<BYTE>(235);
-    SetLayeredWindowAttributes(g_hwnd, 0, alpha, LWA_ALPHA);
+    g_alpha_target = theme_surface::CurrentPalette(&pal)
+                         ? static_cast<BYTE>(pal.bubble_alpha)
+                         : static_cast<BYTE>(235);
+    g_fade_active = false;
+    g_fading_out = false;
+    if (SystemReducedMotion()) {
+      ApplyToastAlpha(g_hwnd, g_alpha_target);
+    } else {
+      g_fade_from = g_alpha_target * 110 / 235;
+      g_fade_active = true;
+      g_fading_out = false;
+      g_fade_tick = GetTickCount();
+      ApplyToastAlpha(g_hwnd, g_fade_from);
+    }
   }
   if (g_follow) {
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
@@ -540,6 +702,11 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     AttachOverlayToDesktop(g_hwnd, true);
     RaiseOverlayInDesktopBand(g_hwnd);
+  }
+  if (g_fade_active) {
+    // Enter fade starts at reveal, not at creation.
+    g_fade_tick = GetTickCount();
+    SetTimer(g_hwnd, 3, 16, nullptr);
   }
   InvalidateRect(g_hwnd, nullptr, TRUE);
   RaiseToastUiaNotification(g_hwnd, g_text);
@@ -582,9 +749,11 @@ void RefreshToastTheme() {
   if (g_hwnd && IsWindow(g_hwnd)) {
     theme_surface::Palette pal;
     if (theme_surface::CurrentPalette(&pal)) {
-      SetLayeredWindowAttributes(g_hwnd, 0,
-                                 static_cast<BYTE>(pal.bubble_alpha),
-                                 LWA_ALPHA);
+      g_alpha_target = static_cast<BYTE>(pal.bubble_alpha);
+      if (!g_fade_active) {
+        ApplyToastAlpha(g_hwnd, g_alpha_target);
+      }
+      // Mid-fade: CurrentToastAlpha already targets the new alpha.
     }
     // 圆角随预设形态变化：强制重建窗体 region，否则新绘制圆角与
     // 旧 region 不一致（非跟随 toast 没有 50ms 跟随 tick 兜底）。
