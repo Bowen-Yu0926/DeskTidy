@@ -48,7 +48,8 @@ std::wstring Widen(const std::string& s) {
 std::string Narrow(const std::wstring& w) {
   std::string out;
   for (wchar_t wc : w) {
-    const unsigned cp = static_cast<unsigned>(wc);
+    const unsigned cp =
+        static_cast<unsigned>(std::char_traits<wchar_t>::to_int_type(wc));
     if (cp < 0x80) {
       out.push_back(static_cast<char>(cp));
     } else if (cp < 0x800) {

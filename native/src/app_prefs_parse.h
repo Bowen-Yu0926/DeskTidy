@@ -150,7 +150,7 @@ inline std::wstring NormalizeRecordMic(const std::wstring& mic) {
     return {};
   }
   const size_t e = mic.find_last_not_of(ws);
-  const std::wstring t = mic.substr(b, e - b + 1);
+  std::wstring t = mic.substr(b, e - b + 1);
   for (wchar_t c : t) {
     if (c != L'"' && c != L'\'' && c != L' ' && c != L'\t' && c != L'\r' &&
         c != L'\n') {
