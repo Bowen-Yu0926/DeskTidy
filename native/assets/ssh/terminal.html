@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-fbww2bxGLxxjWxyFMRrBEPDKHKOvBebVBKfWH3sw88k='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-HAwGN9XiM6z1gzMwaSEuD7hlWKZiuV4z4vXFSm9/NvU='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -152,13 +152,13 @@
     text-overflow:ellipsis;white-space:nowrap}
   .cmd-item .cm{font-size:11.5px;color:var(--muted);overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap;
-    font-family:"Cascadia Mono",Consolas,monospace}
+    font-family:var(--mono)}
   .cmd-run{flex:0 0 auto;padding:3px 8px;font-size:11.5px}
   #cmd-empty{padding:4px 10px 10px;color:var(--muted);font-size:12px;
     line-height:1.6}
   .cmd-edit-row{display:flex;gap:6px;align-items:center;margin-bottom:6px}
   .cmd-edit-row .nm{flex:0 0 130px}
-  .cmd-edit-row .cm{flex:1;font-family:"Cascadia Mono",Consolas,monospace}
+  .cmd-edit-row .cm{flex:1;font-family:var(--mono)}
   .cmd-edit-row .btn{padding:4px 7px;font-size:11.5px;flex:0 0 auto}
   .host-group{
     padding:10px 10px 4px;color:var(--muted);font-size:11px;
@@ -195,7 +195,7 @@
   @keyframes dot-pulse{50%{opacity:.35}}
   @media (prefers-reduced-motion:reduce){.dot.connecting{animation:none}}
   .host-meta{color:var(--muted);font-size:12px;margin-top:3px;padding-left:15px;
-    font-family:"Cascadia Mono",Consolas,monospace;
+    font-family:var(--mono);
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .host-note{color:rgba(139,148,158,.82);font-size:11.5px;margin-top:2px;padding-left:15px;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -401,7 +401,7 @@
     text-overflow:ellipsis;white-space:nowrap;flex:1}
   #sftp-pathrow{display:flex;gap:6px;padding:0 14px 8px;align-items:center}
   #sftp-path{flex:1;min-width:0;padding:6px 9px;font-size:12.5px;
-    font-family:Consolas,monospace}
+    font-family:var(--mono)}
   #sftp-crumbs{display:flex;flex-wrap:wrap;gap:2px;padding:0 14px 6px;
     font-size:12px;color:var(--muted)}
   #sftp-crumbs button{color:var(--accent-text);padding:1px 4px;border-radius:4px}
@@ -426,7 +426,7 @@
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
   .sftp-pane .pathrow{display:flex;gap:6px;padding:4px 12px 6px}
   .sftp-pane .pathrow input{flex:1;min-width:0;padding:5px 8px;
-    font-size:12px;font-family:Consolas,monospace}
+    font-size:12px;font-family:var(--mono)}
   .sftp-pane .colhead{display:flex;gap:8px;padding:4px 12px;
     color:var(--muted);font-size:11.5px;
     border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
@@ -576,7 +576,7 @@
   .form-error.show{display:block}
   .check-row{display:flex;align-items:center;gap:8px;color:var(--ink);cursor:pointer}
   #f-startup{
-    font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;
+    font-family:var(--mono);font-size:12px;
     line-height:1.55;resize:vertical;min-height:72px;
   }
   #f-startup:disabled{opacity:.45}
@@ -587,7 +587,7 @@
   #help-dialog td{padding:4px 8px;vertical-align:top;border-bottom:1px solid var(--border)}
   #help-dialog tr:last-child td{border-bottom:none}
   #help-dialog td:first-child{white-space:nowrap;color:var(--accent-text);
-    font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
+    font-family:var(--mono);font-size:12px}
   /* 终端预设卡片：两套整套样式（字体/字号/配色/光标）一键切换，
      无字体下拉、字号步进等自由配置控件。选中态 = 描边+底色+✓。 */
   .preset-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -656,7 +656,7 @@
   /* ---------- 对标轮：快速连接 / 配置页签 / 右键菜单 / 广播 ---------- */
   #quick-wrap,.quick-wrap{display:flex;gap:6px;margin:0 12px 10px;align-items:center}
   #quick-input{flex:1;min-width:0;padding:6px 9px;font-size:12.5px;
-    font-family:"Cascadia Mono",Consolas,monospace}
+    font-family:var(--mono)}
   #quick-wrap .btn,.quick-wrap .btn{padding:5px 9px;font-size:12px;flex:0 0 auto}
   #quick-save-label{display:flex;align-items:center;gap:4px;color:var(--muted);
     font-size:11.5px;cursor:pointer;flex:0 0 auto}
@@ -742,7 +742,7 @@
   .cfg-adv > summary{cursor:pointer;color:var(--muted);font-size:12.5px;
     font-weight:600;letter-spacing:.04em;padding:2px 0 8px}
   .cfg-term{border:1px solid var(--border);border-radius:9px;padding:13px 15px;
-    font-family:"Cascadia Mono",Consolas,monospace;font-size:12.5px;line-height:1.95;
+    font-family:var(--mono);font-size:12.5px;line-height:1.95;
     white-space:pre-wrap;word-break:break-all;min-height:118px}
   .cfg-kv{display:flex;justify-content:space-between;gap:14px;padding:5px 0;
     font-size:12.5px}
@@ -750,7 +750,7 @@
   .cfg-kv .v{text-align:right;word-break:break-all}
   .cfg-kv .v.bad{color:var(--danger)}
   .cfg-eq{margin-top:8px;padding:9px 11px;border-radius:8px;background:var(--input-bg);
-    border:1px solid var(--border);font-family:"Cascadia Mono",Consolas,monospace;
+    border:1px solid var(--border);font-family:var(--mono);
     font-size:11.5px;line-height:1.7;word-break:break-all;color:var(--muted)}
   #config-test-line{font-size:12.5px;line-height:1.65;color:var(--muted)}
   #config-test-line.ok{color:var(--ok)}
@@ -767,7 +767,7 @@
   #known-hosts-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
   .kh-row{display:flex;align-items:center;gap:10px;padding:8px 11px;
     border:1px solid var(--border);border-radius:8px;background:var(--input-bg)}
-  .kh-row .nm{flex:1;font-family:"Cascadia Mono",Consolas,monospace;
+  .kh-row .nm{flex:1;font-family:var(--mono);
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #sftp-bookmarks{display:flex;flex-wrap:wrap;gap:5px;padding:0 12px 7px}
   #sftp-bookmarks:empty{display:none}
@@ -799,7 +799,7 @@
   #brand .mark{width:20px;height:20px;border-radius:6px;flex:0 0 auto;
     background:linear-gradient(135deg,#2ea043,#1f6feb);color:#fff;
     display:flex;align-items:center;justify-content:center;
-    font-family:Consolas,monospace;font-size:11px;font-weight:700}
+    font-family:var(--mono);font-size:11px;font-weight:700}
   #tabbar{flex:1;min-width:0;display:flex;align-items:flex-end;gap:2px;
     padding-top:7px}
   #tab-scroll{display:flex;align-items:flex-end;gap:2px;overflow-x:auto;
@@ -980,7 +980,7 @@
     transform:translateY(-50%);text-align:center;pointer-events:none;
     color:var(--muted);line-height:1.7;padding:0 18px}
   .sftp-row{font-variant-numeric:tabular-nums}
-  .sftp-row .sz,.sftp-row .mt{font-family:"Cascadia Mono",Consolas,monospace;
+  .sftp-row .sz,.sftp-row .mt{font-family:var(--mono);
     font-size:11.5px}
   /* 配置卡标题竖条收细，表单错误只在触碰后出现（JS 配合） */
   .cfg-card > h3{border-left-width:3px;border-radius:2px}
@@ -1009,6 +1009,514 @@
   @media (prefers-reduced-motion:reduce){
     *,*::before,*::after{transition:none!important;animation:none!important}
   }
+
+  /* ---------- UI/UE 精修第二轮（与主程序视觉语言同源） ----------
+     主程序 settings/dialogs：圆角阶梯 8/10/12/16、细滚动条、
+     焦点环 2px、toast 悬停暂停、hidden 必胜。deskTerm 是高密度
+     专业工具，按钮不做主程序的胶囊形，只对齐阶梯与状态层级。 */
+  [hidden]{display:none!important}
+  :root{--r-sm:8px;--r-md:10px;--r-lg:14px}
+  .btn,input,select,textarea{border-radius:var(--r-sm)}
+  .dialog,#palette-box{border-radius:var(--r-lg)}
+  .preset-card,.picker-host,#ctx-menu,.cfg-term{border-radius:var(--r-md)}
+  .title-btn{border-radius:var(--r-sm)}
+  .title-btn.icon-only{padding:0 8px}
+  .title-btn svg{width:16px;height:16px;display:block}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  input:focus-visible,select:focus-visible,textarea:focus-visible{
+    outline:none}  /* 已有 border+2px 光晕，不叠双环 */
+  button:disabled{cursor:default}
+  .title-btn:disabled,.rail-btn:disabled,.win-btn:disabled{opacity:.4}
+  .btn.primary:disabled:hover{background:var(--accent-fill);
+    border-color:transparent}
+  .btn.danger-solid{background:#c93a32;color:#fff;border-color:transparent;
+    font-weight:600}
+  .btn.danger-solid:hover{background:#d6453d;border-color:transparent}
+  .btn.danger-solid:active{filter:brightness(.94)}
+  .dialog-foot .btn{min-width:76px}
+  #confirm-body{white-space:pre-wrap;word-break:break-word}
+  .check-row{padding:4px 6px;margin:-4px -6px;border-radius:6px}
+  .check-row:hover{background:var(--plate-soft)}
+  input[type="number"]{font-variant-numeric:tabular-nums}
+  ::-webkit-scrollbar-corner{background:transparent}
+  /* 柔和护眼去脏：选中底/主按钮从冷蓝灰改暖调低饱和，
+     不再在暖灰底上泛蓝灰；链接色保留可读的浅蓝。 */
+  body.preset-soft{--accent:#7fb0d8;--accent-fill:#35618e;
+    --accent-hover:#3d6d9e;--accent-text:#a9cbe9;
+    --plate:rgba(216,178,106,.15);--plate-edge:rgba(216,178,106,.45)}
+  body.preset-soft .host-item.selected::before{background:#d8b26a}
+  body.preset-soft .tab.active{box-shadow:inset 0 2px 0 #d8b26a}
+  body.preset-soft .rail-btn.active,body.preset-soft #config-nav button.active{
+    color:#e8cf9e}
+  /* 侧栏底：不再孤行换行；同步徽标出现时与主机数整行第二排 */
+  #sidebar-foot{flex-wrap:wrap;row-gap:4px}
+  #sidebar-foot .btn{white-space:nowrap;padding:4px 7px}
+  #btn-account{max-width:96px}
+  #host-count{margin-left:auto;white-space:nowrap;
+    font-variant-numeric:tabular-nums}
+  #sidebar-foot:has(#sync-badge.show) #sync-badge{order:5}
+  #sidebar-foot:has(#sync-badge.show) #host-count{order:6}
+  /* 空主机：引导紧跟快速连接，不被空列表撑到栏底；
+     常用命令贴底且不被裁切（短窗内滚动） */
+  #host-list:empty{flex:0 0 auto;min-height:0;padding:0}
+  #sidebar-empty{padding:14px}
+  #cmd-section{margin-top:auto;overflow:hidden}
+  #cmd-list{min-height:0}
+  .host-group{width:100%;text-align:left;background:none}
+  .host-group:focus-visible{outline:2px solid var(--accent);
+    outline-offset:-2px}
+  /* 页签溢出渐隐（JS 按真溢出切 class） */
+  #tab-scroll.fade-r{mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)}
+  #tab-scroll.fade-l{mask-image:linear-gradient(90deg,transparent,#000 28px)}
+  #tab-scroll.fade-l.fade-r{mask-image:linear-gradient(90deg,transparent,#000 28px,#000 calc(100% - 28px),transparent)}
+  /* 状态栏：单行不换行，长主机名截断+tooltip，次要项按宽隐藏 */
+  #statusbar{flex-wrap:nowrap;overflow:hidden}
+  #status-session{min-width:0;flex:0 1 auto}
+  #status-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #status-dims,#status-encoding{flex:0 0 auto;white-space:nowrap}
+  #statusbar button{white-space:nowrap;flex:0 0 auto}
+  @media (max-width:980px){#btn-status-known-hosts{display:none}}
+  @media (max-width:760px){
+    #status-dims,#status-encoding,#statusbar .sep{display:none}
+    #btn-title-sftp{display:none}
+  }
+  @media (max-width:620px){
+    #status-sync{display:none!important}
+    #btn-broadcast{padding:0 9px}
+  }
+  /* 空状态文案限宽居中，首用引导不散 */
+  #empty-state>div{max-width:540px}
+  /* 断开条：危险色顶边 + 操作靠右，与状态栏分层 */
+  .pane-bar{border-top-color:rgba(248,81,73,.45)}
+  .pane-bar>span:first-child{flex:1;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  /* 查找：计数等宽，无匹配计数同红 */
+  #search-count{font-variant-numeric:tabular-nums}
+  #searchbar.nomatch #search-count{color:var(--danger)}
+  /* 命令面板：底栏快捷键提示、长名截断、meta 等宽 */
+  #palette-foot{padding:8px 14px;border-top:1px solid var(--border);
+    color:var(--muted-2);font-size:11.5px;text-align:center}
+  .palette-item .plabel{flex:1;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .palette-item .meta{font-family:var(--mono);
+    max-width:46%}
+  .palette-item .kind{color:var(--muted);background:var(--plate-soft)}
+  .palette-item.sel .kind{color:var(--accent-text);
+    border-color:var(--plate-edge)}
+  /* SFTP：面包屑+书签整行在双栏之上，两栏表头严格对齐 */
+  #sftp-crumbbar{display:flex;align-items:center;gap:10px;
+    padding:0 14px 6px;min-height:26px}
+  #sftp-crumbs{padding:0;flex:0 1 auto;min-width:0;flex-wrap:nowrap;
+    overflow-x:auto;scrollbar-width:none;white-space:nowrap}
+  #sftp-crumbs::-webkit-scrollbar{display:none}
+  #sftp-bookmarks{padding:0;flex:1;min-width:0;flex-wrap:nowrap;
+    overflow-x:auto;scrollbar-width:none;justify-content:flex-end}
+  #sftp-bookmarks::-webkit-scrollbar{display:none}
+  #sftp-bookmarks:empty{display:none}
+  .sftp-pane-head .btn{padding:4px 9px;font-size:12px;flex:0 0 auto}
+  /* 传输箭头对齐首行文件，不再悬在空区正中 */
+  #sftp-mid{justify-content:flex-start;padding-top:118px}
+  #sftp-mid .btn{width:34px;height:30px}
+  /* 行操作悬浮覆盖，不挤压大小/时间列（无列宽跳动） */
+  .sftp-row{position:relative}
+  .sftp-row .acts{position:absolute;right:8px;top:50%;
+    transform:translateY(-50%);padding:2px 0 2px 16px;
+    background:linear-gradient(90deg,transparent,var(--panel) 18px)}
+  .sftp-row.selected .acts{background:linear-gradient(90deg,transparent,
+    color-mix(in srgb,var(--panel) 60%,var(--accent) 18%) 18px)}
+  .sftp-row.selected{box-shadow:inset 2px 0 0 var(--accent)}
+  .sftp-row .ic svg{width:16px;height:16px;display:block;margin:auto}
+  .sftp-row .ic{color:var(--muted)}
+  .sftp-row .ic.dir{color:var(--warn)}
+  .sftp-row .nm{font-size:12.5px}
+  .sftp-pane.dragover{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+  #sftp-error.show{display:flex;align-items:center;gap:10px}
+  #sftp-error span{flex:1;min-width:0}
+  #sftp-error .btn{flex:0 0 auto;padding:3px 10px;font-size:12px;
+    color:var(--ink)}
+  #sftp-host{font-variant-numeric:tabular-nums}
+  /* 配置：侧栏+分类导航并存时表单不再被预览栏挤窄 */
+  #config-nav{width:152px;flex-basis:152px}
+  @media (max-width:1360px){
+    #config-cols{flex-direction:column}
+    #config-side{width:auto;flex:none;align-self:stretch}
+  }
+  .cfg-kv .v{font-variant-numeric:tabular-nums}
+  #f-port{max-width:180px}
+  .picker-host .pname{flex:0 1 auto;min-width:0}
+  .picker-host .pmeta{font-family:var(--mono);
+    font-size:11.5px}
+  /* Toast：限宽、可点关闭（JS 悬停暂停） */
+  #toast{max-width:min(560px,86vw);cursor:pointer;word-break:break-word}
+
+  /* ---------- UI/UE 精修第三轮：动效/图标/排版/五态/性能 ----------
+     动效口径与主程序同源：常规 140ms ease，进场 160ms
+     cubic-bezier(.16,1,.3,1)（主程序 mistIn）。全部只动
+     transform/opacity，动画不拦截指针、不延迟终端输入；
+     退出保持瞬时（关闭即焦点回终端，不等动画）。
+     reduced-motion 已有全局 * 关停规则覆盖本轮全部动画。 */
+  :root{
+    --ease-out:cubic-bezier(.16,1,.3,1);
+    --dur-fast:120ms;--dur:140ms;--dur-enter:160ms;
+    --mono:"Cascadia Mono","Cascadia Code",Consolas,
+      "Microsoft YaHei UI",monospace;
+  }
+  body{line-height:1.45}
+  /* 预设切换：外壳表面颜色平滑过渡，终端画布整套瞬时切换
+     （xterm 主题无过渡，强行延迟只会让输入区闪烁）。 */
+  body,#titlebar,#rail,#sidebar,#statusbar,#main,#config-pane,
+  #picker-pane,#config-tree,#config-nav{
+    transition:background-color .18s ease,color .18s ease,
+      border-color .18s ease}
+  @keyframes dt-fade{from{opacity:0}}
+  @keyframes dt-pop{from{opacity:0;transform:translateY(6px) scale(.99)}}
+  @keyframes dt-drop{from{opacity:0;transform:translateY(-6px)}}
+  @keyframes dt-rise{from{opacity:0;transform:translateY(8px)}}
+  @keyframes dt-slide-r{from{opacity:0;transform:translateX(10px)}}
+  @keyframes dt-item-in{from{opacity:0;transform:translateY(3px)}}
+  .overlay.show{animation:dt-fade var(--dur-enter) ease}
+  .overlay.show .dialog{animation:dt-pop var(--dur-enter) var(--ease-out)}
+  #palette.show{animation:dt-fade var(--dur-enter) ease}
+  #palette.show #palette-box{animation:dt-drop var(--dur-enter) var(--ease-out)}
+  #ctx-menu.show{animation:dt-pop var(--dur-fast) var(--ease-out);
+    transform-origin:top left}
+  #searchbar.show{animation:dt-drop var(--dur) var(--ease-out)}
+  #sftp-panel.show{animation:dt-slide-r .18s var(--ease-out)}
+  #picker-pane.show .picker-inner{animation:dt-pop var(--dur-enter) var(--ease-out)}
+  #config-pane.show{animation:dt-fade var(--dur) ease}
+  #banner.show{animation:dt-fade var(--dur) ease}
+  .pane-bar.show{animation:dt-rise var(--dur-enter) var(--ease-out)}
+  /* 列表/页签只给真新增项进入动画（JS 按 key 去重），
+     整表重渲染的既有项不重播，避免状态推送时全表闪烁。 */
+  .tab.enter,.host-item.enter,.cmd-item.enter{
+    animation:dt-item-in var(--dur-enter) var(--ease-out)}
+  .form-error.show,.auth-warn.show,.cfg-err.show,#sftp-error.show{
+    animation:dt-fade var(--dur) ease}
+  #toast{transition:opacity var(--dur-enter) ease,
+    transform var(--dur-enter) var(--ease-out)}
+  /* 连接中胶囊：终端尚无输出时就地反馈（状态栏/页签点之外
+     的第三处同源信号），首帧输出即撤，不挡输入（pointer-events
+     none，键盘焦点仍在终端）。 */
+  .connecting-pill{
+    position:absolute;left:50%;top:16px;transform:translateX(-50%);
+    z-index:14;display:flex;align-items:center;gap:8px;
+    padding:6px 14px;border-radius:999px;pointer-events:none;
+    background:var(--panel2);border:1px solid var(--border-strong);
+    color:var(--muted);font-size:12px;white-space:nowrap;
+    max-width:92%;overflow:hidden;text-overflow:ellipsis;
+    box-shadow:0 8px 24px var(--shadow);
+    animation:dt-drop var(--dur-enter) var(--ease-out)}
+  .connecting-pill[hidden]{display:none}
+  /* 断开条去 backdrop blur：终端持续输出时模糊层逐帧重绘
+     成本高；改实色面板底（随预设走，原写死蓝灰在柔和
+     护眼下是异色块）。弹窗遮罩 blur 保留（与主程序同档，
+     弹窗期间终端多为静止）。 */
+  .pane-bar{background:var(--panel);backdrop-filter:none}
+  /* SFTP 不定进度：margin 动画改 transform（合成层，不触发布局） */
+  .sftp-job .bar.indet i{width:40%;
+    animation:sftp-slide-t 1.2s ease-in-out infinite}
+  @keyframes sftp-slide-t{
+    from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+  /* SFTP 骨架占位：首载无旧列表可淡化时占行高防跳位，
+     脉冲只动 opacity；有旧列表时沿用变淡不可点。 */
+  .skel-row{display:flex;align-items:center;gap:8px;padding:8px 14px}
+  .skel-row i{display:block;height:10px;border-radius:5px;
+    background:var(--plate-soft);
+    animation:dt-skel 1.2s ease-in-out infinite}
+  .skel-row .sk-ic{width:16px;height:16px;border-radius:4px;flex:0 0 auto}
+  .skel-row .sk-nm{flex:0 1 auto}
+  .skel-row .sk-sz{width:52px;margin-left:auto;flex:0 0 auto}
+  @keyframes dt-skel{50%{opacity:.45}}
+  /* ---------- 图标体系：线宽/光学尺寸对齐 ----------
+     图标轨 19px/1.7、标题栏 16px/1.7、SFTP 行 16px/1.6、
+     按钮内联 13px/1.8、窗口钮 10px/1（Windows 标题栏口径）。 */
+  .rail-btn{width:46px}
+  .rail-btn svg{stroke-width:1.7}
+  .rail-btn span{max-width:46px;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  html[lang="en"] .rail-btn{font-size:10px}
+  .title-btn svg{stroke-width:1.7}
+  .ic-svg{width:13px;height:13px;flex:0 0 auto}
+  .btn .ic-svg{display:inline-block;vertical-align:-2px;margin-right:5px}
+  .win-btn svg{width:10px;height:10px;display:block}
+  #btn-new-tab svg{width:14px;height:14px;display:block}
+  #host-search-clear svg,#btn-sftp-close svg{width:12px;height:12px;
+    display:block}
+  #searchbar .btn{display:inline-flex;align-items:center;
+    justify-content:center;min-width:30px}
+  #searchbar .btn svg{width:13px;height:13px;display:block}
+  #sftp-mid .btn{display:inline-flex;align-items:center;
+    justify-content:center}
+  #sftp-mid .btn svg{width:16px;height:16px;display:block}
+  #btn-sftp-bookmark svg{width:12px;height:12px}
+  .host-name .fav{display:inline-flex;align-items:center}
+  .host-name .fav svg{width:11px;height:11px;display:block;
+    fill:currentColor}
+  .cmd-run{display:inline-flex;align-items:center;justify-content:center;
+    min-width:30px}
+  .cmd-run svg{width:13px;height:13px;display:block}
+  .cmd-edit-row .btn{display:inline-flex;align-items:center;
+    justify-content:center;min-width:30px}
+  .cmd-edit-row .btn svg{width:12px;height:12px;display:block}
+  .tab .close{display:inline-flex;align-items:center;
+    justify-content:center;width:18px;height:18px;padding:0}
+  .tab .close svg{width:10px;height:10px;display:block}
+  /* 侧栏开关汉堡：CSS 三线（JS 会写 textContent 显示/隐藏文案
+     供读屏，图标不能放子元素；原 ☰ 字符贴字形随字体漂移）。 */
+  #btn-toggle-sidebar::before{content:"";display:block;margin:auto;
+    width:14px;height:10px;
+    background:linear-gradient(to bottom,
+      currentColor 0 1.5px,transparent 1.5px 4.25px,
+      currentColor 4.25px 5.75px,transparent 5.75px 8.5px,
+      currentColor 8.5px 10px)}
+  /* 分组/命令折叠箭头：边框折线 + 旋转过渡（原 ▾/▸ 字符贴） */
+  .chev{width:12px;height:12px;flex:0 0 12px;position:relative;
+    transition:transform var(--dur) ease}
+  .chev::before{content:"";position:absolute;left:3px;top:2px;
+    width:5px;height:5px;border-right:1.5px solid currentColor;
+    border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
+  .host-group[aria-expanded="false"] .chev{transform:rotate(-90deg)}
+  #btn-cmd-toggle{display:inline-flex;align-items:center;
+    justify-content:center;width:24px;height:24px;padding:0}
+  #cmd-section.collapsed #btn-cmd-toggle .chev{transform:rotate(-90deg)}
+  /* 预设选中 ✓ 改边框勾（字形粗细随字体漂移） */
+  .preset-card.active .cap::after{content:"";width:6px;height:11px;
+    margin-left:auto;margin-right:4px;flex:0 0 auto;
+    border-right:2px solid var(--accent-text);
+    border-bottom:2px solid var(--accent-text);
+    transform:rotate(45deg)}
+  /* 未保存圆点：CSS 点 + 文案（原 ● 字符贴） */
+  #config-dirty{align-items:center;gap:6px}
+  #config-dirty.show{display:inline-flex}
+  .dirty-dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto;
+    background:var(--warn)}
+  /* 空状态图形：线型 SVG mask 随 muted 色（两预设同源） */
+  #sftp-empty::before,#sftp-local-empty::before,#palette-empty::before{
+    content:"";display:block;width:30px;height:30px;margin:0 auto 8px;
+    background:var(--muted-2);
+    -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+    -webkit-mask-position:center;mask-position:center;
+    -webkit-mask-size:contain;mask-size:contain}
+  #sftp-empty::before,#sftp-local-empty::before{
+    -webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E");
+    mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/%3E%3C/svg%3E")}
+  #palette-empty::before{
+    -webkit-mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.8-3.8'/%3E%3C/svg%3E");
+    mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.8-3.8'/%3E%3C/svg%3E")}
+  /* ---------- 排版精修 ---------- */
+  .cmd-item .nm{font-size:13px}
+  #cmd-head .title{font-size:12.5px}
+  .picker-title,#config-head h2{letter-spacing:.01em}
+  .dialog > h2{white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  .preset-card .sample{text-overflow:ellipsis}
+  #config-crumb{max-width:36%;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .host-name .when,.picker-host .when,#config-host-count,
+  .sftp-job .js,#sync-badge{font-variant-numeric:tabular-nums}
+  /* 列表可滚渐隐（JS 按真溢出切 class，与页签同口径）：
+     半裁行有「下面还有」提示，不像内容被截断。 */
+  .fade-b{mask-image:linear-gradient(180deg,#000 calc(100% - 20px),transparent)}
+  .fade-t{mask-image:linear-gradient(180deg,transparent,#000 20px)}
+  .fade-t.fade-b{mask-image:linear-gradient(180deg,transparent,#000 20px,#000 calc(100% - 20px),transparent)}
+  /* ---------- 五态扫尾 ---------- */
+  .rail-btn:active,.title-btn:active,#btn-broadcast:active,
+  .win-btn:active{background:var(--plate)}
+  #btn-win-close:active{background:#a4261a;color:#fff}
+  .tab:active,.host-group:active{color:var(--ink)}
+  .host-item:active,.cmd-item:active,.picker-host:active,
+  .palette-item:active,#config-nav button:active,
+  .auth-seg button:active,.sftp-row:active,
+  #ctx-menu button:active:not(:disabled),
+  #statusbar button:active,.sftp-bm:active{background:var(--plate)}
+  .auth-seg button.active:active{background:var(--accent-fill)}
+  .rail-btn:focus-visible,.win-btn:focus-visible{outline-offset:-2px}
+  .picker-host:focus-visible,.preset-card:focus-visible,
+  .auth-seg button:focus-visible{
+    outline:2px solid var(--accent);outline-offset:1px}
+  input:disabled,select:disabled,textarea:disabled{
+    opacity:.45;cursor:default}
+  input:disabled:hover,select:disabled:hover,textarea:disabled:hover{
+    border-color:var(--border-strong)}
+  .auth-seg button:disabled{opacity:.4;cursor:default}
+  .check-row input{margin:0;flex:0 0 auto}
+  /* 命令区头：窄侧栏标题不换行（折叠钮定宽后空间更紧） */
+  #cmd-head{gap:4px}
+  #cmd-head .title{white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;min-width:0}
+  #cmd-head .btn{white-space:nowrap;padding:3px 6px;flex:0 0 auto}
+  /* ---------- UI/UE 精修第四轮：无障碍/极端响应式/信息架构 ----------
+     对比度逐项复算（两预设，WCAG）：muted-2 72% 混色在各底上
+     仅 3.2–4.2（占位符/面板底栏/空状态快捷键/状态栏弱字），
+     提到 86% 后 ≥4.5；palette 底栏在 panel2 上改用 muted 本色。
+     host-note 原写死冷灰 rgba(139,148,158,.82) 两预设都只有
+     ~4.0 且柔和护眼下泛冷，改随预设 muted；选中主机卡的
+     meta/note/when 在 plate 底上 muted 仅 4.13，混入 ink 提亮。
+     危险实心钮 hover 白字 4.40、广播开启态白字 4.32、同步
+     失败徽标 4.41，分别加深底色/改用 #ff7b72 字色到 ≥4.7。
+     输入框静止边框 white 14% 仅 1.5，提到 ink 28%（~2.3，
+     配合深色填充底可辨；焦点环 accent 6.1+ 不变）。 */
+  :root{--muted-2:color-mix(in srgb,var(--muted) 86%,transparent)}
+  #palette-foot{color:var(--muted)}
+  .host-note{color:var(--muted)}
+  .host-item.selected .host-meta,.host-item.selected .host-note,
+  .host-item.selected .host-name .when{
+    color:color-mix(in srgb,var(--muted) 78%,var(--ink) 22%)}
+  .btn.danger-solid:hover{background:#ce4038}
+  #btn-broadcast.on{background:#c93a32}
+  #sync-badge[data-state="failed"]{color:#ff7b72}
+  .btn:disabled{opacity:.46}
+  input:disabled,select:disabled,textarea:disabled{opacity:.5}
+  input,select,textarea{
+    border-color:color-mix(in srgb,var(--ink) 28%,transparent)}
+  input:hover,select:hover,textarea:hover{
+    border-color:color-mix(in srgb,var(--ink) 38%,transparent)}
+  input:disabled:hover,select:disabled:hover,textarea:disabled:hover{
+    border-color:color-mix(in srgb,var(--ink) 28%,transparent)}
+  /* 搜索命中高亮（主机列表/选择页/命令面板同口径） */
+  mark.hl{background:rgba(210,153,34,.34);color:inherit;
+    border-radius:2px;padding:0 1px}
+  /* SFTP 表头排序指示：当前排序列加粗提亮 + 方向箭头 */
+  .sftp-pane .colhead button.sorted{color:var(--ink);font-weight:600}
+  .sftp-pane .colhead button.sorted::after{content:attr(data-arrow)}
+  /* forced-colors 补齐：选中/活动态一律 Highlight，状态点保留
+     本色（形+色双编码在高对比下也不丢），未选中主机卡去框线
+     避免全表描边与选中态混淆。 */
+  @media (forced-colors: active){
+    .host-item,.cmd-item,.palette-item{border-color:transparent}
+    .host-item.selected,.rail-btn.active,
+    #config-nav button.active,.palette-item.sel,
+    .preset-card.active,.cmd-item:focus-visible{
+      background:Highlight;color:HighlightText;
+      forced-color-adjust:none}
+    .host-item.selected .host-meta,.host-item.selected .host-note,
+    .host-item.selected .host-name .when,
+    .palette-item.sel .meta,.palette-item.sel .kind{
+      color:HighlightText}
+    .dot,#sync-badge .dot,.dirty-dot{forced-color-adjust:none}
+    mark.hl{background:Highlight;color:HighlightText;
+      forced-color-adjust:none}
+    #toast,.connecting-pill,#ctx-menu,.dialog,#searchbar{
+      border:1px solid ButtonText}
+  }
+  /* 极端响应式：SFTP 打开时窄窗先收侧栏保双栏完整（760px 时
+     原右栏新建/刷新/修改时间被挤出屏外需横滚）；再窄隐藏
+     修改时间列给文件名让位。配置表单 ≤700 单列，字段不再
+     被两列挤到 130px。 */
+  @media (max-width:900px){
+    body:has(#sftp-panel.show) #sidebar{display:none}
+    body:has(#sftp-panel.show){--panel-w:0px}
+  }
+  @media (max-width:700px){
+    .sftp-pane{min-width:238px}
+    .sftp-row .mt,.sftp-pane .colhead .c-mtime{display:none}
+    .cfg-grid{grid-template-columns:1fr}
+    #config-tree{width:176px;flex-basis:176px}
+    #searchbar{max-width:calc(100vw - 24px)}
+    #searchbar input{width:120px;min-width:0}
+  }
+  @media (max-width:620px){#sftp-foot{display:none}}
+  @media (max-width:560px){.overlay{padding:12px}}
+  @media (max-width:700px){
+    #config-tree-head h1{white-space:nowrap;font-size:13px}
+    #config-tree-head .btn{padding:5px 8px;font-size:12px;
+      white-space:nowrap}
+  }
+  /* ---------- UI/UE 精修第五轮：拖拽/搜索/感知性能/窗口布局 ----------
+     页签拖拽落点分左右半（原恒左线且只能落到目标之前，拖到
+     末尾页签右半也进不去最后）；SFTP 落点带方向+目录胶囊；
+     双栏比例可拖拽并持久化；空结果给清空动作（同主程序搜索
+     「放宽范围」口径）。 */
+  .tab.dragging,.host-item.dragging,.sftp-row.dragging{opacity:.45}
+  .tab.drag-after{box-shadow:inset -2px 0 0 var(--accent)}
+  #tab-scroll.drop-end{box-shadow:inset -2px 0 0 var(--accent)}
+  .sftp-pane{position:relative}
+  .sftp-pane.dragover::after{content:attr(data-drop-hint);
+    position:absolute;left:50%;bottom:18px;transform:translateX(-50%);
+    max-width:92%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    padding:6px 14px;border-radius:999px;font-size:12px;z-index:5;
+    background:var(--panel2);color:var(--ink);
+    border:1px solid var(--accent);box-shadow:0 8px 24px var(--shadow);
+    pointer-events:none}
+  #sftp-pane-local{flex:0 1 calc(var(--sftp-local-pct,50%) - 21px)}
+  #sftp-pane-remote{flex:1 1 0}
+  #sftp-mid{position:relative}
+  #sftp-mid .btn{position:relative;z-index:1}
+  #sftp-split{position:absolute;top:0;bottom:0;left:50%;
+    transform:translateX(-50%);width:14px;padding:0;border:none;
+    background:transparent;cursor:col-resize;touch-action:none;
+    display:flex;align-items:center;justify-content:center}
+  #sftp-split::before{content:"";width:3px;height:44px;border-radius:2px;
+    background:var(--border-strong)}
+  #sftp-split:hover::before,#sftp-split:focus-visible::before{
+    background:var(--accent)}
+  #sftp-split:focus-visible{outline:none}
+  #sftp-split:focus-visible::before{height:64px}
+  .noresult-clear{display:block;margin:10px auto 0}
+  #config-noresult{padding:18px 14px;color:var(--muted);
+    text-align:center;line-height:1.7}
+  @media (forced-colors: active){
+    .tab.drag-over{box-shadow:inset 2px 0 0 Highlight}
+    .tab.drag-after,#tab-scroll.drop-end{
+      box-shadow:inset -2px 0 0 Highlight}
+    .sftp-pane.dragover{outline-color:Highlight}
+    .sftp-pane.dragover::after{border-color:Highlight}
+    #sftp-split::before{background:ButtonText}
+  }
+  /* 窄窗（521–700）主侧栏被媒体查询隐藏时，配置页主机树
+     不应跟着消失（原先未收起侧栏则两处都无主机入口）。 */
+  @media (min-width:521px) and (max-width:700px){
+    body.config-open #config-tree{display:flex}
+  }
+
+  /* ---------- UI/UE 精修第六轮：数据小件/通知/材质 ---------- */
+  /* 通知层级：错误/警告左色条与信息区分（不只靠文案猜严重度）；
+     断开条出现时 toast 上移，不盖住重新连接/关闭按钮。 */
+  #toast[data-kind="error"]{border-left-color:var(--danger)}
+  #toast[data-kind="warn"]{border-left-color:var(--warn)}
+  body:has(.pane-bar.show) #toast{bottom:96px}
+  #toast{transition:opacity var(--dur-enter) ease,
+    transform var(--dur-enter) ease,bottom var(--dur) ease,
+    background-color .18s ease,border-color .18s ease}
+  /* 同步状态只报一处：侧栏可见时状态栏不重复「已同步」，
+     侧栏收起/配置页/小窗（侧栏隐藏）时状态栏接管。 */
+  @media (min-width:701px){
+    body:not(.sidebar-collapsed):not(.config-open) #status-sync{
+      display:none!important}
+  }
+  /* 传输记录：清除已完成入口、状态色（完成/失败不只靠文字）、
+     失败下载的续传提示与错误同层但弱一档。 */
+  #sftp-jobs-clear{display:flex;justify-content:flex-end;padding:2px 0 0}
+  #sftp-jobs-clear button{color:var(--muted);font-size:11.5px;
+    padding:2px 6px;border-radius:5px}
+  #sftp-jobs-clear button:hover{color:var(--ink);
+    background:var(--plate-soft)}
+  .sftp-job .js[data-state="done"]{color:var(--ok)}
+  .sftp-job .js[data-state="failed"]{color:#ff7b72}
+  .sftp-job .jhint{color:var(--muted);font-size:11.5px;margin-top:2px}
+  #sftp-error .ehint{flex-basis:100%;color:var(--muted);
+    font-size:11.5px}
+  #sftp-error.show{flex-wrap:wrap}
+  /* 材质纵深：浮层内高光与弹窗同源；标题栏/状态栏顶缘微光
+     分层（两预设都用 ink 混色，不写死冷/暖色）。 */
+  #palette-box,#ctx-menu,#toast,#searchbar,.connecting-pill{
+    box-shadow:0 18px 48px var(--shadow),
+      inset 0 1px 0 color-mix(in srgb,var(--ink) 7%,transparent)}
+  #titlebar{box-shadow:inset 0 1px 0
+    color-mix(in srgb,var(--ink) 4%,transparent)}
+  #statusbar{box-shadow:inset 0 1px 0
+    color-mix(in srgb,var(--ink) 3%,transparent)}
+  body.broadcast-on #statusbar{box-shadow:inset 0 2px 0 var(--danger)}
+  /* 预设切换：浮层/卡片/SFTP 表面与外壳同速过渡，
+     不再外壳渐变、内层瞬切的两段式闪烁（终端画布仍瞬切）。 */
+  .dialog,#palette-box,#ctx-menu,#searchbar,#sftp-panel,
+  .cfg-card,.preset-card,.picker-host,.sftp-pane{
+    transition:background-color .18s ease,color .18s ease,
+      border-color .18s ease}
+  /* 帮助表收紧行高：800px 高窗口内 Esc 行不再沉到折叠线下。 */
+  #help-dialog .dialog{line-height:1.6;width:620px}
+  #help-dialog td{padding:3px 8px}
+  #help-dialog td:first-child{width:200px;white-space:normal}
 </style>
 </head>
 <body>
@@ -1020,23 +1528,23 @@
            data-i18n-aria="tabs_aria"></div>
       <button id="btn-new-tab" type="button" title="新建会话（Ctrl+Shift+T）"
               aria-label="新建会话" data-i18n-title="new_tab_title"
-              data-i18n-aria="new_tab">+</button>
+              data-i18n-aria="new_tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     </div>
     <div id="title-actions">
       <button class="title-btn" id="btn-palette" type="button"
               data-i18n-title="palette_title"><span class="lbl" data-i18n="palette_open">快速连接</span><kbd>Ctrl K</kbd></button>
       <button class="title-btn" id="btn-title-sftp" type="button"
               data-i18n-title="sftp_open_title"><span class="lbl" data-i18n="sftp_open">文件</span></button>
-      <button id="btn-broadcast" title="多会话广播：输入同步到全部已连接会话（慎用）" data-i18n="broadcast" data-i18n-title="broadcast_title">广播</button>
-      <button class="title-btn" id="btn-title-settings" type="button"
-              data-i18n-title="terminal_settings">⚙</button>
-      <button class="win-btn" id="btn-win-min" type="button" aria-label="最小化" data-i18n-aria="win_min">─</button>
-      <button class="win-btn" id="btn-win-max" type="button" aria-label="最大化" data-i18n-aria="win_max">▢</button>
-      <button class="win-btn" id="btn-win-close" type="button" aria-label="关闭" data-i18n-aria="win_close">✕</button>
+      <button id="btn-broadcast" type="button" aria-pressed="false" title="多会话广播：输入同步到全部已连接会话（慎用）" data-i18n="broadcast" data-i18n-title="broadcast_title">广播</button>
+      <button class="title-btn icon-only" id="btn-title-settings" type="button"
+              data-i18n-title="terminal_settings" aria-label="终端设置" data-i18n-aria="terminal_settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></button>
+      <button class="win-btn" id="btn-win-min" type="button" aria-label="最小化" data-i18n-aria="win_min"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M1 5h8"/></svg></button>
+      <button class="win-btn" id="btn-win-max" type="button" aria-label="最大化" data-i18n-aria="win_max"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
+      <button class="win-btn" id="btn-win-close" type="button" aria-label="关闭" data-i18n-aria="win_close"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
     </div>
   </header>
   <div id="workbench">
-  <nav id="rail" aria-label="主导航">
+  <nav id="rail" aria-label="主导航" data-i18n-aria="rail_nav_aria">
     <button class="rail-btn active" id="rail-hosts" type="button" data-i18n-title="rail_hosts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span data-i18n="rail_hosts">主机</span></button>
     <button class="rail-btn" id="rail-files" type="button" data-i18n-title="sftp_open_title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 4v13M7 4 4 7M7 4l3 3M17 20V7M17 20l3-3M17 20l-3-3"/></svg><span data-i18n="sftp_open">文件</span></button>
     <button class="rail-btn" id="rail-commands" type="button" data-i18n-title="rail_commands"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m5 7 5 5-5 5M12 17h7"/></svg><span data-i18n="rail_commands">命令</span></button>
@@ -1048,13 +1556,13 @@
   <aside id="sidebar">
     <div id="sidebar-head">
       <h1 data-i18n="hosts_title">SSH 主机</h1>
-      <button class="btn primary" id="btn-add-host" data-i18n="add_host_plus">＋ 添加主机</button>
+      <button class="btn primary" id="btn-add-host"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="add_host">添加主机</span></button>
     </div>
     <div id="search-wrap">
       <input id="host-search" type="text" placeholder="搜索名称 / 地址 / 用户 / 备注"
              aria-label="搜索主机" data-i18n-placeholder="host_search_ph"
              data-i18n-aria="host_search_aria">
-      <button id="host-search-clear" aria-label="清空搜索" title="清空搜索" data-i18n-aria="clear_search" data-i18n-title="clear_search">✕</button>
+      <button id="host-search-clear" aria-label="清空搜索" title="清空搜索" data-i18n-aria="clear_search" data-i18n-title="clear_search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div id="quick-wrap">
       <input id="quick-input" type="text" spellcheck="false" autocomplete="off"
@@ -1065,7 +1573,7 @@
       <button class="btn primary" id="btn-quick" data-i18n="connect">连接</button>
     </div>
     <div id="host-list" role="listbox" aria-label="主机列表" data-i18n-aria="host_list_aria"></div>
-    <div id="host-noresult" hidden data-i18n-html="host_no_result">没有匹配的主机。<br>换个关键词，或清空搜索看全部。</div>
+    <div id="host-noresult" hidden><span data-i18n-html="host_no_result">没有匹配的主机。<br>换个关键词，或清空搜索看全部。</span><button class="btn noresult-clear" id="host-noresult-clear" type="button" data-i18n="clear_search">清空搜索</button></div>
     <div id="sidebar-empty" hidden>
       <span data-i18n-html="sidebar_empty">还没有保存的主机。<br>
       点「添加主机」填入服务器地址即可连接；密码不会被保存，
@@ -1078,14 +1586,15 @@
     <div id="cmd-section">
       <div id="cmd-head">
         <button class="btn" id="btn-cmd-toggle" type="button"
-          aria-expanded="true" title="折叠/展开常用命令">▾</button>
+          aria-expanded="true" title="折叠/展开常用命令" aria-label="折叠/展开常用命令"
+          data-i18n-title="cmd_toggle_title" data-i18n-aria="cmd_toggle_title"><span class="chev" aria-hidden="true"></span></button>
         <span class="title" data-i18n="commands_title">常用命令</span>
         <button class="btn" id="btn-cmd-add" type="button"
-          data-i18n="commands_add">＋ 添加</button>
+          ><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="commands_add_label">添加</span></button>
         <button class="btn" id="btn-cmd-manage" type="button"
           data-i18n="commands_manage">设置</button>
       </div>
-      <div id="cmd-list" role="listbox" aria-label="常用命令"></div>
+      <div id="cmd-list" role="listbox" aria-label="常用命令" data-i18n-aria="commands_title"></div>
       <div id="cmd-empty" hidden>
         <span data-i18n="commands_empty">还没有常用命令。添加后点击即可填入终端，登录并设置同步口令后随账号同步。</span>
       </div>
@@ -1103,7 +1612,7 @@
   </aside>
 
   <section id="main">
-    <div id="banner"></div>
+    <div id="banner" role="alert"></div>
     <div id="term-wrap">
       <div id="empty-state">
         <svg class="glyph" width="44" height="44" viewBox="0 0 24 24" fill="none"
@@ -1131,14 +1640,14 @@
       <div id="picker-pane">
         <div class="picker-inner">
           <div class="picker-title" data-i18n="new_tab">新建会话</div>
-          <div class="picker-hint" data-i18n="picker_hint">选择一台主机，在新页签中连接；也可以添加新主机。</div>
+          <div class="picker-hint" id="picker-hint" data-i18n="picker_hint">选择一台主机，在新页签中连接；也可以添加新主机。</div>
           <input id="picker-search" type="text"
                  placeholder="搜索名称 / 地址 / 用户 / 备注"
                  aria-label="搜索主机" data-i18n-placeholder="host_search_ph"
                  data-i18n-aria="host_search_aria">
           <div id="picker-list" role="listbox" aria-label="主机列表"
                data-i18n-aria="host_list_aria"></div>
-          <div id="picker-noresult" hidden data-i18n-html="host_no_result">没有匹配的主机。<br>换个关键词，或清空搜索看全部。</div>
+          <div id="picker-noresult" hidden><span data-i18n-html="host_no_result">没有匹配的主机。<br>换个关键词，或清空搜索看全部。</span><button class="btn noresult-clear" id="picker-noresult-clear" type="button" data-i18n="clear_search">清空搜索</button></div>
           <div class="quick-wrap" style="margin:4px 0 0;display:flex;gap:6px;align-items:center">
             <input id="picker-quick-input" type="text" spellcheck="false" autocomplete="off"
                    placeholder="user@host[:port]" data-i18n-placeholder="quick_ph"
@@ -1146,7 +1655,7 @@
                    style="flex:1;min-width:0;padding:7px 10px;font-family:'Cascadia Mono',Consolas,monospace">
             <button class="btn primary" id="btn-picker-quick" data-i18n="connect">连接</button>
           </div>
-          <button class="btn" id="btn-picker-add" data-i18n="add_host_plus">＋ 添加主机</button>
+          <button class="btn" id="btn-picker-add"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="add_host">添加主机</span></button>
         </div>
       </div>
   <!-- 主机配置页签（Tabby 式）：左分组主机树+搜索，右四卡
@@ -1156,13 +1665,14 @@
     <aside id="config-tree">
       <div id="config-tree-head">
         <h1 data-i18n="hosts_title">SSH 主机</h1>
-        <button class="btn primary" id="btn-config-new" data-i18n="config_new_host">＋ 新建主机</button>
+        <button class="btn primary" id="btn-config-new"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="config_new_host_label">新建主机</span></button>
       </div>
       <input id="config-search" type="text" placeholder="搜索名称 / 地址 / 用户 / 备注"
              aria-label="搜索主机" data-i18n-placeholder="host_search_ph"
              data-i18n-aria="host_search_aria">
       <div id="config-host-list" role="listbox" aria-label="主机列表"
            data-i18n-aria="host_list_aria"></div>
+      <div id="config-noresult" hidden data-i18n="config_no_result">没有匹配的主机。换个关键词，或清空搜索看全部。</div>
       <div id="config-tree-foot">
         <button class="btn" id="btn-config-account" data-i18n="account_sync_title">账号与同步</button>
         <button class="btn" id="btn-config-settings" data-i18n="terminal_settings">终端设置</button>
@@ -1175,22 +1685,22 @@
       <div id="config-head">
         <h2 id="host-dialog-title" data-i18n="add_host">添加主机</h2>
         <span id="config-crumb"></span>
-        <span id="config-dirty" data-i18n="config_dirty">● 未保存的修改</span>
+        <span id="config-dirty"><i class="dirty-dot" aria-hidden="true"></i><span data-i18n="config_dirty_label">未保存的修改</span></span>
         <span class="spacer"></span>
         <button class="btn" id="btn-config-duplicate" data-i18n="config_duplicate">复制</button>
         <button class="btn danger-ghost" id="btn-config-delete" data-i18n="config_delete_host">删除主机</button>
       </div>
       <div id="config-body">
-      <nav id="config-nav" aria-label="配置分类">
+      <nav id="config-nav" aria-label="配置分类" data-i18n-aria="cfg_nav_aria">
         <button type="button" data-cfg-nav="hosts" data-i18n="rail_hosts">主机</button>
-        <button type="button" data-cfg-nav="connect" class="active" data-i18n="cfg_card_connect">连接</button>
+        <button type="button" data-cfg-nav="connect" class="active" aria-current="page" data-i18n="cfg_card_connect">连接</button>
         <button type="button" data-cfg-nav="auth" data-i18n="cfg_card_auth">认证</button>
         <button type="button" data-cfg-nav="forward" data-i18n="cfg_nav_forward">转发与跳板</button>
         <button type="button" data-cfg-nav="startup" data-i18n="cfg_card_startup">启动命令</button>
         <button type="button" data-cfg-nav="appearance" data-i18n="cfg_card_appearance">外观</button>
         <div class="nav-sep"></div>
         <button type="button" data-cfg-nav="settings" data-i18n="terminal_settings">终端设置</button>
-        <button type="button" data-cfg-nav="account" data-i18n="account_sync_title">账号与同步</button>
+        <button type="button" data-cfg-nav="account" id="btn-config-nav-account" data-i18n="account_sync_title">账号与同步</button>
         <button type="button" data-cfg-nav="help" data-i18n="shortcuts">快捷键</button>
       </nav>
       <div id="config-scroll">
@@ -1215,23 +1725,21 @@
                   <input id="f-host" type="text" spellcheck="false" placeholder="example.com 或 192.168.1.10" data-i18n-placeholder="f_host_ph">
                   <div class="cfg-err" id="err-host"></div>
                 </div>
-                <div class="cfg-grid" style="gap:12px">
-                  <div class="cfg-field">
-                    <label for="f-port" data-i18n="f_port">端口</label>
-                    <input id="f-port" type="number" min="1" max="65535" value="22">
-                    <div class="cfg-err" id="err-port"></div>
-                  </div>
-                  <div class="cfg-field">
-                    <label for="f-user" data-i18n="f_user">用户名</label>
-                    <input id="f-user" type="text" spellcheck="false" placeholder="留空 = 由 ssh 配置决定" data-i18n-placeholder="f_user_ph">
-                    <div class="cfg-err" id="err-user"></div>
-                  </div>
+                <div class="cfg-field">
+                  <label for="f-port" data-i18n="f_port">端口</label>
+                  <input id="f-port" type="number" min="1" max="65535" value="22">
+                  <div class="cfg-err" id="err-port"></div>
+                </div>
+                <div class="cfg-field">
+                  <label for="f-user" data-i18n="f_user">用户名</label>
+                  <input id="f-user" type="text" spellcheck="false" placeholder="留空 = 由 ssh 配置决定" data-i18n-placeholder="f_user_ph">
+                  <div class="cfg-err" id="err-user"></div>
                 </div>
                 <div class="cfg-field">
                   <label for="f-tags" data-i18n="f_tags">标签</label>
                   <input id="f-tags" type="text" placeholder="可选，逗号分隔，如 web,线上" data-i18n-placeholder="f_tags_ph">
                 </div>
-                <div class="cfg-field">
+                <div class="cfg-field wide">
                   <label for="f-note" data-i18n="f_note">备注</label>
                   <input id="f-note" type="text" placeholder="可选" data-i18n-placeholder="optional_ph">
                 </div>
@@ -1280,7 +1788,7 @@
                   </div>
                   <div class="cfg-field wide">
                     <label for="f-upload-dir" data-i18n="f_upload_dir">上传目录</label>
-                    <input id="f-upload-dir" type="text" spellcheck="false" placeholder="scp 上传目标，留空 = 远端 home" data-i18n-placeholder="f_upload_dir_ph">
+                    <input id="f-upload-dir" type="text" spellcheck="false" placeholder="scp 上传目标，留空 = 远程用户主目录" data-i18n-placeholder="f_upload_dir_ph">
                   </div>
                 </div>
               </details>
@@ -1289,7 +1797,7 @@
             <section class="cfg-card" id="cfg-sec-auth">
               <h3><span data-i18n="cfg_card_auth">认证</span>
                 <span class="desc" data-i18n="cfg_card_auth_desc">密码与私钥本机 DPAPI 加密 · 同步只传密文</span></h3>
-              <div class="auth-seg" id="f-auth-seg" role="radiogroup" aria-label="登录方式">
+              <div class="auth-seg" id="f-auth-seg" role="radiogroup" aria-label="登录方式" data-i18n-aria="auth_seg_aria">
                 <button type="button" data-auth="password" role="radio" aria-checked="false" data-i18n="auth_password">密码</button>
                 <button type="button" data-auth="key" role="radio" aria-checked="false" data-i18n="auth_key">私钥</button>
                 <button type="button" data-auth="agent" role="radio" aria-checked="false" data-i18n="auth_agent">Agent / 自动</button>
@@ -1392,21 +1900,21 @@
     </section>
   </div>
 
-      <div id="searchbar">
+      <div id="searchbar" role="search" aria-label="查找" data-i18n-aria="find">
         <input id="search-input" type="text" placeholder="在终端输出中查找"
                aria-label="在终端输出中查找"
                data-i18n-placeholder="search_output_ph"
                data-i18n-aria="search_output_ph">
         <span id="search-count" role="status"></span>
-        <button class="btn" id="search-prev" aria-label="上一个匹配" data-i18n-aria="search_prev_aria">↑</button>
-        <button class="btn" id="search-next" aria-label="下一个匹配" data-i18n-aria="search_next_aria">↓</button>
-        <button class="btn" id="search-close" aria-label="关闭查找" data-i18n-aria="search_close_aria">✕</button>
+        <button class="btn" id="search-prev" aria-label="上一个匹配" data-i18n-aria="search_prev_aria"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg></button>
+        <button class="btn" id="search-next" aria-label="下一个匹配" data-i18n-aria="search_next_aria"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 10 6 6 6-6"/></svg></button>
+        <button class="btn" id="search-close" aria-label="关闭查找" data-i18n-aria="search_close_aria"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
     </div>
     <div id="statusbar">
       <span id="status-session"><span class="dot" id="status-dot"></span><span id="status-text" data-i18n="state_none">未连接</span></span>
       <span id="status-dims"></span>
-      <span>UTF-8</span>
+      <span id="status-encoding" data-i18n-title="encoding_title" title="终端编码">UTF-8</span>
       <span class="spacer"></span>
       <button id="status-sync" type="button" hidden></button>
       <span class="sep"></span>
@@ -1419,24 +1927,28 @@
   </div><!-- /workbench -->
 
   <!-- Ctrl+K 命令面板：统一搜主机 / 页签 / 常用命令 -->
-  <div id="palette" role="dialog" aria-modal="true">
+  <div id="palette" role="dialog" aria-modal="true" aria-label="命令面板" data-i18n-aria="palette_title">
     <div id="palette-box">
       <input id="palette-input" type="text" spellcheck="false" autocomplete="off"
+             role="combobox" aria-expanded="true" aria-controls="palette-list"
+             aria-autocomplete="list" data-i18n-aria="palette_ph"
              data-i18n-placeholder="palette_ph" placeholder="搜索主机 / 页签 / 命令，或输入 user@host[:port] 回车连接">
       <div id="palette-list" role="listbox"></div>
-      <div id="palette-empty" hidden data-i18n="palette_empty">没有匹配项。输入 user@host[:port] 回车可直接快速连接。</div>
+      <div id="palette-empty" hidden>没有匹配项。输入 user@host[:port] 回车可直接快速连接。</div>
+      <div id="palette-foot" data-i18n="palette_foot">↑↓ 选择 · Enter 打开 / 连接 · Esc 关闭</div>
     </div>
   </div>
 
   <!-- SFTP 文件面板 -->
-  <aside id="sftp-panel" aria-label="SFTP 文件面板">
+  <aside id="sftp-panel" aria-label="SFTP 文件面板" data-i18n-aria="sftp_panel_aria">
     <div id="sftp-head">
       <span class="title" data-i18n="sftp_title">文件</span>
       <span id="sftp-host"></span>
       <button class="btn" id="btn-sftp-cancel" hidden data-i18n="sftp_cancel">取消传输</button>
-      <button class="btn" id="btn-sftp-close" aria-label="关闭文件面板">✕</button>
+      <button class="btn" id="btn-sftp-close" aria-label="关闭文件面板" data-i18n-aria="sftp_close_aria" data-i18n-title="sftp_close_aria"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div id="sftp-error" role="alert"></div>
+    <div id="sftp-crumbbar"><div id="sftp-crumbs"></div><div id="sftp-bookmarks"></div></div>
     <div id="sftp-panes">
       <section class="sftp-pane" id="sftp-pane-local">
         <div class="sftp-pane-head">
@@ -1447,7 +1959,7 @@
         </div>
         <div class="pathrow">
           <button class="btn" id="btn-local-up" data-i18n="sftp_up">上级</button>
-          <input id="sftp-local-path" type="text" spellcheck="false" aria-label="本地路径">
+          <input id="sftp-local-path" type="text" spellcheck="false" aria-label="本地路径" data-i18n-aria="sftp_local_path_aria">
           <button class="btn" id="btn-local-go" data-i18n="sftp_go">前往</button>
         </div>
         <div class="colhead">
@@ -1455,34 +1967,33 @@
           <button class="c-size" data-sort-local="size" data-i18n="sftp_col_size">大小</button>
           <button class="c-mtime" data-sort-local="mtime" data-i18n="sftp_col_mtime">修改时间</button>
         </div>
-        <div class="list" id="sftp-local-list" role="listbox" aria-label="本地文件列表"></div>
+        <div class="list" id="sftp-local-list" role="listbox" aria-label="本地文件列表" data-i18n-aria="sftp_local_list_aria"></div>
         <div id="sftp-local-empty" hidden style="padding:18px;color:var(--muted);text-align:center" data-i18n="sftp_local_empty">空目录</div>
       </section>
       <div id="sftp-mid">
-        <button class="btn" id="btn-sftp-to-remote" title="上传选中本地文件到远程目录" data-i18n-title="sftp_to_remote_title">→</button>
-        <button class="btn" id="btn-sftp-to-local" title="下载选中远程文件到本地目录" data-i18n-title="sftp_to_local_title">←</button>
+        <button id="sftp-split" type="button" role="separator" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" aria-valuenow="50" aria-label="调整本地 / 远程栏宽（方向键微调，双击恢复均分）" title="调整本地 / 远程栏宽（方向键微调，双击恢复均分）" data-i18n-aria="sftp_split_aria" data-i18n-title="sftp_split_aria"></button>
+        <button class="btn" id="btn-sftp-to-remote" title="上传选中本地文件到远程目录" data-i18n-title="sftp_to_remote_title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+        <button class="btn" id="btn-sftp-to-local" title="下载选中远程文件到本地目录" data-i18n-title="sftp_to_local_title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H5M11 6l-6 6 6 6"/></svg></button>
       </div>
       <section class="sftp-pane" id="sftp-pane-remote">
         <div class="sftp-pane-head">
           <span data-i18n="sftp_remote">远程</span>
           <span class="sub" id="sftp-remote-sub"></span>
-          <button class="btn" id="btn-sftp-bookmark" title="收藏当前远程目录（右键书签删除）" data-i18n="sftp_bookmark" data-i18n-title="sftp_bookmark_title">☆ 收藏</button>
+          <button class="btn" id="btn-sftp-bookmark" title="收藏当前远程目录（右键书签删除）" data-i18n-title="sftp_bookmark_title"><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg><span data-i18n="sftp_bookmark_label">收藏</span></button>
         <button class="btn" id="btn-sftp-mkdir" data-i18n="sftp_mkdir">新建文件夹</button>
           <button class="btn" id="btn-sftp-refresh" data-i18n="sftp_refresh">刷新</button>
         </div>
         <div class="pathrow">
           <button class="btn" id="btn-sftp-up" data-i18n="sftp_up">上级</button>
-          <input id="sftp-path" type="text" spellcheck="false" aria-label="远端路径">
+          <input id="sftp-path" type="text" spellcheck="false" aria-label="远程路径" data-i18n-aria="sftp_remote_path_aria">
           <button class="btn" id="btn-sftp-go" data-i18n="sftp_go">前往</button>
         </div>
-        <div id="sftp-crumbs"></div>
-        <div id="sftp-bookmarks"></div>
         <div class="colhead">
           <button class="c-name" id="sftp-sort-name" data-i18n="sftp_col_name">名称</button>
           <button class="c-size" id="sftp-sort-size" data-i18n="sftp_col_size">大小</button>
           <button class="c-mtime" id="sftp-sort-mtime" data-i18n="sftp_col_mtime">修改时间</button>
         </div>
-        <div class="list" id="sftp-list" role="listbox" aria-label="远端文件列表"></div>
+        <div class="list" id="sftp-list" role="listbox" aria-label="远程文件列表" data-i18n-aria="sftp_remote_list_aria"></div>
         <div id="sftp-loading" hidden data-i18n="sftp_loading">正在连接并读取目录…（密码模式会弹窗输入密码，不保存）</div>
         <div id="sftp-empty" hidden data-i18n="sftp_empty">空目录。选中左侧文件点 → 上传，或拖到右栏。</div>
       </section>
@@ -1516,7 +2027,7 @@
           登录并设置同步口令后随同步包加密上云；未登录仅保存在本机。</div>
         <div id="cmd-edit-list"></div>
         <button class="btn" id="btn-cmd-edit-add" type="button"
-          data-i18n="commands_add_row">＋ 添加一条</button>
+          ><svg class="ic-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="commands_add_row_label">添加一条</span></button>
         <div class="form-error" id="commands-error"></div>
       </div>
       <div class="dialog-foot">
@@ -1645,7 +2156,7 @@
           </label>
           <label class="conflict-opt">
             <input type="radio" name="sync-strategy" value="remote">
-            <span><span class="cap" data-i18n="conflict_remote_cap">保留远端</span><br>
+            <span><span class="cap" data-i18n="conflict_remote_cap">保留云端</span><br>
             <span class="desc" data-i18n="conflict_remote_desc">以云端为准恢复到本地；被覆盖的本地
             私钥文件会先备份为 .conflict- 时间戳副本。</span></span>
           </label>
@@ -1688,19 +2199,22 @@
       <div class="dialog-body">
         <table>
           <tr><td data-i18n="help_select">选中文本</td><td data-i18n="help_select_action">自动复制到剪贴板</td></tr>
-          <tr><td>Ctrl+Shift+C</td><td data-i18n="help_copy_action">复制选中文本</td></tr>
-          <tr><td>Ctrl+Shift+V</td><td data-i18n="help_paste_action">粘贴（多行内容粘贴前会确认）</td></tr>
-          <tr><td>Ctrl+C</td><td data-i18n="help_ctrlc_action">中断远端进程（不复制）</td></tr>
-          <tr><td>Ctrl+Shift+F</td><td data-i18n="help_find_action">查找输出</td></tr>
+          <tr><td>Ctrl+Shift+C</td><td data-i18n="help_copy_action">复制选中文本（终端内）</td></tr>
+          <tr><td>Ctrl+Shift+V</td><td data-i18n="help_paste_action">粘贴（终端内；多行内容粘贴前会确认）</td></tr>
+          <tr><td>Ctrl+C</td><td data-i18n="help_ctrlc_action">中断远程进程（不复制）</td></tr>
+          <tr><td>Ctrl+Shift+F</td><td data-i18n="help_find_action">查找输出（终端内）</td></tr>
           <tr><td>Ctrl+Shift+T</td><td data-i18n="help_new_tab_action">新建会话（打开主机选择页签）</td></tr>
-          <tr><td>Ctrl+PageUp / PageDown</td><td data-i18n="help_tab_action">切换页签</td></tr>
+          <tr><td>Ctrl+K</td><td data-i18n="help_palette_action">命令面板：搜主机 / 页签 / 命令（终端内亦然，shell 的 Ctrl+K 删行被占用；在表单输入框内不拦截）</td></tr>
+          <tr><td>Ctrl+PageUp / PageDown</td><td data-i18n="help_tab_action">切换页签（终端内）</td></tr>
           <tr><td data-i18n="help_connect_key">双击主机 / 主机上按 Enter</td><td data-i18n="help_connect_action">连接</td></tr>
           <tr><td data-i18n="help_list_key">主机列表 ↑ / ↓</td><td data-i18n="help_list_action">移动选择（Space 仅选中）</td></tr>
           <tr><td data-i18n="help_quick">快速连接</td><td data-i18n="help_quick_action">侧栏输入 user@host:port 回车直连，勾选保存则存为主机</td></tr>
           <tr><td data-i18n="help_ctx">终端/页签右键</td><td data-i18n="help_ctx_action">复制、粘贴、查找、清屏、保存日志、复制/重命名页签等</td></tr>
           <tr><td>F11</td><td data-i18n="help_f11_action">全屏切换</td></tr>
-          <tr><td data-i18n="broadcast">广播</td><td data-i18n="help_broadcast_action">状态栏「广播」：输入同步到全部会话（慎用）</td></tr>
-          <tr><td>Esc</td><td data-i18n="help_esc_action">关闭查找条 / 弹窗（确认框 = 取消）</td></tr>
+          <tr><td data-i18n="broadcast">广播</td><td data-i18n="help_broadcast_action">标题栏「广播」胶囊：输入同步到已纳入广播的会话，新会话默认不纳入（慎用）</td></tr>
+          <tr><td data-i18n="help_tabkey_key">页签 ← / → · Delete</td><td data-i18n="help_tabkey_action">页签聚焦时切换 / 关闭页签（Ctrl+Shift+←/→ 重排）</td></tr>
+          <tr><td data-i18n="help_files_key">文件面板 ↑ / ↓ · Enter</td><td data-i18n="help_files_action">移动选择文件；Enter 打开文件夹 / 传输文件</td></tr>
+          <tr><td>Esc</td><td data-i18n="help_esc_action">关闭查找条 / 命令面板 / 文件面板 / 弹窗（确认框 = 取消；终端内 Esc 直达远程，不拦截）</td></tr>
         </table>
         <p class="note" data-i18n="help_note">
           认证优先使用密钥或 ssh-agent；密码登录时在终端里直接输入，
@@ -1730,7 +2244,7 @@
 
   <div id="ctx-menu" role="menu"></div>
 
-  <div id="toast"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="vendor/xterm.js"></script>
 <script src="vendor/addon-fit.js"></script>
@@ -1753,6 +2267,34 @@
           "palette_title": "命令面板：搜主机 / 页签 / 命令（Ctrl+K）",
           "palette_ph": "搜索主机 / 页签 / 命令，或输入 user@host[:port] 回车连接",
           "palette_empty": "没有匹配项。输入 user@host[:port] 回车可直接快速连接。",
+          "palette_foot": "↑↓ 选择 · Enter 打开 / 连接 · Esc 关闭",
+          "rail_nav_aria": "主导航",
+          "cfg_nav_aria": "配置分类",
+          "auth_seg_aria": "登录方式",
+          "cmd_toggle_title": "折叠/展开常用命令",
+          "sftp_panel_aria": "SFTP 文件面板",
+          "sftp_close_aria": "关闭文件面板",
+          "sftp_local_path_aria": "本地路径",
+          "sftp_remote_path_aria": "远程路径",
+          "sftp_local_list_aria": "本地文件列表",
+          "sftp_remote_list_aria": "远程文件列表",
+          "commands_item_aria": "{name}：{command}，回车填入终端",
+          "picker_hint_empty": "还没有保存的主机。输入 user@host[:port] 直接连接，或添加新主机。",
+          "session_exited_hint": "。可点「重新连接」重试；若是认证失败，请核对密码 / 私钥与服务器指纹后再连。",
+          "help_palette_action": "命令面板：搜主机 / 页签 / 命令（终端内亦然，shell 的 Ctrl+K 删行被占用；在表单输入框内不拦截）",
+          "help_tabkey_key": "页签 ← / → · Delete",
+          "help_tabkey_action": "页签聚焦时切换 / 关闭页签（Ctrl+Shift+←/→ 重排）",
+          "help_files_key": "文件面板 ↑ / ↓ · Enter",
+          "help_files_action": "移动选择文件；Enter 打开文件夹 / 传输文件",
+          "sort_aria_asc": "{col}，当前升序，点击切换为降序",
+          "sort_aria_desc": "{col}，当前降序，点击切换为升序",
+          "sort_aria_none": "{col}，点击按此列排序",
+          "sftp_drop_upload": "松开上传到远程目录 {dir}",
+          "sftp_drop_download": "松开下载到本地目录 {dir}",
+          "sftp_split_aria": "调整本地 / 远程栏宽（方向键微调，双击恢复均分）",
+          "sftp_folder_no_drag": "文件夹不支持拖拽传输，双击进入",
+          "palette_empty_hint": "没有匹配项。试试更短的关键词，或用空格分隔多个词；直连格式 user@host[:port] 回车连接。",
+          "config_no_result": "没有匹配的主机。换个关键词，或清空搜索看全部。",
           "palette_kind_host": "主机",
           "palette_kind_tab": "页签",
           "palette_kind_cmd": "命令",
@@ -1791,7 +2333,7 @@
           "sftp_download": "下载",
           "sftp_rename": "重命名",
           "sftp_delete": "删除",
-          "sftp_delete_title": "删除远端文件",
+          "sftp_delete_title": "删除远程文件",
           "sftp_delete_body": "确定删除 {name} 吗？此操作不可恢复（目录仅限空目录）。",
           "sftp_mkdir_title": "新建文件夹",
           "sftp_rename_title": "重命名",
@@ -1807,6 +2349,8 @@
           "sftp_saved_to": "已下载到 {path}",
           "commands_title": "常用命令",
           "commands_add": "＋ 添加",
+          "commands_add_label": "添加",
+          "commands_add_row_label": "添加一条",
           "commands_manage": "设置",
           "commands_add_row": "＋ 添加一条",
           "commands_empty": "还没有常用命令。添加后点击即可填入终端，登录并设置同步口令后随账号同步。",
@@ -1826,7 +2370,7 @@
           "add_host_plus": "＋ 添加主机",
           "add_host": "添加主机",
           "edit_host": "编辑主机",
-          "host_search_ph": "搜索名称 / 地址 / 用户 / 备注",
+          "host_search_ph": "搜索主机（空格分词）",
           "host_search_aria": "搜索主机",
           "clear_search": "清空搜索",
           "host_list_aria": "主机列表",
@@ -1882,6 +2426,7 @@
           "show_password": "显示",
           "hide_password": "隐藏",
           "auth_hint_password": "填写密码后，连接终端与 SFTP 时自动认证（本机 DPAPI 加密保存，同步时零知识加密上云）；留空则在终端交互输入。",
+          "auth_hint_password_local": "填写密码后，连接终端与 SFTP 时自动认证（本机 DPAPI 加密保存，仅保存在本机）；留空则在终端交互输入。",
           "auth_hint_key": "使用指定私钥登录（IdentitiesOnly=yes）；若服务器未配置对应公钥，OpenSSH 会自动回退为密码提示。",
           "auth_hint_agent": "交由系统 ssh-agent 或 ~/.ssh/config 自动选择密钥与认证方式。",
           "auth_pub_warn": "检测到你选择的是 .pub 公钥文件，SSH 登录需要选择对应的私钥文件（不带 .pub 后缀）。",
@@ -1898,7 +2443,7 @@
           "f_remote_ph": "可选，如 7000:localhost:7000，多条用 ; 分隔",
           "f_agent": "转发 ssh-agent（-A）",
           "f_upload_dir": "上传目录",
-          "f_upload_dir_ph": "scp 上传目标，留空 = 远端 home",
+          "f_upload_dir_ph": "scp 上传目标，留空 = 远程用户主目录",
           "f_note": "备注",
           "optional_ph": "可选",
           "f_startup_enabled": "连接后自动执行命令",
@@ -1919,11 +2464,11 @@
           "s_preview_text": "AaBb 0123 中文预览 $ ssh example.com",
           "settings_note": "点选即生效并保存：字体、字号、配色与光标随预设整套切换，不再单独配置。DeskTerm 配色独立于主程序桌面主题。回滚行数按会话数共享预算（总计约 40000 行，单会话 2000–10000 行），会话越多单会话保留越少。",
           "download_dialog_title": "从服务器下载",
-          "d_path": "远端路径",
+          "d_path": "远程路径",
           "d_path_ph": "例如 ~/backup.tar.gz 或 /var/log/app.log",
           "download_hint": "随后选择本机保存文件夹，传输在新页签里以 scp 运行（可看进度、可 Ctrl+C 中止）。同名文件将被覆盖。",
           "download_go": "选择文件夹并下载",
-          "download_path_required": "请填写远端路径",
+          "download_path_required": "请填写远程路径",
           "confirm_title": "确认",
           "confirm_yes": "确定",
           "account_sync_title": "账号与同步",
@@ -1948,7 +2493,7 @@
           "conflict_merge_desc": "主机与私钥取两边并集，同名私钥都保留（云端那把改名），合并结果同步回云端。",
           "conflict_local_cap": "保留本地",
           "conflict_local_desc": "以本地为准上传覆盖云端；云端冲突副本仍保留在本机磁盘，事后可找回。",
-          "conflict_remote_cap": "保留远端",
+          "conflict_remote_cap": "保留云端",
           "conflict_remote_desc": "以云端为准恢复到本地；被覆盖的本地私钥文件会先备份为 .conflict- 时间戳副本。",
           "conflict_resolve": "按所选方式解决冲突",
           "sync_now": "立即同步",
@@ -1961,21 +2506,21 @@
           "help_title": "快捷键与复制粘贴口径",
           "help_select": "选中文本",
           "help_select_action": "自动复制到剪贴板",
-          "help_copy_action": "复制选中文本",
-          "help_paste_action": "粘贴（多行内容粘贴前会确认）",
-          "help_ctrlc_action": "中断远端进程（不复制）",
-          "help_find_action": "查找输出",
+          "help_copy_action": "复制选中文本（终端内）",
+          "help_paste_action": "粘贴（终端内；多行内容粘贴前会确认）",
+          "help_ctrlc_action": "中断远程进程（不复制）",
+          "help_find_action": "查找输出（终端内）",
           "help_new_tab_action": "新建会话（打开主机选择页签）",
-          "help_tab_action": "切换页签",
+          "help_tab_action": "切换页签（终端内）",
           "help_connect_key": "双击主机 / 主机上按 Enter",
           "help_connect_action": "连接",
           "help_list_key": "主机列表 ↑ / ↓",
           "help_list_action": "移动选择（Space 仅选中）",
-          "help_esc_action": "关闭查找条 / 弹窗（确认框 = 取消）",
+          "help_esc_action": "关闭查找条 / 命令面板 / 文件面板 / 弹窗（确认框 = 取消；终端内 Esc 直达远程，不拦截）",
           "help_note": "认证优先使用密钥或 ssh-agent；密码登录时在终端里直接输入，DeskTidy 不保存、不记录密码。首次连接的服务器指纹确认走系统 OpenSSH 的 known_hosts 机制，不会被绕过。",
           "got_it": "知道了",
           "paste_confirm_title": "粘贴确认",
-          "paste_confirm_body": "剪贴板内容包含回车/换行或控制字符，粘贴后可能立即在远端执行：\n\n{preview}\n\n确定粘贴吗？",
+          "paste_confirm_body": "剪贴板内容包含回车/换行或控制字符，粘贴后可能立即在远程执行：\n\n{preview}\n\n确定粘贴吗？",
           "sync_state_synced": "已同步",
           "sync_state_pending": "待同步",
           "sync_state_syncing": "同步中",
@@ -1991,7 +2536,7 @@
           "sync_status_syncing": "同步进行中…加密与网络在后台进行，终端可继续使用。",
           "sync_status_synced": "已与云端同步。",
           "sync_status_conflict": "本地与云端都有修改，两份都已保留，请在下方选择处理方式。",
-          "sync_status_failed": "同步失败，自动重试已停止。",
+          "sync_status_failed": "同步失败，自动重试已停止。可点「立即同步」重试；若反复失败，检查网络与登录状态。",
           "sync_status_off": "同步口令待设置：主机与私钥仅保存在本机、未上云。设置口令后即自动同步。",
           "sync_status_off_unlocked": "同步已解锁，自动同步中。",
           "key_cloud_auto": "私钥已保存，将自动加密上传到云端（服务器只存密文），下次打开直接从云端读取。",
@@ -2056,11 +2601,11 @@
           "quick_save_title": "连接时保存为主机",
           "quick_empty": "先输入要连接的地址，如 alice@example.com:2200。",
           "broadcast": "广播",
-          "broadcast_title": "多会话广播：输入同步到全部已连接会话（慎用）",
+          "broadcast_title": "多会话广播：输入同步到已纳入广播的会话（慎用）",
           "broadcast_on": "广播开",
           "broadcast_confirm_title": "开启多会话广播？",
-          "broadcast_confirm_body": "开启后，你在任一会话的输入（包括密码）会同步发送到全部已连接会话。只在确定每台机器都要执行相同操作时开启，状态栏会变红提示。",
-          "broadcast_enabled": "广播已开启：输入将同步到全部已连接会话。",
+          "broadcast_confirm_body": "开启后，你在任一已纳入会话的输入（包括密码）会同步发送到其它已纳入会话；之后新建的会话默认不纳入，停在密码/确认提示的会话会暂停接收。只在确定每台机器都要执行相同操作时开启，状态栏会变红提示。",
+          "broadcast_enabled": "广播已开启：输入将同步到已纳入的会话（新会话默认不纳入）。",
           "broadcast_disabled": "广播已关闭。",
           "fullscreen": "全屏",
           "fullscreen_title": "全屏（F11）",
@@ -2083,6 +2628,8 @@
           "keepalive_off": "关闭",
           "config_tab": "主机配置",
           "config_new_host": "＋ 新建主机",
+          "config_new_host_label": "新建主机",
+          "config_dirty_label": "未保存的修改",
           "config_dirty": "● 未保存的修改",
           "config_duplicate": "复制",
           "config_delete_host": "删除主机",
@@ -2161,7 +2708,7 @@
           "broadcast_blocked": "广播已暂停发送到「{title}」：该会话停在密码/确认提示，答完后自动恢复。",
           "broadcast_not_receiving": "未接收广播",
           "broadcast_source_not_receiving": "当前会话未纳入广播接收集，命令只发送到当前会话（关闭再重新开启广播可纳入）。",
-          "sftp_list_truncated": "远端目录条目过多，只显示前 5000 条。",
+          "sftp_list_truncated": "远程目录条目过多，只显示前 5000 条。",
           "broadcast_new_session": "广播开启中：新会话默认不接收广播，需要时关闭再重新开启广播纳入。",
           "sftp_overwrite_final": "本机已存在 {path}，下载将覆盖。确定继续吗？",
           "sync_backup_count": "本地私钥备份 {n} 份（冲突/清理保留，自动保留每钥最近 1 份/30 天）",
@@ -2173,6 +2720,7 @@
           "auto_reconnect_in": "连接已断开，{n} 秒后自动重连（第 {a} 次）…",
           "auto_reconnect_stop": "停止自动重连",
           "sftp_bookmark": "☆ 收藏",
+          "sftp_bookmark_label": "收藏",
           "sftp_bookmark_title": "收藏当前远程目录（右键书签删除）",
           "sftp_bookmark_added": "已收藏远程目录。",
           "sftp_bookmark_delete_title": "删除书签？",
@@ -2182,8 +2730,16 @@
           "help_ctx": "终端/页签右键",
           "help_ctx_action": "复制、粘贴、查找、清屏、保存日志、复制/重命名页签等",
           "help_f11_action": "全屏切换",
-          "help_broadcast_action": "状态栏「广播」：输入同步到全部会话（慎用）",
-          "connect_failed": "连接失败",
+          "help_broadcast_action": "标题栏「广播」胶囊：输入同步到已纳入广播的会话，新会话默认不纳入（慎用）",
+          "connect_failed": "会话启动失败。请重试；若反复失败，检查系统 OpenSSH 与 ConPTY 是否可用。",
+          "sftp_clear_done": "清除已完成记录",
+          "sftp_download_retry_hint": "再次下载同一文件可断点续传。",
+          "sftp_error_hint": "可点「刷新」重试；认证失败请核对密码 / 私钥，路径不存在请检查后重试。",
+          "keygen_failed": "密钥生成失败，请重试；若反复失败，检查托管目录是否可写。",
+          "known_host_remove_failed": "移除指纹记录失败，请重试。",
+          "dims_title": "终端尺寸：{cols} 列 × {rows} 行",
+          "encoding_title": "终端编码",
+          "sync_badge_title": "点击打开「账号与同步」",
           "sync_reconfirm_pass": "请再次输入同步口令确认。",
           "logged_in_open_sync_body": "本地已有 {n} 台主机。登录本身不会上传任何数据；设置同步口令后即自动同步，并先与云端核对——云端为空时加密上传本地数据，云端已有数据时两份都保留、由你选择合并方式。现在打开「账号与同步」吗？",
           "logged_in_toast": "已登录。点侧边栏账号按钮设置同步口令，设置后即自动同步。",
@@ -2207,6 +2763,34 @@
           "palette_title": "Command palette: hosts / tabs / commands (Ctrl+K)",
           "palette_ph": "Search hosts / tabs / commands, or type user@host[:port] and press Enter",
           "palette_empty": "No matches. Type user@host[:port] and press Enter to connect.",
+          "palette_foot": "↑↓ select · Enter open / connect · Esc close",
+          "rail_nav_aria": "Main navigation",
+          "cfg_nav_aria": "Settings categories",
+          "auth_seg_aria": "Sign-in method",
+          "cmd_toggle_title": "Collapse/expand common commands",
+          "sftp_panel_aria": "SFTP file panel",
+          "sftp_close_aria": "Close file panel",
+          "sftp_local_path_aria": "Local path",
+          "sftp_remote_path_aria": "Remote path",
+          "sftp_local_list_aria": "Local file list",
+          "sftp_remote_list_aria": "Remote file list",
+          "commands_item_aria": "{name}: {command}. Press Enter to fill into the terminal",
+          "picker_hint_empty": "No saved hosts yet. Enter user@host[:port] to connect directly, or add a host.",
+          "session_exited_hint": ". Use Reconnect to retry; if sign-in failed, check the password / key and the server fingerprint first.",
+          "help_palette_action": "Command palette: search hosts / tabs / commands (also inside the terminal, so the shell Ctrl+K kill-line is taken; not intercepted in form fields)",
+          "help_tabkey_key": "Tab ← / → · Delete",
+          "help_tabkey_action": "With a tab focused: switch / close tab (Ctrl+Shift+←/→ reorders)",
+          "help_files_key": "File panel ↑ / ↓ · Enter",
+          "help_files_action": "Move file selection; Enter opens a folder / transfers a file",
+          "sort_aria_asc": "{col}, ascending; activate to sort descending",
+          "sort_aria_desc": "{col}, descending; activate to sort ascending",
+          "sort_aria_none": "{col}; activate to sort by this column",
+          "sftp_drop_upload": "Release to upload to remote {dir}",
+          "sftp_drop_download": "Release to download to local {dir}",
+          "sftp_split_aria": "Resize local / remote panes (arrow keys; double-click to reset)",
+          "sftp_folder_no_drag": "Folders can't be dragged; double-click to open",
+          "palette_empty_hint": "No matches. Try shorter keywords or space-separated terms; or type user@host[:port] and press Enter.",
+          "config_no_result": "No matching hosts. Try another keyword, or clear the search to see all.",
           "palette_kind_host": "Host",
           "palette_kind_tab": "Tab",
           "palette_kind_cmd": "Cmd",
@@ -2261,6 +2845,8 @@
           "sftp_saved_to": "Downloaded to {path}",
           "commands_title": "Commands",
           "commands_add": "＋ Add",
+          "commands_add_label": "Add",
+          "commands_add_row_label": "Add one",
           "commands_manage": "Settings",
           "commands_add_row": "＋ Add one",
           "commands_empty": "No commands yet. Add one and click to fill it into the terminal; it syncs with your account after sign-in + passphrase.",
@@ -2280,7 +2866,7 @@
           "add_host_plus": "＋ Add host",
           "add_host": "Add host",
           "edit_host": "Edit host",
-          "host_search_ph": "Search name / address / user / note",
+          "host_search_ph": "Search hosts (space = AND)",
           "host_search_aria": "Search hosts",
           "clear_search": "Clear search",
           "host_list_aria": "Host list",
@@ -2336,6 +2922,7 @@
           "show_password": "Show",
           "hide_password": "Hide",
           "auth_hint_password": "If filled, SSH terminal and SFTP authenticate automatically (encrypted locally with DPAPI and E2E-encrypted in sync); leave blank to type interactively.",
+          "auth_hint_password_local": "If filled, SSH terminal and SFTP authenticate automatically (encrypted locally with DPAPI, stored on this PC only); leave blank to type interactively.",
           "auth_hint_key": "Authenticates with the selected private key (IdentitiesOnly=yes). If the server rejects it, OpenSSH may fall back to password.",
           "auth_hint_agent": "Delegates authentication to system ssh-agent or ~/.ssh/config.",
           "auth_pub_warn": "You selected a .pub public key file. Please select the matching private key file (without .pub).",
@@ -2402,7 +2989,7 @@
           "conflict_merge_desc": "Union of hosts and keys from both sides; same-name keys are both kept (the cloud one renamed), and the result syncs back.",
           "conflict_local_cap": "Keep local",
           "conflict_local_desc": "Upload local over cloud; the cloud conflict copy stays on this disk for later recovery.",
-          "conflict_remote_cap": "Keep remote",
+          "conflict_remote_cap": "Keep cloud",
           "conflict_remote_desc": "Restore cloud over local; overwritten local key files are first backed up as .conflict- timestamped copies.",
           "conflict_resolve": "Resolve conflict this way",
           "sync_now": "Sync now",
@@ -2415,17 +3002,17 @@
           "help_title": "Shortcuts & copy/paste rules",
           "help_select": "Select text",
           "help_select_action": "Copies to clipboard automatically",
-          "help_copy_action": "Copy selected text",
-          "help_paste_action": "Paste (multi-line asks first)",
+          "help_copy_action": "Copy selected text (in terminal)",
+          "help_paste_action": "Paste (in terminal; multi-line asks first)",
           "help_ctrlc_action": "Interrupt remote process (no copy)",
-          "help_find_action": "Find in output",
+          "help_find_action": "Find in output (in terminal)",
           "help_new_tab_action": "New session (open the host picker tab)",
-          "help_tab_action": "Switch tabs",
+          "help_tab_action": "Switch tabs (in terminal)",
           "help_connect_key": "Double-click host / Enter on host",
           "help_connect_action": "Connect",
           "help_list_key": "Host list ↑ / ↓",
           "help_list_action": "Move selection (Space only selects)",
-          "help_esc_action": "Close find bar / dialogs (confirm = cancel)",
+          "help_esc_action": "Close find bar / palette / file panel / dialogs (confirm = cancel; in the terminal Esc goes to the remote, never intercepted)",
           "help_note": "Keys or ssh-agent are preferred; for password sign-in, type it directly in the terminal — DeskTidy never saves or records passwords. First-connect fingerprint confirmation uses the system OpenSSH known_hosts mechanism and is never bypassed.",
           "got_it": "Got it",
           "paste_confirm_title": "Confirm paste",
@@ -2445,7 +3032,7 @@
           "sync_status_syncing": "Syncing… encryption and network run in the background; the terminal stays usable.",
           "sync_status_synced": "In sync with the cloud.",
           "sync_status_conflict": "Both local and cloud changed; both copies are kept. Choose how to resolve below.",
-          "sync_status_failed": "Sync failed; automatic retries stopped.",
+          "sync_status_failed": "Sync failed; automatic retries stopped. Retry with Sync now; if it keeps failing, check the network and sign-in state.",
           "sync_status_off": "Sync passphrase not set: hosts and keys stay on this PC only. Set one to start auto-sync.",
           "sync_status_off_unlocked": "Sync unlocked; auto-sync is on.",
           "key_cloud_auto": "Key saved. It will be encrypted and uploaded to the cloud automatically (ciphertext only) and read from the cloud next time.",
@@ -2510,11 +3097,11 @@
           "quick_save_title": "Save as a host when connecting",
           "quick_empty": "Enter an address first, e.g. alice@example.com:2200.",
           "broadcast": "Broadcast",
-          "broadcast_title": "Broadcast input to all connected sessions (careful)",
+          "broadcast_title": "Broadcast input to sessions included in broadcast (careful)",
           "broadcast_on": "Broadcast on",
           "broadcast_confirm_title": "Enable broadcast?",
-          "broadcast_confirm_body": "Your input in any session (including passwords) will be sent to all connected sessions. Only enable when every machine should receive the same input.",
-          "broadcast_enabled": "Broadcast on: input goes to all connected sessions.",
+          "broadcast_confirm_body": "Your input in any included session (including passwords) will be sent to the other included sessions; sessions opened later are not included by default, and sessions waiting at a password/confirm prompt pause receiving. Only enable when every machine should receive the same input. The status bar turns red while broadcast is on.",
+          "broadcast_enabled": "Broadcast on: input goes to included sessions (new sessions are not included by default).",
           "broadcast_disabled": "Broadcast off.",
           "fullscreen": "Full screen",
           "fullscreen_title": "Full screen (F11)",
@@ -2537,6 +3124,8 @@
           "keepalive_off": "Off",
           "config_tab": "Host config",
           "config_new_host": "+ New host",
+          "config_new_host_label": "New host",
+          "config_dirty_label": "Unsaved changes",
           "config_dirty": "● Unsaved changes",
           "config_duplicate": "Duplicate",
           "config_delete_host": "Delete host",
@@ -2627,6 +3216,7 @@
           "auto_reconnect_in": "Disconnected. Auto-reconnect in {n}s (attempt {a})…",
           "auto_reconnect_stop": "Stop auto-reconnect",
           "sftp_bookmark": "☆ Bookmark",
+          "sftp_bookmark_label": "Bookmark",
           "sftp_bookmark_title": "Bookmark current remote directory (right-click bookmark to delete)",
           "sftp_bookmark_added": "Remote directory bookmarked.",
           "sftp_bookmark_delete_title": "Delete bookmark?",
@@ -2636,8 +3226,16 @@
           "help_ctx": "Right-click terminal/tab",
           "help_ctx_action": "Copy, paste, find, clear, save log, duplicate/rename tab, etc.",
           "help_f11_action": "Toggle full screen",
-          "help_broadcast_action": "Status bar Broadcast: input to all sessions (careful)",
-          "connect_failed": "Connection failed",
+          "help_broadcast_action": "Title-bar Broadcast capsule: input to included sessions; new sessions are not included by default (careful)",
+          "connect_failed": "Session failed to start. Try again; if it keeps failing, check that system OpenSSH and ConPTY are available.",
+          "sftp_clear_done": "Clear finished",
+          "sftp_download_retry_hint": "Download the same file again to resume where it stopped.",
+          "sftp_error_hint": "Retry with Refresh; for auth failures check the password / key, and verify the path exists.",
+          "keygen_failed": "Key generation failed. Try again; if it keeps failing, check the managed folder is writable.",
+          "known_host_remove_failed": "Failed to remove the fingerprint record. Try again.",
+          "dims_title": "Terminal size: {cols} cols × {rows} rows",
+          "encoding_title": "Terminal encoding",
+          "sync_badge_title": "Open Account & sync",
           "sync_reconfirm_pass": "Enter the sync passphrase again to confirm.",
           "logged_in_open_sync_body": "You already have {n} local host(s). Signing in uploads nothing by itself; setting a sync passphrase starts auto-sync and checks the cloud first — empty cloud gets your encrypted local data, existing cloud data is kept alongside for a merge choice. Open Account & sync now?",
           "logged_in_toast": "Signed in. Click the account button and set a sync passphrase to start auto-sync.",
@@ -2691,6 +3289,7 @@
     if (typeof renderTabs === 'function') renderTabs();
     if (typeof renderSync === 'function') renderSync();
     if (typeof renderBanner === 'function') renderBanner();
+    if (typeof renderSftpJobs === 'function') renderSftpJobs();
     const hd = document.getElementById('host-dialog-title');
     if (hd) hd.textContent = tx(editingHostId ? 'edit_host' : 'add_host');
   }
@@ -2700,6 +3299,24 @@
    textContent 渲染，不拼 innerHTML。 */
 
 const $ = (id) => document.getElementById(id);
+/* 线型 SVG 图标（自有常量标记，非用户数据）：替代 ✕/★/⏎/↑↓
+   字符贴，字形不再随字体漂移，线宽与图标轨同源。 */
+const ICON_X = '<svg viewBox="0 0 24 24" fill="none" ' +
+  'stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+  'aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const ICON_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7' +
+  ' 1-5.8L3.5 9.7l5.9-.9z"/></svg>';
+const ICON_ENTER = '<svg viewBox="0 0 24 24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" ' +
+  'stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M20 5v6a3 3 0 0 1-3 3H5M9 10l-4 4 4 4"/></svg>';
+const ICON_UP = '<svg viewBox="0 0 24 24" fill="none" ' +
+  'stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+  'stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+const ICON_DOWN = ICON_UP.replace('M12 19V5M6 11l6-6 6 6',
+  'M12 5v14M6 13l6 6 6-6');
 const post = (obj) => {
   if (window.chrome && window.chrome.webview) {
     window.chrome.webview.postMessage(JSON.stringify(obj));
@@ -2733,8 +3350,59 @@ function reconnectState(hostId) {
 }
 let lastOsc52At = 0;  // OSC52 确认限频，防远端刷确认框
 const collapsedGroups = new Set();
+/* 连接已发出、会话页签尚未回来：主机点即时转「连接中」，
+   不等原生 session_opened 才有反馈；超时/出错自动撤。 */
+const pendingConnects = new Map();  // hostId -> {at, timer}
+/* 布局状态本机持久化（不同步）：侧栏收起、命令区折叠、
+   主机分组折叠、SFTP 双栏比例。窗口贴靠/最大化/小窗恢复
+   时比例与收起状态不丢；重启也保持。 */
+let sftpSplitPct = 50;
+function saveLayout() {
+  try {
+    localStorage.setItem('deskterm_layout', JSON.stringify({
+      sidebar: document.body.classList.contains('sidebar-collapsed'),
+      cmd: $('cmd-section').classList.contains('collapsed'),
+      groups: [...collapsedGroups],
+      split: sftpSplitPct,
+    }));
+  } catch (e) { /* 存储不可用时静默 */ }
+}
+function applySftpSplit(pct, persist) {
+  // 按双栏 min-width 动态钳制：拖到极端也不把对栏挤出屏外。
+  let lo = 30, hi = 70;
+  const panesW = $('sftp-panes').clientWidth;
+  if (panesW > 0) {
+    const minL = parseFloat(
+      getComputedStyle($('sftp-pane-local')).minWidth) || 320;
+    const minR = parseFloat(
+      getComputedStyle($('sftp-pane-remote')).minWidth) || 320;
+    lo = Math.max(lo, minL / panesW * 100);
+    hi = Math.min(hi, 100 - minR / panesW * 100);
+    if (hi < lo) { lo = hi = 50; }
+  }
+  sftpSplitPct = Math.max(lo, Math.min(hi, pct));
+  $('sftp-panes').style.setProperty(
+    '--sftp-local-pct', sftpSplitPct + '%');
+  $('sftp-split').setAttribute(
+    'aria-valuenow', String(Math.round(sftpSplitPct)));
+  if (persist) saveLayout();
+}
+(function restoreLayout() {
+  try {
+    const v = JSON.parse(
+      localStorage.getItem('deskterm_layout') || '{}');
+    if (v.sidebar) document.body.classList.add('sidebar-collapsed');
+    if (v.cmd) {
+      $('cmd-section').classList.add('collapsed');
+      $('btn-cmd-toggle').setAttribute('aria-expanded', 'false');
+    }
+    for (const g of v.groups || []) collapsedGroups.add(g);
+    if (v.split) applySftpSplit(v.split, false);
+  } catch (e) { /* 损坏则用默认布局，不覆盖原文 */ }
+})();
 let workspaceRestoreChecked = false;
 const sessions = new Map(); // id -> session record
+const seenTabKeys = new Map();  // 页签进入动画去重 key->firstSeenAt
 let activeSessionId = null;
 // Reduced motion (AUDIT5 A5): cursor blink follows the OS setting,
 // live — toggling Windows animation effects updates open terminals.
@@ -2745,6 +3413,8 @@ reducedMotionMq.addEventListener('change', () => {
 let confirmCallback = null;
 const confirmQueue = [];  // 确认队列：单槽覆盖会丢先到的确认
 let toastTimer = 0;
+let toastDeadline = 0;
+let toastRemaining = 0;
 
 /* 通用 overlay 管理：记返回焦点、聚焦安全按钮、Tab 焦点陷阱、
    Esc 只关最上层、关闭还原焦点、role=dialog/aria-modal。 */
@@ -2764,6 +3434,13 @@ function openOverlay(id, focusId) {
   const dialog = el.querySelector('.dialog') || el;
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
+  if (!dialog.getAttribute('aria-label') &&
+      !dialog.getAttribute('aria-labelledby')) {
+    const h = dialog.querySelector('h2');
+    if (h && h.textContent.trim()) {
+      dialog.setAttribute('aria-label', h.textContent.trim());
+    }
+  }
   overlayStack.push({ id, returnFocus: document.activeElement });
   el.classList.add('show');
   const target = (focusId && $(focusId)) ||
@@ -2811,14 +3488,78 @@ document.addEventListener('keydown', (ev) => {
   }
 }, true);
 
-function toast(message) {
-  const el = $('toast');
-  el.textContent = message;
-  el.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'),
-    Math.min(9000, 3200 + message.length * 55));
+/* 通知队列：单槽覆盖会让重要提示被随后的琐事顶掉（如广播暂停
+   被「已开启」覆盖）、连发同文案反复重置计时。改为小队列
+   （当前 + 最多 2 条待显）顺序展示，同文案合并计数 ×n，
+   空消息不显示空胶囊；kind 只分视觉层级（error/warn/info）。 */
+let toastQueue = [];
+let toastCurrent = null;
+function renderToastText() {
+  if (!toastCurrent) return;
+  $('toast').textContent = toastCurrent.message +
+    (toastCurrent.count > 1 ? ' \u00d7' + toastCurrent.count : '');
 }
+function armToastTimer(ms) {
+  toastRemaining = ms;
+  toastDeadline = Date.now() + ms;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(advanceToast, ms);
+}
+function showToast(item) {
+  toastCurrent = item;
+  const el = $('toast');
+  el.dataset.kind = item.kind;
+  renderToastText();
+  el.classList.add('show');
+  // 长消息按长度延时；错误至少停留 4.5s 读完下一步。
+  let ms = Math.min(9000, 3200 + item.message.length * 55);
+  if (item.kind === 'error') ms = Math.max(ms, 4500);
+  armToastTimer(ms);
+}
+function advanceToast() {
+  toastCurrent = null;
+  const next = toastQueue.shift();
+  if (next) showToast(next);
+  else $('toast').classList.remove('show');
+}
+function toast(message, kind) {
+  message = String(message || '');
+  if (!message.trim()) return;  // 空消息不顶掉现 toast、不显空胶囊
+  kind = kind || 'info';
+  const dup = (toastCurrent && toastCurrent.message === message &&
+               toastCurrent.kind === kind)
+    ? toastCurrent
+    : toastQueue.find((t) => t.message === message && t.kind === kind);
+  if (dup) {
+    dup.count += 1;
+    if (dup === toastCurrent) {
+      renderToastText();
+      // 合并计数后至少再停留 1.8s 让计数被看见。
+      if (toastDeadline - Date.now() < 1800) armToastTimer(1800);
+    }
+    return;
+  }
+  const item = { message, kind, count: 1 };
+  if (!toastCurrent) { showToast(item); return; }
+  // 防刷屏：待显最多 2 条，溢出先丢最旧的非错误，错误不被琐事挤掉。
+  if (toastQueue.length >= 2) {
+    const i = toastQueue.findIndex((t) => t.kind !== 'error');
+    toastQueue.splice(i >= 0 ? i : 0, 1);
+  }
+  toastQueue.push(item);
+}
+$('toast').addEventListener('mouseenter', () => {
+  clearTimeout(toastTimer);
+  toastRemaining = Math.max(600, toastDeadline - Date.now());
+});
+$('toast').addEventListener('mouseleave', () => {
+  if (!toastCurrent) return;
+  armToastTimer(toastRemaining);
+});
+$('toast').addEventListener('click', () => {
+  clearTimeout(toastTimer);
+  advanceToast();  // 关当前条，队列下一条接上（无队列即关闭）
+});
 
 // 粘贴守卫：任意 \r / \n（包括单行末尾一个回车）都会在远端执行，
 // ESC 等控制字符还能驱动终端本身。这类粘贴必须先确认；普通单行
@@ -2843,8 +3584,9 @@ function confirmPaste(session, text, send) {
     }), send);
 }
 
-function askConfirm(title, body, onYes) {
-  confirmQueue.push({ title, body, onYes });
+function askConfirm(title, body, onYes, opts) {
+  confirmQueue.push({ title, body, onYes,
+                      danger: !!(opts && opts.danger) });
   showNextConfirm();
 }
 function showNextConfirm() {
@@ -2852,6 +3594,9 @@ function showNextConfirm() {
   const next = confirmQueue.shift();
   $('confirm-title').textContent = next.title;
   $('confirm-body').textContent = next.body;
+  // 危险确认（删除/覆盖/广播）：确定钮红色实心，不与普通主操作同色。
+  $('btn-confirm-yes').className =
+    next.danger ? 'btn danger-solid' : 'btn primary';
   confirmCallback = next.onYes;
   // 危险确认聚焦取消（安全按钮），防回车误确认。
   openOverlay('confirm-dialog', 'btn-confirm-no');
@@ -2902,9 +3647,9 @@ function setSyncState(state, detail) {
   if (statusSync) {
     statusSync.hidden = syncState === 'none';
     statusSync.textContent = syncStateLabel(syncState);
-    statusSync.title = detail || '';
+    statusSync.title = detail || tx('sync_badge_title');
   }
-  badge.title = detail || '';
+  badge.title = detail || tx('sync_badge_title');
   badge.setAttribute('aria-label', tx('sync_badge_aria', {
     state: syncStateLabel(syncState) || tx('sync_state_none')
   }));
@@ -2988,6 +3733,15 @@ function renderSync() {
   $('sync-dialog-title').textContent = tx(loggedIn
     ? 'account_sync_title' : 'account_title_only');
   $('btn-config-account').textContent = tx(loggedIn
+    ? 'account_sync_title' : 'login');
+  // 配置分类导航同口径：未登录只显克制的「登录」，不提前
+  // 暴露账号与同步入口文案。
+  // 登录态变化时刷新认证提示（同步版/本地版随之切换）。
+  if (typeof setHostAuthMode === 'function') {
+    setHostAuthMode(hostAuthMode);
+  }
+  const navAcct = $('btn-config-nav-account');
+  if (navAcct) navAcct.textContent = tx(loggedIn
     ? 'account_sync_title' : 'login');
   if (!loggedIn) clearSyncPass();  // 登出即清隐藏输入框里的口令
   // 账号名全名展示（三进程统一，不脱敏）：账号段完整呈现，
@@ -3156,6 +3910,9 @@ function hostState(hostId) {
     if (st === 'connecting') best = st;
     else if (best === 'none') best = st;
   }
+  if (best !== 'connected' && pendingConnects.has(hostId)) {
+    return 'connecting';
+  }
   return best;
 }
 function relativeWhen(ts) {
@@ -3179,7 +3936,7 @@ function hostById(id) { return hosts.find((h) => h.id === id) || null; }
    「⏎」次级动作填入并执行。无会话/已断开先提示连接。 */
 function sendCommonCommand(cmd, run) {
   const sess = sessions.get(activeSessionId);
-  if (!sess || sess.exited) { toast(tx('commands_no_session')); return; }
+  if (!sess || sess.exited) { toast(tx('commands_no_session'), 'warn'); return; }
   post({ type: 'command_fill', session: sess.id,
          text: cmd.command, run: !!run });
   if (broadcastOn && !sess.broadcastReceive) {
@@ -3198,14 +3955,44 @@ function sendCommonCommand(cmd, run) {
   }
   if (!topOverlayId()) sess.term.focus();
 }
+/* 新增项进入动画去重：整表重渲染时只有新 key 播动画。
+   用首次出现时间窗而非布尔集：新建后紧随的二次重渲染
+   （activate/renderTabs 连发）不摘掉动画，旧项不重播。 */
+const seenItemKeys = new Map();  // key -> firstSeenAt
+function markEnter(el, key) {
+  const now = Date.now();
+  if (!seenItemKeys.has(key)) seenItemKeys.set(key, now);
+  if (now - seenItemKeys.get(key) < 220) el.classList.add('enter');
+}
 function renderCommands() {
   const list = $('cmd-list');
+  const keepScroll = list.scrollTop;
   list.textContent = '';
   $('cmd-empty').hidden = commands.length > 0;
   for (const cmd of commands) {
     const item = document.createElement('div');
     item.className = 'cmd-item';
     item.title = tx('commands_fill_title');
+    // 键盘可达（原 div 不可聚焦，图标轨「命令」聚焦它也是空转）：
+    // Enter/Space 填入，↑/↓ 在命令间移动。
+    item.tabIndex = 0;
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', 'false');
+    item.setAttribute('aria-label', tx('commands_item_aria',
+      { name: cmd.name, command: cmd.command }));
+    item.addEventListener('keydown', (ev) => {
+      if (ev.target !== item) return;
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        sendCommonCommand(cmd, false);
+      } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        const items = [...$('cmd-list').querySelectorAll('.cmd-item')];
+        const next = items[items.indexOf(item) +
+          (ev.key === 'ArrowDown' ? 1 : -1)];
+        if (next) next.focus();
+      }
+    });
     const main = document.createElement('div');
     main.className = 'main';
     const nm = document.createElement('div');
@@ -3216,17 +4003,20 @@ function renderCommands() {
     const run = document.createElement('button');
     run.className = 'btn cmd-run';
     run.type = 'button';
-    run.textContent = '⏎';
+    run.innerHTML = ICON_ENTER;
     run.title = tx('commands_run_title');
     run.setAttribute('aria-label', tx('commands_run_title'));
     run.addEventListener('click', (ev) => {
       ev.stopPropagation();
       sendCommonCommand(cmd, true);
     });
+    markEnter(item, 'cmd:' + (cmd.id || cmd.name + '|' + cmd.command));
     item.append(main, run);
     item.addEventListener('click', () => sendCommonCommand(cmd, false));
     list.appendChild(item);
   }
+  list.scrollTop = keepScroll;
+  requestAnimationFrame(() => updateListFade(list));
 }
 function cmdEditRow(cmd) {
   const row = document.createElement('div');
@@ -3242,22 +4032,22 @@ function cmdEditRow(cmd) {
   const mk = (label, title, fn) => {
     const b = document.createElement('button');
     b.className = 'btn'; b.type = 'button';
-    b.textContent = label; b.title = title;
+    b.innerHTML = label; b.title = title;
     b.setAttribute('aria-label', title);
     b.addEventListener('click', () => fn(row));
     return b;
   };
-  const up = mk('↑', tx('commands_move_up'), (r) => {
+  const up = mk(ICON_UP, tx('commands_move_up'), (r) => {
     if (r.previousElementSibling) {
       r.parentNode.insertBefore(r, r.previousElementSibling);
     }
   });
-  const down = mk('↓', tx('commands_move_down'), (r) => {
+  const down = mk(ICON_DOWN, tx('commands_move_down'), (r) => {
     if (r.nextElementSibling) {
       r.parentNode.insertBefore(r.nextElementSibling, r);
     }
   });
-  const del = mk('✕', tx('commands_delete'), (r) => r.remove());
+  const del = mk(ICON_X, tx('commands_delete'), (r) => r.remove());
   row.append(nm, cm, up, down, del);
   return row;
 }
@@ -3291,19 +4081,102 @@ function saveCommandsFromEditor() {
   post({ type: 'save_commands', commands_json: JSON.stringify(out) });
 }
 
+/* 搜索口径与主程序一致：空格分词、每词都须命中（AND），
+   命中片段逐词高亮。单词语义与此前完全相同。 */
+function queryTerms(query) {
+  return (query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+function hostHay(h) {
+  return [h.name, h.host, h.user, h.note, h.group, h.tags]
+    .filter(Boolean).join(' ').toLowerCase();
+}
+function hostMatches(h, terms) {
+  if (!terms.length) return true;
+  const hay = hostHay(h);
+  return terms.every((t) => hay.includes(t));
+}
+/* 相关性：名称前缀 > 名称全命中 > 其它字段；同档收藏/最近靠前
+   （与命令面板同口径）。仅搜索时排序，无搜索保持用户顺序。 */
+function hostRank(h, terms) {
+  const label = (h.name || h.host || '').toLowerCase();
+  if (terms.every((t) => label.includes(t))) {
+    return terms.some((t) => label.startsWith(t)) ? 0 : 1;
+  }
+  return 2;
+}
+function sortByRelevance(list, terms) {
+  return list.sort((a, b) => hostRank(a, terms) - hostRank(b, terms) ||
+    (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0) ||
+    (b.last_connected || 0) - (a.last_connected || 0));
+}
+/* 搜索输入：IME 组词中不重渲染（拼音串会让列表逐字闪烁/
+   误报无结果），上屏后一次渲染。终端 IME 守卫不在此列。 */
+function bindSearchInput(id, render) {
+  const el = $(id);
+  el.addEventListener('input', (ev) => {
+    if (!ev.isComposing) render();
+  });
+  el.addEventListener('compositionend', () => render());
+}
+/* 拖拽到滚动容器边缘自动滚动（页签横滚/主机/SFTP 纵滚），
+   否则长列表拖不到可视区外的位置。 */
+function dragAutoScroll(el, clientX, clientY) {
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  const edge = 28, step = 14;
+  if (el.scrollWidth > el.clientWidth) {
+    if (clientX < r.left + edge) el.scrollLeft -= step;
+    else if (clientX > r.right - edge) el.scrollLeft += step;
+  }
+  if (el.scrollHeight > el.clientHeight) {
+    if (clientY < r.top + edge) el.scrollTop -= step;
+    else if (clientY > r.bottom - edge) el.scrollTop += step;
+  }
+}
+
+/* 搜索命中高亮：把 text 中与各词匹配的片段包 <mark>，
+   其余走 textContent 节点（主机字段不拼 innerHTML）。 */
+function appendHighlighted(el, text, query) {
+  const terms = queryTerms(query)
+    .sort((a, b) => b.length - a.length);
+  if (!terms.length) { el.textContent = text; return; }
+  const lower = text.toLowerCase();
+  let i = 0;
+  for (;;) {
+    let at = -1, term = '';
+    for (const t of terms) {
+      const hit = lower.indexOf(t, i);
+      if (hit >= 0 && (at < 0 || hit < at ||
+          (hit === at && t.length > term.length))) {
+        at = hit; term = t;
+      }
+    }
+    if (at < 0) break;
+    if (at > i) el.appendChild(document.createTextNode(text.slice(i, at)));
+    const m = document.createElement('mark');
+    m.className = 'hl';
+    m.textContent = text.slice(at, at + term.length);
+    el.appendChild(m);
+    i = at + term.length;
+  }
+  if (i < text.length) {
+    el.appendChild(document.createTextNode(text.slice(i)));
+  }
+  if (!el.childNodes.length) el.textContent = text;
+}
+
 function renderHosts() {
-  const query = $('host-search').value.trim().toLowerCase();
+  const terms = queryTerms($('host-search').value);
+  const query = terms.join(' ');
   $('host-search-clear').classList.toggle('show', !!query);
   const list = $('host-list');
+  const keepScroll = list.scrollTop;  // 切页签/状态推送不丢滚动位置
   const focusedId = document.activeElement &&
     document.activeElement.dataset
     ? document.activeElement.dataset.hostId : null;
   list.textContent = '';
-  const visible = hosts.filter((h) => {
-    if (!query) return true;
-    return [h.name, h.host, h.user, h.note, h.group, h.tags]
-      .some((v) => (v || '').toLowerCase().includes(query));
-  });
+  const visible = hosts.filter((h) => hostMatches(h, terms));
+  if (terms.length) sortByRelevance(visible, terms);
   $('sidebar-empty').hidden = hosts.length !== 0;
   $('host-noresult').hidden = !(hosts.length && query && !visible.length);
   $('host-count').textContent = !hosts.length ? ''
@@ -3341,13 +4214,17 @@ function renderHosts() {
       });
     }
   }
+  const frag = document.createDocumentFragment();
   for (const group of groups) {
     const collapsed = group.key && collapsedGroups.has(group.key);
     if (group.title) {
-      const cap = document.createElement('div');
+      const cap = document.createElement('button');
+      cap.type = 'button';
       cap.className = 'host-group';
+      cap.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
       const arrow = document.createElement('span');
-      arrow.textContent = collapsed ? '▸' : '▾';
+      arrow.className = 'chev';
+      arrow.setAttribute('aria-hidden', 'true');
       const title = document.createElement('span');
       title.textContent = group.title;
       const cnt = document.createElement('span');
@@ -3357,15 +4234,19 @@ function renderHosts() {
       cap.addEventListener('click', () => {
         if (collapsedGroups.has(group.key)) collapsedGroups.delete(group.key);
         else collapsedGroups.add(group.key);
+        saveLayout();
         renderHosts();
         renderConfigTree();
       });
-      list.appendChild(cap);
+      frag.appendChild(cap);
     }
     if (!collapsed) {
-      for (const h of group.items) list.appendChild(hostItem(h));
+      for (const h of group.items) frag.appendChild(hostItem(h));
     }
   }
+  list.appendChild(frag);
+  list.scrollTop = keepScroll;
+  requestAnimationFrame(() => updateListFade(list));
   if (focusedId) {
     const el = list.querySelector('[data-host-id="' + focusedId + '"]');
     if (el && document.activeElement === document.body) el.focus();
@@ -3376,6 +4257,14 @@ function renderHosts() {
 }
 
 let draggingHostId = '';
+/* 主机拖拽只在同一视觉分区内成立（收藏/同分组/未分组）：
+   跨分区拖放改的是全局顺序、界面上纹丝不动，指示线等于
+   撒谎——跨分区不给落点（禁止光标即反馈）。 */
+function hostSectionKey(h) {
+  if (h.favorite) return '__fav';
+  const g = (h.group || '').trim();
+  return g ? 'g:' + g : '__all';
+}
 function clearHostDropIndicators() {
   for (const el of $('host-list').querySelectorAll('.host-item')) {
     el.classList.remove('dragging', 'drop-before', 'drop-after');
@@ -3384,6 +4273,7 @@ function clearHostDropIndicators() {
 
 function hostItem(h) {
   const item = document.createElement('div');
+  markEnter(item, 'host:' + h.id);
   item.className = 'host-item' + (h.id === selectedHostId ? ' selected' : '');
   item.dataset.hostId = h.id;
   item.tabIndex = 0;
@@ -3391,6 +4281,7 @@ function hostItem(h) {
   item.setAttribute('role', 'option');
   item.setAttribute('aria-selected', h.id === selectedHostId ? 'true' : 'false');
   const st = hostState(h.id);
+  if (pendingConnects.has(h.id)) item.setAttribute('aria-busy', 'true');
   item.setAttribute('aria-label',
     tx('host_aria', { name: h.name, state: stateLabel(st) }));
   item.title = h.name + '\n' +
@@ -3405,12 +4296,12 @@ function hostItem(h) {
   if (h.favorite) {
     const fav = document.createElement('span');
     fav.className = 'fav';
-    fav.textContent = '★';
+    fav.innerHTML = ICON_STAR;
     name.appendChild(fav);
   }
   const label = document.createElement('span');
   label.className = 'label';
-  label.textContent = h.name;
+  appendHighlighted(label, h.name, $('host-search').value);
   name.appendChild(label);
   if (h.last_connected) {
     const when = document.createElement('span');
@@ -3420,18 +4311,20 @@ function hostItem(h) {
   }
   const meta = document.createElement('div');
   meta.className = 'host-meta';
-  meta.textContent = (h.user ? h.user + '@' : '') + h.host +
+  const metaText = (h.user ? h.user + '@' : '') + h.host +
     (h.port && h.port !== 22 ? ':' + h.port : '');
-  meta.title = meta.textContent;
+  appendHighlighted(meta, metaText, $('host-search').value);
+  meta.title = metaText;
   item.appendChild(name);
   item.appendChild(meta);
   if (h.note || h.tags) {
     const note = document.createElement('div');
     note.className = 'host-note';
-    note.textContent = [h.note, h.tags ? '#' + h.tags.split(',')
+    const noteText = [h.note, h.tags ? '#' + h.tags.split(',')
       .map((t) => t.trim()).filter(Boolean).join(' #') : '']
       .filter(Boolean).join('  ');
-    note.title = note.textContent;
+    appendHighlighted(note, noteText, $('host-search').value);
+    note.title = noteText;
     item.appendChild(note);
   }
   const actions = document.createElement('div');
@@ -3439,6 +4332,9 @@ function hostItem(h) {
   const mkBtn = (text, cls, fn) => {
     const b = document.createElement('button');
     b.className = 'btn ' + cls;
+    // 只有选中主机的操作钮进 Tab 序（方向键选中即更新），
+    // 避免每台主机 3 个隐形按钮塞满焦点顺序。
+    b.tabIndex = h.id === selectedHostId ? 0 : -1;
     b.textContent = text;
     b.addEventListener('click', (ev) => { ev.stopPropagation(); fn(); });
     actions.appendChild(b);
@@ -3448,7 +4344,7 @@ function hostItem(h) {
   mkBtn(tx('delete'), 'danger', () => {
     askConfirm(tx('delete_host_title'),
       tx('delete_host_body', { name: h.name }),
-      () => post({ type: 'delete_host', id: h.id }));
+      () => post({ type: 'delete_host', id: h.id }), { danger: true });
   });
   item.appendChild(actions);
   item.addEventListener('click', (ev) => {
@@ -3472,14 +4368,19 @@ function hostItem(h) {
   });
   item.addEventListener('dragover', (ev) => {
     if (!draggingHostId || draggingHostId === h.id) return;
+    const src = hostById(draggingHostId);
+    if (!src || hostSectionKey(src) !== hostSectionKey(h)) return;
     ev.preventDefault();
     ev.dataTransfer.dropEffect = 'move';
+    dragAutoScroll($('host-list'), ev.clientX, ev.clientY);
     const rect = item.getBoundingClientRect();
     const before = (ev.clientY - rect.top) < rect.height / 2;
     item.classList.toggle('drop-before', before);
     item.classList.toggle('drop-after', !before);
   });
-  item.addEventListener('dragleave', () => {
+  item.addEventListener('dragleave', (ev) => {
+    // 移到子元素上也会触发 dragleave，relatedTarget 在内则不撤指示。
+    if (ev.relatedTarget && item.contains(ev.relatedTarget)) return;
     item.classList.remove('drop-before', 'drop-after');
   });
   item.addEventListener('drop', (ev) => {
@@ -3523,6 +4424,8 @@ function hostItem(h) {
         const el = $('host-list').querySelector(
           '[data-host-id="' + selectedHostId + '"]');
         if (el) el.focus();
+      } else if (ev.key === 'ArrowUp') {
+        $('host-search').focus();  // 顶部再上回搜索框（同选择页）
       }
     }
   });
@@ -3534,7 +4437,8 @@ function renderEmptyRecent() {
   const wrap = $('empty-recent');
   const row = $('empty-recent-row');
   row.textContent = '';
-  const recent = hosts.filter((h) => h.last_connected > 0).slice(0, 3);
+  const recent = hosts.filter((h) => h.last_connected > 0)
+    .sort((a, b) => b.last_connected - a.last_connected).slice(0, 3);
   wrap.classList.toggle('show', recent.length > 0);
   for (const h of recent) {
     const b = document.createElement('button');
@@ -3578,8 +4482,11 @@ function setHostAuthMode(mode) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-checked', active ? 'true' : 'false');
   }
+  // 未登录用本地版文案（不提同步上云，与 LOGIN_COPY_PAIRS 同口径）。
   const hintKey = hostAuthMode === 'key' ? 'auth_hint_key'
-    : (hostAuthMode === 'agent' ? 'auth_hint_agent' : 'auth_hint_password');
+    : (hostAuthMode === 'agent' ? 'auth_hint_agent'
+       : (syncInfo.logged_in ? 'auth_hint_password'
+                             : 'auth_hint_password_local'));
   $('f-auth-hint').dataset.i18n = hintKey;
   $('f-auth-hint').textContent = tx(hintKey);
   updateIdentityWarn();
@@ -3904,13 +4811,18 @@ function updateConfigPreview(v) {
 function renderConfigTree() {
   const list = $('config-host-list');
   if (!list) return;
-  const query = $('config-search').value.trim().toLowerCase();
+  const terms = queryTerms($('config-search').value);
+  const keepScroll = list.scrollTop;
   list.textContent = '';
-  $('config-host-count').textContent = hosts.length
-    ? tx('host_count', { n: hosts.length }) : '';
-  const visible = hosts.filter((h) => !query ||
-    [h.name, h.host, h.user, h.note, h.group, h.tags]
-      .some((x) => (x || '').toLowerCase().includes(query)));
+  const visible = hosts.filter((h) => hostMatches(h, terms));
+  if (terms.length) sortByRelevance(visible, terms);
+  $('config-host-count').textContent = !hosts.length ? ''
+    : (terms.length
+        ? tx('host_count_filtered',
+             { visible: visible.length, total: hosts.length })
+        : tx('host_count', { n: hosts.length }));
+  $('config-noresult').hidden =
+    !(hosts.length && terms.length && !visible.length);
   const sections = [];
   const favs = visible.filter((h) => h.favorite);
   if (favs.length) sections.push([tx('favorites'), favs]);
@@ -3928,7 +4840,8 @@ function renderConfigTree() {
     const cap = document.createElement('div');
     cap.className = 'host-group';
     const arrow = document.createElement('span');
-    arrow.textContent = '▾';
+    arrow.className = 'chev';
+    arrow.setAttribute('aria-hidden', 'true');
     const t = document.createElement('span');
     t.textContent = title;
     const cnt = document.createElement('span');
@@ -3949,28 +4862,30 @@ function renderConfigTree() {
       if (h.favorite) {
         const fav = document.createElement('span');
         fav.className = 'fav';
-        fav.textContent = '★';
+        fav.innerHTML = ICON_STAR;
         name.appendChild(fav);
       }
       const label = document.createElement('span');
       label.className = 'label';
-      label.textContent = h.name;
+      appendHighlighted(label, h.name, $('config-search').value);
       name.appendChild(label);
       const meta = document.createElement('div');
       meta.className = 'host-meta';
-      meta.textContent = (h.user ? h.user + '@' : '') + h.host +
-        (h.port && h.port !== 22 ? ':' + h.port : '');
+      appendHighlighted(meta, (h.user ? h.user + '@' : '') + h.host +
+        (h.port && h.port !== 22 ? ':' + h.port : ''),
+        $('config-search').value);
       item.append(name, meta);
       if (h.note) {
         const note = document.createElement('div');
         note.className = 'host-note';
-        note.textContent = h.note;
+        appendHighlighted(note, h.note, $('config-search').value);
         item.appendChild(note);
       }
       item.addEventListener('click', () => openHostDialog(h));
       list.appendChild(item);
     }
   }
+  list.scrollTop = keepScroll;
 }
 
 /* ---------------- 终端会话 ---------------- */
@@ -4097,11 +5012,32 @@ function textToB64(text) {
   return bytesToB64(new TextEncoder().encode(text));
 }
 
+function clearPendingConnect(hostId) {
+  const rec = pendingConnects.get(hostId);
+  if (!rec) return;
+  clearTimeout(rec.timer);
+  pendingConnects.delete(hostId);
+}
 function connectHost(hostId) {
+  // 连点防重：1.2s 内同主机重复连接多为误触双击（真要开
+  // 第二个会话稍等或用页签「复制会话」）；其后放行。
+  const pending = pendingConnects.get(hostId);
+  if (pending && Date.now() - pending.at < 1200) return;
   // 手动连接重置自动重连计数（新一轮人工介入）。
   reconnectState(hostId).attempts = 0;
   const dims = measureDims();
   post({ type: 'connect', host_id: hostId, cols: dims.cols, rows: dims.rows });
+  // 即时反馈：主机点转连接中，不等原生开好会话才有动静；
+  // session_opened/session_error/超时 10s 撤下。
+  clearPendingConnect(hostId);
+  pendingConnects.set(hostId, {
+    at: Date.now(),
+    timer: setTimeout(() => {
+      pendingConnects.delete(hostId);
+      renderHosts();
+    }, 10000),
+  });
+  renderHosts();
 }
 
 // 回滚总行数预算：clamp(40000/会话数, 2000, 10000)，新建
@@ -4196,6 +5132,7 @@ function createSession(msg) {
   const bar = document.createElement('div');
   bar.className = 'pane-bar';
   const barText = document.createElement('span');
+  barText.setAttribute('aria-live', 'polite');
   const btnReconnect = document.createElement('button');
   btnReconnect.className = 'btn primary';
   btnReconnect.textContent = tx('reconnect');
@@ -4206,6 +5143,18 @@ function createSession(msg) {
   bar.appendChild(btnReconnect);
   bar.appendChild(btnClose);
   pane.appendChild(bar);
+  // 连接中胶囊：首帧输出前就地反馈，输出/断开即撤（见
+  // output 与 session_exited 处理）；不挡指针与键盘输入。
+  const pill = document.createElement('div');
+  pill.className = 'connecting-pill';
+  const pillDot = document.createElement('span');
+  pillDot.className = 'dot connecting';
+  const pillText = document.createElement('span');
+  pillText.textContent = tx('state_connecting') +
+    (msg.title ? ' · ' + msg.title : '');
+  pill.setAttribute('aria-hidden', 'true');  // 状态栏已播报，避免重复
+  pill.append(pillDot, pillText);
+  pane.appendChild(pill);
   $('term-wrap').appendChild(pane);
 
   const preset = currentPreset();
@@ -4249,7 +5198,7 @@ function createSession(msg) {
   const hostRec = hostById(msg.host_id);
   const session = {
     id: msg.session, hostId: msg.host_id, title: msg.title,
-    kind: msg.kind || 'ssh', term, fit, search, pane, bar, barText,
+    kind: msg.kind || 'ssh', term, fit, search, pane, bar, barText, pill,
     exited: false, exitCode: null, gotOutput: false,
     hasActivity: false, connectedAt: 0, reconnectTimer: 0,
     readyAt: 0, outputTail: '',  // 认证后就绪信号（提示符近似）
@@ -4471,7 +5420,8 @@ function reorderSessionTabBy(id, dir) {
 
 function tabElement(opts) {
   const tab = document.createElement('div');
-  tab.className = 'tab' + (opts.active ? ' active' : '');
+  tab.className = 'tab' + (opts.active ? ' active' : '') +
+    (opts.fresh ? ' enter' : '');
   // roving tabindex：只有活动页签进 Tab 序，方向键在页签间移动。
   tab.tabIndex = opts.active ? 0 : -1;
   tab.dataset.tabKey = opts.tabKey || '';
@@ -4487,7 +5437,7 @@ function tabElement(opts) {
   close.className = 'close';
   close.type = 'button';
   close.tabIndex = -1;  // roving：关闭走 Delete 键/鼠标
-  close.textContent = '✕';
+  close.innerHTML = ICON_X;
   close.title = tx('close_tab');
   close.setAttribute('aria-label',
     tx('close_tab_named', { title: opts.label }));
@@ -4505,23 +5455,60 @@ function tabElement(opts) {
       ev.dataTransfer.setData('text/x-desktidy-tab',
         String(opts.sessionId));
       ev.dataTransfer.effectAllowed = 'move';
+      tab.classList.add('dragging');
     });
+    // 取消（Esc/拖出窗口）也要清干净指示与影子，顺序不变。
+    tab.addEventListener('dragend', clearTabDragIndicators);
     tab.addEventListener('dragover', (ev) => {
-      if ([...ev.dataTransfer.types].includes('text/x-desktidy-tab')) {
-        ev.preventDefault();
-        tab.classList.add('drag-over');
+      if (![...ev.dataTransfer.types].includes('text/x-desktidy-tab')) {
+        return;
       }
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      dragAutoScroll($('tab-scroll'), ev.clientX, ev.clientY);
+      // 落点分左右半：右半落到该页签之后（原先恒落之前，
+      // 拖向末尾永远进不了最后一位）。
+      const rect = tab.getBoundingClientRect();
+      const after = (ev.clientX - rect.left) > rect.width / 2;
+      tab.classList.toggle('drag-over', !after);
+      tab.classList.toggle('drag-after', after);
     });
-    tab.addEventListener('dragleave', () =>
-      tab.classList.remove('drag-over'));
+    tab.addEventListener('dragleave', (ev) => {
+      if (ev.relatedTarget && tab.contains(ev.relatedTarget)) return;
+      tab.classList.remove('drag-over', 'drag-after');
+    });
     tab.addEventListener('drop', (ev) => {
       ev.preventDefault();
-      tab.classList.remove('drag-over');
-      const fromId = Number(
-        ev.dataTransfer.getData('text/x-desktidy-tab'));
-      reorderSessionTab(fromId, opts.sessionId);
+      const rect = tab.getBoundingClientRect();
+      const after = (ev.clientX - rect.left) > rect.width / 2;
+      clearTabDragIndicators();
+      reorderSessionTab(
+        ev.dataTransfer.getData('text/x-desktidy-tab'),
+        opts.sessionId, after);
     });
     tab.addEventListener('dblclick', () => renameSessionTab(opts.sessionId));
+  } else {
+    // 配置/选择页签恒在会话之后：拖到它们身上 = 移到会话末尾。
+    tab.addEventListener('dragover', (ev) => {
+      if (![...ev.dataTransfer.types].includes('text/x-desktidy-tab')) {
+        return;
+      }
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      tab.classList.add('drag-over');
+    });
+    tab.addEventListener('dragleave', (ev) => {
+      if (ev.relatedTarget && tab.contains(ev.relatedTarget)) return;
+      tab.classList.remove('drag-over');
+    });
+    tab.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      clearTabDragIndicators();
+      reorderSessionTab(
+        ev.dataTransfer.getData('text/x-desktidy-tab'), null, true);
+    });
+  }
+  if (opts.sessionId !== undefined) {
     tab.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
       showTabMenu(opts.sessionId, ev.clientX, ev.clientY);
@@ -4578,6 +5565,13 @@ function renderTabs() {
   const focusedKey = focusedTab && scroll.contains(focusedTab)
     ? focusedTab.dataset.tabKey : null;
   scroll.textContent = '';
+  const now = Date.now();
+  const curTabKeys = new Set();
+  const freshTab = (key) => {
+    curTabKeys.add(key);
+    if (!seenTabKeys.has(key)) seenTabKeys.set(key, now);
+    return now - seenTabKeys.get(key) < 220;
+  };
   for (const s of sessions.values()) {
     const st = sessionState(s);
     scroll.appendChild(tabElement({
@@ -4593,6 +5587,7 @@ function renderTabs() {
         ? 'activity' : st,
       sessionId: s.id,
       tabKey: 'session:' + s.id,
+      fresh: freshTab('session:' + s.id),
       onActivate: () => activateSession(s.id),
       onClose: () => closeSession(s.id, false),
     }));
@@ -4601,6 +5596,7 @@ function renderTabs() {
     scroll.appendChild(tabElement({
       active: configActive,
       tabKey: 'config',
+      fresh: freshTab('config'),
       title: tx('config_tab'),
       label: tx('config_tab'),
       dotClass: '',
@@ -4612,12 +5608,16 @@ function renderTabs() {
     scroll.appendChild(tabElement({
       active: pickerActive,
       tabKey: 'picker',
+      fresh: freshTab('picker'),
       title: tx('new_tab_title'),
       label: tx('new_tab'),
       dotClass: '',
       onActivate: () => activatePicker(),
       onClose: () => closePicker(),
     }));
+  }
+  for (const key of [...seenTabKeys.keys()]) {
+    if (!curTabKeys.has(key)) seenTabKeys.delete(key);
   }
   scroll.scrollLeft = keepScroll;
   const focusKey = pendingTabFocusKey || focusedKey;
@@ -4631,6 +5631,7 @@ function renderTabs() {
       if (active && focusedKey) active.focus();
     }
   }
+  requestAnimationFrame(updateTabOverflow);
   document.body.classList.toggle('config-open', configActive);
   $('picker-pane').classList.toggle('show', pickerActive);
   $('config-pane').classList.toggle('show', configActive);
@@ -4641,6 +5642,40 @@ function renderTabs() {
 }
 
 // 把当前页签滚进可视区（键盘切换/新建时；手动滚动位置由 renderTabs 保留）。
+/* 页签溢出渐隐：只在真溢出且该侧还有页签时淡出，提示可横滚。 */
+function updateTabOverflow() {
+  const scroll = $('tab-scroll');
+  const max = scroll.scrollWidth - scroll.clientWidth;
+  scroll.classList.toggle('fade-l', max > 2 && scroll.scrollLeft > 2);
+  scroll.classList.toggle('fade-r',
+    max > 2 && scroll.scrollLeft < max - 2);
+}
+$('tab-scroll').addEventListener('scroll', updateTabOverflow);
+// 页签栏空白处也是落点（移到末尾）；标题栏拖拽在 .tab 外
+// 才触发 window_drag，与页签拖拽互不抢（既有口径）。
+$('tab-scroll').addEventListener('dragover', (ev) => {
+  if (ev.target !== $('tab-scroll') ||
+      ![...ev.dataTransfer.types].includes('text/x-desktidy-tab')) {
+    return;
+  }
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = 'move';
+  dragAutoScroll($('tab-scroll'), ev.clientX, ev.clientY);
+  $('tab-scroll').classList.add('drop-end');
+});
+$('tab-scroll').addEventListener('dragleave', (ev) => {
+  if (ev.relatedTarget &&
+      $('tab-scroll').contains(ev.relatedTarget)) return;
+  $('tab-scroll').classList.remove('drop-end');
+});
+$('tab-scroll').addEventListener('drop', (ev) => {
+  if (ev.target !== $('tab-scroll')) return;
+  ev.preventDefault();
+  clearTabDragIndicators();
+  reorderSessionTab(
+    ev.dataTransfer.getData('text/x-desktidy-tab'), null, true);
+});
+window.addEventListener('resize', updateTabOverflow);
 function revealActiveTab() {
   const scroll = $('tab-scroll');
   const el = scroll.querySelector('.tab.active');
@@ -4655,16 +5690,23 @@ function revealActiveTab() {
 
 function renderPickerList() {
   if (!pickerOpen) return;
-  const query = $('picker-search').value.trim().toLowerCase();
+  const terms = queryTerms($('picker-search').value);
+  const query = terms.join(' ');
   const list = $('picker-list');
+  const keepScroll = list.scrollTop;
   list.textContent = '';
-  const visible = hosts.filter((h) => {
-    if (!query) return true;
-    return [h.name, h.host, h.user, h.note, h.group, h.tags]
-      .some((v) => (v || '').toLowerCase().includes(query));
-  });
+  const visible = hosts.filter((h) => hostMatches(h, terms));
+  if (terms.length) sortByRelevance(visible, terms);
   $('picker-noresult').hidden =
     !(hosts.length && query && !visible.length);
+  // 无主机首用：搜索框无用武之地，隐藏并换引导文案，
+  // 焦点落快速连接（见 activatePicker）。
+  $('picker-search').hidden = !hosts.length;
+  const hint = $('picker-hint');
+  if (hint) {
+    hint.dataset.i18n = hosts.length ? 'picker_hint' : 'picker_hint_empty';
+    hint.textContent = tx(hint.dataset.i18n);
+  }
   for (const h of visible) {
     const st = hostState(h.id);
     const row = document.createElement('button');
@@ -4679,7 +5721,7 @@ function renderPickerList() {
     dot.title = stateLabel(st);
     const name = document.createElement('span');
     name.className = 'pname';
-    name.textContent = h.name;
+    appendHighlighted(name, h.name, $('picker-search').value);
     row.appendChild(dot);
     row.appendChild(name);
     if (h.last_connected) {
@@ -4690,8 +5732,9 @@ function renderPickerList() {
     }
     const meta = document.createElement('span');
     meta.className = 'pmeta';
-    meta.textContent = (h.user ? h.user + '@' : '') + h.host +
-      (h.port && h.port !== 22 ? ':' + h.port : '');
+    appendHighlighted(meta, (h.user ? h.user + '@' : '') + h.host +
+      (h.port && h.port !== 22 ? ':' + h.port : ''),
+      $('picker-search').value);
     row.appendChild(meta);
     row.addEventListener('click', () => {
       // 选主机即以新会话页签取代选择页签（连接失败可再点「+」）。
@@ -4701,6 +5744,7 @@ function renderPickerList() {
     });
     list.appendChild(row);
   }
+  list.scrollTop = keepScroll;
 }
 
 function activatePicker() {
@@ -4709,7 +5753,8 @@ function activatePicker() {
   for (const s of sessions.values()) s.pane.classList.remove('active');
   renderTabs();
   revealActiveTab();
-  const search = $('picker-search');
+  const search = hosts.length ? $('picker-search')
+    : $('picker-quick-input');
   search.focus();
   search.select();
 }
@@ -4776,6 +5821,9 @@ function activateSession(id) {
   }
   renderTabs();
   revealActiveTab();
+  if (!$('sftp-panel').classList.contains('show')) {
+    setRailActive('rail-hosts');
+  }
   const s = sessions.get(id);
   if (s) {
     requestAnimationFrame(() => {
@@ -4831,7 +5879,11 @@ function closeSession(id, alreadyExited) {
 
 // 页签栏固定件接线（静态 DOM，只绑一次，不随 renderTabs 重建丢焦点）。
 $('btn-toggle-sidebar').addEventListener('click', () => {
+  // ≤700 侧栏被媒体查询强制隐藏：切换只会污染大窗的
+  // 持久化收起状态，改走命令面板找主机。
+  if (window.innerWidth <= 700) { openPalette(); return; }
   document.body.classList.toggle('sidebar-collapsed');
+  saveLayout();
   renderTabs();
   const active = sessions.get(activeSessionId);
   if (active && !pickerActive) {
@@ -4839,7 +5891,7 @@ $('btn-toggle-sidebar').addEventListener('click', () => {
   }
 });
 $('btn-new-tab').addEventListener('click', openNewTab);
-$('picker-search').addEventListener('input', renderPickerList);
+bindSearchInput('picker-search', renderPickerList);
 $('picker-search').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') {
     ev.preventDefault();
@@ -4849,7 +5901,20 @@ $('picker-search').addEventListener('keydown', (ev) => {
     ev.preventDefault();
     $('picker-search').value = '';
     renderPickerList();
+  } else if (ev.key === 'ArrowDown') {
+    const first = $('picker-list').querySelector('.picker-host');
+    if (first) { ev.preventDefault(); first.focus(); }
   }
+});
+$('picker-list').addEventListener('keydown', (ev) => {
+  if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+  const rows = [...$('picker-list').querySelectorAll('.picker-host')];
+  const idx = rows.indexOf(document.activeElement);
+  if (idx < 0) return;
+  ev.preventDefault();
+  const next = rows[idx + (ev.key === 'ArrowDown' ? 1 : -1)];
+  if (next) next.focus();
+  else if (ev.key === 'ArrowUp') $('picker-search').focus();
 });
 $('btn-picker-add').addEventListener('click', () => openHostDialog(null));
 
@@ -4863,12 +5928,16 @@ function updateStatus() {
       tx(configActive ? 'config_tab'
         : pickerActive ? 'new_tab' : 'state_none');
     $('status-dims').textContent = '';
+    $('status-dims').title = '';
   } else {
     const st = sessionState(s);
     dot.className = 'dot ' + st;
     $('status-text').textContent =
       tx('status_title_state', { title: s.title, state: stateLabel(st) });
+    $('status-text').title = $('status-text').textContent;
     $('status-dims').textContent = s.term.cols + ' × ' + s.term.rows;
+    $('status-dims').title = tx('dims_title',
+      { cols: s.term.cols, rows: s.term.rows });
   }
   // 文件面板也可从左侧选中主机打开，不随会话状态禁用。
 }
@@ -4960,6 +6029,7 @@ window.__deskterm = (msg) => {
       offerWorkspaceRestore();
       break;
     case 'session_opened':
+      clearPendingConnect(msg.host_id);
       createSession(msg);
       persistWorkspace();
       break;
@@ -5004,6 +6074,7 @@ window.__deskterm = (msg) => {
         }
         if (!s.gotOutput) {  // 连接中 → 已连接，刷新状态点
           s.gotOutput = true;
+          if (s.pill) s.pill.hidden = true;
           s.connectedAt = Date.now();
           renderTabs();
           renderHosts();
@@ -5026,7 +6097,10 @@ window.__deskterm = (msg) => {
       if (s) {
         s.exited = true;
         s.exitCode = msg.exit_code;
-        s.barText.textContent = tx('session_exited', { code: msg.exit_code });
+        if (s.pill) s.pill.hidden = true;
+        s.barText.textContent = tx('session_exited',
+          { code: msg.exit_code }) +
+          (msg.exit_code ? tx('session_exited_hint') : '');
         s.bar.classList.add('show');
         renderTabs();
         renderHosts();
@@ -5038,13 +6112,18 @@ window.__deskterm = (msg) => {
       const s = sessions.get(msg.session);
       if (s && !s.broadcastBlocked) {
         s.broadcastBlocked = true;
-        toast(tx('broadcast_blocked', { title: s.title }));
+        toast(tx('broadcast_blocked', { title: s.title }), 'warn');
         renderTabs();
       }
       break;
     }
     case 'session_error':
-      toast(msg.message || tx('connect_failed'));
+      // 失败回滚：撤掉全部待连接标记，主机点不假装还在连。
+      for (const id of [...pendingConnects.keys()]) {
+        clearPendingConnect(id);
+      }
+      renderHosts();
+      toast(msg.message || tx('connect_failed'), 'error');
       break;
     case 'form_error': {
       const el = $('form-error');
@@ -5098,7 +6177,7 @@ window.__deskterm = (msg) => {
       break;
     case 'keygen_failed':
       $('btn-generate-key').disabled = false;
-      toast(msg.message || '');
+      toast(msg.message || tx('keygen_failed'), 'error');
       break;
     case 'public_key':
       if (msg.public_key) {
@@ -5110,7 +6189,8 @@ window.__deskterm = (msg) => {
       renderKnownHosts(msg.names || []);
       break;
     case 'known_host_removed':
-      toast(msg.message || '');
+      toast(msg.message || (msg.ok ? '' : tx('known_host_remove_failed')),
+            msg.ok ? 'info' : 'error');
       post({ type: 'known_hosts_list' });
       break;
     case 'identity_picked':
@@ -5195,9 +6275,10 @@ window.__deskterm = (msg) => {
       break;
     }
     case 'sftp_local_list':
+      sftpState.localLoaded = true;
       sftpState.localDir = msg.dir || sftpState.localDir;
       sftpState.localEntries = msg.entries || [];
-      if (msg.error) sftpError(msg.error);
+      if (msg.error) sftpError(msg.error, 'local');
       renderLocalList();
       break;
     case 'sftp_done':
@@ -5218,7 +6299,7 @@ window.__deskterm = (msg) => {
           remote_path: msg.remote_path, local_dir: msg.local_dir,
           size: msg.size || 0, mtime: msg.mtime || '',
           confirmed_overwrite: true,
-        }));
+        }), { danger: true });
       break;
     case 'sftp_external_drop': {
       // Explorer 拖放：同名确认后上传（与面板内上传同口径）。
@@ -5232,6 +6313,7 @@ window.__deskterm = (msg) => {
       sftpState.loading = false;
       $('sftp-loading').hidden = true;
       $('sftp-list').classList.remove('loading');
+      $('sftp-list').removeAttribute('aria-busy');
       sftpError(msg.message || '');
       break;
     case 'toast': {
@@ -5261,6 +6343,7 @@ const sftpState = {
   nameCallback: null,
   // 左栏本地
   localDir: '', localEntries: [], localSortKey: 'name', localSortAsc: true,
+  localLoaded: false,
   selectedLocal: null, selectedRemote: null,
 };
 function localJoin(dir, name) {
@@ -5274,8 +6357,20 @@ function localParent(path) {
   return i === 2 && p[1] === ':' ? p.slice(0, 3) : p.slice(0, i);
 }
 function sftpLocalList(dir) {
+  // 本地栏与远程同口径：有旧列表时变淡不可点+aria-busy，
+  // 首载走骨架不叠加变淡。原先本地导航毫无反馈、可连点。
+  const list = $('sftp-local-list');
+  list.setAttribute('aria-busy', 'true');
+  if (sftpState.localEntries.length) list.classList.add('loading');
   post({ type: 'sftp_local_list',
          dir: dir === undefined ? sftpState.localDir : dir });
+}
+/* 变更类操作（新建/重命名/删除）发出即给远程栏待处理态，
+   完成刷新列表时撤；失败由 sftpError 明示，不假装已生效。 */
+function sftpMutate(obj) {
+  $('sftp-list').classList.add('loading');
+  $('sftp-list').setAttribute('aria-busy', 'true');
+  post(obj);
 }
 function sortedEntries(entries, key, asc) {
   return [...entries].sort((a, b) => {
@@ -5287,10 +6382,37 @@ function sortedEntries(entries, key, asc) {
     return asc ? cmp : -cmp;
   });
 }
+/* 骨架占位行（首载无旧列表时）：占行高防跳位，纯装饰。 */
+function renderSkel(list) {
+  list.textContent = '';
+  const widths = ['46%', '62%', '38%', '55%', '42%', '58%'];
+  for (const w of widths) {
+    const row = document.createElement('div');
+    row.className = 'skel-row';
+    row.setAttribute('aria-hidden', 'true');
+    const ic = document.createElement('i');
+    ic.className = 'sk-ic';
+    const nm = document.createElement('i');
+    nm.className = 'sk-nm';
+    nm.style.width = w;
+    const sz = document.createElement('i');
+    sz.className = 'sk-sz';
+    row.append(ic, nm, sz);
+    list.appendChild(row);
+  }
+}
 function renderLocalList() {
-  $('sftp-local-path').value = sftpState.localDir;
+  updateSortHeads();
+  const pathInput = $('sftp-local-path');
+  pathInput.value = sftpState.localDir;
+  pathInput.title = sftpState.localDir;
+  // 长路径显示尾部（当前目录名在尾部），不截在盘符处。
+  pathInput.scrollLeft = pathInput.scrollWidth;
   $('sftp-local-sub').textContent = sftpState.localDir;
+  $('sftp-local-sub').title = sftpState.localDir;
   const list = $('sftp-local-list');
+  list.classList.remove('loading');
+  list.removeAttribute('aria-busy');
   list.textContent = '';
   const entries = sortedEntries(sftpState.localEntries,
                                 sftpState.localSortKey,
@@ -5311,8 +6433,8 @@ function renderLocalList() {
                     (!sftpState.selectedLocal && idx === 0)) ? 0 : -1;
     row.draggable = !e.is_dir;
     const ic = document.createElement('span');
-    ic.className = 'ic';
-    ic.textContent = e.is_dir ? '📁' : '📄';
+    ic.className = 'ic' + (e.is_dir ? ' dir' : '');
+    ic.innerHTML = sftpIcon(e.is_dir, false);
     const nm = document.createElement('span');
     nm.className = 'nm';
     nm.textContent = e.name;
@@ -5331,19 +6453,27 @@ function renderLocalList() {
       if (e.is_dir) sftpLocalList(localJoin(sftpState.localDir, e.name));
       else uploadSelectedLocal(e);
     });
+    if (e.is_dir) row.title = tx('sftp_folder_no_drag');
     row.addEventListener('dragstart', (ev) => {
       ev.dataTransfer.setData('text/x-desktidy-sftp-local', e.name);
       ev.dataTransfer.effectAllowed = 'copy';
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => {
+      row.classList.remove('dragging');
+      $('sftp-pane-remote').classList.remove('dragover');
     });
     frag.appendChild(row);
   });
   list.appendChild(frag);
-  $('sftp-local-empty').hidden = entries.length > 0;
+  // 首载未回前不误报「空目录」（骨架占位中）。
+  $('sftp-local-empty').hidden =
+    entries.length > 0 || !sftpState.localLoaded;
 }
 function uploadSelectedLocal(entry, localPathOverride) {
   const e = entry || sftpState.localEntries.find(
     (x) => x.name === sftpState.selectedLocal);
-  if (!e || e.is_dir) { toast(tx('sftp_select_local')); return; }
+  if (!e || e.is_dir) { toast(tx('sftp_select_local'), 'warn'); return; }
   const remoteSame = sftpState.entries.find((x) => x.name === e.name);
   const go = (confirmed) => post({
     type: 'sftp_upload_local', host_id: sftpState.hostId,
@@ -5357,7 +6487,7 @@ function uploadSelectedLocal(entry, localPathOverride) {
   if (remoteSame && !remoteSame.is_dir) {
     askConfirm(tx('sftp_title'),
                tx('sftp_overwrite_remote', { name: e.name }),
-               () => go(true));
+               () => go(true), { danger: true });
   } else {
     go(false);
   }
@@ -5365,7 +6495,7 @@ function uploadSelectedLocal(entry, localPathOverride) {
 function downloadSelectedRemote(entry) {
   const e = entry || sftpState.entries.find(
     (x) => x.name === sftpState.selectedRemote);
-  if (!e || e.is_dir) { toast(tx('sftp_select_remote')); return; }
+  if (!e || e.is_dir) { toast(tx('sftp_select_remote'), 'warn'); return; }
   const localSame = sftpState.localEntries.find((x) => x.name === e.name);
   const partSame = sftpState.localEntries.find(
     (x) => x.name === e.name + '.part');
@@ -5380,7 +6510,7 @@ function downloadSelectedRemote(entry) {
   if ((localSame && !localSame.is_dir) || partSame) {
     askConfirm(tx('sftp_title'),
                tx('sftp_overwrite_local', { name: e.name }),
-               () => go(true));
+               () => go(true), { danger: true });
   } else {
     go(false);
   }
@@ -5391,13 +6521,25 @@ function sftpHostName() {
 }
 function fmtSize(n) {
   if (n < 1024) return n + ' B';
-  const units = ['KB', 'MB', 'GB', 'TB'];
+  const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
   let v = n;
-  for (const u of units) {
+  for (let i = 0; i < units.length; i++) {
     v /= 1024;
-    if (v < 1024) return v.toFixed(v >= 100 ? 0 : 1) + ' ' + u;
+    // 1023.95KB 显示成「1024 KB」是边界跳字：进位到下一单位。
+    if (v < 1023.5 || i === units.length - 1) {
+      return v.toFixed(v >= 100 ? 0 : 1) + ' ' + units[i];
+    }
   }
   return v.toFixed(1) + ' PB';
+}
+/* 传输时长 m:ss / h:mm:ss（原「125s」长传输不可读）。 */
+function fmtDur(secs) {
+  secs = Math.max(0, Math.round(secs));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const sec = String(secs % 60).padStart(2, '0');
+  return h ? h + ':' + String(m).padStart(2, '0') + ':' + sec
+           : m + ':' + sec;
 }
 function remoteJoin(dir, name) {
   if (!dir || dir === '.') return name;
@@ -5409,9 +6551,42 @@ function remoteParent(path) {
   if (i < 0) return '.';
   return i === 0 ? '/' : p.slice(0, i);
 }
-function sftpError(message) {
+/* SFTP 行图标：线型 SVG 与主程序图标语言同源（不用 emoji 文件夹）。 */
+function sftpIcon(isDir, isLink) {
+  if (isDir) return '<svg viewBox="0 0 24 24" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">' +
+    '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.6" stroke-linejoin="round">' +
+    '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>' +
+    (isLink ? '<path d="M9.5 15.5 14.5 10.5M11 10h3.5v3.5"/>' : '') +
+    '</svg>';
+}
+function sftpError(message, retry) {
+  // retry: 'remote' | 'local' | null。本地栏错误原来也给远程
+  // 刷新按钮（点了刷错栏）；截断提示不是错误，不给重试与下一步。
   const el = $('sftp-error');
-  el.textContent = message || '';
+  el.textContent = '';
+  if (message) {
+    const text = document.createElement('span');
+    text.textContent = message;
+    el.appendChild(text);
+    if (retry !== null) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.textContent = tx('sftp_refresh');
+      btn.addEventListener('click', () => {
+        if (retry === 'local') sftpLocalList();
+        else sftpList(sftpState.dir, true);
+      });
+      el.appendChild(btn);
+      const hint = document.createElement('span');
+      hint.className = 'ehint';
+      hint.textContent = tx('sftp_error_hint');
+      el.appendChild(hint);
+    }
+  }
   el.classList.toggle('show', !!message);
 }
 function sftpList(dir, force) {
@@ -5420,8 +6595,11 @@ function sftpList(dir, force) {
   sftpError('');
   $('sftp-loading').hidden = false;
   $('sftp-empty').hidden = true;
-  // 旧列表保留但变淡不可点：明确「正在加载」而非卡死/空白。
+  // 旧列表保留但变淡不可点：明确「正在加载」而非卡死/空白；
+  // 首载无旧列表时骨架占位防跳位。
   $('sftp-list').classList.add('loading');
+  $('sftp-list').setAttribute('aria-busy', 'true');
+  if (!sftpState.entries.length) renderSkel($('sftp-list'));
   post({ type: 'sftp_list', host_id: sftpState.hostId,
          remote_path: dir === undefined ? sftpState.dir : dir,
          force: !!force });
@@ -5466,12 +6644,42 @@ function renderSftpCrumbs() {
     acc += '/' + part;
     mk(part, acc);
   }
-  $('sftp-path').value = sftpState.dir;
+  const pathInput = $('sftp-path');
+  pathInput.value = sftpState.dir;
+  pathInput.title = sftpState.dir;
+  pathInput.scrollLeft = pathInput.scrollWidth;
   $('sftp-host').textContent = sftpHostName();
+  $('sftp-host').title = sftpHostName();
   $('sftp-remote-sub').textContent = sftpState.dir;
+  $('sftp-remote-sub').title = sftpState.dir;
+  // 面包屑长路径滚到尾部（当前目录可见）。
+  box.scrollLeft = box.scrollWidth;
 }
 let sftpRenderGen = 0;
+/* 表头排序指示：当前列提亮+方向箭头，aria-label 说明当前
+   排序与点击后果（原先无任何指示，只能靠行序猜）。 */
+function updateSortHeads() {
+  const paint = (btn, key, curKey, asc) => {
+    if (!btn) return;
+    const on = key === curKey;
+    btn.classList.toggle('sorted', on);
+    btn.dataset.arrow = on ? (asc ? ' ↑' : ' ↓') : '';
+    const col = tx(btn.getAttribute('data-i18n'));
+    btn.setAttribute('aria-label', tx(
+      on ? (asc ? 'sort_aria_asc' : 'sort_aria_desc')
+         : 'sort_aria_none', { col }));
+  };
+  paint($('sftp-sort-name'), 'name', sftpState.sortKey, sftpState.sortAsc);
+  paint($('sftp-sort-size'), 'size', sftpState.sortKey, sftpState.sortAsc);
+  paint($('sftp-sort-mtime'), 'mtime', sftpState.sortKey,
+        sftpState.sortAsc);
+  document.querySelectorAll('[data-sort-local]').forEach((btn) => {
+    paint(btn, btn.dataset.sortLocal, sftpState.localSortKey,
+          sftpState.localSortAsc);
+  });
+}
 function renderSftpList() {
+  updateSortHeads();
   renderSftpCrumbs();
   const list = $('sftp-list');
   list.textContent = '';
@@ -5493,7 +6701,9 @@ function renderSftpList() {
     row.tabIndex = (sftpState.selectedRemote === e.name ||
                     (!sftpState.selectedRemote && idx === 0)) ? 0 : -1;
     row.draggable = !e.is_dir;
-    row.title = e.perms + (e.is_link ? ' → ' + e.link_target : '');
+    row.title = (e.perms || '') +
+      (e.is_link ? ' → ' + e.link_target : '') +
+      (e.is_dir ? ' · ' + tx('sftp_folder_no_drag') : '');
     row.addEventListener('click', () => {
       sftpState.selectedRemote = e.name;
       updateSftpSelection();
@@ -5501,10 +6711,15 @@ function renderSftpList() {
     row.addEventListener('dragstart', (ev) => {
       ev.dataTransfer.setData('text/x-desktidy-sftp-remote', e.name);
       ev.dataTransfer.effectAllowed = 'copy';
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => {
+      row.classList.remove('dragging');
+      $('sftp-pane-local').classList.remove('dragover');
     });
     const ic = document.createElement('span');
-    ic.className = 'ic';
-    ic.textContent = e.is_dir ? '📁' : (e.is_link ? '🔗' : '📄');
+    ic.className = 'ic' + (e.is_dir ? ' dir' : '');
+    ic.innerHTML = sftpIcon(e.is_dir, e.is_link);
     const nm = document.createElement('span');
     nm.className = 'nm';
     nm.textContent = e.name;
@@ -5536,15 +6751,17 @@ function renderSftpList() {
       mkBtn(tx('sftp_download'), () => downloadSelectedRemote(e));
     }
     mkBtn(tx('sftp_rename'), () => sftpAskName(
-      tx('sftp_rename_title'), e.name, (name) => post({
+      tx('sftp_rename_title'), e.name, (name) => sftpMutate({
         type: 'sftp_rename', host_id: sftpState.hostId,
         remote_path: full,
         remote_path2: remoteJoin(sftpState.dir, name) })));
     mkBtn(tx('sftp_delete'), () => askConfirm(
       tx('sftp_delete_title'),
       tx('sftp_delete_body', { name: e.name }),
-      () => post({ type: 'sftp_remove', host_id: sftpState.hostId,
-                   remote_path: full, is_dir: e.is_dir })));
+      () => sftpMutate({ type: 'sftp_remove',
+                   host_id: sftpState.hostId,
+                   remote_path: full, is_dir: e.is_dir }),
+      { danger: true }));
     row.append(ic, nm, sz, mt, acts);
     row.addEventListener('dblclick', () => {
       if (e.is_dir || e.is_link) sftpList(full);
@@ -5602,60 +6819,148 @@ function sftpAskName(title, initial, callback) {
   openOverlay('sftp-name-dialog', 'sftp-name-input');
   $('sftp-name-input').select();
 }
+/* 传输记录原地更新：原生进度每 250ms 一推，原先整表重建 DOM，
+   不定进度动画每推重置（滑块永远走不完）、确定进度 width 过渡
+   无从发生、失败任务的重试按钮焦点被周期性销毁。改为每任务
+   一行常驻、只改文字/宽度/class；状态文案在渲染时按当前语言
+   拼（detail 只存语言无关的数字段），切语言重渲染不串话。 */
+let sftpJobsClearEl = null;
+function jobStatusText(job) {
+  switch (job.state) {
+    case 'queued': return tx('sftp_job_queued');
+    case 'running':
+      return job.detail
+        ? (job.detailRunning
+            ? tx('sftp_job_running') + ' \u00b7 ' + job.detail
+            : job.detail)
+        : tx('sftp_job_running');
+    case 'done':
+      return tx('sftp_job_done') +
+        (job.detail ? ' \u00b7 ' + job.detail : '');
+    case 'failed':
+      return tx('sftp_job_failed') +
+        (job.percent >= 0 && job.percent < 100
+          ? ' \u00b7 ' + job.percent + '%' : '');
+    case 'cancelled': return tx('sftp_job_cancelled');
+    default: return '';
+  }
+}
 function renderSftpJobs() {
   const box = $('sftp-transfers');
-  box.textContent = '';
   let active = false;
+  let finished = 0;
   for (const job of sftpState.jobs.values()) {
     if (job.state === 'queued' || job.state === 'running') active = true;
-    const el = document.createElement('div');
-    el.className = 'sftp-job';
-    const line = document.createElement('div');
-    line.className = 'jl';
-    const nm = document.createElement('span');
-    nm.className = 'jn';
-    nm.textContent = job.label;
-    nm.title = job.label;
-    const st = document.createElement('span');
-    st.className = 'js';
-    st.textContent = job.statusText;
-    line.append(nm, st);
-    if (job.state === 'failed' && job.kind === 'upload' && job.local) {
+    if (job.state === 'done' || job.state === 'cancelled') finished++;
+    if (!job.el) {
+      const el = document.createElement('div');
+      el.className = 'sftp-job';
+      const line = document.createElement('div');
+      line.className = 'jl';
+      const nm = document.createElement('span');
+      nm.className = 'jn';
+      const st = document.createElement('span');
+      st.className = 'js';
       const retry = document.createElement('button');
       retry.type = 'button';
-      retry.textContent = tx('sftp_retry');
       retry.addEventListener('click', () => {
         job.state = 'queued';
-        job.statusText = tx('sftp_job_queued');
+        job.detail = '';
+        job.error = '';
+        job.percent = -1;
         renderSftpJobs();
         post({ type: 'sftp_retry_upload', host_id: sftpState.hostId,
                remote_path: job.remote, local_path: job.local });
       });
-      line.appendChild(retry);
-    }
-    el.appendChild(line);
-    if (job.state === 'running' || job.state === 'queued') {
+      line.append(nm, st, retry);
       const bar = document.createElement('div');
-      bar.className = 'bar' + (job.percent < 0 ? ' indet' : '');
+      bar.className = 'bar';
+      bar.setAttribute('role', 'progressbar');
       const fill = document.createElement('i');
-      if (job.percent >= 0) fill.style.width = job.percent + '%';
       bar.appendChild(fill);
-      el.appendChild(bar);
-    }
-    if (job.error) {
       const err = document.createElement('div');
       err.className = 'jerr';
-      err.textContent = job.error;
-      el.appendChild(err);
+      const hint = document.createElement('div');
+      hint.className = 'jhint';
+      el.append(line, bar, err, hint);
+      Object.assign(job, { el, elName: nm, elStatus: st,
+        elRetry: retry, elBar: bar, elFill: fill,
+        elErr: err, elHint: hint });
     }
-    box.appendChild(el);
+    if (job.el.parentNode !== box) box.appendChild(job.el);
+    const label = tx(job.kind === 'upload' ? 'sftp_upload_label'
+                                           : 'sftp_download_label',
+                     { name: job.name });
+    if (job.elName.textContent !== label) {
+      job.elName.textContent = label;
+      job.elName.title = label;
+      job.elBar.setAttribute('aria-label', label);
+    }
+    const status = jobStatusText(job);
+    if (job.elStatus.textContent !== status) {
+      job.elStatus.textContent = status;
+    }
+    job.elStatus.dataset.state = job.state;
+    const showBar = job.state === 'running' || job.state === 'queued';
+    job.elBar.hidden = !showBar;
+    if (showBar) {
+      job.elBar.classList.toggle('indet', job.percent < 0);
+      if (job.percent >= 0) {
+        job.elFill.style.width = job.percent + '%';
+        job.elBar.setAttribute('aria-valuenow', String(job.percent));
+        job.elBar.setAttribute('aria-valuemin', '0');
+        job.elBar.setAttribute('aria-valuemax', '100');
+      } else {
+        job.elFill.style.width = '';
+        job.elBar.removeAttribute('aria-valuenow');
+      }
+    }
+    job.elRetry.hidden =
+      !(job.state === 'failed' && job.kind === 'upload' && job.local);
+    if (!job.elRetry.hidden) job.elRetry.textContent = tx('sftp_retry');
+    job.elErr.hidden = !job.error;
+    if (job.error && job.elErr.textContent !== job.error) {
+      job.elErr.textContent = job.error;
+    }
+    // 下载失败无原生重试语义（不擅自拼覆盖重投）：明示再次
+    // 下载同一文件可断点续传，下一步不靠猜。
+    const showHint = job.state === 'failed' && job.kind === 'download';
+    job.elHint.hidden = !showHint;
+    if (showHint) job.elHint.textContent = tx('sftp_download_retry_hint');
+  }
+  // 已完成/已取消记录不再无限堆积占面板：给清除入口
+  // （失败记录保留，重试/续传提示还在上面）。
+  if (finished > 0) {
+    if (!sftpJobsClearEl) {
+      sftpJobsClearEl = document.createElement('div');
+      sftpJobsClearEl.id = 'sftp-jobs-clear';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        for (const [id, job] of [...sftpState.jobs]) {
+          if (job.state === 'done' || job.state === 'cancelled') {
+            if (job.el) job.el.remove();
+            sftpState.jobs.delete(id);
+          }
+        }
+        renderSftpJobs();
+      });
+      sftpJobsClearEl.appendChild(btn);
+    }
+    sftpJobsClearEl.firstChild.textContent = tx('sftp_clear_done');
+    if (sftpJobsClearEl.parentNode !== box) {
+      box.insertBefore(sftpJobsClearEl, box.firstChild);
+    }
+    sftpJobsClearEl.hidden = false;
+  } else if (sftpJobsClearEl) {
+    sftpJobsClearEl.hidden = true;
   }
   $('btn-sftp-cancel').hidden = !active;
 }
 function openSftpPanel() {
   const sess = sessions.get(activeSessionId);
   const hostId = (sess && sess.hostId) || selectedHostId;
-  if (!hostId) { toast(tx('sftp_no_host')); return; }
+  if (!hostId) { toast(tx('sftp_no_host'), 'warn'); return false; }
   if (sftpState.hostId !== hostId) {
     sftpState.hostId = hostId;
     sftpState.dir = '';
@@ -5665,12 +6970,21 @@ function openSftpPanel() {
   renderSftpBookmarks();
   renderSftpList();
   renderLocalList();
+  if (!sftpState.localLoaded) renderSkel($('sftp-local-list'));
   sftpLocalList();
   sftpList(sftpState.dir);
+  return true;
 }
 function closeSftpPanel() {
+  const wasOpen = $('sftp-panel').classList.contains('show');
   $('sftp-panel').classList.remove('show');
   post({ type: 'sftp_panel_closed' });
+  if (wasOpen) {
+    setRailActive('rail-hosts');
+    // 焦点回终端，不丢在已隐藏的面板里。
+    const sess = sessions.get(activeSessionId);
+    if (sess && !pickerActive && !configActive) sess.term.focus();
+  }
 }
 function onSftpDone(msg) {
   if (msg.kind === 'list') {
@@ -5682,10 +6996,11 @@ function onSftpDone(msg) {
     sftpState.loading = false;
     $('sftp-loading').hidden = true;
     $('sftp-list').classList.remove('loading');
+    $('sftp-list').removeAttribute('aria-busy');
     if (msg.ok) {
       sftpState.dir = msg.cwd || sftpState.dir;
       sftpState.entries = msg.entries || [];
-      sftpError(msg.truncated ? tx('sftp_list_truncated') : '');
+      sftpError(msg.truncated ? tx('sftp_list_truncated') : '', null);
       renderSftpList();
     } else if (!msg.cancelled) {
       sftpError(msg.error || tx('sftp_job_failed'));
@@ -5693,11 +7008,19 @@ function onSftpDone(msg) {
     }
     return;
   }
+  $('sftp-list').removeAttribute('aria-busy');
+  if (!$('sftp-panel').classList.contains('show')) {
+    $('sftp-list').classList.remove('loading');
+  }
   const job = sftpState.jobs.get(msg.id);
   if (job) {
     job.state = msg.ok ? 'done' : (msg.cancelled ? 'cancelled' : 'failed');
-    job.statusText = msg.ok ? tx('sftp_job_done')
-      : (msg.cancelled ? tx('sftp_job_cancelled') : tx('sftp_job_failed'));
+    // 完成保留最终大小/耗时（原先只剩「完成」二字）；小文件
+    // 可能在首个进度推送前完成，无实测数据则不编造。
+    job.detail = (msg.ok && job.total > 0)
+      ? fmtSize(job.total) +
+        (job.elapsedMs > 0 ? ' \u00b7 ' + fmtDur(job.elapsedMs / 1000) : '')
+      : '';
     job.error = msg.ok ? '' : (msg.error || '');
     if (msg.local_path) job.local = msg.local_path;
     job.percent = msg.ok ? 100 : job.percent;
@@ -5721,13 +7044,11 @@ function onSftpQueued(msg) {
   if (msg.kind !== 'upload' && msg.kind !== 'download') return;
   const base = (msg.remote_path || '').split('/').filter(Boolean).pop() || '';
   sftpState.jobs.set(msg.id, {
-    kind: msg.kind,
-    label: tx(msg.kind === 'upload' ? 'sftp_upload_label'
-                                    : 'sftp_download_label',
-              { name: base }),
+    kind: msg.kind, name: base,
     remote: msg.remote_path || '', local: msg.local_path || '',
-    state: 'queued', statusText: tx('sftp_job_queued'),
-    percent: -1, error: '',
+    state: 'queued', detail: '', detailRunning: false,
+    percent: -1, error: '', total: 0, elapsedMs: 0,
+    lastBytes: -1, lastAt: 0, rate: 0,
   });
   renderSftpJobs();
 }
@@ -5735,18 +7056,45 @@ function onSftpProgress(msg) {
   const job = sftpState.jobs.get(msg.id);
   if (!job) return;
   job.state = 'running';
-  const secs = Math.round((msg.elapsed_ms || 0) / 1000);
+  job.elapsedMs = msg.elapsed_ms || 0;
+  if (msg.total_bytes > 0) job.total = msg.total_bytes;
+  const dur = fmtDur(job.elapsedMs / 1000);
   if (msg.done_bytes >= 0 && msg.total_bytes > 0) {
-    job.percent = Math.min(100,
+    // 下载 .part 实测：运行中封顶 99%，不出现「100% 还在传」；
+    // 速度取 .part 增长的区间速率并 EMA 平滑（续传已有字节
+    // 不计入，数字不跳）；无实测速率不显示、不编造 ETA。
+    job.percent = Math.min(99,
       Math.round(msg.done_bytes * 100 / msg.total_bytes));
-    job.statusText = fmtSize(msg.done_bytes) + ' / ' +
-      fmtSize(msg.total_bytes) + ' · ' + job.percent + '% · ' + secs + 's';
+    const now = Date.now();
+    if (job.lastBytes >= 0 && now - job.lastAt >= 500 &&
+        msg.done_bytes >= job.lastBytes) {
+      const inst = (msg.done_bytes - job.lastBytes) * 1000 /
+        (now - job.lastAt);
+      job.rate = job.rate ? job.rate * 0.7 + inst * 0.3 : inst;
+      job.lastBytes = msg.done_bytes;
+      job.lastAt = now;
+    } else if (job.lastBytes < 0 || msg.done_bytes < job.lastBytes) {
+      // 首样本 / 传输重启字节回退：重置采样，不算负速率。
+      job.lastBytes = msg.done_bytes;
+      job.lastAt = now;
+      job.rate = 0;
+    }
+    job.detailRunning = false;
+    job.detail = fmtSize(msg.done_bytes) + ' / ' +
+      fmtSize(msg.total_bytes) + ' \u00b7 ' + job.percent + '%' +
+      (job.rate > 0 && job.elapsedMs >= 2000
+        ? ' \u00b7 ' + fmtSize(Math.round(job.rate)) + '/s' : '') +
+      ' \u00b7 ' + dur;
   } else if (msg.done_bytes >= 0) {
     job.percent = -1;
-    job.statusText = fmtSize(msg.done_bytes) + ' · ' + secs + 's';
+    job.detailRunning = false;
+    job.detail = fmtSize(msg.done_bytes) + ' \u00b7 ' + dur;
   } else {
+    // 上传无实时字节数（原生 done_bytes=-1）：不定进度条 +
+    // 总大小与已用时长明示，不假装百分比。
     job.percent = -1;
-    job.statusText = tx('sftp_job_running') + ' · ' + secs + 's';
+    job.detailRunning = true;
+    job.detail = (job.total > 0 ? fmtSize(job.total) + ' \u00b7 ' : '') + dur;
   }
   renderSftpJobs();
 }
@@ -5770,8 +7118,8 @@ $('btn-cmd-manage').addEventListener('click', () => openCommandsDialog(false));
 $('btn-cmd-toggle').addEventListener('click', () => {
   const sec = $('cmd-section');
   const collapsed = sec.classList.toggle('collapsed');
-  $('btn-cmd-toggle').textContent = collapsed ? '▸' : '▾';
   $('btn-cmd-toggle').setAttribute('aria-expanded', String(!collapsed));
+  saveLayout();
 });
 $('btn-cmd-edit-add').addEventListener('click', () => {
   const row = cmdEditRow({ id: '', name: '', command: '' });
@@ -5816,7 +7164,14 @@ $('f-jump-pick').addEventListener('change', (ev) => {
     validateConfig();
   }
 });
-$('config-search').addEventListener('input', renderConfigTree);
+bindSearchInput('config-search', renderConfigTree);
+$('config-search').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && $('config-search').value) {
+    ev.preventDefault();
+    $('config-search').value = '';
+    renderConfigTree();
+  }
+});
 $('btn-config-new').addEventListener('click', () => openHostDialog(null));
 $('btn-config-duplicate').addEventListener('click', () => {
   const v = configFormValues();
@@ -5837,7 +7192,7 @@ $('btn-config-delete').addEventListener('click', () => {
       post({ type: 'delete_host', id: h.id });
       configSnapshot = JSON.stringify(configFormValues());
       closeConfig();
-    });
+    }, { danger: true });
 });
 $('btn-config-test').addEventListener('click', () => {
   const v = configFormValues();
@@ -5887,7 +7242,7 @@ if ($('btn-toggle-password')) {
 if ($('f-password')) {
   $('f-password').addEventListener('input', () => validateConfig());
 }
-$('host-search').addEventListener('input', renderHosts);
+bindSearchInput('host-search', renderHosts);
 $('host-search').addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && $('host-search').value) {
     $('host-search').value = '';
@@ -5901,6 +7256,13 @@ $('host-search-clear').addEventListener('click', () => {
   $('host-search').value = '';
   renderHosts();
   $('host-search').focus();
+});
+$('host-noresult-clear').addEventListener('click', () =>
+  $('host-search-clear').click());
+$('picker-noresult-clear').addEventListener('click', () => {
+  $('picker-search').value = '';
+  renderPickerList();
+  $('picker-search').focus();
 });
 
 $('btn-help').addEventListener('click', () =>
@@ -6002,32 +7364,79 @@ for (const btn of document.querySelectorAll('[data-sort-local]')) {
     renderLocalList();
   });
 }
-// 跨栏拖放：左→右上传、右→左下载
-for (const [paneId, type, fn] of [
+// 跨栏拖放：左→右上传、右→左下载。落点胶囊明示方向与
+// 目标目录（拖到对栏文件夹行上也是进当前目录，不误导）。
+for (const [paneId, type, fn, hint] of [
   ['sftp-pane-remote', 'text/x-desktidy-sftp-local',
    (name) => uploadSelectedLocal(
-     sftpState.localEntries.find((x) => x.name === name))],
+     sftpState.localEntries.find((x) => x.name === name)),
+   () => tx('sftp_drop_upload', { dir: sftpState.dir || '/' })],
   ['sftp-pane-local', 'text/x-desktidy-sftp-remote',
    (name) => downloadSelectedRemote(
-     sftpState.entries.find((x) => x.name === name))],
+     sftpState.entries.find((x) => x.name === name)),
+   () => tx('sftp_drop_download',
+            { dir: sftpState.localDir || '' })],
 ]) {
   const pane = $(paneId);
   pane.addEventListener('dragover', (ev) => {
     if ([...ev.dataTransfer.types].includes(type)) {
       ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'copy';
+      pane.dataset.dropHint = hint();
       pane.classList.add('dragover');
+      dragAutoScroll(pane.querySelector('.list'),
+                     ev.clientX, ev.clientY);
     }
   });
-  pane.addEventListener('dragleave', () =>
-    pane.classList.remove('dragover'));
+  pane.addEventListener('dragleave', (ev) => {
+    if (ev.relatedTarget && pane.contains(ev.relatedTarget)) return;
+    pane.classList.remove('dragover');
+  });
   pane.addEventListener('drop', (ev) => {
     pane.classList.remove('dragover');
     const name = ev.dataTransfer.getData(type);
     if (name) { ev.preventDefault(); fn(name); }
   });
 }
+/* 双栏比例拖拽：中栏竖柄拖动/方向键/双击均分，比例持久化，
+   窗口缩放/贴靠/最大化恢复时按百分比保持（min-width 兜底）。 */
+{
+  const handle = $('sftp-split');
+  let splitDrag = false;
+  handle.addEventListener('pointerdown', (ev) => {
+    splitDrag = true;
+    handle.setPointerCapture(ev.pointerId);
+    handle.focus();
+    ev.preventDefault();
+  });
+  handle.addEventListener('pointermove', (ev) => {
+    if (!splitDrag) return;
+    const r = $('sftp-panes').getBoundingClientRect();
+    applySftpSplit((ev.clientX - r.left) / r.width * 100, false);
+  });
+  const endSplit = () => {
+    if (!splitDrag) return;
+    splitDrag = false;
+    saveLayout();
+  };
+  handle.addEventListener('pointerup', endSplit);
+  handle.addEventListener('pointercancel', endSplit);
+  handle.addEventListener('dblclick', () => applySftpSplit(50, true));
+  handle.addEventListener('keydown', (ev) => {
+    const step = ev.shiftKey ? 10 : 2;
+    if (ev.key === 'ArrowLeft') {
+      ev.preventDefault(); applySftpSplit(sftpSplitPct - step, true);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault(); applySftpSplit(sftpSplitPct + step, true);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault(); applySftpSplit(30, true);
+    } else if (ev.key === 'End') {
+      ev.preventDefault(); applySftpSplit(70, true);
+    }
+  });
+}
 $('btn-sftp-mkdir').addEventListener('click', () => sftpAskName(
-  tx('sftp_mkdir_title'), '', (name) => post({
+  tx('sftp_mkdir_title'), '', (name) => sftpMutate({
     type: 'sftp_mkdir', host_id: sftpState.hostId,
     remote_path: remoteJoin(sftpState.dir, name) })));
 $('btn-sftp-cancel').addEventListener('click', () =>
@@ -6071,7 +7480,7 @@ $('btn-sync-cleanup-backups').addEventListener('click', () => {
   if (!n) return;
   askConfirm(tx('sync_cleanup_title'),
     tx('sync_cleanup_body', { n }),
-    () => post({ type: 'sync_cleanup_backups' }));
+    () => post({ type: 'sync_cleanup_backups' }), { danger: true });
 });
 
 $('btn-search').addEventListener('click', openSearch);
@@ -6095,7 +7504,8 @@ $('btn-account-logout').addEventListener('click', () => {
     syncInfo.login
       ? tx('logout_confirm_body', { login: syncInfo.login })
       : tx('logout_confirm_body_plain'),
-    () => post({ type: 'account_logout', login: syncInfo.login || '' }));
+    () => post({ type: 'account_logout', login: syncInfo.login || '' }),
+    { danger: true });
 });
 $('f-startup-enabled').addEventListener('change', (ev) => {
   $('f-startup').disabled = !ev.target.checked;
@@ -6167,6 +7577,15 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => {
     const s = sessions.get(activeSessionId);
     if (s) fitSession(s);
+    applySftpSplit(sftpSplitPct, false);  // 缩窗后按新宽钳制比例
+    // 贴靠/缩窗后焦点若落在被媒体查询隐藏的侧栏里，
+    // 救回终端（否则键盘输入无声蒸发）。
+    const ae = document.activeElement;
+    if (ae && $('sidebar').contains(ae) &&
+        getComputedStyle($('sidebar')).display === 'none') {
+      if (s && !pickerActive && !configActive) s.term.focus();
+      else $('btn-new-tab').focus();
+    }
   }, 60);
 });
 document.addEventListener('keydown', (ev) => {
@@ -6181,6 +7600,15 @@ document.addEventListener('keydown', (ev) => {
   }
   if (ev.key === 'Escape') {
     hideCtxMenu();
+    // 焦点在文件面板内时 Esc 关面板回终端；终端焦点时 Esc
+    // 必须原样发给远端，绝不拦截。
+    if (!topOverlayId() &&
+        $('sftp-panel').classList.contains('show') &&
+        document.activeElement &&
+        document.activeElement.closest('#sftp-panel')) {
+      closeSftpPanel();
+      return;
+    }
     const topId = topOverlayId();
     if (topId === 'confirm-dialog') {
       resolveConfirm(false);  // Esc = 取消，绝不误确认
@@ -6200,7 +7628,13 @@ document.addEventListener('keydown', (ev) => {
    页签重命名拖拽 / 工作区恢复 / 自动重连 / 日志导出 ---------------- */
 function quickConnect(text, save) {
   const value = (text || '').trim();
-  if (!value) { toast(tx('quick_empty')); return; }
+  if (!value) {
+    toast(tx('quick_empty'), 'warn');
+    const input = $('quick-input');
+    if (input.offsetParent) { input.focus(); input.classList.add('err');
+      setTimeout(() => input.classList.remove('err'), 1600); }
+    return;
+  }
   const dims = measureDims();
   post({ type: 'connect_quick', text: value, save: !!save,
          cols: dims.cols, rows: dims.rows });
@@ -6235,13 +7669,15 @@ function setBroadcast(on) {
   document.body.classList.toggle('broadcast-on', on);
   const btn = $('btn-broadcast');
   btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   btn.textContent = tx(on ? 'broadcast_on' : 'broadcast');
   toast(tx(on ? 'broadcast_enabled' : 'broadcast_disabled'));
 }
 $('btn-broadcast').addEventListener('click', () => {
   if (broadcastOn) { setBroadcast(false); return; }
   askConfirm(tx('broadcast_confirm_title'),
-    tx('broadcast_confirm_body'), () => setBroadcast(true));
+    tx('broadcast_confirm_body'), () => setBroadcast(true),
+    { danger: true });
 });
 function toggleFullscreen() {
   if (document.fullscreenElement) {
@@ -6262,7 +7698,17 @@ document.addEventListener('keydown', (ev) => {
     toggleFullscreen();
   }
 }, true);
-function hideCtxMenu() { $('ctx-menu').classList.remove('show'); }
+let ctxReturnFocus = null;
+function hideCtxMenu(restoreFocus) {
+  const menu = $('ctx-menu');
+  const wasOpen = menu.classList.contains('show');
+  menu.classList.remove('show');
+  if (wasOpen && restoreFocus && ctxReturnFocus &&
+      document.contains(ctxReturnFocus)) {
+    ctxReturnFocus.focus();
+  }
+  ctxReturnFocus = null;
+}
 function showCtxMenu(items, x, y) {
   const menu = $('ctx-menu');
   menu.textContent = '';
@@ -6275,6 +7721,7 @@ function showCtxMenu(items, x, y) {
     }
     const b = document.createElement('button');
     b.type = 'button';
+    b.setAttribute('role', 'menuitem');
     b.textContent = item.label;
     if (item.danger) b.className = 'danger';
     b.disabled = !!item.disabled;
@@ -6284,13 +7731,37 @@ function showCtxMenu(items, x, y) {
     });
     menu.appendChild(b);
   }
+  ctxReturnFocus = document.activeElement;
   menu.classList.add('show');
   const rect = menu.getBoundingClientRect();
   menu.style.left = Math.max(4,
     Math.min(x, window.innerWidth - rect.width - 6)) + 'px';
   menu.style.top = Math.max(4,
     Math.min(y, window.innerHeight - rect.height - 6)) + 'px';
+  // 菜单键盘模式：焦点入菜单，↑/↓/Home/End 移动，Esc/Tab
+  // 关闭并还原焦点（原菜单键盘完全不可达）。
+  const first = menu.querySelector('button:not([disabled])');
+  if (first) first.focus();
 }
+$('ctx-menu').addEventListener('keydown', (ev) => {
+  const items = [...$('ctx-menu')
+    .querySelectorAll('button:not([disabled])')];
+  const idx = items.indexOf(document.activeElement);
+  if (ev.key === 'Escape' || ev.key === 'Tab') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    hideCtxMenu(true);
+  } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    const next = items[(idx + (ev.key === 'ArrowDown' ? 1 : -1) +
+      items.length) % items.length];
+    if (next) next.focus();
+  } else if (ev.key === 'Home' || ev.key === 'End') {
+    ev.preventDefault();
+    const t = ev.key === 'Home' ? items[0] : items[items.length - 1];
+    if (t) t.focus();
+  }
+});
 document.addEventListener('click', (ev) => {
   if (!ev.target.closest('#ctx-menu')) hideCtxMenu();
 });
@@ -6351,14 +7822,27 @@ function renameSessionTab(id) {
     updateStatus();
   });
 }
-function reorderSessionTab(fromId, toId) {
-  if (fromId === toId || !sessions.has(fromId) || !sessions.has(toId)) {
+function clearTabDragIndicators() {
+  for (const el of document.querySelectorAll(
+      '.tab.dragging,.tab.drag-over,.tab.drag-after')) {
+    el.classList.remove('dragging', 'drag-over', 'drag-after');
+  }
+  $('tab-scroll').classList.remove('drop-end');
+}
+function reorderSessionTab(fromId, toId, after) {
+  // dataTransfer 只传字符串：原生会话 id 为数字时归一化回数字。
+  if (!sessions.has(fromId) && sessions.has(Number(fromId))) {
+    fromId = Number(fromId);
+  }
+  if (!sessions.has(fromId) ||
+      (toId !== null && !sessions.has(toId))) {
     return;
   }
   const entries = [...sessions.entries()];
   const from = entries.findIndex(([id]) => id === fromId);
-  const to = entries.findIndex(([id]) => id === toId);
   const [moved] = entries.splice(from, 1);
+  let to = toId === null ? entries.length
+    : entries.findIndex(([id]) => id === toId) + (after ? 1 : 0);
   entries.splice(to, 0, moved);
   sessions.clear();
   for (const [id, s] of entries) sessions.set(id, s);
@@ -6487,7 +7971,8 @@ function renderKnownHosts(names) {
     btn.addEventListener('click', () => {
       askConfirm(tx('known_hosts_remove_title'),
         tx('known_hosts_remove_body', { name }),
-        () => post({ type: 'known_hosts_remove', name }));
+        () => post({ type: 'known_hosts_remove', name }),
+        { danger: true });
     });
     row.append(nm, btn);
     list.appendChild(row);
@@ -6529,7 +8014,7 @@ function saveSftpBookmarks(all) {
     localStorage.setItem('deskterm_sftp_bm', JSON.stringify(all));
     return true;
   } catch (e) {
-    toast(tx('bookmark_save_failed'));
+    toast(tx('bookmark_save_failed'), 'error');
     return false;
   }
 }
@@ -6553,7 +8038,7 @@ function renderSftpBookmarks() {
           all[sftpState.hostId] = (all[sftpState.hostId] || [])
             .filter((x) => x !== path);
           if (saveSftpBookmarks(all)) renderSftpBookmarks();
-        });
+        }, { danger: true });
     });
     box.appendChild(chip);
   }
@@ -6574,11 +8059,14 @@ $('btn-sftp-bookmark').addEventListener('click', () => {
 function setRailActive(id) {
   for (const b of document.querySelectorAll('.rail-btn')) {
     b.classList.toggle('active', b.id === id);
+    if (b.id === id) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   }
 }
 function showSidebar() {
   if (document.body.classList.contains('sidebar-collapsed')) {
     document.body.classList.remove('sidebar-collapsed');
+    saveLayout();
     renderTabs();
     const active = sessions.get(activeSessionId);
     if (active && !pickerActive) {
@@ -6589,18 +8077,26 @@ function showSidebar() {
 $('rail-hosts').addEventListener('click', () => {
   setRailActive('rail-hosts');
   if ($('sftp-panel').classList.contains('show')) closeSftpPanel();
+  // 小窗侧栏不可见：聚焦隐藏搜索框等于焦点蒸发，改开面板。
+  if (window.innerWidth <= 700) { openPalette(); return; }
   if (document.body.classList.contains('sidebar-collapsed')) showSidebar();
   else $('host-search').focus();
 });
 $('rail-files').addEventListener('click', () => {
   if ($('sftp-panel').classList.contains('show')) {
-    closeSftpPanel(); setRailActive('rail-hosts');
-  } else { openSftpPanel(); setRailActive('rail-files'); }
+    closeSftpPanel();
+  } else if (openSftpPanel()) {
+    // 无主机打开失败时图标轨不假装已切到文件页。
+    setRailActive('rail-files');
+  }
 });
 $('rail-commands').addEventListener('click', () => {
   setRailActive('rail-commands');
+  if (window.innerWidth <= 700) { openPalette(); return; }
   showSidebar();
   $('cmd-section').scrollIntoView({ block: 'end' });
+  const first = $('cmd-list').querySelector('.cmd-item');
+  (first || $('btn-cmd-add')).focus();
 });
 $('rail-config').addEventListener('click', () => {
   setRailActive('rail-config');
@@ -6640,6 +8136,8 @@ for (const btn of document.querySelectorAll('[data-cfg-nav]')) {
     const key = btn.dataset.cfgNav;
     for (const b of document.querySelectorAll('[data-cfg-nav]')) {
       b.classList.toggle('active', b === btn);
+      if (b === btn) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
     }
     if (key === 'settings') { $('btn-config-settings').click(); return; }
     if (key === 'account') { $('btn-config-account').click(); return; }
@@ -6664,21 +8162,39 @@ for (const btn of document.querySelectorAll('[data-cfg-nav]')) {
 let paletteItems = [];
 let paletteSel = 0;
 function paletteEntries(query) {
-  const q = query.trim().toLowerCase();
+  const terms = queryTerms(query);
   const out = [];
+  // 相关性排序：名称前缀 > 名称包含 > 其它字段命中；
+  // 同档主机收藏/最近连接靠前。无查询时主机同口径置顶常用。
+  // 多词 AND（同主程序搜索）：每词都须命中才入选。
+  const score = (label, hay) => {
+    if (!terms.length) return 0;
+    if (!terms.every((t) => hay.includes(t))) return -1;
+    const l = label.toLowerCase();
+    if (terms.every((t) => l.includes(t))) {
+      return terms.some((t) => l.startsWith(t)) ? 0 : 1;
+    }
+    return 2;
+  };
   for (const h of hosts) {
     const meta = (h.user ? h.user + '@' : '') + h.host +
       (h.port && h.port !== 22 ? ':' + h.port : '');
     const hay = [h.name, h.host, h.user, h.group, h.tags, h.note]
       .filter(Boolean).join(' ').toLowerCase();
-    if (!q || hay.includes(q)) {
-      out.push({ kind: 'host', label: h.name || h.host, meta,
+    const sc = score(h.name || h.host, hay);
+    if (sc >= 0) {
+      out.push({ kind: 'host', label: h.name || h.host, meta, sc,
+                 boost: (h.favorite ? 2 : 0) +
+                   (h.last_connected ? 1 : 0),
+                 recent: h.last_connected || 0,
                  run: () => connectHost(h.id) });
     }
   }
   for (const sess of sessions.values()) {
-    if (!q || sess.title.toLowerCase().includes(q)) {
-      out.push({ kind: 'tab', label: sess.title,
+    const sc = score(sess.title, sess.title.toLowerCase());
+    if (sc >= 0) {
+      out.push({ kind: 'tab', label: sess.title, sc, boost: 0,
+                 recent: 0,
                  meta: stateLabel(sessionState(sess)),
                  run: () => activateSession(sess.id) });
     }
@@ -6686,12 +8202,17 @@ function paletteEntries(query) {
   for (const cmd of commands) {
     const hay = ((cmd.name || '') + ' ' + (cmd.command || ''))
       .toLowerCase();
-    if (!q || hay.includes(q)) {
-      out.push({ kind: 'cmd', label: cmd.name || cmd.command,
-                 meta: cmd.command,
+    const sc = score(cmd.name || cmd.command, hay);
+    if (sc >= 0) {
+      out.push({ kind: 'cmd', label: cmd.name || cmd.command, sc,
+                 boost: 0, recent: 0, meta: cmd.command,
                  run: () => sendCommonCommand(cmd, false) });
     }
   }
+  const kindOrder = { host: 0, tab: 1, cmd: 2 };
+  out.sort((a, b) => a.sc - b.sc ||
+    kindOrder[a.kind] - kindOrder[b.kind] ||
+    b.boost - a.boost || b.recent - a.recent);
   return out.slice(0, 50);
 }
 function renderPalette() {
@@ -6708,18 +8229,57 @@ function renderPalette() {
     kind.className = 'kind';
     kind.textContent = tx('palette_kind_' + item.kind);
     const label = document.createElement('span');
-    label.textContent = item.label;
+    label.className = 'plabel';
+    appendHighlighted(label, item.label, $('palette-input').value);
+    label.title = item.label;
     const meta = document.createElement('span');
     meta.className = 'meta';
-    meta.textContent = item.meta || '';
+    appendHighlighted(meta, item.meta || '', $('palette-input').value);
+    meta.title = item.meta || '';
     b.append(kind, label, meta);
     b.addEventListener('click', () => runPaletteItem(i));
+    b.id = 'palette-item-' + i;
+    b.setAttribute('role', 'option');
+    b.tabIndex = -1;
+    b.setAttribute('aria-selected', i === paletteSel ? 'true' : 'false');
     b.addEventListener('mousemove', () => {
-      if (paletteSel !== i) { paletteSel = i; renderPalette(); }
+      if (paletteSel !== i) {
+        paletteSel = i;
+        paintPaletteSel();
+      }
     });
     list.appendChild(b);
   });
   $('palette-empty').hidden = paletteItems.length > 0;
+  // 空结果建议分情形：含 @ 可直连回车；否则提示缩短/分词。
+  const pq = $('palette-input').value.trim();
+  $('palette-empty').textContent = tx(
+    pq && !pq.includes('@') ? 'palette_empty_hint' : 'palette_empty');
+  // 焦点恒在输入框：用 activedescendant 向读屏播报当前选中项。
+  const input = $('palette-input');
+  if (paletteItems.length) {
+    input.setAttribute('aria-activedescendant',
+      'palette-item-' + paletteSel);
+  } else {
+    input.removeAttribute('aria-activedescendant');
+  }
+  requestAnimationFrame(() => updateListFade($('palette-list')));
+}
+/* 只切选中 class/aria，不整表重渲染（鼠标与键盘共用；
+   原键盘上下键整表重建，列表闪烁且滚动位置重置）。 */
+function paintPaletteSel() {
+  const list = $('palette-list');
+  [...list.children].forEach((el, i) => {
+    const on = i === paletteSel;
+    el.classList.toggle('sel', on);
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  if (paletteItems.length) {
+    $('palette-input').setAttribute(
+      'aria-activedescendant', 'palette-item-' + paletteSel);
+  }
+  const selEl = list.children[paletteSel];
+  if (selEl) selEl.scrollIntoView({ block: 'nearest' });
 }
 function runPaletteItem(i) {
   const item = paletteItems[i];
@@ -6727,6 +8287,8 @@ function runPaletteItem(i) {
   if (item) item.run();
 }
 function openPalette() {
+  // 已有弹窗时不叠命令面板（焦点陷阱与 Esc 层级保持单层）。
+  if (document.querySelector('.overlay.show')) return;
   $('palette').classList.add('show');
   $('palette-input').value = '';
   paletteSel = 0;
@@ -6742,16 +8304,27 @@ $('btn-palette').addEventListener('click', openPalette);
 $('palette').addEventListener('mousedown', (ev) => {
   if (ev.target === $('palette')) closePalette();
 });
-$('palette-input').addEventListener('input', () => {
+bindSearchInput('palette-input', () => {
   paletteSel = 0;
   renderPalette();
 });
 $('palette-input').addEventListener('keydown', (ev) => {
-  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+  const n = paletteItems.length;
+  if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && n) {
     ev.preventDefault();
-    paletteSel = Math.max(0, Math.min(paletteItems.length - 1,
-      paletteSel + (ev.key === 'ArrowDown' ? 1 : -1)));
-    renderPalette();
+    // 首尾循环（长列表不必一路按到底再回头）。
+    paletteSel = (paletteSel +
+      (ev.key === 'ArrowDown' ? 1 : -1) + n) % n;
+    paintPaletteSel();
+  } else if ((ev.key === 'Home' || ev.key === 'End') && n) {
+    ev.preventDefault();
+    paletteSel = ev.key === 'Home' ? 0 : n - 1;
+    paintPaletteSel();
+  } else if ((ev.key === 'PageDown' || ev.key === 'PageUp') && n) {
+    ev.preventDefault();
+    paletteSel = Math.max(0, Math.min(n - 1,
+      paletteSel + (ev.key === 'PageDown' ? 10 : -10)));
+    paintPaletteSel();
   } else if (ev.key === 'Enter') {
     ev.preventDefault();
     const text = $('palette-input').value.trim();
@@ -6759,6 +8332,9 @@ $('palette-input').addEventListener('keydown', (ev) => {
     else if (text.includes('@')) {
       closePalette();
       quickConnect(text, false);
+    } else if (text) {
+      // 无匹配回车不静默：全选查询方便改词（空态建议已在屏）。
+      $('palette-input').select();
     }
   } else if (ev.key === 'Escape') {
     ev.preventDefault();
@@ -6768,6 +8344,14 @@ $('palette-input').addEventListener('keydown', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey &&
       (ev.key === 'k' || ev.key === 'K')) {
+    // 表单输入框内不拦截（编辑主机/同步口令时 Ctrl+K 不该
+    // 弹面板抢焦点）；终端内仍打开面板，帮助里已明示占用。
+    const t = ev.target;
+    if (t && t.closest &&
+        t.closest('input, textarea, select, [contenteditable]') &&
+        !t.closest('.xterm')) {
+      return;
+    }
     ev.preventDefault();
     ev.stopPropagation();
     if ($('palette').classList.contains('show')) closePalette();
@@ -6776,6 +8360,18 @@ document.addEventListener('keydown', (ev) => {
 }, true);
 
 
+/* 列表滚动渐隐：真溢出且该侧还有内容时才淡出（同页签口径）。 */
+function updateListFade(el) {
+  if (!el) return;
+  const max = el.scrollHeight - el.clientHeight;
+  el.classList.toggle('fade-t', max > 2 && el.scrollTop > 2);
+  el.classList.toggle('fade-b', max > 2 && el.scrollTop < max - 2);
+}
+for (const id of ['host-list', 'cmd-list', 'config-host-list',
+                  'palette-list']) {
+  const el = $(id);
+  if (el) el.addEventListener('scroll', () => updateListFade(el));
+}
 renderTabs();
 post({ type: 'ready' });
 </script>
