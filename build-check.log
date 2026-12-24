@@ -1,0 +1,279 @@
+MSBuild version 17.14.60+43b635718 for .NET Framework
+
+  1>Checking Build System
+  Building Custom Rule D:/a/DeskTidy/DeskTidy/native/CMakeLists.txt
+  desknote_main.cpp
+  docx_export.cpp
+  desknote_launch.cpp
+  mist_msg.cpp
+  elevated_save.cpp
+  file_assoc.cpp
+  notes_window.cpp
+  notes_webview.cpp
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\combaseapi.h(168,9): warning C4005: 'interface': macro redefinition [D:\a\DeskTidy\DeskTidy\native\build\deskNote.vcxproj]
+  (compiling source file '../src/notes_webview.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\webview_guard.h(26,9):
+      see previous definition of 'interface'
+  
+  notes_library.cpp
+  markdown_preview.cpp
+  desknote_help.cpp
+  mist_webview.cpp
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\combaseapi.h(168,9): warning C4005: 'interface': macro redefinition [D:\a\DeskTidy\DeskTidy\native\build\deskNote.vcxproj]
+  (compiling source file '../src/mist_webview.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\webview_guard.h(26,9):
+      see previous definition of 'interface'
+  
+  ole_drag.cpp
+  paths_util.cpp
+  prompt_text.cpp
+  i18n.cpp
+  app_prefs.cpp
+  ui_theme.cpp
+  tool_paths.cpp
+  desktop_shell.cpp
+  Generating Code...
+  Compiling...
+  display_geom.cpp
+  vault_http.cpp
+  vault_crypto.cpp
+  notes_cloud_sync.cpp
+  log.cpp
+  toast.cpp
+  Generating Code...
+  argon2.c
+  core.c
+  encoding.c
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(419,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskNote.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(422,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskNote.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(424,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskNote.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(426,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskNote.vcxproj]
+  ref.c
+  blake2b.c
+  Generating Code...
+  deskNote.vcxproj -> D:\a\DeskTidy\DeskTidy\native\build\Release\deskNote.exe
+  Copy deskNote.exe + mist dialog assets next to desktidy_native
+  Building Custom Rule D:/a/DeskTidy/DeskTidy/native/CMakeLists.txt
+  deskterm_main.cpp
+  deskterm_launch.cpp
+D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1752,17): warning C4456: declaration of 'stem' hides previous local declaration [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  (compiling source file '../src/deskterm_launch.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1717,21):
+      see declaration of 'stem'
+  
+  desknote_launch.cpp
+  ssh_terminal_window.cpp
+D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1752,17): warning C4456: declaration of 'stem' hides previous local declaration [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  (compiling source file '../src/ssh_terminal_window.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1717,21):
+      see declaration of 'stem'
+  
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\combaseapi.h(168,9): warning C4005: 'interface': macro redefinition [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  (compiling source file '../src/ssh_terminal_window.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\webview_guard.h(26,9):
+      see previous definition of 'interface'
+  
+D:\a\DeskTidy\DeskTidy\native\src\ssh_terminal_window.cpp(1837,55): warning C4458: declaration of 'host' hides class member [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_terminal_window.cpp(493,8):
+      see declaration of 'SshTerminalWindow::Impl::host'
+  
+D:\a\DeskTidy\DeskTidy\native\src\ssh_terminal_window.cpp(1855,57): warning C4458: declaration of 'host' hides class member [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_terminal_window.cpp(493,8):
+      see declaration of 'SshTerminalWindow::Impl::host'
+  
+  ssh_sftp.cpp
+D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1752,17): warning C4456: declaration of 'stem' hides previous local declaration [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  (compiling source file '../src/ssh_sftp.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1717,21):
+      see declaration of 'stem'
+  
+  ssh_store.cpp
+D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1752,17): warning C4456: declaration of 'stem' hides previous local declaration [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  (compiling source file '../src/ssh_store.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1717,21):
+      see declaration of 'stem'
+  
+  ssh_sync.cpp
+D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1752,17): warning C4456: declaration of 'stem' hides previous local declaration [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  (compiling source file '../src/ssh_sync.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1717,21):
+      see declaration of 'stem'
+  
+  vault_http.cpp
+  vault_crypto.cpp
+  mist_msg.cpp
+  mist_webview.cpp
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\combaseapi.h(168,9): warning C4005: 'interface': macro redefinition [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  (compiling source file '../src/mist_webview.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\webview_guard.h(26,9):
+      see previous definition of 'interface'
+  
+  prompt_text.cpp
+  display_geom.cpp
+  paths_util.cpp
+  i18n.cpp
+  app_prefs.cpp
+  ui_theme.cpp
+  fence_style.cpp
+  toast.cpp
+  desktop_shell.cpp
+  Generating Code...
+  Compiling...
+  log.cpp
+  Generating Code...
+  argon2.c
+  core.c
+  encoding.c
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(419,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(422,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(424,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(426,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\deskTerm.vcxproj]
+  ref.c
+  blake2b.c
+  Generating Code...
+  deskTerm.vcxproj -> D:\a\DeskTidy\DeskTidy\native\build\Release\deskTerm.exe
+  Copy deskTerm.exe + ssh assets next to desktidy_native
+  Building Custom Rule D:/a/DeskTidy/DeskTidy/native/CMakeLists.txt
+  main.cpp
+  log.cpp
+  app.cpp
+  desktop_shell.cpp
+  fence_window.cpp
+  settings_window.cpp
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\combaseapi.h(168,9): warning C4005: 'interface': macro redefinition [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+  (compiling source file '../src/settings_window.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\webview_guard.h(26,9):
+      see previous definition of 'interface'
+  
+  layout.cpp
+  python_layout_sync.cpp
+  desktop_items.cpp
+  desktop_item_identity.cpp
+  namespace_icons.cpp
+  brand_mark.cpp
+  pin_store.cpp
+  rule_store.cpp
+  rules_editor.cpp
+  ole_drag.cpp
+  organize.cpp
+  dock_window.cpp
+  dynamic_island.cpp
+  pet_window.cpp
+D:\a\DeskTidy\DeskTidy\native\src\pet_window.cpp(3679,24): warning C4244: 'initializing': conversion from 'int' to 'float', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\src\pet_window.cpp(3679,22): warning C4244: 'initializing': conversion from 'int' to 'const float', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\src\pet_window.cpp(3680,24): warning C4244: 'initializing': conversion from 'int' to 'float', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\src\pet_window.cpp(3680,22): warning C4244: 'initializing': conversion from 'int' to 'const float', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\src\pet_window.cpp(3681,14): warning C4244: 'initializing': conversion from 'int' to 'float', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\src\pet_window.cpp(7879,14): warning C4244: '=': conversion from 'int' to 'float', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+  Generating Code...
+  Compiling...
+  desknote_launch.cpp
+  deskterm_launch.cpp
+D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1752,17): warning C4456: declaration of 'stem' hides previous local declaration [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+  (compiling source file '../src/deskterm_launch.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\ssh_core.h(1717,21):
+      see declaration of 'stem'
+  
+  mist_msg.cpp
+  desktop_watch.cpp
+  prompt_text.cpp
+  autostart.cpp
+  instance_lock.cpp
+  paths_util.cpp
+  snapshot.cpp
+  shell_verbs.cpp
+  public_host.cpp
+  float_placements.cpp
+  search_window.cpp
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\combaseapi.h(168,9): warning C4005: 'interface': macro redefinition [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+  (compiling source file '../src/search_window.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\webview_guard.h(26,9):
+      see previous definition of 'interface'
+  
+  tools_misc.cpp
+  tool_paths.cpp
+  capture_overlay.cpp
+  pinned_image.cpp
+  first_run.cpp
+  hotkey_help.cpp
+  hotkey_helper.cpp
+  Generating Code...
+  Compiling...
+  hotkey_relay.cpp
+  hotkey_store.cpp
+  fence_style.cpp
+  whitelist.cpp
+  snapshot_ui.cpp
+  mist_webview.cpp
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um\combaseapi.h(168,9): warning C4005: 'interface': macro redefinition [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+  (compiling source file '../src/mist_webview.cpp')
+      D:\a\DeskTidy\DeskTidy\native\src\webview_guard.h(26,9):
+      see previous definition of 'interface'
+  
+  display_geom.cpp
+  i18n.cpp
+  shell_icons.cpp
+  page_folders.cpp
+  organize_suppress.cpp
+  app_prefs.cpp
+  ui_theme.cpp
+  desktop_dblclick.cpp
+  screen_record.cpp
+  ffmpeg_fetch.cpp
+  fence_region_overlay.cpp
+  update_check.cpp
+  update_json.cpp
+  update_verify.cpp
+  Generating Code...
+  Compiling...
+  shell_clipboard.cpp
+  icon_actions.cpp
+  shell_context_menu.cpp
+  toast.cpp
+  help_center.cpp
+  native_cleanup.cpp
+  fence_keys.cpp
+  layout_editor.cpp
+  pet_lines.cpp
+  cli_ipc.cpp
+  file_assoc.cpp
+  docx_export.cpp
+  vault_http.cpp
+  vault_crypto.cpp
+  vault_totp_http.cpp
+  totp.cpp
+  totp_widget.cpp
+  totp_add_dialog.cpp
+  totp_qr_export.cpp
+  qrcodegen.cpp
+  Generating Code...
+  argon2.c
+  core.c
+  encoding.c
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(419,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(422,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(424,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\argon2\src\encoding.c(426,5): warning C4996: 'sprintf': This function or variable may be unsafe. Consider using sprintf_s instead. To disable deprecation, use _CRT_SECURE_NO_WARNINGS. See online help for details. [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+  ref.c
+  blake2b.c
+  tweetnacl.c
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(13,9): warning C4132: '_0': const object should be initialized [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(16,6): warning C4132: 'gf0': const object should be initialized [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(45,21): warning C4244: '=': conversion from 'u32' to 'u8', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(51,35): warning C4244: '=': conversion from 'u64' to 'u8', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(57,3): warning C4018: '<': signed/unsigned mismatch [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(123,17): warning C4295: 'sigma': array is too small to include a terminating null character [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(138,14): warning C4244: '=': conversion from 'u32' to 'u8', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(228,7): warning C4146: unary minus operator applied to unsigned type, result still unsigned [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(234,23): warning C4244: '=': conversion from 'u32' to 'u8', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(316,18): warning C4244: '=': conversion from 'i64' to 'u8', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(410,18): warning C4244: 'function': conversion from 'i64' to 'int', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(411,18): warning C4244: 'function': conversion from 'i64' to 'int', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(430,18): warning C4244: 'function': conversion from 'i64' to 'int', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(431,18): warning C4244: 'function': conversion from 'i64' to 'int', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(548,10): warning C4244: 'return': conversion from 'u64' to 'int', possible loss of data [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(723,3): warning C4018: '<': signed/unsigned mismatch [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+D:\a\DeskTidy\DeskTidy\native\third_party\tweetnacl\tweetnacl.c(785,11): warning C4245: '=': conversion from 'int' to 'u64', signed/unsigned mismatch [D:\a\DeskTidy\DeskTidy\native\build\desktidy_native.vcxproj]
+  tweetnacl_no_random.c
+  Generating Code...
+  desktidy_native.vcxproj -> D:\a\DeskTidy\DeskTidy\native\build\Release\desktidy_native.exe
