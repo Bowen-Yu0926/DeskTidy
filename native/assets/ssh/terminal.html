@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-HAwGN9XiM6z1gzMwaSEuD7hlWKZiuV4z4vXFSm9/NvU='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-KBTKBuZow/s6kNsixARws9/4S/2DOJZxdOUPVSYjpsI='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -901,7 +901,7 @@
     #sidebar{width:216px;flex-basis:216px}
     body{--panel-w:216px}
     body.sidebar-collapsed{--panel-w:0px}
-    #btn-palette .lbl,#btn-title-sftp .lbl{display:none}
+    #btn-palette .lbl,#btn-title-sftp{display:none}
   }
   @media (max-width:820px){
     #config-nav{display:none}
@@ -5109,6 +5109,9 @@ function installImeTextareaGuard(textarea) {
       }
     }, 0);
   };
+  textarea.addEventListener('keydown', () => {
+    clearTimeout(clearTimer);
+  });
   textarea.addEventListener('compositionstart', () => {
     composing = true;
     clearTimeout(clearTimer);
@@ -5121,7 +5124,7 @@ function installImeTextareaGuard(textarea) {
     if (!composing && !ev.isComposing) scheduleClear();
   });
   textarea.addEventListener('blur', () => {
-    if (!composing) textarea.value = '';
+    if (!composing) scheduleClear();
   });
 }
 /* ime-guard:end */
@@ -5305,7 +5308,8 @@ function createSession(msg) {
     // 中仍交输入法（Esc 取消组词、Ctrl 组合不打断候选）。
     if (ev.keyCode === 229 && !ev.isComposing && !session.exited) {
       let data = null;
-      if (ev.key === 'Escape' && !ev.ctrlKey && !ev.altKey) {
+      if ((ev.code === 'Escape' || ev.key === 'Escape') &&
+          !ev.ctrlKey && !ev.altKey) {
         data = '\x1b';
       } else if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey) {
         const m = /^Key([A-Z])$/.exec(ev.code || '');
@@ -7450,12 +7454,13 @@ for (const [id, key] of [['sftp-sort-name', 'name'],
     renderSftpList();
   });
 }
-$('btn-sftp-name-cancel').addEventListener('click', () =>
-  closeOverlay('sftp-name-dialog'));
+$('btn-sftp-name-cancel').addEventListener('click', () => {
+  sftpState.nameAllowSlash = false;
+  closeOverlay('sftp-name-dialog');
+});
 $('btn-sftp-name-ok').addEventListener('click', () => {
   const name = $('sftp-name-input').value.trim();
   const allowSlash = sftpState.nameAllowSlash;
-  sftpState.nameAllowSlash = false;
   if (!name || (!allowSlash && name.includes('/')) ||
       name === '.' || name === '..') {
     const el = $('sftp-name-error');
@@ -7463,6 +7468,7 @@ $('btn-sftp-name-ok').addEventListener('click', () => {
     el.classList.add('show');
     return;
   }
+  sftpState.nameAllowSlash = false;
   closeOverlay('sftp-name-dialog');
   const cb = sftpState.nameCallback;
   sftpState.nameCallback = null;
@@ -8111,12 +8117,28 @@ $('status-sync').addEventListener('click', () => openSyncDialog());
 $('btn-sftp-close').addEventListener('click',
   () => setRailActive('rail-hosts'));
 
-/* 自绘标题栏：空白区拖拽移窗、双击最大化/还原、窗口控制按钮。
-   标签与按钮不触发拖拽，标签拖拽排序命中区不受影响。 */
+/* 自绘标题栏：空白区拖拽移窗（移动 ≥4px 才触发，不吞双击）、
+   双击最大化/还原、窗口控制按钮。标签与按钮不触发拖拽，
+   标签拖拽排序命中区不受影响。 */
 $('titlebar').addEventListener('mousedown', (ev) => {
-  if (ev.button !== 0) return;
+  if (ev.button !== 0 || ev.detail >= 2) return;
   if (ev.target.closest('button, .tab, input, a')) return;
-  post({ type: 'window_drag' });
+  const sx = ev.clientX, sy = ev.clientY;
+  const cleanup = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', cleanup);
+    window.removeEventListener('blur', cleanup);
+  };
+  const onMove = (mv) => {
+    if ((mv.buttons & 1) === 0) { cleanup(); return; }
+    if (Math.hypot(mv.clientX - sx, mv.clientY - sy) >= 4) {
+      cleanup();
+      post({ type: 'window_drag' });
+    }
+  };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', cleanup);
+  window.addEventListener('blur', cleanup);
 });
 $('titlebar').addEventListener('dblclick', (ev) => {
   if (ev.target.closest('button, .tab, input, a')) return;

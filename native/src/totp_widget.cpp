@@ -2914,10 +2914,8 @@ LRESULT TotpWidget::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
         // timer drift otherwise accumulates off-phase again).
         SYSTEMTIME st{};
         GetLocalTime(&st);
-        SetTimer(hwnd_, kTimerTick,
-                 st.wMilliseconds < 50 ? 1000
-                                       : 1000 - st.wMilliseconds + 1000,
-                 nullptr);
+        const UINT ms = st.wMilliseconds < 1000 ? st.wMilliseconds : 0;
+        SetTimer(hwnd_, kTimerTick, (std::max)(50u, 1000u - ms), nullptr);
         Tick();
       } else if (wparam == kTimerCaret) {
         if (search_focused_ && IsWindowVisible(hwnd_)) {

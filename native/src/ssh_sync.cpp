@@ -1075,6 +1075,7 @@ struct GlobalSync {
     snap.state = engine->state();
     snap.last_error = engine->last_error();
     snap.message = engine->last_error_message();
+    snap.event_seq = engine->event_seq();
     snap.enabled = engine->persisted().enabled;
     snap.unlocked = engine->unlocked();
     snap.dirty = engine->persisted().dirty ||

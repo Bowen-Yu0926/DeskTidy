@@ -142,6 +142,7 @@ class SftpManager {
   void* active_process_ = nullptr;  // HANDLE（不拥有）
   void* active_job_ = nullptr;      // HANDLE（不拥有）
   std::string current_host_id_;  // mu_ 保护，执行中任务主机
+  bool current_is_mutating_ = false;  // mu_ 保护，执行中任务是否为写/变更操作
   std::unique_ptr<Conn> conn_;  // 仅工作线程访问
   // 目录列表缓存：Enqueue（调用方线程）命中即回调不入队，
   // 工作线程写入/失效，故独立互斥。变更操作失效相关目录。

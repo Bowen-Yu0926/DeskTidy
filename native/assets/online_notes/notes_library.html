@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-tF77fDBFXUlWRpj7ImLb6/jdxoBJC6wqGcWiBIb6ps8=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-fMjzEbXzJok55HLYOXwA7MoUhyremOr7UMljeA8Ma4k='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-xJ/mmCGy7Hz/bgvvfN6TQjpIacByE7FIPsbaJZCgSYE=' 'sha256-dpMw+9cC2ydtgREMOMIfZjNdMJvmTZTTFn5yevoS/R4=' 'sha256-0MD1Oc/JLFRZEezOEQK+WwK0jgGNx61579F35RV/RFY='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: https://note.assets; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>笔记库</title>
 <style>
@@ -1210,7 +1210,10 @@
       if ((state.query || '').trim()) return;
       if (!dragEl || !dragEl.isConnected) return;
       dragPointer = { x: e.clientX, y: e.clientY };
-      if (el !== dragEl && !dragValidTarget(el)) return;
+      if (el !== dragEl && !dragValidTarget(el)) {
+        e.stopPropagation();
+        return;
+      }
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
       moveDragOver(el, e.clientY);
@@ -1218,6 +1221,7 @@
     el.addEventListener('drop', function (e) {
       e.preventDefault();
       e.stopPropagation();
+      if (!dragEl || (el !== dragEl && !dragValidTarget(el))) return;
       dragDropped = true;
       // dragEl (the row that moved), not el (the row it was dropped on).
       commitOrder(dragEl);
@@ -1717,10 +1721,13 @@
                t.classList.contains('row')) {
       // Alt+↑↓ reorders without the mouse (same commit path as drag).
       e.preventDefault();
+      if ((state.query || '').trim()) return;
       const sibs = Array.from(t.parentNode.querySelectorAll(':scope > .row'));
       const si = sibs.indexOf(t);
       const swap = sibs[si + (e.key === 'ArrowDown' ? 1 : -1)];
-      if (swap && (t.dataset.pinned || '') === (swap.dataset.pinned || '')) {
+      if (swap &&
+          (t.dataset.pinned || '') === (swap.dataset.pinned || '') &&
+          (t.dataset.folder || '') === (swap.dataset.folder || '')) {
         const key = rowKeyOf(t);
         if (e.key === 'ArrowDown') t.parentNode.insertBefore(swap, t);
         else t.parentNode.insertBefore(t, swap);

@@ -1234,7 +1234,8 @@ void PaintEditor(HWND hwnd, HDC hdc) {
     const RECT work = VirtualScreenRect();
     const int vw = (std::max)(1, static_cast<int>(work.right - work.left));
     const int cw = (std::max)(1, static_cast<int>(canvas.right - canvas.left));
-    HPEN gp = CreatePen(PS_DOT, (std::max)(1, Sx(hwnd, 1)),
+    // GDI CreatePen(PS_DOT) 线宽 > 1 会退化为实线，高 DPI 下保持 1px 点线。
+    HPEN gp = CreatePen(PS_DOT, 1,
                         theme_surface::Blend(desk_c, pal.ink, 0.16f));
     HGDIOBJ oldg = SelectObject(hdc, gp);
     for (int vx = work.left; vx <= work.right; vx += kGridPx) {

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-cWxhpvQx+V9L6ymBCQYl9JrLnCFp2GlZ4GeFQ6qNAGQ='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-IApHMkm1GbHkBQiwRx1D84kQKhLPVWmO1gRzWQD2Ozo='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>新建</title>
 <style>
@@ -431,19 +431,24 @@
     };
   });
   document.addEventListener('keydown', function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
     var cols = 5;
+    var ae = document.activeElement;
+    var isInput = ae && ae.tagName === 'INPUT';
+    var isNonCardBtn = ae && ae.tagName === 'BUTTON' &&
+      !ae.classList.contains('tpl');
     if (e.key === 'Escape') { e.preventDefault(); cancel(); }
-    else if (e.key === 'Enter') { e.preventDefault(); confirm(); }
+    else if (e.key === 'Enter' && !isNonCardBtn) { e.preventDefault(); confirm(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); select(sel + 1, true); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); select(sel - 1, true); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); select(sel + cols, true); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); select(sel - cols, true); }
-    else if (e.key === 'Home' && document.activeElement.tagName !== 'INPUT') {
+    else if (e.key === 'Home' && !isInput) {
       e.preventDefault(); select(0, true);
-    } else if (e.key === 'End' && document.activeElement.tagName !== 'INPUT') {
+    } else if (e.key === 'End' && !isInput) {
       e.preventDefault(); select(visible.length - 1, true);
-    } else if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey &&
-               !e.altKey && document.activeElement.tagName !== 'INPUT') {
+    } else if (e.key && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey &&
+               !e.metaKey && !e.altKey && !isInput && !isNonCardBtn) {
       // Type-to-search: focus starts on the selected card (for arrows),
       // so a printable key routes into the search box instead of dying.
       e.preventDefault();

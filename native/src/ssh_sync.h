@@ -1768,6 +1768,7 @@ class SyncEngine {
   SyncState state() const { return sync_state_; }
   SyncError last_error() const { return last_error_; }
   const std::string& last_error_message() const { return last_message_; }
+  uint64_t event_seq() const { return event_seq_; }
   bool unlocked() const { return !passphrase_.empty(); }
   bool HasConflict() const { return sync_state_ == SyncState::Conflict; }
   bool needs_reconfirm() const { return state_.needs_reconfirm; }
@@ -2391,6 +2392,7 @@ class SyncEngine {
   SyncError Fail(SyncError e, const std::string& message) {
     last_error_ = e;
     last_message_ = message;
+    ++event_seq_;
     if (e != SyncError::Disabled && e != SyncError::Locked &&
         sync_state_ != SyncState::Conflict) {
       sync_state_ = SyncState::Failed;
@@ -2404,6 +2406,7 @@ class SyncEngine {
     cloud_check_pending_ = false;  // 已与云端核对一致
     last_error_ = SyncError::Ok;
     last_message_.clear();
+    ++event_seq_;
     sync_state_ = state_.enabled ? SyncState::Synced : SyncState::Disabled;
     return SyncError::Ok;
   }
@@ -2439,6 +2442,7 @@ class SyncEngine {
                 "云端重建。也可点「从云端拉取恢复」手动恢复。"  // i18n-exempt: pure engine status
               : "网络不可用，已加入待同步队列";
       sync_state_ = SyncState::Pending;
+      ++event_seq_;
       return e;
     }
     if (e == SyncError::Unauthorized) {
@@ -2458,6 +2462,7 @@ class SyncEngine {
       last_error_ = e;
       last_message_ = "云端数据已被其他设备更新";
       sync_state_ = SyncState::Pending;
+      ++event_seq_;
       return e;
     }
     return Fail(e, "同步失败");
@@ -2688,6 +2693,7 @@ class SyncEngine {
           "升级该设备，否则已删除的主机/命令可能重新出现";  // i18n-exempt: pure engine status
     }
     sync_state_ = SyncState::Conflict;
+    ++event_seq_;
     Persist();
     return SyncError::Conflict;
   }
@@ -2720,6 +2726,7 @@ class SyncEngine {
   SyncState sync_state_ = SyncState::Disabled;
   SyncError last_error_ = SyncError::Ok;
   std::string last_message_;
+  uint64_t event_seq_ = 0;  // 实际执行同步/状态变更单调序号（防抖/退避跳过不递增）
   std::string passphrase_;  // 仅驻内存，Lock/析构清零
   long long due_ms_ = 0;
   // 当前登录账号（UI 层经 SetCurrentAccount 告知；known=false
@@ -2783,6 +2790,7 @@ struct UiSnapshot {
   SyncState state = SyncState::Disabled;
   SyncError last_error = SyncError::Ok;
   std::string message;
+  uint64_t event_seq = 0;  // 仅实际同步/状态变更递增，区分新结果与旧 message
   bool enabled = false;
   bool unlocked = false;
   bool dirty = false;  // 离线队列/防抖待上传

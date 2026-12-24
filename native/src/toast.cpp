@@ -225,7 +225,13 @@ SIZE MeasureToastSize(HDC hdc, const std::wstring& text, bool clickable) {
     RECT m2{0, 0, out.cx - pad_x, 0};
     DrawTextW(hdc, text.c_str(), -1, &m2,
               DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL);
-    out.cy = (m2.bottom - m2.top) + ToastScale(16);
+    const RECT work = PrimaryWorkArea();
+    const int max_h = (std::max)(ToastScale(120),
+                                 static_cast<int>((work.bottom - work.top) / 2));
+    out.cy = (std::max)(ToastScale(38),
+                        (std::min)(static_cast<int>(m2.bottom - m2.top) +
+                                       ToastScale(16),
+                                   max_h));
   }
   SelectObject(hdc, old_f);
   DeleteObject(font);
@@ -268,8 +274,13 @@ void PlaceToastWindow(HWND hwnd, HWND anchor, HWND clear_above) {
                    (std::min)(y, static_cast<int>(work.bottom - hh - margin)));
   } else {
     const RECT work = PrimaryWorkArea();
+    const int margin = ToastScale(4);
     x = work.left + (work.right - work.left - ww) / 2;
     y = work.top + ToastScale(28);
+    x = (std::max)(static_cast<int>(work.left + margin),
+                   (std::min)(x, static_cast<int>(work.right - ww - margin)));
+    y = (std::max)(static_cast<int>(work.top + margin),
+                   (std::min)(y, static_cast<int>(work.bottom - hh - margin)));
   }
   if (x != g_last_x || y != g_last_y || ww != g_rgn_ww || hh != g_rgn_hh) {
     SetWindowPos(hwnd, nullptr, x, y, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -530,7 +541,10 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
           KillTimer(hwnd, g_timer);
           g_timer = 0;
         }
-        if (SystemReducedMotion() || g_hover) {
+        if (g_hover) {
+          return 0;
+        }
+        if (SystemReducedMotion()) {
           DestroyWindow(hwnd);
         } else {
           StartToastFade(hwnd, /*out=*/true);
@@ -589,6 +603,15 @@ LRESULT CALLBACK ToastProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
+UINT ComputeDefaultToastMs(const std::wstring& text, bool clickable) {
+  if (clickable) {
+    return kActionMs;
+  }
+  const int extra = (std::max)(0, static_cast<int>(text.size()) - 14) * 70;
+  return static_cast<UINT>(
+      (std::min)(5200, static_cast<int>(kDefaultMs) + extra));
+}
+
 void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
                    UINT duration_ms, std::function<void()> on_click) {
   if (text.empty()) {
@@ -606,10 +629,9 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
     if (on_click) {
       g_on_click = std::move(on_click);
     }
-    UINT ms = duration_ms;
-    if (ms == 0) {
-      ms = g_clickable ? kActionMs : kDefaultMs;
-    }
+    const UINT ms =
+        duration_ms == 0 ? ComputeDefaultToastMs(g_text, g_clickable)
+                         : duration_ms;
     if (!g_hover) {
       ArmDismissTimer(g_hwnd, ms);
     }
@@ -713,17 +735,9 @@ void ShowToastImpl(HWND anchor, HWND clear_above, const std::wstring& text,
   // 默认停留按文案长度缩放（显式 duration 不动）：短提示 2.2s，
   // 长路径/长句每多一字 +70ms、上限 5.2s——旧口径长文案与「已复制」
   // 同为 2.2s，读不完。悬停暂停见 WM_MOUSEMOVE。
-  UINT ms = duration_ms;
-  if (ms == 0) {
-    if (g_clickable) {
-      ms = kActionMs;
-    } else {
-      const int extra =
-          (std::max)(0, static_cast<int>(g_text.size()) - 14) * 70;
-      ms = static_cast<UINT>(
-          (std::min)(5200, static_cast<int>(kDefaultMs) + extra));
-    }
-  }
+  const UINT ms =
+      duration_ms == 0 ? ComputeDefaultToastMs(g_text, g_clickable)
+                       : duration_ms;
   ArmDismissTimer(g_hwnd, ms);
   if (g_follow) {
     SetTimer(g_hwnd, 2, 50, nullptr);

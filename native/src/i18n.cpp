@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -11,7 +12,9 @@
 
 namespace {
 
-std::string g_lang = "zh";
+// 使用原子布尔替代非线程安全的 std::string，避免后台更新检查线程
+// 并发调用 Tr()/CurrentLang() 时与 UI 线程切换语言发生数据竞争。
+std::atomic<bool> g_is_en{false};
 
 std::wstring LangFile() {
   return JoinPath(NativeDataDir(), L"ui_lang.txt");
@@ -22,7 +25,7 @@ void Persist() {
   if (!out) {
     return;
   }
-  out << g_lang << "\n";
+  out << (g_is_en.load(std::memory_order_acquire) ? "en" : "zh") << "\n";
 }
 
 const std::unordered_map<std::string, std::wstring>& MapZh() {
@@ -1423,35 +1426,32 @@ const std::unordered_map<std::string, std::wstring>& MapEn() {
   return m;
 }
 
-bool IsZh() { return g_lang != "en"; }
+bool IsZh() { return !g_is_en.load(std::memory_order_acquire); }
 
 }  // namespace
 
 void LoadLanguage() {
-  g_lang = "zh";
+  bool is_en = false;
   std::ifstream in(LangFile());
-  if (!in) {
-    return;
+  if (in) {
+    std::string line;
+    std::getline(in, line);
+    while (!line.empty() &&
+           (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
+      line.pop_back();
+    }
+    if (line == "en") {
+      is_en = true;
+    }
   }
-  std::string line;
-  std::getline(in, line);
-  while (!line.empty() &&
-         (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
-    line.pop_back();
-  }
-  if (line == "en" || line == "zh") {
-    g_lang = line;
-  }
+  g_is_en.store(is_en, std::memory_order_release);
 }
 
-const char* CurrentLang() { return g_lang.c_str(); }
+const char* CurrentLang() { return IsZh() ? "zh" : "en"; }
 
 void SetLanguage(const char* lang) {
-  if (lang && std::strcmp(lang, "en") == 0) {
-    g_lang = "en";
-  } else {
-    g_lang = "zh";
-  }
+  g_is_en.store(lang && std::strcmp(lang, "en") == 0,
+                std::memory_order_release);
   Persist();
 }
 
@@ -1463,17 +1463,18 @@ std::wstring Tr(const char* key) {
   if (!key || !*key) {
     return {};
   }
-  const auto& map = IsZh() ? MapZh() : MapEn();
+  const bool zh = IsZh();
+  const auto& map = zh ? MapZh() : MapEn();
   const auto it = map.find(key);
   if (it != map.end() && !it->second.empty()) {
     return it->second;
   }
   // Missing/empty translation falls back to Chinese, never blank;
   // only a key absent from both tables surfaces as the key itself.
-  if (!IsZh()) {
-    const auto zh = MapZh().find(key);
-    if (zh != MapZh().end() && !zh->second.empty()) {
-      return zh->second;
+  if (!zh) {
+    const auto zh_it = MapZh().find(key);
+    if (zh_it != MapZh().end() && !zh_it->second.empty()) {
+      return zh_it->second;
     }
   }
   return WidenUtf8(key);

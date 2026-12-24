@@ -461,7 +461,8 @@ struct SshTerminalWindow::Impl {
   struct DeferredAction {
     enum class Kind { UploadPick, DownloadPick, IdentityPick, AccountLogin,
                     AccountLogoutDone, SftpUploadPick,
-                    SftpDownloadPick, SftpLocalPick, LogSave } kind;
+                    SftpDownloadPick, SftpLocalPick, LogSave,
+                    WindowDrag } kind;
     std::string host_id;
     std::string remote_path;   // SFTP: 远端目录/文件路径
     long long total_size = 0;  // SftpDownloadPick: 远端大小
@@ -607,6 +608,7 @@ struct SshTerminalWindow::Impl {
     bool pull_after = false;    // Unlock 后拉取恢复
     bool confirmed = false;     // 口令二次确认已填 / 拉取覆盖已确认
     bool manual = false;        // 用户手动触发（结果 toast/弹窗）
+    bool key_restore = false;   // 连接前缺失私钥触发的云端恢复
     sshsync::ConflictStrategy strategy = sshsync::ConflictStrategy::Merge;
   };
   struct SyncDone {
@@ -615,6 +617,7 @@ struct SshTerminalWindow::Impl {
     bool manual = false;
     bool need_confirm = false;  // 首次设置口令需二次确认
     bool pull_after = false;
+    bool key_restore = false;
     std::string account;  // 入队时账号（AccountChanged 去重 toast 用）
   };
 
@@ -640,6 +643,7 @@ struct SshTerminalWindow::Impl {
   std::deque<std::string> sync_account_notice_pending;
   std::string sync_last_pushed_state;  // 避免 Tick 每秒重复推页面
   std::string sync_last_revision;      // 记录已推送的云端版本，防 Tick 重复读盘
+  uint64_t sync_last_event_seq = 0;    // 记录已消费的引擎事件序号，防旧 message 刷屏
   // token 账号绑定：同步进行中主程序换号/登出时，传输层取不到
   // token 而安全失败，绝不把旧账号数据传进新账号。期望账号只在
   // 空闲时更新（RefreshLoginState），与 provider 共享所有权。
@@ -834,6 +838,7 @@ struct SshTerminalWindow::Impl {
       done->kind = op.kind;
       done->manual = op.manual;
       done->pull_after = op.pull_after;
+      done->key_restore = op.key_restore;
       done->account = op.account;
       done->error = ExecuteSyncOp(&op, &done->need_confirm);
       sshsync::SecureWipe(&op.passphrase);
@@ -1159,25 +1164,27 @@ struct SshTerminalWindow::Impl {
     }
     const std::string cur_ui_state = SyncUiStateName(snap, SyncBusy());
     const bool rev_changed = snap.base_revision != sync_last_revision;
+    const bool event_changed = snap.event_seq != sync_last_event_seq;
+    const bool has_new_message = event_changed && !snap.message.empty();
     if (done->kind == Kind::Tick && ok &&
         cur_ui_state == sync_last_pushed_state && !rev_changed &&
-        snap.message.empty()) {
+        !has_new_message) {
+      sync_last_event_seq = snap.event_seq;
       return;  // 防抖/退避未到期且状态与云端版本未变，不每秒重读磁盘或推页面
     }
     sync_last_revision = snap.base_revision;
+    sync_last_event_seq = snap.event_seq;
     const bool may_have_applied =
         done->kind == Kind::PullNow || done->kind == Kind::Resolve ||
         done->kind == Kind::SyncNow ||
         done->kind == Kind::Unlock || done->kind == Kind::ChangePassphrase ||
-        (done->kind == Kind::Tick &&
-         (rev_changed || !snap.message.empty()));
+        (done->kind == Kind::Tick && (rev_changed || has_new_message));
     if (may_have_applied &&
         (ok || done->error == sshsync::SyncError::Conflict)) {
       store.Load();
       PushState();
     }
-    if (!pending_restore_host_id.empty() &&
-        done->kind == Kind::SyncNow) {
+    if (!pending_restore_host_id.empty() && done->key_restore) {
       // 连接前预检触发的私钥云端恢复完成：成功自动重连
       // （after_restore 防恢复后仍缺失时无限重试），失败明示。
       const std::string host_id = pending_restore_host_id;
@@ -1244,7 +1251,7 @@ struct SshTerminalWindow::Impl {
       PushToast(L"同步发现冲突，已保留两份。点侧栏「同步」选择"
                 L"合并方式。");
     } else if (done->kind == Kind::Tick && ok &&
-               (rev_changed || !snap.message.empty())) {
+               (rev_changed || has_new_message)) {
       // 自动同步完成明示：选私钥后自动加密上传/云端新版拉取
       // 都在这里反馈，不静默。托管失败等细节在 snap.message。
       PushToast(snap.message.empty()
@@ -1857,6 +1864,7 @@ struct SshTerminalWindow::Impl {
       pending_restore_rows = rows;
       SyncOp op;
       op.kind = SyncOp::Kind::SyncNow;
+      op.key_restore = true;
       EnqueueSyncOp(std::move(op));
       PushSyncStatus();
       PushToast(Tr("ssh_key_missing_restoring"));
@@ -2843,6 +2851,15 @@ void SshTerminalWindow::Impl::RunDeferred(DeferredAction* action) {
   std::unique_ptr<DeferredAction> guard(action);
   const sshcore::SshHost* found = FindHost(action->host_id);
   switch (action->kind) {
+    case DeferredAction::Kind::WindowDrag: {
+      // 跳出 WebMessageReceived COM 回调后再进系统拖拽模态循环，
+      // 避免可重入卡死及吞掉标题栏双击最大化。
+      if (owner->hwnd_ && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) {
+        ReleaseCapture();
+        SendMessageW(owner->hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      }
+      return;
+    }
     case DeferredAction::Kind::LogSave: {
       ComPtr<IFileSaveDialog> dialog;
       if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr,
@@ -3292,10 +3309,9 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
   };
 
   if (type == L"window_drag") {
-    // 页面标题栏空白区按下：交回系统标题栏拖拽（Snap 预览/贴靠
-    // 行为与原生标题栏一致）。先释放 WebView 的鼠标捕获。
-    ReleaseCapture();
-    SendMessageW(owner->hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    // 页面标题栏空白区拖拽：延后到消息循环执行系统标题栏拖拽
+    // （绝不在 WebMessageReceived 回调内同步进入模态拖拽循环）。
+    defer(DeferredAction::Kind::WindowDrag, "");
   } else if (type == L"window_min") {
     ShowWindow(owner->hwnd_, SW_MINIMIZE);
   } else if (type == L"window_toggle_max") {
@@ -4340,11 +4356,11 @@ bool SshTerminalWindow::Create(HINSTANCE instance) {
                std::min(x, static_cast<int>(work.right) - 160));
   y = std::max(static_cast<int>(work.top),
                std::min(y, static_cast<int>(work.bottom) - 80));
-  // Tabby 式自绘标题栏：去掉系统标题栏（标签融合进页面标题栏），
-  // 保留 THICKFRAME 缩放边框 + SYSMENU + 最小/最大化，Snap 布局
-  // 与 Win+方向键仍由系统处理；拖拽/双击/窗口按钮经页面消息驱动。
+  // Tabby 式自绘标题栏：保留完整 WS_OVERLAPPEDWINDOW 样式并由
+  // WM_NCCALCSIZE 吃掉顶部标题栏，确保 Win10/11 均保有原生
+  // 缩放边框、圆角阴影、Snap 贴靠与自动隐藏任务栏最大化适配。
   hwnd_ = CreateWindowExW(WS_EX_APPWINDOW, kClassName, L"DeskTerm SSH 终端",
-                          WS_OVERLAPPEDWINDOW & ~WS_CAPTION, x, y, width,
+                          WS_OVERLAPPEDWINDOW, x, y, width,
                           height, nullptr,
                           nullptr, instance, this);
   if (!hwnd_) return false;
@@ -4378,6 +4394,11 @@ bool SshTerminalWindow::Create(HINSTANCE instance) {
     constexpr DWORD kDwmBorderColor = 34;
     DwmSetWindowAttribute(hwnd_, kDwmBorderColor, &caption_bg,
                           sizeof(caption_bg));
+    // 保留 1px DWM 阴影框架（Win10/Win11 均稳定）并触发首次 WM_NCCALCSIZE。
+    const MARGINS margins{0, 0, 0, 1};
+    DwmExtendFrameIntoClientArea(hwnd_, &margins);
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
   }
   impl_->InitSync();
   impl_->InitSftp();
@@ -4468,21 +4489,34 @@ LRESULT SshTerminalWindow::HandleMessage(UINT msg, WPARAM wparam,
     return 0;
   }
   switch (msg) {
+    case WM_NCCALCSIZE: {
+      if (wparam == TRUE) {
+        auto* nc = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        const LONG orig_top = nc->rgrc[0].top;
+        const LONG orig_bottom = nc->rgrc[0].bottom;
+        DefWindowProcW(hwnd_, msg, wparam, lparam);
+        // DefWindowProcW 对 WS_OVERLAPPEDWINDOW 计算出左/右/下缩放边框；
+        // 最大化时窗口外扩一个边框厚度，顶部按同一边框厚度内缩以严丝合缝
+        // 贴齐工作区；非最大化时顶部贴齐窗口上沿，由页面自绘标题栏接管。
+        if (IsZoomed(hwnd_)) {
+          const LONG frame_y = std::max<LONG>(0, orig_bottom - nc->rgrc[0].bottom);
+          nc->rgrc[0].top = orig_top + frame_y;
+        } else {
+          nc->rgrc[0].top = orig_top;
+        }
+        return 0;
+      }
+      return DefWindowProcW(hwnd_, msg, wparam, lparam);
+    }
     case WM_SIZE:
       impl_->ResizeWebView();
       return 0;
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
-      info->ptMinTrackSize = {760, 480};
-      // 无标题栏最大化夹回当前显示器工作区，不盖任务栏。
-      HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-      MONITORINFO mi{sizeof(mi)};
-      if (mon && GetMonitorInfoW(mon, &mi)) {
-        info->ptMaxPosition = {mi.rcWork.left - mi.rcMonitor.left,
-                               mi.rcWork.top - mi.rcMonitor.top};
-        info->ptMaxSize = {mi.rcWork.right - mi.rcWork.left,
-                           mi.rcWork.bottom - mi.rcWork.top};
-      }
+      const UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 96;
+      const UINT eff_dpi = dpi ? dpi : 96;
+      info->ptMinTrackSize = {MulDiv(760, eff_dpi, 96),
+                              MulDiv(480, eff_dpi, 96)};
       return 0;
     }
     case kMsgOutput:

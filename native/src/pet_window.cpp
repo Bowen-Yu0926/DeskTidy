@@ -7853,15 +7853,17 @@ void PetWindow::ClampToWorkArea() {
   // vanished lands on a real work area; one merely under a moved
   // taskbar slides the minimum distance back inside.
   rc = ClampRectToExistingWorkAreas(rc);
-  RebaseFloor();
-  if (rc.left == before.left && rc.top == before.top) {
-    return;
+  const bool moved = (rc.left != before.left || rc.top != before.top);
+  if (moved) {
+    pos_x_ = static_cast<float>(rc.left);
+    pos_y_ = static_cast<float>(rc.top);
   }
-  pos_x_ = static_cast<float>(rc.left);
-  pos_y_ = static_cast<float>(rc.top);
-  present_dirty_ = true;
-  chrome_dirty_ = true;
-  Present();
+  RebaseFloor();
+  if (moved) {
+    present_dirty_ = true;
+    chrome_dirty_ = true;
+    Present();
+  }
   PlacePages();
   PlaceMenu();
 }

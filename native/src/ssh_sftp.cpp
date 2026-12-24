@@ -193,32 +193,74 @@ void SftpManager::Start(std::wstring sftp_exe, DoneFn on_done,
 }
 
 void SftpManager::Enqueue(SftpJob job) {
+  auto is_mutating = [](SftpJob::Kind k) {
+    return k == SftpJob::Kind::Mkdir || k == SftpJob::Kind::Rename ||
+           k == SftpJob::Kind::Remove || k == SftpJob::Kind::Upload;
+  };
   job.generation = cancel_generation_.load();
-  // 目录缓存命中（非强制刷新）：直接回调不入队——返回上级/
-  // 重复进入同一目录零网络往返，传输进行中也不排队等。
-  // 回调契约与工作线程一致（调用方转投 UI 线程）。
+  // 目录缓存命中（非强制刷新且同主机无在途/排队变更操作）：直接回调
+  // 不入队，并同步取消队列中该主机已被取代的旧 List，防旧 List 延迟覆盖。
   if (job.kind == SftpJob::Kind::List && !job.force_refresh &&
       !job.remote_path.empty() && on_done_) {
-    const std::string key = sshcore::SftpDirCache::Key(
-        job.host_id, sshcore::HostConnectionFingerprint(job.host),
-        job.remote_path);
-    sshcore::SftpDirCacheEntry entry;
-    bool hit = false;
+    bool has_pending_write = false;
+    std::deque<SftpJob> superseded_on_hit;
+    SftpResult cached_result;
+    bool hit_cached = false;
     {
-      std::lock_guard<std::mutex> lk(cache_mu_);
-      hit = dir_cache_.Get(key, NowMs(), &entry);
+      std::lock_guard<std::mutex> lk(mu_);
+      if (busy_ && current_host_id_ == job.host_id && current_is_mutating_) {
+        has_pending_write = true;
+      }
+      if (!has_pending_write) {
+        for (const SftpJob& q : queue_) {
+          if (q.host_id == job.host_id && is_mutating(q.kind)) {
+            has_pending_write = true;
+            break;
+          }
+        }
+      }
+      if (!has_pending_write) {
+        const std::string key = sshcore::SftpDirCache::Key(
+            job.host_id, sshcore::HostConnectionFingerprint(job.host),
+            job.remote_path);
+        sshcore::SftpDirCacheEntry entry;
+        {
+          std::lock_guard<std::mutex> clk(cache_mu_);
+          hit_cached = dir_cache_.Get(key, NowMs(), &entry);
+        }
+        if (hit_cached) {
+          for (auto it = queue_.begin(); it != queue_.end();) {
+            if (it->kind == SftpJob::Kind::List &&
+                it->host_id == job.host_id) {
+              superseded_on_hit.push_back(std::move(*it));
+              it = queue_.erase(it);
+            } else {
+              ++it;
+            }
+          }
+          cached_result.kind = job.kind;
+          cached_result.id = job.id;
+          cached_result.host_id = job.host_id;
+          cached_result.ok = true;
+          cached_result.cwd = entry.cwd;
+          cached_result.remote_path = job.remote_path;
+          cached_result.entries = std::move(entry.entries);
+          cached_result.truncated = entry.truncated;
+        }
+      }
     }
-    if (hit) {
-      SftpResult result;
-      result.kind = job.kind;
-      result.id = job.id;
-      result.host_id = job.host_id;
-      result.ok = true;
-      result.cwd = entry.cwd;
-      result.remote_path = job.remote_path;
-      result.entries = std::move(entry.entries);
-      result.truncated = entry.truncated;
-      on_done_(std::move(result));
+    if (hit_cached) {
+      for (const SftpJob& old : superseded_on_hit) {
+        SftpResult dropped;
+        dropped.kind = old.kind;
+        dropped.id = old.id;
+        dropped.host_id = old.host_id;
+        dropped.cancelled = true;
+        dropped.error = Err("sftp_err_cancelled");
+        dropped.remote_path = old.remote_path;
+        on_done_(std::move(dropped));
+      }
+      on_done_(std::move(cached_result));
       return;
     }
   }
@@ -328,6 +370,10 @@ void SftpManager::WorkerLoop() {
       queue_.pop_front();
       busy_ = true;
       current_host_id_ = job.host_id;
+      current_is_mutating_ = job.kind == SftpJob::Kind::Mkdir ||
+                             job.kind == SftpJob::Kind::Rename ||
+                             job.kind == SftpJob::Kind::Remove ||
+                             job.kind == SftpJob::Kind::Upload;
     }
     cancel_current_.store(false);
     SftpResult result;
@@ -347,6 +393,7 @@ void SftpManager::WorkerLoop() {
       std::lock_guard<std::mutex> lk(mu_);
       busy_ = false;
       current_host_id_.clear();
+      current_is_mutating_ = false;
     }
     if (on_done_) on_done_(std::move(result));
   }
@@ -423,9 +470,12 @@ bool SftpManager::EnsureConn(const SftpJob& job, std::string* error) {
     }
     return false;
   };
-  if (!CreatePipe(&in_read, &in_write, &sa, 0) ||
-      !CreatePipe(&out_read, &out_write, &sa, 0) ||
-      !CreatePipe(&err_read, &err_write, &sa, 0)) {
+  // 显式指定 64KB 管道缓冲：单批载荷含 512 行 version 填充（>=4115B），
+  // 若用默认 4096B 缓冲，在握手/Askpass 等待期间 sftp.exe 尚未读 stdin 时
+  // 首次 WriteFile 就会同步阻塞，绕过超时与进度检测。
+  if (!CreatePipe(&in_read, &in_write, &sa, 65536) ||
+      !CreatePipe(&out_read, &out_write, &sa, 65536) ||
+      !CreatePipe(&err_read, &err_write, &sa, 16384)) {
     return fail(Err("sftp_err_pipe").c_str());
   }
   // 本端句柄不继承，避免子进程持有写端导致 EOF 永不到达。
@@ -563,6 +613,11 @@ bool SftpManager::RunCommands(const SftpJob& job,
                               std::string* error) {
   if (!EnsureConn(job, error)) return false;
   out_lines->clear();
+  if (job.generation != cancel_generation_.load()) {
+    *error = Err("sftp_err_cancelled");
+    conn_->dead.store(true);
+    return false;  // 写命令与推进标记前复查取消世代，防污染分帧/串话
+  }
   long long marker_target = 0;
   {
     std::lock_guard<std::mutex> lk(conn_->mu);
@@ -571,10 +626,6 @@ bool SftpManager::RunCommands(const SftpJob& job,
     conn_->out_bytes = 0;
     conn_->out_overflow = false;
     marker_target = conn_->markers.BeginBatch();
-  }
-  if (job.generation != cancel_generation_.load()) {
-    *error = Err("sftp_err_cancelled");
-    return false;  // 写命令前复查取消世代，防串话到下一任务
   }
   // 常驻连接 + 填充 version 行刷 stdout 全缓冲（见 ssh_core
   // BuildSftpBatchPayload）：不再每批 quit 重连，认证只做一次，
@@ -641,6 +692,7 @@ bool SftpManager::RunCommands(const SftpJob& job,
     if (cancel_current_.load() ||
         job.generation != cancel_generation_.load()) {
       *error = Err("sftp_err_cancelled");
+      conn_->dead.store(true);  // 取消后标记连接失效，防下个任务误复用脏分帧连接
       return false;
     }
     if (conn_->dead.load()) {
@@ -657,12 +709,12 @@ bool SftpManager::RunCommands(const SftpJob& job,
       AbortCurrentConn();  // 仅杀当前连接防半死复用，不误杀排队任务
       return false;
     }
-    // 填充升级：首轮填充未把真标记顶出来（stdout 缓冲比预期
-    // 大），每 400ms 追加一轮 version 直到上限。传输中 sftp
-    // 不读 stdin，填充只会堆管道，故传输批不升级（首轮 12KB
-    // 输出已覆盖 4KB 缓冲，传输完成即刷出）。
-    if (!transfer && now - last_filler_ms >= 400 &&
-        filler_sent < sshcore::kSftpFlushMaxFillerVersions &&
+    // 填充升级：仅在已认证稳态连接（避免握手/Askpass 弹窗阶段盲目向 stdin
+    // 灌写塞满管道）且每批累计填充严格控制在 64KB 管道安全空间内（<=4096 行，
+    // 即 <=32KB）时，每 800ms 才允许追加填充。
+    const int kSafeMaxFiller = std::min(sshcore::kSftpFlushMaxFillerVersions, 4096);
+    if (!transfer && conn_->authed && now - last_filler_ms >= 800 &&
+        filler_sent < kSafeMaxFiller &&
         conn_->stdin_write != nullptr) {
       last_filler_ms = now;
       int add = 0;
@@ -670,7 +722,7 @@ bool SftpManager::RunCommands(const SftpJob& job,
         std::lock_guard<std::mutex> lk2(conn_->mu);
         add = conn_->markers.EscalateFiller(filler_sent);
       }
-      if (add > 0) {
+      if (add > 0 && filler_sent + add <= kSafeMaxFiller) {
         filler_sent += add;
         const std::string filler = sshcore::SftpVersionFiller(add);
         DWORD w = 0;
@@ -828,6 +880,8 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
       invalidate_dir(parent);
       invalidate_dir(job.remote_path);
       if (job.kind == SftpJob::Kind::Rename) {
+        // 跨目录重命名/移动时同步失效源父目录缓存。
+        invalidate_dir(sshcore::RemoteParent(job.remote_path));
         invalidate_dir(job.remote_path2);
       }
       if (!ran) return finish(false);

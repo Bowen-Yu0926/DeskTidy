@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-TbkSdEq3c3Wnlx87b9yDfqw7e6uSaInfwlsI03x+n3Q='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-fogLAbe5lFaBmce34jbXMQ5QznX7eEfKOW48BT3zfp4='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DeskTidy 设置</title>
 <style>
@@ -4858,6 +4858,8 @@
     tocReturnFocus = document.querySelector('[data-act="toc"]');
     const ov = document.getElementById('toc-overlay');
     if (ov) ov.classList.add('on');
+    const cnt = document.getElementById('toc-count');
+    if (cnt) cnt.textContent = '';
     const inp = document.getElementById('toc-search');
     if (inp) { inp.value = ''; setTimeout(() => inp.focus(), 30); }
   };
@@ -5424,10 +5426,11 @@
     const s = text || '';
     el.textContent = s;
     // 失败/最新/进行中三态分色（语义色向 text 混，沿用第四轮口径）；
-    // 宿主文案中英都认。终态恢复按钮，下载/安装进行中保持禁用防重复触发。
-    const failed = /失败|无法|错误|fail|error/i.test(s);
+    // 宿主文案中英都认。终态恢复按钮，仅进行中保持禁用防重复触发。
+    const failed = /失败|无法|错误|中断|拒绝|取消|中止|不一致|未找到|校验|fail|error|interrupt|refus|cancel|abort|invalid|missing|mismatch/i.test(s);
     const latest = /已是最新|latest|up to date/i.test(s);
-    const busy = /正在|下载|安装|启动|checking|downloading|installing|starting/i.test(s);
+    const busy = !failed && !latest &&
+      /正在|检查中|下载中|安装中|启动中|checking|downloading|installing|starting/i.test(s);
     el.style.color = failed
       ? 'color-mix(in srgb, var(--danger) 78%, var(--text))'
       : latest
