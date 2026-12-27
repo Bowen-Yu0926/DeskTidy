@@ -20712,7 +20712,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
           (attr & FILE_ATTRIBUTE_DIRECTORY)) {
         const std::wstring err_msg =
             res->timed_out ? Tr("notes_pandoc_timeout")
-                           : std::wstring(L"pandoc 导出失败，未打开任何文件。");
+                           : Tr("notes_pandoc_failed");
         MistAlert(hwnd_, L"导出", err_msg.c_str(), MistMsgTone::Danger);
         return 0;
       }
@@ -20721,7 +20721,7 @@ LRESULT NotesWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) {
       const ULONGLONG sz = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) |
                            fad.nFileSizeLow;
       if (sz == 0) {
-        MistAlert(hwnd_, L"导出", L"pandoc 导出的文件为空，未打开。",
+        MistAlert(hwnd_, L"导出", Tr("notes_pandoc_empty").c_str(),
                   MistMsgTone::Danger);
         return 0;
       }

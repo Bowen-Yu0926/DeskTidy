@@ -3453,7 +3453,18 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
     }
     // 手动输入解除启动命令武装：防启动命令拼到用户半行后
     // 一起执行或打进 vim。仅首行未发时（已开始发送不打断）。
-    if (session->startup_armed && session->startup_next == 0) {
+    // 例外：停在交互提示（密码/口令/确认/验证码）时，用户敲的
+    // 正是在答提示，解除武装会让后面的启动命令永远不跑——
+    // 这类输入不解除；首行判定也始终拦截交互提示，答完回到
+    // 提示符才发，不会把命令灌进密码框。
+    bool at_interactive_prompt = false;
+    {
+      std::lock_guard<std::mutex> lk(session->tail_mu);
+      at_interactive_prompt =
+          sshcore::StartupPromptBlocked(session->output_tail);
+    }
+    if (session->startup_armed && session->startup_next == 0 &&
+        !at_interactive_prompt) {
       session->startup_armed = false;
       PushToast(Tr("ssh_startup_disarmed_manual"));
     }
@@ -4280,8 +4291,13 @@ void SshTerminalWindow::Impl::OnWebMessage(const std::wstring& json) {
       EnqueueSyncOp(std::move(op));
     } else if (type == L"sync_cleanup_backups") {
       const int deleted = sshsync::SshSyncUiCleanupKeyBackups();
-      PushToast(L"已清理 " + std::to_wstring(deleted) +  // i18n-exempt: deskterm status, no Tr key in this round
-                L" 份本地私钥备份。");  // i18n-exempt: deskterm status
+      if (deleted >= 0) {
+        PushToast(L"已清理 " + std::to_wstring(deleted) +  // i18n-exempt: deskterm status, no Tr key in this round
+                  L" 份本地私钥备份。");  // i18n-exempt: deskterm status
+      } else {
+        // 后台同步持锁：已延后，持锁线程补做后刷新状态。
+        PushToast(L"已排队清理本地私钥备份，将在当前同步完成后执行。");  // i18n-exempt: deskterm status, no Tr key in this round
+      }
       PushSyncStatus();
     } else if (type == L"sync_lock") {
       SyncOp op;

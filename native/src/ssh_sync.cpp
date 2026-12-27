@@ -1094,6 +1094,13 @@ struct GlobalSync {
   std::mutex account_mu;
   bool has_pending_account = false;
   std::string pending_account;
+  // 同步进行中 UI 线程要求的 api_base 变更：先记下，由持锁线程
+  // 在操作前后补做（不阻塞 UI，避免等网络/KDF 的长锁）。
+  std::mutex base_url_mu;
+  bool has_pending_base_url = false;
+  std::string pending_base_url;
+  // 同步进行中 UI 线程要求的备份清理：同上，记待办，操作前后补做。
+  std::atomic<bool> pending_cleanup_backups{false};
 
   // 调用方须持 mutex 且 engine 已建。
   void RefreshSnapshotLocked() {
@@ -1136,6 +1143,45 @@ struct GlobalSync {
       pending_account.clear();
     }
     if (engine) engine->SetCurrentAccount(account);
+  }
+  // 调用方须持 mutex 且 engine 已建。换源：换传输层并 UpdateBaseUrl
+  // （保留驻内存口令/状态）。返回是否实际重配。
+  bool ApplyBaseUrlLocked(const std::string& base_url) {
+    if (base_url.empty()) return false;
+    if (ui_configured && ui_cfg.base_url == base_url && engine) {
+      return false;
+    }
+    ui_cfg.base_url = base_url;
+    ui_configured = true;
+    EnsureEngine();
+    // 换传输不重建引擎：驻内存口令、vv、dirty 全部保留。
+    auto transport = std::unique_ptr<HttpTransport>(
+        new HttpTransport(base_url, ui_cfg.token_provider));
+    engine->SetTransport(transport.get());
+    this->transport = std::move(transport);
+    engine->UpdateBaseUrl(base_url);
+    RefreshSnapshotLocked();
+    LogLineA("[ssh-sync] base_url reconfigured");
+    return true;
+  }
+  // 调用方须持 mutex。排空 UI 线程攒下的换源/备份清理请求：
+  // UI 线程在后台持锁期间只记待办，绝不阻塞等网络/KDF。
+  void DrainPendingBaseUrlLocked() {
+    std::string base_url;
+    {
+      std::lock_guard<std::mutex> lock(base_url_mu);
+      if (!has_pending_base_url) return;
+      has_pending_base_url = false;
+      base_url = std::move(pending_base_url);
+      pending_base_url.clear();
+    }
+    if (engine) ApplyBaseUrlLocked(base_url);
+  }
+  void DrainPendingCleanupLocked() {
+    if (!pending_cleanup_backups.exchange(false)) return;
+    const int deleted = CleanupKeyBackups();
+    LogLineA("[ssh-sync] key backups cleaned=%d", deleted);
+    if (engine) RefreshSnapshotLocked();
   }
 
   void EnsureEngine() {
@@ -1219,6 +1265,12 @@ void SshSyncUiConfigure(const UiConfig& cfg) {
     g.has_pending_account = false;
     g.pending_account.clear();
   }
+  {
+    std::lock_guard<std::mutex> base_lock(g.base_url_mu);
+    g.has_pending_base_url = false;
+    g.pending_base_url.clear();
+  }
+  g.pending_cleanup_backups.store(false);
   g.EnsureEngine();
 }
 
@@ -1274,11 +1326,15 @@ SyncError RunEngineOp(Fn&& fn) {
   std::lock_guard<std::mutex> lock(g.mutex);
   g.EnsureEngine();
   g.DrainPendingAccountLocked();
+  g.DrainPendingBaseUrlLocked();
+  g.DrainPendingCleanupLocked();
   g.DrainPendingNotifyLocked();
   g.SetBusy(true);
   g.RefreshSnapshotLocked();
   const SyncError e = fn(g.engine.get());
   g.DrainPendingAccountLocked();
+  g.DrainPendingBaseUrlLocked();
+  g.DrainPendingCleanupLocked();
   g.DrainPendingNotifyLocked();
   g.SetBusy(false);
   g.RefreshSnapshotLocked();
@@ -1379,7 +1435,12 @@ std::string SshSyncUiLastMessage() { return SshSyncUiSnapshot().message; }
 
 int SshSyncUiCleanupKeyBackups() {
   GlobalSync& g = Global();
-  std::lock_guard<std::mutex> lock(g.mutex);
+  std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    // 后台同步持锁（网络/KDF）：记待办由持锁线程补做，不阻塞 UI。
+    g.pending_cleanup_backups.store(true);
+    return -1;  // 已延后，由持锁线程补做
+  }
   const int deleted = CleanupKeyBackups();
   if (g.engine) g.RefreshSnapshotLocked();
   LogLineA("[ssh-sync] key backups cleaned=%d", deleted);
@@ -1389,23 +1450,15 @@ int SshSyncUiCleanupKeyBackups() {
 bool SshSyncUiReconfigureBaseUrl(const std::string& base_url) {
   if (base_url.empty()) return false;
   GlobalSync& g = Global();
-  std::lock_guard<std::mutex> lock(g.mutex);
-  if (g.ui_configured && g.ui_cfg.base_url == base_url && g.engine) {
+  std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    // 后台同步持锁（网络/KDF）：记待办由持锁线程补做，不阻塞 UI。
+    std::lock_guard<std::mutex> base_lock(g.base_url_mu);
+    g.has_pending_base_url = true;
+    g.pending_base_url = base_url;
     return false;
   }
-  g.ui_cfg.base_url = base_url;
-  g.ui_configured = true;
-  g.EnsureEngine();
-  // 换传输不重建引擎：驻内存口令、vv、dirty 全部保留。
-  auto transport =
-      std::unique_ptr<HttpTransport>(
-          new HttpTransport(base_url, g.ui_cfg.token_provider));
-  g.engine->SetTransport(transport.get());
-  g.transport = std::move(transport);
-  g.engine->UpdateBaseUrl(base_url);
-  g.RefreshSnapshotLocked();
-  LogLineA("[ssh-sync] base_url reconfigured");
-  return true;
+  return g.ApplyBaseUrlLocked(base_url);
 }
 
 #else  // !_WIN32：UI 挂点仅 Windows，Linux 测试直接用 SyncEngine

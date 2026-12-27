@@ -117,9 +117,12 @@ class SftpManager {
   void CloseConn();
   // 发送一组命令 + version 标记，等待标记行；收集标记前的
   // stdout 行。超时/进程退出/取消返回 false 并填 error。
+  // out_truncated（可空）：本批 stdout 命中输出总量封顶，out_lines
+  // 已被截断（标记仍完整到达时也会置位，调用方须明示不完整）。
   bool RunCommands(const SftpJob& job,
                    const std::vector<std::string>& commands,
-                   std::vector<std::string>* out_lines, std::string* error);
+                   std::vector<std::string>* out_lines, std::string* error,
+                   bool* out_truncated = nullptr);
   SftpResult Execute(const SftpJob& job);
   std::string NewStderrSinceMark();
 

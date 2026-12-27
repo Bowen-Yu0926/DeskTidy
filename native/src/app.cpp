@@ -167,14 +167,8 @@ std::wstring AccountSignedInToast() {
                    : "toast_account_signed_in_locked",
                CurrentAccountLogin());
 }
-// Idle warm-paint for soft-parked (off-page) fences — one per tick.
-constexpr UINT kTimerWarmFences = 55;
-// Work-spreader cadence for kTimerWarmFences. Each tick does one full DWM
-// layered blit on the UI thread, so 32ms (31 Hz) hogged the pump and could
-// hitch an in-progress fence drag when several fences were parked. 80ms (12.5
-// warm-blits/sec) still warms a dozen fences in under a second but leaves the
-// UI thread far more headroom.
-constexpr UINT kWarmFencesTickMs = 80;
+
+// Deferred WebView2 warm (settings/search), armed once after boot.
 constexpr UINT kTimerWebViewWarm = 56;
 // Hybrid-GPU (Optimus) recovery: re-upload visible overlays after boot settles.
 constexpr UINT kTimerOverlayRefresh = 57;
@@ -2964,7 +2958,6 @@ void App::Shutdown() {
       KillTimer(message_hwnd_, kTimerPersistLayouts);
       KillTimer(message_hwnd_, kTimerReflowPublic);
       KillTimer(message_hwnd_, kTimerDesktopShell);
-      KillTimer(message_hwnd_, kTimerWarmFences);
       KillTimer(message_hwnd_, kTimerWebViewWarm);
       KillTimer(message_hwnd_, kTimerOverlayRefresh);
       KillTimer(message_hwnd_, kTimerRevealPublic);
@@ -9252,10 +9245,6 @@ void App::SetPage(int page) {
   pet_.SetPages(page_names_, current_page_);
   settings_.SetCurrentPage(current_page_, settings_.IsOpen());
 
-  if (message_hwnd_) {
-    KillTimer(message_hwnd_, kTimerWarmFences);
-  }
-
   // Fences-class 零闪烁切页：先显后隐 + 预先就绪位图 + 同步刷新公共区，杜绝桌面底色裸露与48ms二次重绘跳变
   std::vector<FenceWindow*> leavers;
   std::vector<FenceWindow*> arrivals;
@@ -11121,10 +11110,6 @@ LRESULT CALLBACK App::TrayWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       if (wparam == kTimerPersistLayouts) {
         KillTimer(hwnd, kTimerPersistLayouts);
         self->PersistLayouts();
-        return 0;
-      }
-      if (wparam == kTimerWarmFences) {
-        KillTimer(hwnd, kTimerWarmFences);
         return 0;
       }
       if (wparam == kTimerClipboard) {

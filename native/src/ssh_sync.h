@@ -2837,8 +2837,11 @@ SyncError SshSyncUiResolveConflict(ConflictStrategy strategy, long long now_ms);
 std::string SshSyncUiLastMessage();
 // 清理本地私钥备份（保留策略外的 .conflict-*/pruned-backup 与
 // 冲突信封副本），返回删除数量；同步弹窗入口调用，用户确认后。
+// 非阻塞：后台操作持锁时记待办（由持锁线程补做），立即返回 -1；
+// 完成后经状态刷新通知 UI。
 int SshSyncUiCleanupKeyBackups();
 // api_base 变化时重配传输（保留口令/状态）；返回是否已重配。
+// 非阻塞：后台操作持锁时记待办（由持锁线程补做），立即返回 false。
 bool SshSyncUiReconfigureBaseUrl(const std::string& base_url);
 
 }  // namespace sshsync

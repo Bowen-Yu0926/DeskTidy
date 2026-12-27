@@ -610,7 +610,8 @@ std::string SftpManager::NewStderrSinceMark() {
 bool SftpManager::RunCommands(const SftpJob& job,
                               const std::vector<std::string>& commands,
                               std::vector<std::string>* out_lines,
-                              std::string* error) {
+                              std::string* error, bool* out_truncated) {
+  if (out_truncated) *out_truncated = false;
   if (!EnsureConn(job, error)) return false;
   out_lines->clear();
   if (job.generation != cancel_generation_.load()) {
@@ -643,9 +644,20 @@ bool SftpManager::RunCommands(const SftpJob& job,
   const bool transfer = job.kind == SftpJob::Kind::Upload ||
                         job.kind == SftpJob::Kind::Download;
   // 首次连接含密码/指纹弹窗输入时间，放宽到 5 分钟；已认证的
-  // 普通操作 60s；传输不限时（下载另有停滞检测）。
+  // 普通操作 60s。下载不限总时长（有 2 分钟停滞检测）；上传没有
+  // 可观测的进度（OpenSSH sftp 的进度条只在 stderr 是终端时输出，
+  // 管道下无任何输出），只能按文件大小估一个宽松总时长兜底，防
+  // worker 永久挂起阻塞后续排队任务（10 分钟 + 16KB/s 折算）。
+  long long upload_timeout_ms = 0;
+  if (job.kind == SftpJob::Kind::Upload) {
+    constexpr long long kTransferBaseMs = 10LL * 60 * 1000;
+    constexpr long long kMinBytesPerSec = 16 * 1024;
+    upload_timeout_ms =
+        kTransferBaseMs +
+        (job.total_size > 0 ? job.total_size / kMinBytesPerSec * 1000 : 0);
+  }
   const long long timeout_ms =
-      transfer ? 0 : (conn_->authed ? 60000 : 300000);
+      transfer ? upload_timeout_ms : (conn_->authed ? 60000 : 300000);
   const long long started = NowMs();
   long long last_progress = 0;
   long long last_part_size = -1;
@@ -684,6 +696,10 @@ bool SftpManager::RunCommands(const SftpJob& job,
     }
     if (marker) {
       conn_->authed = true;
+      // 输出总量封顶丢弃过行但标记仍完整到达：分帧可信，但本批
+      // 结果行不完整——告知调用方（列表按截断明示；依赖输出核对
+      // 的操作不得把缺失当“未生效”误报）。
+      if (overflow && out_truncated) *out_truncated = true;
       // stdout 收到 version 标记时，stderr 读取线程可能尚未把本轮错误
       // 刷入 err_tail；短暂让出时间片等待管道缓冲落位，降低双管道竞态。
       std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -805,10 +821,13 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
   };
   switch (job.kind) {
     case SftpJob::Kind::List: {
+      bool truncated = false;
       if (!RunCommands(job, sshcore::SftpListCommands(job.remote_path),
-                       &lines, &error)) {
+                       &lines, &error, &truncated)) {
         return finish(false);
       }
+      // 输出总量封顶丢过行：列表不完整，明示截断（不静默当完整目录）。
+      if (truncated) result.truncated = true;
       std::string cwd;
       for (const std::string& line : lines) {
         if (sshcore::ParseSftpPwdLine(line, &cwd)) result.cwd = cwd;
@@ -874,7 +893,8 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
                     : sshcore::SftpRemoveCommands(job.remote_path,
                                                   job.is_dir);
       cmds.push_back("ls -la -- " + sshcore::SftpQuote(parent));
-      const bool ran = RunCommands(job, cmds, &lines, &error);
+      bool ls_truncated = false;
+      const bool ran = RunCommands(job, cmds, &lines, &error, &ls_truncated);
       // 无论成败远端状态都可能已变：父目录与目标子树缓存失效，
       // 页面随后的刷新列表拉到真实状态。
       invalidate_dir(parent);
@@ -906,6 +926,12 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
       }
       if (verified && present == want_present) return finish(true);
       if (verified && present != want_present) {
+        if (ls_truncated && !present) {
+          // 核对输出被总量封顶截断且目标条目未在保留行里：无法断定
+          // “未生效”，明示未核对（不误报失败）。
+          result.error = "远端操作结果未能核对（输出被截断），请刷新列表确认";  // i18n-exempt: sftp status, no Tr key in this round
+          return finish(false);
+        }
         result.error = SummarizeStderr(err_text);
         if (result.error.empty()) {
           result.error = "远端操作未生效，请刷新后重试";  // i18n-exempt: sftp status, no Tr key in this round
@@ -973,7 +999,8 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
       if (job.total_size > 0) {
         cmds.push_back("ls -l -- " + sshcore::SftpQuote(job.remote_path));
       }
-      const bool ran = RunCommands(job, cmds, &lines, &error);
+      bool ls_truncated = false;
+      const bool ran = RunCommands(job, cmds, &lines, &error, &ls_truncated);
       // 上传（哪怕部分）改变了远端目录：缓存失效。
       invalidate_dir(sshcore::RemoteParent(job.remote_path));
       if (!ran) return finish(false);
@@ -997,6 +1024,12 @@ SftpResult SftpManager::Execute(const SftpJob& job) {
         if (StderrLooksLikeError(err_text)) {
           result.error = SummarizeStderr(err_text) +
                          Err("sftp_err_upload_partial");
+          return finish(false);
+        }
+        if (!found && ls_truncated) {
+          // 校验输出被截断：无法断定远端大小，不谎报“已上传/校验失败”。
+          result.error =
+              "上传结果未能核对（输出被截断），请刷新列表确认";  // i18n-exempt: sftp status, no Tr key in this round
           return finish(false);
         }
         if (!found) {

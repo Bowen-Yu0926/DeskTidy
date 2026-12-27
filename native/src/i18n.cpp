@@ -724,6 +724,8 @@ const std::unordered_map<std::string, std::wstring>& MapZh() {
       {"firstrun_body4", L"托盘右键：打开设置、一键整理、截图、扩展功能、退出…\n宠物右键只有三项：待机、休息、关闭（换角色在设置 → 桌面宠物）；把文件拖到宠物身上可送进回收站。\n身份验证器在扩展功能里启用，账号可导出为二维码图片备份 / 迁移。此引导只显示一次。"},
       {"notes_pandoc_exporting", L"正在通过 pandoc 导出…"},
       {"notes_pandoc_timeout", L"pandoc 导出超时，未打开任何文件。"},
+      {"notes_pandoc_failed", L"pandoc 导出失败，未打开任何文件。"},
+      {"notes_pandoc_empty", L"pandoc 导出的文件为空，未打开。"},
   };
   return m;
 }
@@ -1426,6 +1428,8 @@ const std::unordered_map<std::string, std::wstring>& MapEn() {
       {"firstrun_body4", L"Tray right-click: Settings, Organize, Screenshot, Extensions, Exit...\nThe pet menu has just three items: idle, rest, close (change character in Settings > Desktop pet). Drop a file on the pet to send it to the Recycle Bin.\nEnable the authenticator under Extensions; accounts can be exported as QR images for backup or migration. This guide shows only once."},
       {"notes_pandoc_exporting", L"Exporting via pandoc…"},
       {"notes_pandoc_timeout", L"Pandoc export timed out; no file was opened."},
+      {"notes_pandoc_failed", L"Pandoc export failed; no file was opened."},
+      {"notes_pandoc_empty", L"The file exported by pandoc is empty and was not opened."},
   };
   return m;
 }
