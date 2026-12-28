@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-GBqxfwwUfR1kU5+hAB6bgDg86JsD6Qh0JIKZy1oyOfo='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'sha256-huWuvHfvmHUUdlqIciOn7G067MqfW2xGexFpMhhYSmg='; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; media-src 'self' file: data: blob:; connect-src 'none'; worker-src 'self' file: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
 <title>DeskTerm SSH 终端</title>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
@@ -5095,10 +5095,14 @@ function broadcastInput(source, data) {
    清理一律延到下一个宏任务且值未再变化才清，确保排在 xterm
    自己的组词上屏/229 差分定时器之后，不抢它要读的文本；
    组词进行中绝不清理。读屏 live region 是独立 DOM，不受影响。 */
-function installImeTextareaGuard(textarea) {
+function installImeTextareaGuard(textarea, sendRawInput) {
   if (!textarea) return;
   let composing = false;
   let clearTimer = 0;
+  let keypressPending = false;
+  let rescueTimer = 0;
+  let pendingText = '';
+  let compositionEndSeq = 0;
   const scheduleClear = () => {
     const snapshot = textarea.value;
     if (!snapshot) return;
@@ -5109,6 +5113,12 @@ function installImeTextareaGuard(textarea) {
       }
     }, 0);
   };
+  textarea.addEventListener('keydown', () => {
+    keypressPending = false;
+  });
+  textarea.addEventListener('keypress', (ev) => {
+    if (ev.charCode > 0) keypressPending = true;
+  });
   textarea.addEventListener('keydown', (ev) => {
     // 仅在 IME 组词键进入时取消待清空定时器，避免方向键/Esc/Ctrl+C
     // 等非输入键打断清理而让旧文本滞留在 textarea 中。
@@ -5120,10 +5130,36 @@ function installImeTextareaGuard(textarea) {
   });
   textarea.addEventListener('compositionend', () => {
     composing = false;
+    compositionEndSeq += 1;
     scheduleClear();
   });
   textarea.addEventListener('input', (ev) => {
     if (!composing && !ev.isComposing) scheduleClear();
+    // screenReaderMode 下 xterm 的 _inputEvent 直接返回，不经组词
+    // 事件、直接以 insertText 上屏的输入（部分输入法/语音/听写/
+    // 外接输入法直出）会被 xterm 整个丢掉——textarea 收到了文本
+    // 但终端里什么也不出现。这里在 xterm 之后补发：普通按键已由
+    // xterm 的 keypress 路径发送（keypressPending），组词提交由
+    // xterm 的 compositionend 定时器发送，两者都不重复。
+    if (ev.inputType === 'insertText' && ev.data &&
+        !composing && !ev.isComposing) {
+      // 同一 tick 内连续两次 insertText（逐字上屏）不能互相顶掉：
+      // 累积到一次补发里，按原顺序一次发出。
+      pendingText += ev.data;
+      const seqAtInput = compositionEndSeq;
+      clearTimeout(rescueTimer);
+      rescueTimer = setTimeout(() => {
+        const text = pendingText;
+        pendingText = '';
+        const kp = keypressPending;
+        keypressPending = false;
+        if (kp || composing || !sendRawInput) return;
+        // 该 input 之后紧跟了 compositionend：说明这是组词提交，
+        // xterm 的 compositionend 定时器会负责发送，补发跳过。
+        if (compositionEndSeq !== seqAtInput) return;
+        sendRawInput(text);
+      }, 0);
+    }
   });
   textarea.addEventListener('blur', () => {
     if (!composing) scheduleClear();
@@ -5197,8 +5233,6 @@ function createSession(msg) {
     post({ type: 'open_url', url: uri });
   }));
   term.open(pane);
-  installImeTextareaGuard(
-    pane.querySelector('.xterm-helper-textarea'));
 
   const hostRec = hostById(msg.host_id);
   const session = {
@@ -5220,12 +5254,15 @@ function createSession(msg) {
     renderTabs();
   }
 
-  term.onData((data) => {
+  const sendRawInput = (data) => {
     if (!session.exited) {
       post({ type: 'input', session: session.id, data_b64: textToB64(data) });
       broadcastInput(session, data);
     }
-  });
+  };
+  term.onData(sendRawInput);
+  installImeTextareaGuard(
+    pane.querySelector('.xterm-helper-textarea'), sendRawInput);
   // OSC 52：只允许远程写入本地剪贴板且须用户确认；读取请求
   // （payload='?'）永不回复，本地剪贴板不回送服务器。
   if (term.parser && term.parser.registerOscHandler) {

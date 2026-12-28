@@ -2209,11 +2209,13 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
   // 刚轮换（RebindMasterKeyToken 已把绑定改到新 token），拿过期快照
   // 直接销毁会误杀仍有效的主密钥。token 不一致时重读会话：读到的
   // token 变了就按新 token 再判一次；仍不一致才判定身份已换并清空。
+  // DPAPI 恢复同样以「最新会话」为准：恢复期间会话若已换成另一账号，
+  // 丢弃恢复结果重试，绝不把旧账号主密钥装进新账号内存态。
   Session s = LoadSession();
   if (s.token.empty()) {
     return {};
   }
-  for (int attempt = 0; attempt < 2; ++attempt) {
+  for (int round = 0; round < 2; ++round) {
     bool stale = false;
     {
       std::lock_guard<std::mutex> lk(g_master_mutex);
@@ -2224,58 +2226,69 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
         stale = true;
       }
     }
-    if (!stale) {
-      break;  // 内存无主密钥：走下面的 DPAPI 恢复
-    }
-    const Session fresh = LoadSession();
-    if (fresh.token.empty()) {
-      return {};
-    }
-    if (fresh.token != s.token) {
-      s = fresh;  // token 轮换刚落地：按新 token 再判一次
-      continue;
-    }
-    std::lock_guard<std::mutex> lk(g_master_mutex);
-    if (g_master_key.size() == kVaultKeyLen && g_master_key_token == s.token) {
-      return g_master_key;
-    }
-    if (!g_master_key.empty() && g_master_key_token != s.token) {
-      SecureZeroMemory(g_master_key.data(), g_master_key.size());
-      g_master_key.clear();
-      g_master_key_token.clear();
-    }
-    break;
-  }
-  // 内存无主密钥时，尝试从本机 DPAPI 加密会话自动恢复（同机重启免重复输密码）。
-  if (s.master_key_dpapi.empty()) {
-    return {};
-  }
-  std::vector<BYTE> restored;
-  if (!UnprotectMasterKeyFromDisk(s.master_key_dpapi, &restored)) {
-    return {};
-  }
-  // DPAPI blob 必须与当前 key_check 绑定才恢复（B-P1-5）：无
-  // key_check 时无法证明 blob 属于当前密码/密钥世代，宁可要求
-  // 重新解锁（解锁会上传 key_check 并重写 blob），绝不把旧主密钥
-  // 与新 token 配对使用。
-  if (s.key_check.empty() || !VaultVerifyKeyCheck(s.key_check, restored)) {
-    SecureZeroMemory(restored.data(), restored.size());
-    return {};
-  }
-  {
-    std::lock_guard<std::mutex> lk(g_master_mutex);
-    if (g_master_key.size() == kVaultKeyLen) {
-      if (g_master_key_token == s.token) {
+    if (stale) {
+      const Session fresh = LoadSession();
+      if (fresh.token.empty()) {
+        return {};
+      }
+      if (fresh.token != s.token) {
+        s = fresh;  // token 轮换/换号刚落地：按新快照再判一次
+        continue;
+      }
+      std::lock_guard<std::mutex> lk(g_master_mutex);
+      if (g_master_key.size() == kVaultKeyLen && g_master_key_token == s.token) {
         return g_master_key;
       }
-      // 恢复期间 token 又轮换且 Rebind 未跟上：以最新会话 token 重绑。
-      g_master_key_token = s.token;
-      return g_master_key;
+      if (!g_master_key.empty() && g_master_key_token != s.token) {
+        SecureZeroMemory(g_master_key.data(), g_master_key.size());
+        g_master_key.clear();
+        g_master_key_token.clear();
+      }
     }
-    g_master_key = restored;
-    g_master_key_token = s.token;
+    // 内存无主密钥时，尝试从本机 DPAPI 加密会话自动恢复（同机重启免重复输密码）。
+    if (s.master_key_dpapi.empty()) {
+      return {};
+    }
+    std::vector<BYTE> restored;
+    if (!UnprotectMasterKeyFromDisk(s.master_key_dpapi, &restored)) {
+      return {};
+    }
+    // DPAPI blob 必须与当前 key_check 绑定才恢复（B-P1-5）：无
+    // key_check 时无法证明 blob 属于当前密码/密钥世代，宁可要求
+    // 重新解锁（解锁会上传 key_check 并重写 blob），绝不把旧主密钥
+    // 与新 token 配对使用。
+    if (s.key_check.empty() || !VaultVerifyKeyCheck(s.key_check, restored)) {
+      SecureZeroMemory(restored.data(), restored.size());
+      return {};
+    }
+    // 恢复期间会话可能已换号/换 token：以磁盘最新会话为准，
+    // 不一致就丢弃本次恢复结果按新快照重来。
+    const Session after = LoadSession();
+    if (after.token.empty()) {
+      SecureZeroMemory(restored.data(), restored.size());
+      return {};
+    }
+    if (after.token != s.token) {
+      SecureZeroMemory(restored.data(), restored.size());
+      s = after;
+      continue;
+    }
+    {
+      std::lock_guard<std::mutex> lk(g_master_mutex);
+      if (g_master_key.size() == kVaultKeyLen) {
+        if (g_master_key_token == s.token) {
+          return g_master_key;
+        }
+        // 恢复期间另一线程装入的密钥与当前会话不一致：丢弃它，
+        // 用刚校验通过的 restored 替换（restored 已按本会话
+        // key_check 校验，属于当前会话）。
+      }
+      g_master_key = restored;
+      g_master_key_token = s.token;
+    }
+    return restored;
   }
-  return restored;
+  return {};
 }
 
 namespace {
