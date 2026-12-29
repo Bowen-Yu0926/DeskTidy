@@ -171,9 +171,8 @@ inline bool HealLegacyBrokenThemeQuote(std::string* json) {
   const size_t nl = json->find('\n', val_start);
   if (nl == std::string::npos || nl <= val_start) return false;
   size_t line_end = nl;
-  if (line_end > val_start && (*json)[line_end - 1] == '\r') --line_end;
+  if ((*json)[line_end - 1] == '\r') --line_end;
   if (line_end <= val_start || (*json)[line_end - 1] != ',') return false;
-  if (line_end >= val_start + 2 && (*json)[line_end - 2] == '"') return false;
   if (json->find('"', val_start) < line_end) return false;
   json->insert(line_end - 1, 1, '"');
   return true;

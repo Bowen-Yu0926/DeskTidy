@@ -838,8 +838,8 @@ inline bool StartupPromptReady(const std::string& output_tail) {
 // - Focus In/Out: ESC [ I / ESC [ O
 // - DECRPM: ESC [ ?p1;p2$y / ESC [ p1;p2$y
 // - XTWINOPS 尺寸报告: ESC [ 4;h;w t / ESC [ 8;r;c t
-// - OSC 颜色等查询应答: ESC ] digits;... (BEL | ESC \)
-// - DCS 应答 (XTVERSION/DECRQSS 等): ESC P ... ESC \
+// - OSC 颜色等查询应答: ESC ] digits;... (BEL | ST)
+// - DCS 应答 (XTVERSION/DECRQSS 等): ESC P ... ST (ESC \)
 // 必须整段完全由上述协议应答组成才返回 true；任何真实按键（含单独 ESC、
 // 方向键 ESC [ A、功能键、Ctrl+C、普通文本或混合字节）一律返回 false。
 inline bool IsTerminalProtocolReply(const std::string& bytes) {
