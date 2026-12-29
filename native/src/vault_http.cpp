@@ -1144,11 +1144,16 @@ LoginSaveResult SaveLoginSessionMerged(const Session& snapshot,
   out.token = f.token;
   out.token_expires_at = f.token_expires_at;
   out.token_refresh_after = f.token_refresh_after;
+  const bool kdf_changed =
+      !switched &&
+      ((f.has_kdf_salt && f.kdf_salt != cur.kdf_salt) ||
+       (f.has_kdf_iterations && f.kdf_iterations != cur.kdf_iterations) ||
+       (f.has_kdf_algo && f.kdf_algo != cur.kdf_algo));
   if (f.has_kdf_salt) out.kdf_salt = f.kdf_salt;
   if (f.has_kdf_iterations) out.kdf_iterations = f.kdf_iterations;
   if (f.has_kdf_algo) out.kdf_algo = f.kdf_algo;
   bool key_check_bound =
-      !switched && f.has_key_check && !f.key_check.empty() &&
+      !switched && !kdf_changed && f.has_key_check && !f.key_check.empty() &&
       cur.key_check == f.key_check;
   // 登录响应是服务端对当前密钥世代的权威来源：同账号在别处改密或
   // 换钥后 key_check 会变化，此时 key_check_bound=false 已在下方清空
@@ -1161,22 +1166,25 @@ LoginSaveResult SaveLoginSessionMerged(const Session& snapshot,
     // 否则残留的旧世代校验值同样会锁死解锁。
     out.key_check = f.key_check;
   } else if (!switched && !out.key_check.empty()) {
-    // 响应省略了 key_check 字段（老服务端）：旧值若仍能被现存主密钥
-    // blob 验证则保留（老服务端不重复上传，且该 blob 与之绑定可继续
-    // 保留）；否则清掉，避免残留旧世代校验值锁死下次解锁（下次解锁
-    // 会按无 key_check 分支生成并上传新值）。
-    std::vector<BYTE> restored;
-    const bool old_check_still_valid =
-        !out.master_key_dpapi.empty() &&
-        UnprotectMasterKeyFromDisk(out.master_key_dpapi, &restored) &&
-        VaultVerifyKeyCheck(out.key_check, restored);
-    if (!old_check_still_valid) {
+    // 响应省略了 key_check 字段（老服务端）：仅当 KDF 参数未变且旧值
+    // 仍能被现存主密钥 blob 验证时保留；KDF 参数已变或验证不通过则清空，
+    // 避免残留旧世代校验值与旧主密钥锁死下次解锁。
+    if (kdf_changed) {
       out.key_check.clear();
     } else {
-      key_check_bound = true;  // 旧 key_check 与现存 blob 仍绑定
-    }
-    if (!restored.empty()) {
-      SecureZeroMemory(restored.data(), restored.size());
+      std::vector<BYTE> restored;
+      const bool old_check_still_valid =
+          !out.master_key_dpapi.empty() &&
+          UnprotectMasterKeyFromDisk(out.master_key_dpapi, &restored) &&
+          VaultVerifyKeyCheck(out.key_check, restored);
+      if (!old_check_still_valid) {
+        out.key_check.clear();
+      } else {
+        key_check_bound = true;  // 旧 key_check 与现存 blob 仍绑定
+      }
+      if (!restored.empty()) {
+        SecureZeroMemory(restored.data(), restored.size());
+      }
     }
   }
   if (f.has_is_admin) out.is_admin = f.is_admin;
@@ -1671,7 +1679,8 @@ void VaultHttpSetApiBase(const std::wstring& api_base) {
     const std::wstring norm_base = NormalizeBase(api_base);
     if (_wcsicmp(NormalizeBase(s.api_base).c_str(), norm_base.c_str()) != 0) {
       host_changed = true;
-      // 切换后端主机时清空旧主机会话令牌与 KDF/主密钥缓存，严禁将旧 Bearer 发往新主机
+      // 切换后端主机时清空旧主机会话令牌、账号名与 KDF/主密钥缓存，严禁将旧身份带到新主机
+      s.login.clear();
       s.token.clear();
       s.kdf_salt.clear();
       s.kdf_iterations = 0;
@@ -1701,7 +1710,8 @@ bool VaultHttpLoggedIn() {
 }
 
 std::wstring VaultHttpSessionLogin() {
-  return LoadSession().login;
+  const Session s = LoadSession();
+  return s.token.empty() ? std::wstring() : s.login;
 }
 
 std::string VaultHttpBearerTokenUtf8() {
@@ -2204,6 +2214,30 @@ bool VaultHttpHasMasterKey() {
   return VaultHttpGetMasterKey().size() == kVaultKeyLen;
 }
 
+namespace {
+// 统一擦除内存主密钥、绑定 token 及进程级 AES-GCM 静态密钥句柄缓存。
+void ClearInMemoryMasterKeyAndCryptoCache() {
+  bool had_key = false;
+  {
+    std::lock_guard<std::mutex> lk(g_master_mutex);
+    if (!g_master_key.empty()) {
+      SecureZeroMemory(g_master_key.data(), g_master_key.size());
+      g_master_key.clear();
+      had_key = true;
+    }
+    if (!g_master_key_token.empty()) {
+      SecureZeroMemory(g_master_key_token.data(),
+                       g_master_key_token.size() * sizeof(wchar_t));
+      g_master_key_token.clear();
+      had_key = true;
+    }
+  }
+  if (had_key) {
+    VaultCryptoClearKeyCache();
+  }
+}
+}  // namespace
+
 std::vector<BYTE> VaultHttpGetMasterKey() {
   // 读会话快照后与内存绑定 token 比对：快照读完之后同账号 token 可能
   // 刚轮换（RebindMasterKeyToken 已把绑定改到新 token），拿过期快照
@@ -2213,6 +2247,8 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
   // 丢弃恢复结果重试，绝不把旧账号主密钥装进新账号内存态。
   Session s = LoadSession();
   if (s.token.empty()) {
+    // 跨进程已登出：绝不早退漏清，立即擦除滞留内存主密钥与 AES-GCM 缓存。
+    ClearInMemoryMasterKeyAndCryptoCache();
     return {};
   }
   for (int round = 0; round < 2; ++round) {
@@ -2229,20 +2265,33 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
     if (stale) {
       const Session fresh = LoadSession();
       if (fresh.token.empty()) {
+        ClearInMemoryMasterKeyAndCryptoCache();
         return {};
       }
       if (fresh.token != s.token) {
         s = fresh;  // token 轮换/换号刚落地：按新快照再判一次
         continue;
       }
-      std::lock_guard<std::mutex> lk(g_master_mutex);
-      if (g_master_key.size() == kVaultKeyLen && g_master_key_token == s.token) {
-        return g_master_key;
+      bool cleared_mismatch = false;
+      {
+        std::lock_guard<std::mutex> lk(g_master_mutex);
+        if (g_master_key.size() == kVaultKeyLen &&
+            g_master_key_token == s.token) {
+          return g_master_key;
+        }
+        if (!g_master_key.empty() && g_master_key_token != s.token) {
+          SecureZeroMemory(g_master_key.data(), g_master_key.size());
+          g_master_key.clear();
+          if (!g_master_key_token.empty()) {
+            SecureZeroMemory(g_master_key_token.data(),
+                             g_master_key_token.size() * sizeof(wchar_t));
+            g_master_key_token.clear();
+          }
+          cleared_mismatch = true;
+        }
       }
-      if (!g_master_key.empty() && g_master_key_token != s.token) {
-        SecureZeroMemory(g_master_key.data(), g_master_key.size());
-        g_master_key.clear();
-        g_master_key_token.clear();
+      if (cleared_mismatch) {
+        VaultCryptoClearKeyCache();
       }
     }
     // 内存无主密钥时，尝试从本机 DPAPI 加密会话自动恢复（同机重启免重复输密码）。
@@ -2266,6 +2315,7 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
     const Session after = LoadSession();
     if (after.token.empty()) {
       SecureZeroMemory(restored.data(), restored.size());
+      ClearInMemoryMasterKeyAndCryptoCache();
       return {};
     }
     if (after.token != s.token) {
@@ -2273,18 +2323,27 @@ std::vector<BYTE> VaultHttpGetMasterKey() {
       s = after;
       continue;
     }
+    bool replaced_old = false;
     {
       std::lock_guard<std::mutex> lk(g_master_mutex);
       if (g_master_key.size() == kVaultKeyLen) {
         if (g_master_key_token == s.token) {
+          SecureZeroMemory(restored.data(), restored.size());
           return g_master_key;
         }
-        // 恢复期间另一线程装入的密钥与当前会话不一致：丢弃它，
-        // 用刚校验通过的 restored 替换（restored 已按本会话
-        // key_check 校验，属于当前会话）。
+        // 恢复期间另一线程装入的密钥与当前会话不一致：先清零旧缓冲再替换。
+        SecureZeroMemory(g_master_key.data(), g_master_key.size());
+        replaced_old = true;
       }
       g_master_key = restored;
+      if (!g_master_key_token.empty()) {
+        SecureZeroMemory(g_master_key_token.data(),
+                         g_master_key_token.size() * sizeof(wchar_t));
+      }
       g_master_key_token = s.token;
+    }
+    if (replaced_old) {
+      VaultCryptoClearKeyCache();
     }
     return restored;
   }
@@ -2384,19 +2443,20 @@ bool VaultHttpUnlock(const std::wstring& password) {
     const std::wstring check = VaultMakeKeyCheck(key);
     if (!check.empty()) {
       bool skipped = false;
-      UploadKeyCheck(check, expected, &skipped);
+      const bool uploaded = UploadKeyCheck(check, expected, &skipped);
       if (skipped) {
         SecureZeroMemory(key.data(), key.size());
         return false;
       }
-      // 先本地落 key_check 再写 blob（F2-9）：上传失败也不能只留
-      // blob——无 key_check 绑定的 blob 恢复时必被拒绝（死 blob）。
-      // 本地回写成功即视为已绑定；上传失败下次解锁会重试上传
-      // （服务端仍无 key_check 时 UploadKeyCheck 再次尝试）。
-      Session s2;
-      if (AcquireAuthedSession(&expected, &s2, nullptr)) {
-        s2.key_check = check;
-        have_bound_key_check = SaveSessionIfSameLogin(s2);
+      // 仅在服务端明确接受 key_check 后才本地落盘并绑定 master_key_dpapi：
+      // 弱网/断网上传失败时不写死未经云端核验的 key_check，本次仅内存解锁，
+      // 下次解锁再重新安全核验并上传。
+      if (uploaded) {
+        Session s2;
+        if (AcquireAuthedSession(&expected, &s2, nullptr)) {
+          s2.key_check = check;
+          have_bound_key_check = SaveSessionIfSameLogin(s2);
+        }
       }
     }
   }

@@ -320,6 +320,7 @@ inline std::string ValidateJumpField(const std::string& jump) {
     std::string rest = seg;
     const size_t at = rest.rfind('@');
     if (at != std::string::npos) {
+      if (at == 0) return "跳板用户名不能为空";  // i18n-exempt: pure-logic error, core has no i18n dep
       const std::string err = ValidateUserField(rest.substr(0, at));
       if (!err.empty()) return "跳板" + err;
       rest = rest.substr(at + 1);
@@ -337,8 +338,11 @@ inline std::string ValidateJumpField(const std::string& jump) {
       }
     } else {
       const size_t colon = rest.rfind(':');
-      if (colon != std::string::npos &&
-          rest.find(':') == colon) {  // 单冒号 = host:port
+      if (colon != std::string::npos) {
+        if (rest.find(':') != colon) {
+          // 裸 IPv6（如 ::1）不被 OpenSSH -o ProxyJump 接受，必须用 [::1]。
+          return "跳板 IPv6 地址请用 [::1] 形式";  // i18n-exempt: pure-logic error, core has no i18n dep
+        }
         host = rest.substr(0, colon);
         if (!ParsePort(rest.substr(colon + 1), nullptr)) {
           return "跳板端口不正确";
@@ -827,6 +831,138 @@ inline bool StartupPromptReady(const std::string& output_tail) {
   return last == '$' || last == '#' || last == '%' || last == '>';
 }
 
+// 终端模拟器自动应答序列判定（ConPTY/远端发起查询后，xterm.js 经 onData
+// 自动回送的协议应答，并非用户手动输入）：
+// - CPR/DSR: ESC [ row;col R / ESC [ ?row;col R / ESC [ n / ESC [ ?n
+// - DA1/DA2/DA3: ESC [ ?...c / ESC [ >...c / ESC [ =...c
+// - Focus In/Out: ESC [ I / ESC [ O
+// - DECRPM: ESC [ ?p1;p2$y / ESC [ p1;p2$y
+// - XTWINOPS 尺寸报告: ESC [ 4;h;w t / ESC [ 8;r;c t
+// - OSC 颜色等查询应答: ESC ] digits;... (BEL | ESC \)
+// - DCS 应答 (XTVERSION/DECRQSS 等): ESC P ... ESC \
+// 必须整段完全由上述协议应答组成才返回 true；任何真实按键（含单独 ESC、
+// 方向键 ESC [ A、功能键、Ctrl+C、普通文本或混合字节）一律返回 false。
+inline bool IsTerminalProtocolReply(const std::string& bytes) {
+  if (bytes.empty()) return false;
+  auto is_digits_semi = [](const std::string& s, size_t b, size_t e) {
+    if (b >= e) return false;
+    bool has_digit = false;
+    for (size_t k = b; k < e; ++k) {
+      const char ch = s[k];
+      if (ch >= '0' && ch <= '9') {
+        has_digit = true;
+      } else if (ch != ';') {
+        return false;
+      }
+    }
+    return has_digit;
+  };
+  size_t i = 0;
+  const size_t n = bytes.size();
+  while (i < n) {
+    if (bytes[i] != '\x1b' || i + 1 >= n) return false;
+    const char next = bytes[i + 1];
+    if (next == '[') {
+      size_t p = i + 2;
+      if (p >= n) return false;
+      // Focus In / Focus Out: ESC [ I / ESC [ O
+      if (bytes[p] == 'I' || bytes[p] == 'O') {
+        i = p + 1;
+        continue;
+      }
+      const char prefix =
+          (bytes[p] == '?' || bytes[p] == '>' || bytes[p] == '=')
+              ? bytes[p++]
+              : '\0';
+      const size_t params_start = p;
+      while (p < n && ((bytes[p] >= '0' && bytes[p] <= '9') ||
+                       bytes[p] == ';')) {
+        ++p;
+      }
+      const size_t params_end = p;
+      if (p >= n) return false;
+      // DECRPM: ESC [ [?] digits;digits $y
+      if (bytes[p] == '$' && p + 1 < n && bytes[p + 1] == 'y' &&
+          (prefix == '\0' || prefix == '?') &&
+          is_digits_semi(bytes, params_start, params_end) &&
+          bytes.find(';', params_start) < params_end) {
+        i = p + 2;
+        continue;
+      }
+      const char fin = bytes[p];
+      // DA1/DA2/DA3: ESC [ (?|>|=) digits/semi c
+      if (fin == 'c' && prefix != '\0' &&
+          is_digits_semi(bytes, params_start, params_end)) {
+        i = p + 1;
+        continue;
+      }
+      // CPR: ESC [ [?] row;col R
+      if (fin == 'R' && (prefix == '\0' || prefix == '?') &&
+          is_digits_semi(bytes, params_start, params_end) &&
+          bytes.find(';', params_start) < params_end) {
+        i = p + 1;
+        continue;
+      }
+      // DSR: ESC [ [?] digits n
+      if (fin == 'n' && (prefix == '\0' || prefix == '?') &&
+          is_digits_semi(bytes, params_start, params_end)) {
+        i = p + 1;
+        continue;
+      }
+      // XTWINOPS 尺寸报告: ESC [ (4|8);...;... t
+      if (fin == 't' && prefix == '\0' &&
+          is_digits_semi(bytes, params_start, params_end) &&
+          (bytes[params_start] == '4' || bytes[params_start] == '8') &&
+          params_start + 1 < params_end && bytes[params_start + 1] == ';') {
+        i = p + 1;
+        continue;
+      }
+      return false;
+    }
+    if (next == ']') {
+      // OSC 应答：ESC ] digits;... (BEL | ESC \)
+      size_t p = i + 2;
+      const size_t code_start = p;
+      while (p < n && bytes[p] >= '0' && bytes[p] <= '9') ++p;
+      if (p == code_start || p >= n || bytes[p] != ';') return false;
+      ++p;
+      bool closed = false;
+      while (p < n) {
+        if (bytes[p] == '\x07') {
+          i = p + 1;
+          closed = true;
+          break;
+        }
+        if (bytes[p] == '\x1b' && p + 1 < n && bytes[p + 1] == '\\') {
+          i = p + 2;
+          closed = true;
+          break;
+        }
+        ++p;
+      }
+      if (!closed) return false;
+      continue;
+    }
+    if (next == 'P') {
+      // DCS 应答：ESC P ... ESC \ (XTVERSION / DECRQSS 等)
+      size_t p = i + 2;
+      bool closed = false;
+      while (p + 1 < n) {
+        if (bytes[p] == '\x1b' && bytes[p + 1] == '\\') {
+          i = p + 2;
+          closed = true;
+          break;
+        }
+        ++p;
+      }
+      if (!closed) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 inline StartupDecision DecideStartupReady(long long elapsed_ms,
                                           long long quiet_ms,
                                           bool saw_output,
@@ -967,6 +1103,13 @@ inline std::string Destination(const SshHost& h) {
   return h.user.empty() ? h.host : h.user + "@" + h.host;
 }
 
+inline std::string SftpDestination(const SshHost& h) {
+  // sftp 位置参数与 scp 同语法 [user@]host[:file]，IPv6 必须加方括号，
+  // 否则 OpenSSH sftp 会把首个冒号前的十六进制段当主机、剩余当远端路径。
+  const std::string host = IsIpv6Host(h.host) ? "[" + h.host + "]" : h.host;
+  return h.user.empty() ? host : h.user + "@" + host;
+}
+
 inline std::string ScpTarget(const SshHost& h, const std::string& remote_path) {
   std::string host = IsIpv6Host(h.host) ? "[" + h.host + "]" : h.host;
   std::string out = h.user.empty() ? host : h.user + "@" + host;
@@ -1042,10 +1185,28 @@ inline bool ParseQuickConnect(const std::string& text, SshHost* out,
   return true;
 }
 
+// known_hosts 条目名校验：接受普通主机名/IP，以及 OpenSSH 非 22 端口的
+// [host]:port 形式（含 IPv6，如 [2001:db8::1]:2200）。
+inline std::string ValidateKnownHostName(const std::string& name) {
+  if (name.empty()) return "主机地址不能为空";  // i18n-exempt: pure-logic error, core has no i18n dep
+  if (name.front() == '[') {
+    const size_t close = name.find(']');
+    if (close == std::string::npos || close + 1 >= name.size() ||
+        name[close + 1] != ':') {
+      return "主机地址格式不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
+    }
+    const std::string inner = name.substr(1, close - 1);
+    const std::string port = name.substr(close + 2);
+    if (!ParsePort(port, nullptr)) return "端口不正确";  // i18n-exempt: pure-logic error, core has no i18n dep
+    return ValidateHostField(inner);
+  }
+  return ValidateHostField(name);
+}
+
 // known_hosts 主机名提取（管理 UI 用）：逐行取首字段，逗号分隔的
-// 别名展开，[host]:port 还原为 host；哈希行（|1|…）与注释/标记
-// 行（@cert-authority 等）跳过——哈希名不可读、删除走 ssh-keygen
-// -R 按用户输入主机名执行，不在本层猜。去重保序，上限 500。
+// 别名展开，保留 [host]:port 原形以便 ssh-keygen -R 精确删除非 22
+// 端口条目；哈希行（|1|…）与注释/标记行（@cert-authority 等）跳过。
+// 去重保序，上限 500。
 inline std::vector<std::string> ParseKnownHostsNames(
     const std::string& content) {
   std::vector<std::string> out;
@@ -1067,11 +1228,7 @@ inline std::vector<std::string> ParseKnownHostsNames(
       const size_t comma = field.find(',', p);
       std::string name = field.substr(
           p, comma == std::string::npos ? std::string::npos : comma - p);
-      if (name.size() >= 2 && name.front() == '[') {
-        const size_t close = name.find(']');
-        if (close != std::string::npos) name = name.substr(1, close - 1);
-      }
-      if (!name.empty() && ValidateHostField(name).empty() &&
+      if (!name.empty() && ValidateKnownHostName(name).empty() &&
           std::find(out.begin(), out.end(), name) == out.end()) {
         out.push_back(name);
       }
@@ -1156,8 +1313,12 @@ inline void AppendCommonOptions(const SshHost& h, bool scp,
     AppendOption(argv, "ProxyCommand=none");
     AppendOption(argv, "ProxyJump=none");
   } else {
-    // 表单跳板走 -J：只钉掉 config 的 ProxyCommand 防改道，
-    // 不钉 ProxyJump 以免与 -J 冲突误伤表单跳板。
+    // OpenSSH 解析命令行首值生效，且若先设 ProxyCommand=none 再传 -J 会直接
+    // 报 "Cannot specify -J with ProxyCommand" 退出；且 scp/sftp 在 Win10 1809
+    // 自带 OpenSSH 7.7 上不支持 -J。改用全版本通用的 -o ProxyJump=<jump>
+    // 并置于 -o ProxyCommand=none 之前，既生效表单跳板又压制 ~/.ssh/config。
+    argv->push_back("-o");
+    argv->push_back("ProxyJump=" + h.jump);
     AppendOption(argv, "ProxyCommand=none");
   }
   const std::string auth_mode = EffectiveAuthMode(h);
@@ -1195,14 +1356,11 @@ inline void AppendCommonOptions(const SshHost& h, bool scp,
     }
   }
   if (h.agent_forward) {
-    argv->push_back("-A");
+    // 使用 -o ForwardAgent=yes 替代 -A：ssh/scp/sftp 自 OpenSSH 7.7 起全兼容。
+    AppendOption(argv, "ForwardAgent=yes");
   } else {
     // 用户明确关闭时 config 的 ForwardAgent yes 不得仍转发。
     AppendOption(argv, "ForwardAgent=no");
-  }
-  if (!h.jump.empty()) {
-    argv->push_back("-J");
-    argv->push_back(h.jump);
   }
   // 首次连接指纹确认不绕过（覆盖用户 ssh_config 里可能的弱化设置）。
   argv->push_back("-o");
@@ -1318,7 +1476,7 @@ inline std::vector<std::string> BuildSftpArgs(const std::string& sftp_exe,
   detail::AppendOption(&argv, "ServerAliveInterval=30");
   detail::AppendOption(&argv, "ServerAliveCountMax=3");
   argv.push_back("--");
-  argv.push_back(Destination(h));
+  argv.push_back(SftpDestination(h));
   return argv;
 }
 
@@ -1427,51 +1585,153 @@ struct RemoteEntry {
   std::string perms;
 };
 
-// 解析 `ls -la` 一行（OpenSSH sftp 长格式）：
+// 解析 `ls -la` 一行（OpenSSH sftp 长格式，兼容标准英文月份、ISO 日期、
+// 含空格 user/group 如 Windows OpenSSH / AD 域、设备文件及文件名开头空格）：
 // -rw-r--r--    1 user group     1234 Jan  2  2024 name with spaces
+// -rw-r--r--    1 user group     1234 2024-01-02 03:04  leading space.txt
 // lrwxrwxrwx    1 user group       11 Jan  2 03:04 link -> target
-// 返回 false = 非条目行（total/空/提示等）。name 含 " -> " 的普通
-// 文件按链接误判的概率极低且仅影响图标/目标显示，可接受。
+// 返回 false = 非条目行（total/空/提示等）。
 inline bool ParseSftpLsLine(const std::string& line, RemoteEntry* out) {
-  // 切前 8 个空白分隔字段，余下整段为名称。
-  std::vector<std::string> fields;
+  struct Tok {
+    size_t start = 0;
+    size_t end = 0;
+    std::string text;
+  };
+  auto is_digits = [](const std::string& s) -> bool {
+    if (s.empty()) return false;
+    for (char c : s) {
+      if (c < '0' || c > '9') return false;
+    }
+    return true;
+  };
+  auto is_time_or_year = [&](const std::string& s) -> bool {
+    if (s.size() == 4 && is_digits(s)) return true;  // YYYY
+    if (s.size() == 5 && s[2] == ':' && is_digits(s.substr(0, 2)) &&
+        is_digits(s.substr(3, 2))) {
+      return true;  // HH:MM
+    }
+    if (s.size() == 8 && s[2] == ':' && s[5] == ':' &&
+        is_digits(s.substr(0, 2)) && is_digits(s.substr(3, 2)) &&
+        is_digits(s.substr(6, 2))) {
+      return true;  // HH:MM:SS
+    }
+    return false;
+  };
+  auto is_iso_date = [&](const std::string& s) -> bool {
+    return s.size() == 10 && s[4] == '-' && s[7] == '-' &&
+           is_digits(s.substr(0, 4)) && is_digits(s.substr(5, 2)) &&
+           is_digits(s.substr(8, 2));
+  };
+  auto is_month_tok = [](const std::string& s) -> bool {
+    if (s.size() == 3) {
+      static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+      for (const char* m : kMonths) {
+        if (s == m) return true;
+      }
+    }
+    // 中文 locale 月份如 "1月".."12月"
+    if (s.size() >= 4 && s.size() <= 5 &&
+        s.compare(s.size() - 3, 3, "\xE6\x9C\x88") == 0) {
+      for (size_t i = 0; i + 3 < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+      }
+      return true;
+    }
+    return false;
+  };
+
+  std::vector<Tok> toks;
   size_t pos = 0;
-  while (fields.size() < 8) {
-    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
-      ++pos;
-    if (pos >= line.size()) return false;
+  // 最多切前 16 个 token 即可定位 perms + size + date（覆盖含空格 user/group）。
+  while (toks.size() < 16) {
+    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+    if (pos >= line.size()) break;
     const size_t start = pos;
-    while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t')
-      ++pos;
-    fields.push_back(line.substr(start, pos - start));
+    while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t') ++pos;
+    toks.push_back(Tok{start, pos, line.substr(start, pos - start)});
   }
-  while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
-    ++pos;
-  if (pos >= line.size()) return false;
-  const std::string& perms = fields[0];
+  if (toks.size() < 7) return false;
+  const std::string& perms = toks[0].text;
   if (perms.size() < 10) return false;
   const char kind = perms[0];
   if (kind != '-' && kind != 'd' && kind != 'l' && kind != 'b' &&
       kind != 'c' && kind != 'p' && kind != 's') {
     return false;
   }
-  // size 字段必须全数字（防把其它输出误认成条目）。
-  for (char c : fields[4]) {
-    if (c < '0' || c > '9') return false;
+
+  // 在 token[3..] 中查找日期锚点：优先识别 ISO "YYYY-MM-DD HH:MM" 或标准 "Mon DD HH:MM/YYYY"。
+  size_t date_idx = std::string::npos;
+  size_t date_toks = 0;
+  long long parsed_size = 0;
+  auto parse_size_before = [&](size_t di, long long* sz_out) -> bool {
+    if (di < 2) return false;
+    if (is_digits(toks[di - 1].text)) {
+      try {
+        *sz_out = std::stoll(toks[di - 1].text);
+      } catch (...) {
+        *sz_out = 0;
+      }
+      return true;
+    }
+    // 块/字符设备文件：major, minor
+    if ((kind == 'b' || kind == 'c') && di >= 3 &&
+        !toks[di - 2].text.empty() && toks[di - 2].text.back() == ',' &&
+        is_digits(toks[di - 2].text.substr(0, toks[di - 2].text.size() - 1)) &&
+        is_digits(toks[di - 1].text)) {
+      *sz_out = 0;
+      return true;
+    }
+    return false;
+  };
+  for (size_t i = 3; i + 1 < toks.size(); ++i) {
+    if (is_iso_date(toks[i].text) && is_time_or_year(toks[i + 1].text) &&
+        parse_size_before(i, &parsed_size)) {
+      date_idx = i;
+      date_toks = 2;
+      break;
+    }
+    if (i + 2 < toks.size() && is_month_tok(toks[i].text) &&
+        is_digits(toks[i + 1].text) && is_time_or_year(toks[i + 2].text) &&
+        parse_size_before(i, &parsed_size)) {
+      date_idx = i;
+      date_toks = 3;
+      break;
+    }
   }
+  // 兜底：保留传统固定 8 字段格式（兼容未知月份简写）
+  if (date_idx == std::string::npos) {
+    if (toks.size() < 9 || !is_digits(toks[4].text)) return false;
+    date_idx = 5;
+    date_toks = 3;
+    try {
+      parsed_size = std::stoll(toks[4].text);
+    } catch (...) {
+      parsed_size = 0;
+    }
+  }
+  const size_t last_date_tok = date_idx + date_toks - 1;
+  // 日期末尾后仅消费 1 个分隔空格，完整保留文件名自身的前导空格。
+  size_t name_pos = toks[last_date_tok].end;
+  if (name_pos >= line.size() ||
+      (line[name_pos] != ' ' && line[name_pos] != '\t')) {
+    return false;
+  }
+  ++name_pos;
+  if (name_pos >= line.size()) return false;
+
   RemoteEntry e;
   e.perms = perms;
   e.is_dir = kind == 'd';
   e.is_link = kind == 'l';
-  try {
-    e.size = std::stoll(fields[4]);
-  } catch (...) {
-    e.size = 0;
+  e.size = parsed_size;
+  e.mtime = toks[date_idx].text;
+  for (size_t k = 1; k < date_toks; ++k) {
+    e.mtime += " " + toks[date_idx + k].text;
   }
-  e.mtime = fields[5] + " " + fields[6] + " " + fields[7];
-  std::string name = line.substr(pos);
+  std::string name = line.substr(name_pos);
   if (e.is_link) {
-    const size_t arrow = name.rfind(" -> ");
+    const size_t arrow = name.find(" -> ");
     if (arrow != std::string::npos) {
       e.link_target = name.substr(arrow + 4);
       name = name.substr(0, arrow);
@@ -1589,11 +1849,21 @@ struct SftpMarkerTracker {
     return target;
   }
   // 追加一轮填充（缓冲比预期大时），返回要写的 version 行数；
-  // 本批填充达上限返回 0（等超时/断线判定，不无限灌）。
-  int EscalateFiller(int already_filled) {
-    if (already_filled >= kSftpFlushMaxFillerVersions) return 0;
-    const int add = std::min(kSftpFlushFillerVersions,
-                             kSftpFlushMaxFillerVersions - already_filled);
+  // 受本批上限与全局在途未确认水位双重约束，避免连续慢操作叠满
+  // 64KB 管道或出现 sent 虚增。
+  int EscalateFiller(int already_filled,
+                     int max_filler = kSftpFlushMaxFillerVersions,
+                     long long max_in_flight = 0) {
+    const int cap = std::min(kSftpFlushMaxFillerVersions, max_filler);
+    if (already_filled >= cap) return 0;
+    const long long in_flight = sent - received;
+    if (max_in_flight > 0 && in_flight >= max_in_flight) return 0;
+    int add = std::min(kSftpFlushFillerVersions, cap - already_filled);
+    if (max_in_flight > 0) {
+      add = static_cast<int>(
+          std::min<long long>(add, max_in_flight - in_flight));
+    }
+    if (add <= 0) return 0;
     sent += add;
     return add;
   }
@@ -1749,7 +2019,7 @@ inline std::string SanitizeLocalFileName(const std::string& remote_name) {
             ? clean.substr(dot)
             : std::string();
     const size_t budget = 240 - utf16_units(ext);
-    std::string stem;
+    std::string trimmed_stem;
     size_t units = 0;
     for (size_t i = 0; i < clean.size();) {
       const unsigned char c = static_cast<unsigned char>(clean[i]);
@@ -1758,11 +2028,11 @@ inline std::string SanitizeLocalFileName(const std::string& remote_name) {
           clean.size() - i);
       const size_t u = len == 4 ? 2 : 1;
       if (units + u > budget) break;
-      stem.append(clean, i, len);
+      trimmed_stem.append(clean, i, len);
       units += u;
       i += len;
     }
-    clean = stem + ext;
+    clean = trimmed_stem + ext;
     while (!clean.empty() &&
            (clean.back() == '.' || clean.back() == ' ')) {
       clean.pop_back();
@@ -1770,6 +2040,85 @@ inline std::string SanitizeLocalFileName(const std::string& remote_name) {
     if (clean.empty()) clean = "download";
   }
   return clean;
+}
+
+// SSH_ASKPASS 自动填充密码提示判定（纯逻辑，供 deskterm_main 与单测共用）：
+// 1. 绝不自动回答主机指纹确认、私钥 passphrase、2FA/OTP/验证码等提示；
+// 2. 兼容 OpenSSH 传统 "user@host's password:" 与 PAM keyboard-interactive
+//    "(user@host) Password:"，以及含 '@' 的邮箱/堡垒机用户名（如
+//    "alice@corp.com@10.0.0.5's password:"）与 IPv6 "[::1]"；
+// 3. 若配置了跳板机（has_jump=true），拒绝不含目标主机名的泛化 "Password:"，
+//    防跳板机误消费目标机密码。
+inline bool IsAskpassPasswordPrompt(const std::string& prompt,
+                                    const std::string& context,
+                                    bool has_jump) {
+  std::string low = prompt;
+  for (char& c : low) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  if (low.find("yes/no") != std::string::npos ||
+      low.find("fingerprint") != std::string::npos ||
+      low.find("continue connecting") != std::string::npos ||
+      low.find("passphrase") != std::string::npos ||
+      low.find("one-time") != std::string::npos ||
+      low.find("one time") != std::string::npos ||
+      low.find("otp") != std::string::npos ||
+      low.find("verification") != std::string::npos ||
+      low.find("2fa") != std::string::npos ||
+      low.find("mfa") != std::string::npos) {
+    return false;
+  }
+  const size_t pw_pos = low.find("password");
+  if (pw_pos == std::string::npos) return false;
+  if (!context.empty()) {
+    std::string target = context;
+    const size_t at = target.rfind('@');
+    if (at != std::string::npos) target = target.substr(at + 1);
+    if (!target.empty() && target.front() == '[') {
+      const size_t close = target.find(']');
+      if (close != std::string::npos) target = target.substr(1, close - 1);
+    } else {
+      const size_t colon = target.rfind(':');
+      if (colon != std::string::npos) {
+        const std::string maybe_port = target.substr(colon + 1);
+        bool digits = !maybe_port.empty();
+        for (char ch : maybe_port) {
+          if (ch < '0' || ch > '9') { digits = false; break; }
+        }
+        if (digits &&
+            (target.find(':') == colon || maybe_port.size() <= 5)) {
+          target = target.substr(0, colon);
+        }
+      }
+    }
+    for (char& c : target) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    // 在 "password" 之前的区段找最后一个 '@'（兼容邮箱用户名 a@b@host）。
+    const size_t prompt_at =
+        pw_pos > 0 ? low.rfind('@', pw_pos - 1) : std::string::npos;
+    if (prompt_at == std::string::npos) {
+      if (has_jump) return false;
+      return true;
+    }
+    if (!target.empty()) {
+      auto is_boundary = [](char ch) {
+        return ch == '\'' || ch == ')' || ch == ':' || ch == ' ' ||
+               ch == '\t' || ch == '\r' || ch == '\n';
+      };
+      auto match_at = [&](const std::string& needle) {
+        const size_t pos = prompt_at + 1;
+        if (low.size() < pos + needle.size()) return false;
+        if (low.compare(pos, needle.size(), needle) != 0) return false;
+        const size_t end = pos + needle.size();
+        return end == low.size() || is_boundary(low[end]);
+      };
+      if (!match_at(target) && !match_at("[" + target + "]")) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 // 连接指纹：SFTP 连接复用/重连快照新鲜度判定。任一关键字段变化

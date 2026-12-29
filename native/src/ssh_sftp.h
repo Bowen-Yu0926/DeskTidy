@@ -102,11 +102,14 @@ class SftpManager {
     std::mutex mu;
     std::condition_variable cv;
     std::deque<std::string> out_lines;  // 非标记行（标记只计数）
-    size_t out_bytes = 0;       // out_lines 总字节（封顶防灌爆）
+    size_t out_bytes = 0;       // out_lines 当前排队字节
+    size_t batch_lines = 0;     // 本批累计输出行数（防搬移绕过 20000 行封顶）
+    size_t batch_bytes = 0;     // 本批累计输出字节（防搬移绕过 8 MiB 封顶）
     sshcore::SftpMarkerTracker markers;  // version 标记计数分帧
     bool out_overflow = false;  // 输出超总量封顶，任务报错断连
-    std::string err_tail;       // 最近 stderr（封顶），错误摘要用
-    size_t err_mark = 0;        // 任务开始时 err_tail 长度水位
+    std::string err_tail;       // 最近 stderr（封顶 16KB），断线兜底用
+    std::string batch_err;      // 本批独立 stderr（每批清零，避免 16KB 滑动后失明）
+    std::string last_cwd;       // 上一轮成功目录，辅助区分软链切换与 cd 失败
     std::atomic<bool> dead{false};
     bool authed = false;        // 已成功完成过一轮命令（认证已过）
   };
@@ -119,10 +122,12 @@ class SftpManager {
   // stdout 行。超时/进程退出/取消返回 false 并填 error。
   // out_truncated（可空）：本批 stdout 命中输出总量封顶，out_lines
   // 已被截断（标记仍完整到达时也会置位，调用方须明示不完整）。
+  // is_transfer：仅主上传/下载批传 true；首次握手探测、目录操作及
+  // 续传前的 ls 大小查询一律传 false，避免错误禁用填充或误发传输进度。
   bool RunCommands(const SftpJob& job,
                    const std::vector<std::string>& commands,
                    std::vector<std::string>* out_lines, std::string* error,
-                   bool* out_truncated = nullptr);
+                   bool* out_truncated = nullptr, bool is_transfer = false);
   SftpResult Execute(const SftpJob& job);
   std::string NewStderrSinceMark();
 

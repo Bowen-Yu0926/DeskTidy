@@ -636,8 +636,18 @@ inline std::string MakeBundleKeyName(const std::string& source_path,
     clean.erase(clean.begin());
   }
   if (clean.empty()) clean = "key";
+  const std::string sha8 = Sha256Hex(content).substr(0, 8);
+  // 幂等剥离已有的托管后缀 "-<sha8>"，防止每次同步上传重复追加哈希导致
+  // 文件名无限膨胀、破坏跨设备 HostContentEqual 判等并诱发虚假冲突。
+  const std::string suffix = "-" + sha8;
+  while (clean.size() > suffix.size() &&
+         clean.compare(clean.size() - suffix.size(), suffix.size(), suffix) ==
+             0) {
+    clean.resize(clean.size() - suffix.size());
+  }
+  if (clean.empty()) clean = "key";
   if (clean.size() > 64) clean.resize(64);
-  return clean + "-" + Sha256Hex(content).substr(0, 8);
+  return clean + suffix;
 }
 
 // 入站包规范化（ParseBundle 解密后、ValidateBundle 前）：
@@ -851,6 +861,15 @@ inline bool HostContentEqualExceptName(const sshcore::SshHost& a,
   copy.name = a.name;
   return HostContentEqual(a, copy);
 }
+// UTF-8 码点数（字符数）：同步口令下限按字符计，防 4 个汉字（12 字节）绕过 12 字符要求。
+inline size_t Utf8CodepointCount(const std::string& s) {
+  size_t n = 0;
+  for (unsigned char c : s) {
+    if ((c & 0xC0) != 0x80) ++n;
+  }
+  return n;
+}
+
 inline std::string StripCloudSuffix(const std::string& name) {
   const std::string suffix = " (cloud)";
   if (name.size() > suffix.size() &&
@@ -859,6 +878,24 @@ inline std::string StripCloudSuffix(const std::string& name) {
     return name.substr(0, name.size() - suffix.size());
   }
   return name;
+}
+// 构造 "(cloud)" 冲突副本名：先按 UTF-8 码点边界截断原名留出后缀空间，
+// 再拼接 " (cloud)"，避免超长原名被截碎后缀导致多轮合并去重失效。
+inline std::string MakeCloudCopyName(const std::string& name,
+                                     size_t max_bytes) {
+  const std::string suffix = " (cloud)";
+  if (max_bytes <= suffix.size()) return suffix.substr(0, max_bytes);
+  std::string base = name;
+  const size_t limit = max_bytes - suffix.size();
+  if (base.size() > limit) {
+    size_t cut = limit;
+    while (cut > 0 &&
+           (static_cast<unsigned char>(base[cut]) & 0xC0) == 0x80) {
+      --cut;
+    }
+    base.resize(cut);
+  }
+  return base + suffix;
 }
 
 // 冲突合并（保留两份的合并策略）：
@@ -985,10 +1022,11 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote_in,
       lh = std::move(rh);
       lh.last_connected = last;
     } else if (rh.updated_at == lh.updated_at || host_tie) {
+      const std::string cloud_name = MakeCloudCopyName(rh.name, 128);
       // 已有同内容 (cloud) 副本则不增殖（上轮合并已保留过）。
       bool has_copy = false;
       for (const sshcore::SshHost& eh : out.store.hosts) {
-        if (eh.id != lh.id && eh.name == rh.name + " (cloud)" &&
+        if (eh.id != lh.id && eh.name == cloud_name &&
             HostContentEqualExceptName(eh, rh)) {
           has_copy = true;
           break;
@@ -1002,15 +1040,7 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote_in,
       for (int n = 2; host_index.count(rh.id); ++n) {
         rh.id = base_id + "-" + std::to_string(n);
       }
-      rh.name += " (cloud)";
-      if (rh.name.size() > 128) {
-        size_t cut = 128;
-        while (cut > 0 &&
-               (static_cast<unsigned char>(rh.name[cut]) & 0xC0) == 0x80) {
-          --cut;
-        }
-        rh.name.resize(cut);
-      }
+      rh.name = cloud_name;
       host_index[rh.id] = out.store.hosts.size();
       out.store.hosts.push_back(std::move(rh));
     }
@@ -1052,9 +1082,11 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote_in,
     } else if (rc.updated_at > lc.updated_at && !cmd_tie) {
       lc = std::move(rc);
     } else if (rc.updated_at == lc.updated_at || cmd_tie) {
+      const std::string cloud_name =
+          MakeCloudCopyName(rc.name, sshcore::kMaxCommonCommandNameBytes);
       bool has_copy = false;
       for (const sshcore::CommonCommand& ec : out.store.commands) {
-        if (ec.id != lc.id && ec.name == rc.name + " (cloud)" &&
+        if (ec.id != lc.id && ec.name == cloud_name &&
             ec.command == rc.command) {
           has_copy = true;
           break;
@@ -1067,15 +1099,7 @@ inline Bundle MergeBundles(const Bundle& local, const Bundle& remote_in,
       for (int n = 2; cmd_index.count(rc.id); ++n) {
         rc.id = base_id + "-" + std::to_string(n);
       }
-      rc.name += " (cloud)";
-      if (rc.name.size() > sshcore::kMaxCommonCommandNameBytes) {
-        size_t cut = sshcore::kMaxCommonCommandNameBytes;
-        while (cut > 0 &&
-               (static_cast<unsigned char>(rc.name[cut]) & 0xC0) == 0x80) {
-          --cut;  // 不切断多字节 UTF-8
-        }
-        rc.name.resize(cut);
-      }
+      rc.name = cloud_name;
       cmd_index[rc.id] = out.store.commands.size();
       out.store.commands.push_back(std::move(rc));
     }
@@ -1496,6 +1520,19 @@ struct ITransport {
   virtual SyncError Delete(const std::string& base_revision) = 0;
 };
 
+// revision 字符集白名单：防拼入 If-Match 头时发生 CRLF/引号注入
+// （服务端 revision 为 UUID/数字/短标识，JSON 与 ETag 回退共用本校验）。
+inline bool IsValidRevision(const std::string& rev) {
+  if (rev.empty() || rev.size() > 128) return false;
+  for (char c : rev) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                    c == '.';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 // 解析服务端元数据 JSON（§3）。revision 可为字符串或数字，统一成字符串。
 inline bool ParseRemoteMeta(const std::string& json, RemoteMeta* out) {
   RemoteMeta meta;
@@ -1505,15 +1542,7 @@ inline bool ParseRemoteMeta(const std::string& json, RemoteMeta* out) {
     if (!detail::ExtractIntField(json, "revision", &rev)) return false;
     meta.revision = std::to_string(rev);
   }
-  // revision 会拼进 If-Match 头：字符集白名单防 CRLF 头注入
-  // （服务端 revision 为 UUID，数字 revision 已转字符串）。
-  if (meta.revision.empty() || meta.revision.size() > 128) return false;
-  for (char c : meta.revision) {
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                    (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-                    c == '.';
-    if (!ok) return false;
-  }
+  if (!IsValidRevision(meta.revision)) return false;
   std::string vv_text;
   // device_id/vv 必填：缺失即空 vv 会绕过冲突判定静默覆盖。
   if (!detail::ExtractStringField(json, "device_id", &meta.device_id) ||
@@ -1769,6 +1798,7 @@ class SyncEngine {
   SyncError last_error() const { return last_error_; }
   const std::string& last_error_message() const { return last_message_; }
   uint64_t event_seq() const { return event_seq_; }
+  uint64_t disk_apply_seq() const { return disk_apply_seq_; }
   bool unlocked() const { return !passphrase_.empty(); }
   bool HasConflict() const { return sync_state_ == SyncState::Conflict; }
   bool needs_reconfirm() const { return state_.needs_reconfirm; }
@@ -1881,7 +1911,7 @@ class SyncEngine {
   // 不校验对错——校验发生在解密远端信封时；云端无数据时
   // 口令即新口令（UI 已二次确认）。
   SyncError Unlock(const std::string& passphrase) {
-    if (passphrase.size() < kMinPassphraseChars) {
+    if (Utf8CodepointCount(passphrase) < kMinPassphraseChars) {
       return Fail(SyncError::Locked, "同步口令至少 12 个字符");
     }
     if (current_account_known_ && current_account_.empty()) {
@@ -2125,7 +2155,7 @@ class SyncEngine {
   // 若新口令加密上传失败，立即回滚内存旧口令与 dirty 状态，避免失败后静默覆盖云端。
   SyncError ChangePassphrase(const std::string& new_passphrase,
                              long long now_ms) {
-    if (new_passphrase.size() < kMinPassphraseChars) {
+    if (Utf8CodepointCount(new_passphrase) < kMinPassphraseChars) {
       return Fail(SyncError::Locked, "同步口令至少 12 个字符");  // i18n-exempt: pure header engine status
     }
     if (!unlocked()) return Fail(SyncError::Locked, "请先输入当前同步口令");  // i18n-exempt: pure header engine status
@@ -2148,15 +2178,20 @@ class SyncEngine {
         return HandleTransportError(meta2, now_ms);
       }
     }
+    std::string base_rev = remote.exists ? remote.revision : std::string();
     if (remote.exists) {
       const VvRelation rel = CompareVersionVectors(state_.vv, remote.vv);
       if (rel == VvRelation::Concurrent ||
-          (rel == VvRelation::Dominated && state_.dirty)) {
+          (rel == VvRelation::Dominated && state_.dirty) ||
+          (rel == VvRelation::Equal && state_.dirty &&
+           !state_.base_revision.empty() &&
+           remote.revision != state_.base_revision)) {
         return EnterConflict(remote, now_ms);
       }
       if (rel == VvRelation::Dominated) {
         const SyncError pull_err = PullRemote(remote, now_ms);
         if (pull_err != SyncError::Ok) return pull_err;
+        if (!state_.base_revision.empty()) base_rev = state_.base_revision;
       }
     }
     std::string old_passphrase = passphrase_;
@@ -2172,8 +2207,7 @@ class SyncEngine {
     state_.pending_upload_vv = state_.vv;
     state_.pending_upload_vv[state_.device_id] += 1;
     Persist();
-    const SyncError up_err =
-        UploadLocal(remote.exists ? remote.revision : std::string(), now_ms);
+    const SyncError up_err = UploadLocal(base_rev, now_ms);
     if (up_err == SyncError::Ok) {
       state_.passphrase_change_pending = false;
       state_.pending_upload_vv.clear();
@@ -2188,7 +2222,12 @@ class SyncEngine {
       state_.queued_at_ms = old_state.queued_at_ms;
       (void)old_state;
       Persist();
-      RefreshState();
+      // 保留 UploadLocal 已经设置的 Failed 熔断态或带退避的 Pending 态，
+      // 避免 RefreshState() 覆写 Failed 触发 Tick 无退避高频死循环。
+      if (sync_state_ != SyncState::Failed &&
+          sync_state_ != SyncState::Pending) {
+        RefreshState();
+      }
     }
     SecureWipe(&old_passphrase);
     return up_err;
@@ -2202,7 +2241,7 @@ class SyncEngine {
   SyncError VerifyRemotePassphrase(const std::string& candidate,
                                    bool* remote_exists) {
     if (remote_exists) *remote_exists = false;
-    if (candidate.size() < kMinPassphraseChars) {
+    if (Utf8CodepointCount(candidate) < kMinPassphraseChars) {
       last_error_ = SyncError::Locked;
       last_message_ = "同步口令至少 12 个字符";
       return last_error_;
@@ -2284,6 +2323,7 @@ class SyncEngine {
         return Fail(SyncError::ServerError,
                     err.empty() ? "应用远端数据失败" : err);
       }
+      ++disk_apply_seq_;
       state_.vv = MergeVersionVectors(state_.vv, conflict_remote_vv_);
       state_.base_revision = conflict_revision_;
       state_.passphrase_change_pending = false;
@@ -2315,6 +2355,7 @@ class SyncEngine {
         return Fail(SyncError::ServerError,
                     err.empty() ? "应用合并结果失败" : err);
       }
+      ++disk_apply_seq_;
     } else {  // KeepLocal
       merged = conflict_local_;
     }
@@ -2382,9 +2423,12 @@ class SyncEngine {
       sync_state_ = SyncState::Disabled;
     } else if (!unlocked()) {
       sync_state_ = SyncState::Locked;
+    } else if (sync_state_ == SyncState::Failed) {
+      // 永久/鉴权失败态保持熔断，绝不被 dirty 静默覆回 Pending 引发高频空转。
+      return;
     } else if (state_.dirty) {
       sync_state_ = SyncState::Pending;
-    } else if (sync_state_ != SyncState::Failed) {
+    } else {
       sync_state_ = SyncState::Synced;
     }
   }
@@ -2496,6 +2540,9 @@ class SyncEngine {
     SecureWipe(&envelope);
     WipeBundle(&bundle);
     if (dec_err != SyncError::Ok) {
+      // 旧口令已无法解开云端新信封：立即清除驻内存旧口令落入 Locked 态，
+      // 停止 Tick 循环并让 UI 引导用户输入更换后的新口令。
+      Lock();
       return Fail(SyncError::Locked,
                   "上次更换同步口令的结果未确认，云端信封无法用当前"  // i18n-exempt: pure engine status
                   "口令解开，已暂停自动同步以免覆盖云端。请用更换后的"  // i18n-exempt: pure engine status
@@ -2583,6 +2630,8 @@ class SyncEngine {
             "私钥已加密上传到云端，但本地托管副本写入失败" +  // i18n-exempt: pure engine status
             (mat_err.empty() ? std::string() : "：" + mat_err) +
             "。下次打开解锁后会从云端读取。";  // i18n-exempt: pure engine status
+      } else {
+        ++disk_apply_seq_;
       }
     }
     return synced;
@@ -2619,6 +2668,7 @@ class SyncEngine {
       return Fail(SyncError::ServerError,
                   err.empty() ? "恢复到本地失败" : err);
     }
+    ++disk_apply_seq_;
     state_.vv = MergeVersionVectors(state_.vv, meta.vv);
     state_.base_revision =
         dl_meta.revision.empty() ? remote.revision : dl_meta.revision;
@@ -2727,6 +2777,7 @@ class SyncEngine {
   SyncError last_error_ = SyncError::Ok;
   std::string last_message_;
   uint64_t event_seq_ = 0;  // 实际执行同步/状态变更单调序号（防抖/退避跳过不递增）
+  uint64_t disk_apply_seq_ = 0;  // 每次成功写盘（apply/materialize）单调递增，供 UI 必重载
   std::string passphrase_;  // 仅驻内存，Lock/析构清零
   long long due_ms_ = 0;
   // 当前登录账号（UI 层经 SetCurrentAccount 告知；known=false
@@ -2791,6 +2842,7 @@ struct UiSnapshot {
   SyncError last_error = SyncError::Ok;
   std::string message;
   uint64_t event_seq = 0;  // 仅实际同步/状态变更递增，区分新结果与旧 message
+  uint64_t disk_apply_seq = 0;  // 凡引擎成功写盘即递增，无论后续上传成败
   bool enabled = false;
   bool unlocked = false;
   bool dirty = false;  // 离线队列/防抖待上传
@@ -2840,8 +2892,10 @@ std::string SshSyncUiLastMessage();
 // 非阻塞：后台操作持锁时记待办（由持锁线程补做），立即返回 -1；
 // 完成后经状态刷新通知 UI。
 int SshSyncUiCleanupKeyBackups();
-// api_base 变化时重配传输（保留口令/状态）；返回是否已重配。
-// 非阻塞：后台操作持锁时记待办（由持锁线程补做），立即返回 false。
-bool SshSyncUiReconfigureBaseUrl(const std::string& base_url);
+// api_base 变化时重配传输（保留口令/状态）；返回是否已立即重配。
+// 非阻塞：后台操作持锁时记待办（由持锁线程补做），立即返回 false，
+// 并在 out_deferred（可空）中置 true 以便 UI 仍给出提示。
+bool SshSyncUiReconfigureBaseUrl(const std::string& base_url,
+                                 bool* out_deferred = nullptr);
 
 }  // namespace sshsync

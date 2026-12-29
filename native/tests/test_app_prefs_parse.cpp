@@ -70,6 +70,35 @@ int main() {
   ExpectTrue("mic real trimmed",
              NormalizeRecordMic(L"  Mic Array  ") == L"Mic Array");
 
+  // HealLegacyBrokenThemeQuote: repair missing closing quote on "theme" line
+  // without disturbing valid JSON or unrelated broken input.
+  {
+    ExpectTrue("heal null", !HealLegacyBrokenThemeQuote(nullptr));
+    std::string broken =
+        "{\n  \"ui_theme\": \"mica\",\n  \"theme\": \"mica,\n"
+        "  \"ssh_terminal_enabled\": true\n}\n";
+    ExpectTrue("heal broken lf", HealLegacyBrokenThemeQuote(&broken));
+    ExpectTrue("heal enables ssh parse",
+               ParseBoolField(broken, "ssh_terminal_enabled", false));
+    ExpectTrue("heal idempotent", !HealLegacyBrokenThemeQuote(&broken));
+
+    std::string broken_crlf =
+        "{\r\n  \"theme\": \"obsidian,\r\n  \"ssh_terminal_enabled\": true\r\n}";
+    ExpectTrue("heal broken crlf", HealLegacyBrokenThemeQuote(&broken_crlf));
+    ExpectTrue("heal crlf ssh parse",
+               ParseBoolField(broken_crlf, "ssh_terminal_enabled", false));
+
+    std::string no_theme = "{\"ssh_terminal_enabled\": true}";
+    ExpectTrue("heal no anchor", !HealLegacyBrokenThemeQuote(&no_theme));
+    std::string no_nl = "{\n  \"theme\": \"mica,";
+    ExpectTrue("heal no newline", !HealLegacyBrokenThemeQuote(&no_nl));
+    std::string no_comma = "{\n  \"theme\": \"mica\n}";
+    ExpectTrue("heal no comma", !HealLegacyBrokenThemeQuote(&no_comma));
+    std::string inner_quote = "{\n  \"theme\": \"mi\"ca,\n}";
+    ExpectTrue("heal inner quote rejected",
+               !HealLegacyBrokenThemeQuote(&inner_quote));
+  }
+
   if (g_failures == 0) std::printf("test_app_prefs_parse: all passed\n");
   return g_failures == 0 ? 0 : 1;
 }

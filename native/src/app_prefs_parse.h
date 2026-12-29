@@ -160,4 +160,23 @@ inline std::wstring NormalizeRecordMic(const std::wstring& mic) {
   return {};
 }
 
+// 修复历史版本 app_prefs.cpp 在 "theme": "<val>, 处漏写闭合引号导致的 JSON 损坏，
+// 仅精准匹配该单行形态并在逗号前补回引号，避免回退旧 .bak 丢失用户最新开关设置。
+inline bool HealLegacyBrokenThemeQuote(std::string* json) {
+  if (!json) return false;
+  const std::string anchor = "\n  \"theme\": \"";
+  const size_t pos = json->find(anchor);
+  if (pos == std::string::npos) return false;
+  const size_t val_start = pos + anchor.size();
+  const size_t nl = json->find('\n', val_start);
+  if (nl == std::string::npos || nl <= val_start) return false;
+  size_t line_end = nl;
+  if (line_end > val_start && (*json)[line_end - 1] == '\r') --line_end;
+  if (line_end <= val_start || (*json)[line_end - 1] != ',') return false;
+  if (line_end >= val_start + 2 && (*json)[line_end - 2] == '"') return false;
+  if (json->find('"', val_start) < line_end) return false;
+  json->insert(line_end - 1, 1, '"');
+  return true;
+}
+
 }  // namespace prefsparse

@@ -73,11 +73,13 @@ class AskpassSecretPipe {
     // Fail-closed：无法构造仅当前用户可访问的 DACL 时拒绝建管，
     // 绝不降级使用系统默认安全描述符暴露明文 SSH 凭据。
     if (!sd) return {};
+    // 使用 PIPE_ACCESS_DUPLEX 以便写完密码后通过可取消的重叠 ReadFile
+    // 等待客户端读毕关闭句柄（避免同步阻塞且不可取消的 FlushFileBuffers 死锁）。
     HANDLE pipe = CreateNamedPipeW(
         name.c_str(),
-        PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED |
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
             FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1024, 0,
+        PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1024, 64,
         0, &sa);
     LocalFree(sd);
     if (pipe == INVALID_HANDLE_VALUE) return {};
@@ -144,7 +146,25 @@ class AskpassSecretPipe {
                 CloseHandle(wov.hEvent);
               }
               if (write_ok) {
-                FlushFileBuffers(pipe);
+                // 等待客户端读完关闭句柄（ReadFile 立即返回 BROKEN_PIPE），
+                // 响应 stop_ev 且最多等 3s，彻底消除 FlushFileBuffers 永久死锁。
+                OVERLAPPED rov{};
+                rov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+                if (rov.hEvent) {
+                  char eof_byte = 0;
+                  DWORD got = 0;
+                  if (!ReadFile(pipe, &eof_byte, 1, &got, &rov) &&
+                      GetLastError() == ERROR_IO_PENDING) {
+                    HANDLE rwaits[2] = {rov.hEvent, stop_ev};
+                    const DWORD rw =
+                        WaitForMultipleObjects(2, rwaits, FALSE, 3000);
+                    if (rw != WAIT_OBJECT_0) {
+                      CancelIoEx(pipe, &rov);
+                    }
+                    GetOverlappedResult(pipe, &rov, &got, TRUE);
+                  }
+                  CloseHandle(rov.hEvent);
+                }
               }
               DisconnectNamedPipe(pipe);
             }

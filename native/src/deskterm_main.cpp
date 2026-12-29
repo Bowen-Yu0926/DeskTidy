@@ -6,6 +6,7 @@
 #include "log.h"
 #include "paths_util.h"
 #include "save_failure_notice.h"
+#include "ssh_core.h"
 #include "ssh_terminal_window.h"
 #include "ui_theme.h"
 #include "vault_http.h"  // 共享会话广播消息 id
@@ -245,7 +246,9 @@ bool IsFingerprintConfirmPrompt(const std::wstring& prompt) {
       rest.find(L"MD5:") != std::wstring::npos;
   const bool has_question =
       prompt.find(L"Are you sure you want to continue connecting "
-                  L"(yes/no/[fingerprint])?") != std::wstring::npos;
+                  L"(yes/no/[fingerprint])?") != std::wstring::npos ||
+      prompt.find(L"Are you sure you want to continue connecting "
+                  L"(yes/no)?") != std::wstring::npos;
   return has_hash && has_question;
 }
 
@@ -363,16 +366,19 @@ LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
         GetWindowTextW(state->edit, buf, 4097);
         state->answer = buf;
         SecureZeroMemory(buf, sizeof(buf));
+        SetWindowTextW(state->edit, L"");
         state->accepted = true;
         DestroyWindow(hwnd);
         return 0;
       }
       if (LOWORD(wparam) == IDCANCEL) {
+        if (state && state->edit) SetWindowTextW(state->edit, L"");
         DestroyWindow(hwnd);
         return 0;
       }
       break;
     case WM_CLOSE:
+      if (state && state->edit) SetWindowTextW(state->edit, L"");
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
@@ -382,19 +388,10 @@ LRESULT CALLBACK AskpassProc(HWND hwnd, UINT msg, WPARAM wparam,
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-bool IsPasswordPrompt(const std::wstring& prompt) {
-  std::wstring low = prompt;
-  for (wchar_t& c : low) {
-    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
-  }
-  // 绝不自动回答首次主机指纹确认（yes/no）或未知交互问题。
-  if (low.find(L"yes/no") != std::wstring::npos ||
-      low.find(L"fingerprint") != std::wstring::npos ||
-      low.find(L"continue connecting") != std::wstring::npos) {
-    return false;
-  }
-  return low.find(L"password") != std::wstring::npos ||
-         low.find(L"passphrase") != std::wstring::npos;
+bool IsPasswordPrompt(const std::wstring& prompt, const std::wstring& context,
+                      bool has_jump) {
+  return sshcore::IsAskpassPasswordPrompt(NarrowUtf8(prompt),
+                                          NarrowUtf8(context), has_jump);
 }
 
 bool TryReadAskpassPipeSecret(std::string* out) {
@@ -432,10 +429,31 @@ int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
                 Tr("askpass_title").c_str(), MB_OK | MB_ICONWARNING);
     return 1;
   }
-  // 已保存密码自动填充：仅针对密码提示（绝不自动确认主机指纹），
-  // 经本机单次消费 Named Pipe 读取；管道已消费（如密码错误重试）
-  // 则自动降级到下方的手动密码弹窗。
-  if (IsPasswordPrompt(prompt)) {
+  std::wstring askpass_ctx;
+  {
+    wchar_t ctx[256] = {};
+    const DWORD n = GetEnvironmentVariableW(
+        L"DESKTIDY_ASKPASS_CONTEXT", ctx,
+        static_cast<DWORD>(sizeof(ctx) / sizeof(ctx[0])));
+    if (n > 0 && n < sizeof(ctx) / sizeof(ctx[0])) {
+      askpass_ctx.assign(ctx, n);
+      for (wchar_t& c : askpass_ctx) {
+        if (c < 0x20 || c == 0x7F) c = L' ';
+      }
+    }
+  }
+  bool has_jump = false;
+  {
+    wchar_t jf[8] = {};
+    const DWORD jn = GetEnvironmentVariableW(
+        L"DESKTIDY_ASKPASS_HAS_JUMP", jf,
+        static_cast<DWORD>(sizeof(jf) / sizeof(jf[0])));
+    has_jump = jn == 1 && jf[0] == L'1';
+  }
+  // 已保存密码自动填充：仅针对目标主机密码提示（绝不自动确认指纹、
+  // 跳板机密码、私钥 passphrase 或 2FA），经本机单次消费 Named Pipe 读取；
+  // 管道已消费则降级到下方的手动密码弹窗。
+  if (IsPasswordPrompt(prompt, askpass_ctx, has_jump)) {
     std::string secret;
     if (TryReadAskpassPipeSecret(&secret)) {
       secret += "\n";
@@ -452,19 +470,7 @@ int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
   }
   AskpassState state;
   state.prompt = prompt;
-  {
-    wchar_t ctx[256] = {};
-    const DWORD n = GetEnvironmentVariableW(
-        L"DESKTIDY_ASKPASS_CONTEXT", ctx,
-        static_cast<DWORD>(sizeof(ctx) / sizeof(ctx[0])));
-    if (n > 0 && n < sizeof(ctx) / sizeof(ctx[0])) {
-      state.context.assign(ctx, n);
-      // 上下文只展示：剥控制字符防伪造多行提示。
-      for (wchar_t& c : state.context) {
-        if (c < 0x20 || c == 0x7F) c = L' ';
-      }
-    }
-  }
+  state.context = std::move(askpass_ctx);
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = AskpassProc;
@@ -513,6 +519,17 @@ int RunAskpass(HINSTANCE instance, const std::wstring& prompt) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+  // 尽早启用 Per-Monitor DPI Aware V2 并加载语言，使 askpass 弹窗同样支持
+  // 高 DPI 与英文界面。
+  using SetDpiCtxFn = BOOL(WINAPI*)(void*);
+  if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+    auto set_ctx = reinterpret_cast<SetDpiCtxFn>(
+        GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+    if (set_ctx) {
+      set_ctx(reinterpret_cast<void*>(static_cast<INT_PTR>(-4)));
+    }
+  }
+  LoadLanguage();
   // askpass 子进程模式必须在单实例锁之前分流（SFTP 认证时主
   // 实例正运行，绝不能被当作第二实例转发聚焦）。
   // OpenSSH 启动 SSH_ASKPASS 时仅传 prompt 作为 argv[1]、不传 --askpass，
@@ -543,15 +560,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   }
   LogInit();
   SetProcessAppUserModelId(kDeskTermAumid);
-  using SetDpiCtxFn = BOOL(WINAPI*)(void*);
-  HMODULE user32 = GetModuleHandleW(L"user32.dll");
-  if (user32) {
-    auto set_ctx = reinterpret_cast<SetDpiCtxFn>(
-        GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
-    if (set_ctx) {
-      set_ctx(reinterpret_cast<void*>(static_cast<INT_PTR>(-4)));
-    }
-  }
 
   const CmdParse cmd = ParseCmd();
   LogLineA("[deskTerm] boot");

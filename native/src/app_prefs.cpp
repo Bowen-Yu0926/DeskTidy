@@ -124,6 +124,7 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   const bool is_live = _wcsicmp(path.c_str(), PrefsPath().c_str()) == 0;
   std::string json;
   bool exists = false;
+  bool healed_broken_theme = false;
   const bool read = ReadUtf8FileStrict(path, &json, &exists);
   if (!exists) {
     // 主文件不存在：.bak 完整则恢复，否则合法默认（首次运行）。
@@ -141,21 +142,33 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
       return AppPrefs{};
     }
   } else if (!read || !LooksLikePrefsJson(json)) {
-    // 主文件损坏/截断/读不出/为空：完整 .bak 恢复，救不回则降级默认
-    // 且守卫拒绝后续全量保存（开机无条件 SaveAppPrefs 不再覆盖原文）。
-    std::string bak;
-    if (ReadUtf8FileStrict(path + L".bak", &bak) && LooksLikePrefsJson(bak)) {
-      json = std::move(bak);
+    // 先尝试自愈历史版本 "theme": "mica, 漏闭合引号导致的主文件损坏，
+    // 优先保住主文件中用户的最新开关配置（如 ssh_terminal_enabled），
+    // 自愈失败再回退完整 .bak 或进入降级保护。
+    std::string healed = json;
+    if (read && prefsparse::HealLegacyBrokenThemeQuote(&healed) &&
+        LooksLikePrefsJson(healed)) {
+      json = std::move(healed);
+      healed_broken_theme = true;
       if (is_live) {
         g_prefs_guard.MarkLoaded(true);
-        LogLine(L"[prefs] main corrupt, restored from .bak");
+        LogLine(L"[prefs] healed legacy missing quote on theme field");
       }
     } else {
-      if (is_live) {
-        g_prefs_guard.MarkLoaded(false);
-        LogLine(L"[prefs] app_prefs.json incomplete, refusing overwrite");
+      std::string bak;
+      if (ReadUtf8FileStrict(path + L".bak", &bak) && LooksLikePrefsJson(bak)) {
+        json = std::move(bak);
+        if (is_live) {
+          g_prefs_guard.MarkLoaded(true);
+          LogLine(L"[prefs] main corrupt, restored from .bak");
+        }
+      } else {
+        if (is_live) {
+          g_prefs_guard.MarkLoaded(false);
+          LogLine(L"[prefs] app_prefs.json incomplete, refusing overwrite");
+        }
+        return AppPrefs{};
       }
-      return AppPrefs{};
     }
   } else if (is_live) {
     g_prefs_guard.MarkLoaded(true);
@@ -366,9 +379,10 @@ AppPrefs LoadAppPrefsFromPath(const std::wstring& path) {
   prefs.countdown_date = WidenUtf8(ParseStringField(json, "countdown_date"));
   prefs.dynamic_island_enabled =
       ParseBoolField(json, "dynamic_island_enabled", true);
-  if (!public_migrated && _wcsicmp(path.c_str(), PrefsPath().c_str()) == 0) {
-    // Persist heal so a later opt-out is respected across restarts (only for
-    // the live prefs file — never mutate an arbitrary file during ImportPrefs).
+  if ((!public_migrated || healed_broken_theme) &&
+      _wcsicmp(path.c_str(), PrefsPath().c_str()) == 0) {
+    // Persist heal so a later opt-out or repaired JSON is written cleanly (only
+    // for the live prefs file — never mutate an arbitrary file during ImportPrefs).
     SaveAppPrefsToPath(prefs, path);
   }
   return prefs;
@@ -408,7 +422,7 @@ bool SaveAppPrefsToPath(const AppPrefs& prefs, const std::wstring& path,
       << "\",\n  \"fence_style_preset\": \"" << EscapeJson(prefs.theme_id)
       << "\",\n  \"ui_theme\": \"" << EscapeJson(prefs.ui_theme)
       << "\",\n  \"theme\": \"" << EscapeJson(prefs.ui_theme)
-      << ",\n  \"calculator_enabled\": "
+      << "\",\n  \"calculator_enabled\": "
       << (prefs.calculator_enabled ? "true" : "false")
       << ",\n  \"notepad_enabled\": "
       << (prefs.notepad_enabled ? "true" : "false")

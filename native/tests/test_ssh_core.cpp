@@ -109,7 +109,8 @@ void TestValidation() {
   Check(ValidateJumpField("alice@[2001:db8::1]:2200").empty(),
         "jump ipv6 ok");
   for (const char* bad : {"-Jevil", "a b", "a;b", "host:99999", "host:",
-                          ",host", "host,", "a,,b", "[::1", "user@@host"}) {
+                          ",host", "host,", "a,,b", "[::1", "user@@host",
+                          "@10.0.0.1", "::1", "2001:db8::1"}) {
     Check(!ValidateJumpField(bad).empty(),
           (std::string("jump rejected: ") + bad).c_str());
   }
@@ -174,9 +175,8 @@ void TestArgv() {
   Check(ArgvHas(argv, "C:\\My Keys\\id_ed25519"),
         "identity with space is single argv");
   Check(ArgvHas(argv, "IdentitiesOnly=yes"), "identities only");
-  Check(ArgvHas(argv, "-A"), "agent forward");
-  Check(ArgvHas(argv, "-J") &&
-            ArgvHas(argv, "alice@bastion.example.com:2200"),
+  Check(ArgvHas(argv, "ForwardAgent=yes"), "agent forward");
+  Check(ArgvHas(argv, "ProxyJump=alice@bastion.example.com:2200"),
         "jump passthrough");
   Check(ArgvHas(argv, "8080:localhost:80") &&
             ArgvHas(argv, "9000:db.internal:5432"),
@@ -779,6 +779,12 @@ void TestSftp() {
   }
   Check(has_port && has_dest && has_dashdash && pubkey_off,
         "sftp argv port/dest/--/password-mode");
+  // IPv6 主机在 sftp 中必须包裹方括号（否则 sftp 解析为 host:file）
+  sshcore::SshHost h6 = h;
+  h6.host = "2001:db8::1";
+  const auto argv6 = sshcore::BuildSftpArgs("sftp.exe", h6);
+  Check(!argv6.empty() && argv6.back() == "alice@[2001:db8::1]",
+        "sftp argv brackets ipv6 host");
   // 路径工具
   Check(sshcore::RemoteJoin("/a/b", "c.txt") == "/a/b/c.txt", "remote join");
   Check(sshcore::RemoteJoin("/", "c") == "/c", "remote join root");
@@ -819,6 +825,20 @@ void TestSftp() {
             &e) &&
             e.is_link && e.name == "link1" && e.link_target == "/etc/hosts",
         "ls parse link");
+  // 新增回归：保留前导空格、ISO 日期、含空格组名、目标含 " -> " 的软链
+  Check(sshcore::ParseSftpLsLine(
+            "-rw-r--r-- 1 alice staff 123 Jan  2  2024  leading.txt", &e) &&
+            e.name == " leading.txt",
+        "ls parse leading space");
+  Check(sshcore::ParseSftpLsLine(
+            "-rw-r--r-- 1 alice Domain Users 456 2024-01-02 03:04 iso file.txt",
+            &e) &&
+            e.size == 456 && e.name == "iso file.txt",
+        "ls parse iso date + spaced group");
+  Check(sshcore::ParseSftpLsLine(
+            "lrwxrwxrwx 1 alice staff 11 Jan  2 03:04 mylink -> a -> b", &e) &&
+            e.is_link && e.name == "mylink" && e.link_target == "a -> b",
+        "ls parse link target containing arrow");
   Check(!sshcore::ParseSftpLsLine("total 123", &e), "ls total skipped");
   Check(!sshcore::ParseSftpLsLine(
             "drwxr-xr-x    2 alice staff     4096 Dec 21 03:04 .", &e),
@@ -875,6 +895,20 @@ void TestSftp() {
   while ((add = esc.EscalateFiller(filled)) > 0) filled += add;
   Check(filled == sshcore::kSftpFlushMaxFillerVersions,
         "filler escalation caps");
+  // 在途水位封顶：防止连续慢操作叠满管道
+  sshcore::SftpMarkerTracker esc2;
+  esc2.BeginBatch();
+  int f2 = sshcore::kSftpFlushFillerVersions;
+  while ((add = esc2.EscalateFiller(f2, 4096, 1024)) > 0) f2 += add;
+  Check(esc2.sent - esc2.received <= 1024 &&
+            esc2.EscalateFiller(f2, 4096, 1024) == 0,
+        "filler escalation respects in-flight cap");
+  // ParseSftpLsLine 兼容带秒 ISO 时间（YYYY-MM-DD HH:MM:SS）
+  sshcore::RemoteEntry e_sec;
+  Check(sshcore::ParseSftpLsLine(
+            "-rw-r--r-- 1 user grp 42 2026-12-29 15:30:45 data.bin", &e_sec) &&
+            e_sec.name == "data.bin" && e_sec.size == 42,
+        "sftp ls iso date with seconds");
   // 目录缓存：TTL、失效子树、LRU 淘汰、指纹隔离。
   sshcore::SftpDirCache cache;
   sshcore::SftpDirCacheEntry entry;
@@ -1004,8 +1038,12 @@ void TestBenchmarkRound() {
       "@cert-authority *.example.com ssh-ed25519 AAAA\n"
       "example.com ssh-rsa AAAA\n");
   Check(names.size() == 3 && names[0] == "example.com" &&
-            names[1] == "192.0.2.1" && names[2] == "db.example.com",
-        "known_hosts names parse");
+            names[1] == "192.0.2.1" && names[2] == "[db.example.com]:2200",
+        "known_hosts names preserve [host]:port");
+  Check(sshcore::ValidateKnownHostName("[db.example.com]:2200").empty() &&
+            sshcore::ValidateKnownHostName("[2001:db8::1]:2200").empty() &&
+            !sshcore::ValidateKnownHostName("[db.example.com]:99999").empty(),
+        "validate known_hosts names");
   // keygen argv
   const auto kg = sshcore::BuildKeygenArgs(
       "ssh-keygen.exe", "C:\\keys\\id_ed25519_desktidy", "desktidy@example");
@@ -1163,11 +1201,17 @@ void TestAudit7Core() {
   sshcore::SshHost hj = h;
   hj.jump = "bastion.example.com";
   const auto jump_args = sshcore::BuildSshArgs("ssh.exe", hj);
-  Check(ArgvHas(jump_args, "-J") &&
-            ArgvHas(jump_args, "bastion.example.com") &&
-            ArgvHas(jump_args, "ProxyCommand=none") &&
+  auto idx_of = [](const std::vector<std::string>& v, const std::string& x) {
+    for (size_t i = 0; i < v.size(); ++i) {
+      if (v[i] == x) return static_cast<int>(i);
+    }
+    return -1;
+  };
+  const int pj_idx = idx_of(jump_args, "ProxyJump=bastion.example.com");
+  const int pc_idx = idx_of(jump_args, "ProxyCommand=none");
+  Check(pj_idx >= 0 && pc_idx >= 0 && pj_idx < pc_idx &&
             !ArgvHas(jump_args, "ProxyJump=none"),
-        "form jump kept, config proxy pinned");
+        "form jump precedes ProxyCommand=none");
   sshcore::SshHost hp = h;
   hp.auth_mode = "password";
   Check(!ArgvHas(sshcore::BuildSshArgs("ssh.exe", hp),
@@ -1239,6 +1283,66 @@ void TestAudit7Core() {
         "version marker trailing junk rejected");
   Check(!sshcore::IsSftpVersionMarker("SFTP protocol version "),
         "version marker empty rejected");
+  // Askpass 密码提示判定：PAM 括号边界、邮箱用户名、IPv6、跳板机泛化防误填
+  Check(sshcore::IsAskpassPasswordPrompt(
+            "alice@10.0.0.5's password: ", "alice@10.0.0.5:22", false),
+        "askpass standard password prompt");
+  Check(sshcore::IsAskpassPasswordPrompt(
+            "(alice@10.0.0.5) Password: ", "alice@10.0.0.5:22", true),
+        "askpass PAM keyboard-interactive parenthesized prompt");
+  Check(sshcore::IsAskpassPasswordPrompt(
+            "alice@corp.com@10.0.0.5's password: ",
+            "alice@corp.com@10.0.0.5:2222", true),
+        "askpass email username with multiple @");
+  Check(sshcore::IsAskpassPasswordPrompt(
+            "(alice@corp.com@[2001:db8::1]) Password: ",
+            "alice@corp.com@[2001:db8::1]:22", true),
+        "askpass PAM email username + ipv6");
+  Check(!sshcore::IsAskpassPasswordPrompt(
+            "alice@10.0.0.5.evil.com's password: ", "alice@10.0.0.5:22", true),
+        "askpass host prefix spoof rejected");
+  Check(!sshcore::IsAskpassPasswordPrompt(
+            "Password: ", "alice@10.0.0.5:22", true),
+        "askpass generic Password rejected with ProxyJump");
+  Check(sshcore::IsAskpassPasswordPrompt(
+            "Password: ", "alice@10.0.0.5:22", false),
+        "askpass generic Password allowed without ProxyJump");
+  Check(!sshcore::IsAskpassPasswordPrompt(
+            "Enter passphrase for key '/id_ed25519': ", "alice@10.0.0.5:22",
+            false),
+        "askpass passphrase rejected");
+  Check(!sshcore::IsAskpassPasswordPrompt(
+            "Verification code (OTP): ", "alice@10.0.0.5:22", false),
+        "askpass OTP rejected");
+  // 终端协议自动应答判定：隔离 ConPTY/xterm 自动回送的 CPR/DA/Focus/OSC/DCS，
+  // 防止自动登录启动命令被误判为「手动输入」而取消。
+  Check(sshcore::IsTerminalProtocolReply("\x1b[1;1R"), "CPR reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b[24;80R\x1b[?1;2c"),
+        "chained CPR + DA1 reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b[?62;1;2;6;22c"), "DA1 reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b[>0;276;0c"), "DA2 reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b[0n"), "DSR reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b[I") &&
+            sshcore::IsTerminalProtocolReply("\x1b[O"),
+        "Focus In/Out reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b[?2004;1$y"), "DECRPM reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b[8;24;80t"), "XTWINOPS reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b]11;rgb:1111/1414/1919\x1b\\"),
+        "OSC 11 ST reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1b]10;rgb:eeee/eeee/eeee\x07"),
+        "OSC 10 BEL reply");
+  Check(sshcore::IsTerminalProtocolReply("\x1bP>|xterm.js(5.5.0)\x1b\\"),
+        "DCS XTVERSION reply");
+  Check(!sshcore::IsTerminalProtocolReply(""), "empty is not reply");
+  Check(!sshcore::IsTerminalProtocolReply("a"), "plain char is manual");
+  Check(!sshcore::IsTerminalProtocolReply("\r"), "enter is manual");
+  Check(!sshcore::IsTerminalProtocolReply("\x03"), "Ctrl+C is manual");
+  Check(!sshcore::IsTerminalProtocolReply("\x1b"), "bare ESC is manual");
+  Check(!sshcore::IsTerminalProtocolReply("\x1b[A"), "arrow up is manual");
+  Check(!sshcore::IsTerminalProtocolReply("\x1b[200~ls\x1b[201~"),
+        "bracketed paste is manual");
+  Check(!sshcore::IsTerminalProtocolReply("\x1b[1;1Rls"),
+        "mixed reply + manual text is manual");
 }
 
 int main() {

@@ -385,6 +385,20 @@ HttpResult HttpRequest(const std::string& base_url, const wchar_t* method,
                        const std::string& bearer,
                        const std::string& if_match, bool if_none_match) {
   HttpResult result;
+  auto has_ctl = [](const std::string& s) {
+    for (unsigned char c : s) {
+      if (c == '\r' || c == '\n' || c == '\0') return true;
+    }
+    return false;
+  };
+  if (has_ctl(bearer)) {
+    result.error = SyncError::Unauthorized;
+    return result;
+  }
+  if (has_ctl(if_match) || if_match.find('"') != std::string::npos) {
+    result.error = SyncError::Permanent;
+    return result;
+  }
   const std::wstring url = WidenUtf8(base_url + path);
   URL_COMPONENTS parts{};
   parts.dwStructSize = sizeof(parts);
@@ -549,7 +563,7 @@ SyncError HttpTransport::Download(std::string* envelope_json_out,
   }
   if (meta_out) {
     meta_out->exists = true;
-    meta_out->revision = r.etag;
+    meta_out->revision = IsValidRevision(r.etag) ? r.etag : std::string();
     meta_out->device_id = env_meta.device_id;
     meta_out->vv = env_meta.vv;
     meta_out->updated_at = env_meta.updated_at;
@@ -575,7 +589,7 @@ SyncError HttpTransport::Upload(const std::string& envelope_json,
     if (meta_out) *meta_out = std::move(meta);
   } else if (meta_out) {
     meta_out->exists = true;
-    meta_out->revision = r.etag;
+    meta_out->revision = IsValidRevision(r.etag) ? r.etag : std::string();
   }
   return SyncError::Ok;
 }
@@ -627,8 +641,9 @@ std::wstring ConflictCopyPath() {
 std::wstring SshKeysDir() { return JoinPath(NativeDataDir(), L"ssh_keys"); }
 
 bool ReadKeyFileBytes(const std::wstring& path, std::string* out) {
+  const std::wstring lp = LongPathForWin32(path);
   FILE* f = nullptr;
-  if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return false;
+  if (_wfopen_s(&f, lp.c_str(), L"rb") != 0 || !f) return false;
   std::string content;
   char buf[8192];
   size_t n = 0;
@@ -801,9 +816,8 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
       host.identity_file = NarrowUtf8(it->second);
     }
   }
-  // 写完托管私钥后在主机库锁内重读最新窗口几何并原子落盘，
-  // 防止与 UI 线程并发读写 ssh_hosts.json 冲突。
-  sshcore::StoreData saved_snapshot;
+  // 写完托管私钥后在主机库锁内重读最新窗口几何、原子落盘并剪枝孤儿私钥，
+  // 防止释放锁后再剪枝时误删 UI 线程刚新增的托管私钥（TOCTOU）。
   {
     std::lock_guard<std::recursive_mutex> lk(SshHostStoreMutex());
     if (!store.Load() || !store.LoadedOk()) {
@@ -822,14 +836,13 @@ bool ApplyBundleToLocal(const Bundle& bundle, bool keep_both_backup,
       if (err) *err = "主机库保存失败";
       return false;
     }
-    saved_snapshot = store.data;
+    PruneManagedKeys(store.data);
   }
   if (!keep_both_backup) {
     for (const WrittenKey& w : written) {
       if (!w.backup.empty()) DeleteFileW(w.backup.c_str());
     }
   }
-  PruneManagedKeys(saved_snapshot);
   PruneKeyBackups();
   return true;
 }
@@ -851,12 +864,19 @@ bool IsManagedKeyFileName(const std::string& name) {
 // 本地托管副本同步清，不留孤儿私钥）。
 void PruneManagedKeys(const sshcore::StoreData& data) {
   const std::wstring keys_dir = SshKeysDir();
+  auto to_lower_ascii = [](std::string s) {
+    for (char& c : s) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+  };
   std::map<std::string, bool> referenced;
   for (const sshcore::SshHost& host : data.hosts) {
+    if (sshcore::EffectiveAuthMode(host) != "key") continue;
     const std::string& path = host.identity_file;
     const size_t slash = path.find_last_of("/\\");
     if (slash != std::string::npos) {
-      referenced[path.substr(slash + 1)] = true;
+      referenced[to_lower_ascii(path.substr(slash + 1))] = true;
     }
   }
   WIN32_FIND_DATAW fd{};
@@ -865,7 +885,10 @@ void PruneManagedKeys(const sshcore::StoreData& data) {
   do {
     if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
     const std::string name = NarrowUtf8(fd.cFileName);
-    if (!IsManagedKeyFileName(name) || referenced.count(name)) continue;
+    if (!IsManagedKeyFileName(name) ||
+        referenced.count(to_lower_ascii(name))) {
+      continue;
+    }
     // 不无备份删除唯一私钥副本（冲突保留钥/本地独有钥可能
     // 无主机引用）：移入 pruned-backup 保留，清理入口见 P2。
     const std::wstring backup_dir = JoinPath(keys_dir, L"pruned-backup");
@@ -1000,9 +1023,8 @@ bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
   for (const KeyFile& key : bundle.keys) {
     name_to_content[key.name] = &key.content;  // 指针不复制私钥明文
   }
-  // 托管私钥写盘完成后再加锁重读最新 ssh_hosts.json 并仅更新
-  // 匹配的 identity_file，绝不覆盖写盘期间 UI 线程保存的新修改。
-  sshcore::StoreData latest_data;
+  // 托管私钥写盘完成后再加锁重读最新 ssh_hosts.json、仅更新匹配的
+  // identity_file 并在同一临界区内剪枝孤儿私钥，绝不误删 UI 新建主机私钥。
   {
     std::lock_guard<std::recursive_mutex> lk(SshHostStoreMutex());
     SshHostStore store;
@@ -1022,15 +1044,21 @@ bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
             host.identity_file == NarrowUtf8(it->second)) {
           continue;
         }
-        // 改指前比对采集源：上传期间用户已换选另一把私钥时，
-        // 当前 identity 与包内钥（名=源 basename+内容哈希）对
-        // 不上，绝不把新选路径改回旧钥托管副本。
+        // 改指前比对当前磁盘文件真实内容：若上传期间用户已换选另一目录的
+        // 同名私钥或原地替换了私钥文件，内容不相等时绝不改指回旧托管副本。
         const auto content = name_to_content.find(key_name);
-        if (content == name_to_content.end() ||
-            MakeBundleKeyName(host.identity_file, *content->second) !=
-                key_name) {
-          continue;
+        if (content == name_to_content.end()) continue;
+        std::string current_disk_key;
+        const bool disk_ok =
+            ReadKeyFileBytes(WidenUtf8(host.identity_file), &current_disk_key);
+        const bool same_key =
+            disk_ok && current_disk_key == *content->second &&
+            MakeBundleKeyName(host.identity_file, current_disk_key) ==
+                key_name;
+        if (!current_disk_key.empty()) {
+          SecureZeroMemory(current_disk_key.data(), current_disk_key.size());
         }
+        if (!same_key) continue;
         host.identity_file = NarrowUtf8(it->second);
         changed = true;
       }
@@ -1039,9 +1067,8 @@ bool MaterializeUploadedBundle(const Bundle& bundle, std::string* err) {
       if (err) *err = "主机库保存失败";  // i18n-exempt: pure engine status
       return false;
     }
-    latest_data = store.data;
+    PruneManagedKeys(store.data);
   }
-  PruneManagedKeys(latest_data);
   PruneKeyBackups();
   return true;
 }
@@ -1109,6 +1136,7 @@ struct GlobalSync {
     snap.last_error = engine->last_error();
     snap.message = engine->last_error_message();
     snap.event_seq = engine->event_seq();
+    snap.disk_apply_seq = engine->disk_apply_seq();
     snap.enabled = engine->persisted().enabled;
     snap.unlocked = engine->unlocked();
     snap.dirty = engine->persisted().dirty ||
@@ -1182,6 +1210,42 @@ struct GlobalSync {
     const int deleted = CleanupKeyBackups();
     LogLineA("[ssh-sync] key backups cleaned=%d", deleted);
     if (engine) RefreshSnapshotLocked();
+  }
+  // 统一排空所有因 try_to_lock 延后的待办，避免非 RunEngineOp 入口
+  // 短暂持锁导致待办滞留内存不执行。
+  void DrainAllPendingLocked() {
+    DrainPendingAccountLocked();
+    DrainPendingBaseUrlLocked();
+    DrainPendingCleanupLocked();
+    DrainPendingNotifyLocked();
+  }
+  bool HasAnyPending() {
+    if (pending_notify_ms.load() != 0 || pending_cleanup_backups.load()) {
+      return true;
+    }
+    {
+      std::lock_guard<std::mutex> lk(account_mu);
+      if (has_pending_account) return true;
+    }
+    {
+      std::lock_guard<std::mutex> lk(base_url_mu);
+      if (has_pending_base_url) return true;
+    }
+    return false;
+  }
+  // 解锁后双检查兜底（对称于写入方写入后二次 try_lock）：
+  // 彻底消灭「排空后、解锁前」窗口内新增 pending 被遗漏（如登出后口令滞留）。
+  void UnlockAndCatchup(std::unique_lock<std::mutex>& lock) {
+    for (int pass = 0; pass < 4; ++pass) {
+      if (engine) RefreshSnapshotLocked();
+      lock.unlock();
+      if (!HasAnyPending() || !lock.try_lock()) return;
+      if (engine) DrainAllPendingLocked();
+    }
+    if (lock.owns_lock()) {
+      if (engine) RefreshSnapshotLocked();
+      lock.unlock();
+    }
   }
 
   void EnsureEngine() {
@@ -1284,16 +1348,29 @@ bool SshSyncUiSetAccount(const std::string& account) {
   GlobalSync& g = Global();
   std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
   if (!lock.owns_lock()) {
-    // 后台同步进行中：记待对账账号，操作前后补对账。期间传输
-    // 层 token 账号绑定保证旧操作不会传进新账号。
-    std::lock_guard<std::mutex> account_lock(g.account_mu);
-    g.has_pending_account = true;
-    g.pending_account = account;
+    // 后台同步进行中：记待对账账号；写完后二次 try_lock 闭合解锁临界窗口。
+    {
+      std::lock_guard<std::mutex> account_lock(g.account_mu);
+      g.has_pending_account = true;
+      g.pending_account = account;
+    }
+    if (lock.try_lock()) {
+      g.EnsureEngine();
+      g.DrainAllPendingLocked();
+      g.UnlockAndCatchup(lock);
+    }
     return SshSyncUiSnapshot().needs_reconfirm;
   }
   g.EnsureEngine();
+  // 先丢弃队列里更早的旧 pending_account，禁止旧值倒流覆盖本次最新账号。
+  {
+    std::lock_guard<std::mutex> account_lock(g.account_mu);
+    g.has_pending_account = false;
+    g.pending_account.clear();
+  }
   const bool needs_reconfirm = g.engine->SetCurrentAccount(account);
-  g.RefreshSnapshotLocked();
+  g.DrainAllPendingLocked();
+  g.UnlockAndCatchup(lock);
   if (needs_reconfirm) {
     LogLineA("[ssh-sync] account changed, sync needs reconfirm");
   }
@@ -1304,40 +1381,44 @@ void SshSyncNotifyLocalChanged(long long now_ms) {
   GlobalSync& g = Global();
   std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
   if (!lock.owns_lock()) {
-    // 后台同步进行中：记待补通知（快照先标 dirty），操作结束或
-    // 下一轮 Tick 时补记进持久化队列，UI 线程不等待网络/KDF。
+    // 后台同步进行中：记待补通知（快照先标 dirty），写完后二次 try_lock。
     g.pending_notify_ms.store(now_ms);
-    std::lock_guard<std::mutex> snap_lock(g.snap_mutex);
-    g.snapshot.dirty = true;
+    {
+      std::lock_guard<std::mutex> snap_lock(g.snap_mutex);
+      g.snapshot.dirty = true;
+    }
+    if (lock.try_lock()) {
+      g.EnsureEngine();
+      g.DrainAllPendingLocked();
+      g.UnlockAndCatchup(lock);
+    }
     return;
   }
   g.EnsureEngine();
+  // 先清旧时间戳，防止更早的 pending_notify_ms 倒流覆写最新防抖截止时间。
+  g.pending_notify_ms.store(0);
   g.DrainPendingAccountLocked();
+  g.DrainPendingBaseUrlLocked();
   g.engine->NotifyLocalChanged(now_ms);
-  g.RefreshSnapshotLocked();
+  g.DrainPendingCleanupLocked();
+  g.UnlockAndCatchup(lock);
 }
 
 namespace {
 // 长耗时引擎操作的统一包装（后台线程调用）：busy 标记进快照，
-// 操作前后补记 UI 线程攒下的变更通知，结束后刷新快照。
+// 操作前后补记 UI 线程攒下的变更通知，结束后刷新快照并兜底补排。
 template <typename Fn>
 SyncError RunEngineOp(Fn&& fn) {
   GlobalSync& g = Global();
-  std::lock_guard<std::mutex> lock(g.mutex);
+  std::unique_lock<std::mutex> lock(g.mutex);
   g.EnsureEngine();
-  g.DrainPendingAccountLocked();
-  g.DrainPendingBaseUrlLocked();
-  g.DrainPendingCleanupLocked();
-  g.DrainPendingNotifyLocked();
+  g.DrainAllPendingLocked();
   g.SetBusy(true);
   g.RefreshSnapshotLocked();
   const SyncError e = fn(g.engine.get());
-  g.DrainPendingAccountLocked();
-  g.DrainPendingBaseUrlLocked();
-  g.DrainPendingCleanupLocked();
-  g.DrainPendingNotifyLocked();
+  g.DrainAllPendingLocked();
   g.SetBusy(false);
-  g.RefreshSnapshotLocked();
+  g.UnlockAndCatchup(lock);
   return e;
 }
 }  // namespace
@@ -1386,11 +1467,12 @@ SyncError SshSyncUiVerifyPassphrase(const std::string& candidate,
 
 void SshSyncUiLock() {
   GlobalSync& g = Global();
-  std::lock_guard<std::mutex> lock(g.mutex);
+  std::unique_lock<std::mutex> lock(g.mutex);
   if (g.engine) {
     g.engine->Lock();  // 口令与冲突明文包清零
-    g.RefreshSnapshotLocked();
+    g.DrainAllPendingLocked();
   }
+  g.UnlockAndCatchup(lock);
   LogLineA("[ssh-sync] locked");
 }
 
@@ -1437,28 +1519,68 @@ int SshSyncUiCleanupKeyBackups() {
   GlobalSync& g = Global();
   std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
   if (!lock.owns_lock()) {
-    // 后台同步持锁（网络/KDF）：记待办由持锁线程补做，不阻塞 UI。
+    // 后台同步持锁（网络/KDF）：记待办由持锁线程补做；二次 try_lock 防漏排。
     g.pending_cleanup_backups.store(true);
+    if (lock.try_lock()) {
+      g.pending_cleanup_backups.store(false);
+      const int deleted = CleanupKeyBackups();
+      if (g.engine) g.DrainAllPendingLocked();
+      g.UnlockAndCatchup(lock);
+      LogLineA("[ssh-sync] key backups cleaned=%d", deleted);
+      return deleted;
+    }
     return -1;  // 已延后，由持锁线程补做
   }
+  g.pending_cleanup_backups.store(false);
   const int deleted = CleanupKeyBackups();
-  if (g.engine) g.RefreshSnapshotLocked();
+  if (g.engine) g.DrainAllPendingLocked();
+  g.UnlockAndCatchup(lock);
   LogLineA("[ssh-sync] key backups cleaned=%d", deleted);
   return deleted;
 }
 
-bool SshSyncUiReconfigureBaseUrl(const std::string& base_url) {
+bool SshSyncUiReconfigureBaseUrl(const std::string& base_url,
+                                 bool* out_deferred) {
+  if (out_deferred) *out_deferred = false;
   if (base_url.empty()) return false;
   GlobalSync& g = Global();
   std::unique_lock<std::mutex> lock(g.mutex, std::try_to_lock);
   if (!lock.owns_lock()) {
-    // 后台同步持锁（网络/KDF）：记待办由持锁线程补做，不阻塞 UI。
-    std::lock_guard<std::mutex> base_lock(g.base_url_mu);
-    g.has_pending_base_url = true;
-    g.pending_base_url = base_url;
+    // 后台同步持锁（网络/KDF）：记待办由持锁线程补做；二次 try_lock 防漏排。
+    {
+      std::lock_guard<std::mutex> base_lock(g.base_url_mu);
+      g.has_pending_base_url = true;
+      g.pending_base_url = base_url;
+    }
+    if (lock.try_lock()) {
+      std::string effective_url;
+      {
+        std::lock_guard<std::mutex> base_lock(g.base_url_mu);
+        if (g.has_pending_base_url) {
+          effective_url = std::move(g.pending_base_url);
+          g.has_pending_base_url = false;
+          g.pending_base_url.clear();
+        }
+      }
+      const bool applied =
+          !effective_url.empty() && g.ApplyBaseUrlLocked(effective_url);
+      if (g.engine) g.DrainAllPendingLocked();
+      g.UnlockAndCatchup(lock);
+      return applied;
+    }
+    if (out_deferred) *out_deferred = true;
     return false;
   }
-  return g.ApplyBaseUrlLocked(base_url);
+  // 先清旧 pending_base_url，禁止更早地址倒流覆盖本次最新地址。
+  {
+    std::lock_guard<std::mutex> base_lock(g.base_url_mu);
+    g.has_pending_base_url = false;
+    g.pending_base_url.clear();
+  }
+  const bool applied = g.ApplyBaseUrlLocked(base_url);
+  if (g.engine) g.DrainAllPendingLocked();
+  g.UnlockAndCatchup(lock);
+  return applied;
 }
 
 #else  // !_WIN32：UI 挂点仅 Windows，Linux 测试直接用 SyncEngine
@@ -1488,7 +1610,10 @@ SyncError SshSyncUiResolveConflict(ConflictStrategy, long long) {
 }
 std::string SshSyncUiLastMessage() { return {}; }
 int SshSyncUiCleanupKeyBackups() { return 0; }
-bool SshSyncUiReconfigureBaseUrl(const std::string&) { return false; }
+bool SshSyncUiReconfigureBaseUrl(const std::string&, bool* out_deferred) {
+  if (out_deferred) *out_deferred = false;
+  return false;
+}
 
 #endif  // _WIN32
 

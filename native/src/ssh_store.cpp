@@ -19,8 +19,9 @@ std::wstring StorePath() {
 }
 
 bool ReadFileBytes(const std::wstring& path, std::string* out) {
+  const std::wstring lp = LongPathForWin32(path);
   FILE* f = nullptr;
-  if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
+  if (_wfopen_s(&f, lp.c_str(), L"rb") != 0 || !f) {
     return false;
   }
   std::string content;
@@ -73,15 +74,15 @@ bool UnprotectBytes(const std::string& b64, std::string* out_plain) {
   return true;
 }
 
-// 解析一份磁盘内容（DPAPI 包）。空内容视为合法空库（验证器同口径）。
+// 解析一份磁盘内容（DPAPI 包）。已存在但为空的文件视为损坏（例如掉电截断），
+// 返回 false 以触发 Load() 从 .bak 自动恢复或进入保护模式。
 bool ParseDiskContent(std::string content, sshcore::StoreData* out) {
   while (!content.empty() &&
          (content.back() == '\n' || content.back() == '\r')) {
     content.pop_back();
   }
   if (content.empty()) {
-    *out = sshcore::StoreData{};
-    return true;
+    return false;
   }
   if (content.rfind(kDpapiPrefix, 0) != 0) {
     return false;  // 不是 DPAPI 包：拒绝把未知格式当主机库（无明文兼容期）
@@ -106,13 +107,17 @@ std::recursive_mutex& SshHostStoreMutex() {
 bool SshHostStore::Load() {
   std::lock_guard<std::recursive_mutex> lk(SshHostStoreMutex());
   const std::wstring path = StorePath();
+  const std::wstring long_path = LongPathForWin32(path);
   recovered_from_bak_ = false;
   std::string content;
   if (!ReadFileBytes(path, &content)) {
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    const DWORD attrs = GetFileAttributesW(long_path.c_str());
+    const DWORD err = GetLastError();
+    if (attrs == INVALID_FILE_ATTRIBUTES &&
+        (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)) {
       data = sshcore::StoreData{};
       disk_nonempty_ = false;
-      guard_.MarkLoaded(true);  // 不存在 = 首次运行合法空库
+      guard_.MarkLoaded(true);  // 确认文件不存在 = 首次运行合法空库
       return true;
     }
     // 存在却打不开：降级，禁止覆写。
@@ -122,10 +127,11 @@ bool SshHostStore::Load() {
     LogLineA("[ssh] host store exists but unreadable; save guarded");
     return false;
   }
-  disk_nonempty_ = !content.empty();
   sshcore::StoreData parsed;
   if (ParseDiskContent(content, &parsed)) {
     data = std::move(parsed);
+    // 语义：磁盘原本是否存有主机（0 台主机时仍应允许保存终端设置与窗口几何）。
+    disk_nonempty_ = !data.hosts.empty();
     guard_.MarkLoaded(true);
     return true;
   }
@@ -134,12 +140,14 @@ bool SshHostStore::Load() {
   if (ReadFileBytes(path + L".bak", &bak_content) &&
       ParseDiskContent(bak_content, &parsed)) {
     data = std::move(parsed);
+    disk_nonempty_ = !data.hosts.empty();
     recovered_from_bak_ = true;
     guard_.MarkLoaded(true);  // 保存即修复主文件
     LogLineA("[ssh] host store recovered from .bak");
     return true;
   }
   data = sshcore::StoreData{};
+  disk_nonempty_ = true;
   guard_.MarkLoaded(false);
   LogLineA("[ssh] host store corrupt and .bak unusable; save guarded");
   return false;
@@ -175,7 +183,7 @@ bool SshHostStore::Save(bool allow_empty) {
     return false;
   }
   recovered_from_bak_ = false;
-  disk_nonempty_ = true;
+  disk_nonempty_ = !data.hosts.empty();
   guard_.MarkSaved();
   return true;
 }

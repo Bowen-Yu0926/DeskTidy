@@ -1285,6 +1285,50 @@ void TestManagedKeyRebuild(ICrypto* crypto) {
     Check(dev.apply_count == 2,
           "dirty missing key does not pull overwrite local");
   }
+  // 超长主机名冲突合并：先按 UTF-8 边界截断原名再拼 " (cloud)"，
+  // 完整保留后缀且二次合并去重不增殖。
+  {
+    const std::string long_name(125, 'a');
+    const std::string cloud_name = MakeCloudCopyName(long_name, 128);
+    Check(cloud_name.size() == 128 &&
+              cloud_name.compare(cloud_name.size() - 8, 8, " (cloud)") == 0,
+          "MakeCloudCopyName keeps full (cloud) suffix within 128 bytes");
+    Bundle lb, rb;
+    sshcore::SshHost lh;
+    lh.id = "h1";
+    lh.name = long_name;
+    lh.host = "10.0.0.1";
+    lh.updated_at = 1000;
+    lb.store.hosts.push_back(lh);
+    sshcore::SshHost rh = lh;
+    rh.host = "10.0.0.2";
+    rb.store.hosts.push_back(rh);
+    const Bundle m1 = MergeBundles(lb, rb, "dev-remote", nullptr, 2000);
+    Check(m1.store.hosts.size() == 2 &&
+              m1.store.hosts[1].name == cloud_name,
+          "merge long host name produces intact (cloud) copy");
+    const Bundle m2 = MergeBundles(m1, rb, "dev-remote", nullptr, 2000);
+    Check(m2.store.hosts.size() == 2,
+          "second merge deduplicates intact (cloud) copy");
+  }
+  // 口令下限按 UTF-8 字符（码点）计：4 个汉字（12 字节）必须被拒绝，12 个汉字通过。
+  {
+    const std::string four_cjk = "\xE5\xAF\x86\xE7\xA0\x81\xE5\x8F\xA3\xE4\xBB\xA4";
+    const std::string twelve_cjk = four_cjk + four_cjk + four_cjk;
+    Check(four_cjk.size() == 12 && Utf8CodepointCount(four_cjk) == 4 &&
+              Utf8CodepointCount(twelve_cjk) == 12,
+          "utf8 codepoint count distinguishes 4 vs 12 CJK chars");
+    SyncEngine eng(crypto, &server, nullptr, nullptr, nullptr, nullptr);
+    Check(eng.Unlock(four_cjk) == SyncError::Locked,
+          "unlock rejects 4 CJK chars (12 bytes)");
+    bool exists = false;
+    Check(eng.VerifyRemotePassphrase(four_cjk, &exists) == SyncError::Locked,
+          "verify rejects 4 CJK chars (12 bytes)");
+    Check(eng.Unlock(twelve_cjk) == SyncError::Ok,
+          "unlock accepts 12 CJK chars");
+    Check(eng.ChangePassphrase(four_cjk, 1000) == SyncError::Locked,
+          "change passphrase rejects 4 CJK chars (12 bytes)");
+  }
 }
 
 }  // namespace
