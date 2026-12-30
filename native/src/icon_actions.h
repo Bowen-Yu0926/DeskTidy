@@ -39,10 +39,12 @@ bool IsStrictPathPrefix(const std::wstring& ancestor,
 
 // Move/copy a single source into dest_dir, resolving "name (2).ext" collisions
 // item-by-item. On success sets *landed to the final path and returns true.
+// When out_moved != nullptr, writes whether the file was actually moved
+// (false when cross-volume move safely downgraded to copy).
 // Never aborts the batch caller; failures return false.
 bool MoveOrCopyFileIntoDir(HWND owner, const std::wstring& src,
                            const std::wstring& dest_dir, bool move,
-                           std::wstring* landed);
+                           std::wstring* landed, bool* out_moved = nullptr);
 
 // Explorer / Fences: Alt or Ctrl+Shift drop → .lnk in dest_dir (source untouched).
 bool CreateShortcutIntoDir(HWND owner, const std::wstring& src,

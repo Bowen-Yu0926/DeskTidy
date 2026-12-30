@@ -287,15 +287,34 @@ bool ExportTotpQrPng(const std::vector<VaultHttpTotp>& entries,
       }
     }
 
-    if (bmp.Save(targets[static_cast<size_t>(page)].c_str(), &png_clsid,
-                 nullptr) != Gdiplus::Ok) {
+    IStream* mem_stream = nullptr;
+    Gdiplus::Status save_st = Gdiplus::GenericError;
+    std::string png_bytes;
+    if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &mem_stream)) &&
+        mem_stream) {
+      save_st = bmp.Save(mem_stream, &png_clsid, nullptr);
+      HGLOBAL hmem = nullptr;
+      if (save_st == Gdiplus::Ok &&
+          SUCCEEDED(GetHGlobalFromStream(mem_stream, &hmem)) && hmem) {
+        const SIZE_T sz = GlobalSize(hmem);
+        if (void* ptr = GlobalLock(hmem)) {
+          png_bytes.assign(static_cast<const char*>(ptr), sz);
+          GlobalUnlock(hmem);
+        }
+      }
+      mem_stream->Release();
+    }
+    if (save_st != Gdiplus::Ok || png_bytes.empty() ||
+        !AtomicWriteUtf8File(targets[static_cast<size_t>(page)], png_bytes,
+                             /*keep_bak=*/false, /*restrict_owner=*/true)) {
+      if (!png_bytes.empty()) {
+        SecureZeroMemory(png_bytes.data(), png_bytes.size());
+      }
       result->error = L"保存图片失败：\n" + targets[static_cast<size_t>(page)];
-      // 已写出的分页保留并报告，避免用户以为整批都没生成。
       result->exported = begin;
       return false;
     }
-    // 导出图片包含全部明文 otpauth:// 密钥，写盘后收紧为仅当前用户可读
-    RestrictFileToCurrentUser(targets[static_cast<size_t>(page)]);
+    SecureZeroMemory(png_bytes.data(), png_bytes.size());
     result->files.push_back(targets[static_cast<size_t>(page)]);
   }
 

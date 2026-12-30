@@ -1073,15 +1073,38 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
   bool packed = false;
 
   // 7.1 Try Windows native tar.exe (fast, ~30ms, no PowerShell / Defender stalls)
+  auto quote_win32_arg = [](const std::wstring& arg) -> std::wstring {
+    std::wstring out = L"\"";
+    size_t bs = 0;
+    for (wchar_t c : arg) {
+      if (c == L'\\') {
+        ++bs;
+      } else if (c == L'"') {
+        out.append(bs * 2 + 1, L'\\');
+        out.push_back(L'"');
+        bs = 0;
+      } else {
+        out.append(bs, L'\\');
+        out.push_back(c);
+        bs = 0;
+      }
+    }
+    out.append(bs * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+  };
   wchar_t sys_dir[MAX_PATH] = {};
   GetSystemDirectoryW(sys_dir, MAX_PATH);
   std::wstring tar_exe = std::wstring(sys_dir) + L"\\tar.exe";
   if (GetFileAttributesW(tar_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    std::wstring tar_cmd = L"\"" + tar_exe + L"\" -a -c -f \"" + temp_zip + L"\" -C \"" + tmp_root + L"\" \"[Content_Types].xml\" \"_rels\" \"word\"";
+    std::wstring tar_cmd = quote_win32_arg(tar_exe) + L" -a -c -f " +
+                           quote_win32_arg(temp_zip) + L" -C " +
+                           quote_win32_arg(tmp_root) +
+                           L" \"[Content_Types].xml\" \"_rels\" \"word\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, tar_cmd.data(), nullptr, nullptr, FALSE,
+    if (CreateProcessW(tar_exe.c_str(), tar_cmd.data(), nullptr, nullptr, FALSE,
                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
       const DWORD wait_res = WaitForSingleObject(pi.hProcess, 10000);
       const bool finished = wait_res == WAIT_OBJECT_0;
@@ -1221,9 +1244,11 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
   }
 
   // Move or copy temp_zip to dst_docx_path, then clean the staging tree
-  // (which contains temp_zip until the move).
-  if (!MoveFileExW(temp_zip.c_str(), dst_docx_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
-    if (!CopyFileW(temp_zip.c_str(), dst_docx_path.c_str(), FALSE)) {
+  // (which contains temp_zip until the move). Wrap dst with LongPathForWin32
+  // so deep export paths (>=260 chars) succeed without LongPathsEnabled.
+  const std::wstring dst_long = LongPathForWin32(dst_docx_path);
+  if (!MoveFileExW(temp_zip.c_str(), dst_long.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+    if (!CopyFileW(temp_zip.c_str(), dst_long.c_str(), FALSE)) {
       cleanup_tmp();
       if (err) *err = L"无法将打包文件写入目标 DOCX 路径。";
       return false;
@@ -1232,17 +1257,17 @@ bool ExportMarkdownToDocx(const std::wstring& md_text,
   cleanup_tmp();
 
   // Validate output file
-  const DWORD attr = GetFileAttributesW(dst_docx_path.c_str());
+  const DWORD attr = GetFileAttributesW(dst_long.c_str());
   if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
     if (err) *err = L"DOCX 导出文件生成失败。";
     return false;
   }
   WIN32_FILE_ATTRIBUTE_DATA fad{};
-  if (GetFileAttributesExW(dst_docx_path.c_str(), GetFileExInfoStandard, &fad)) {
+  if (GetFileAttributesExW(dst_long.c_str(), GetFileExInfoStandard, &fad)) {
     const ULONGLONG sz = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
     if (sz == 0) {
       if (err) *err = L"导出的 DOCX 文件为空。";
-      DeleteFileW(dst_docx_path.c_str());
+      DeleteFileW(dst_long.c_str());
       return false;
     }
   }

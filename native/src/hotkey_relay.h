@@ -52,6 +52,7 @@ class HotkeyRelay {
     SOCKET sock = INVALID_SOCKET;
     HWND notify_hwnd = nullptr;
     UINT notify_msg = 0;
+    std::string token;
   };
   bool WriteMapping(const std::vector<HotkeyDef>& keys);
   bool LaunchHelper();
@@ -61,6 +62,7 @@ class HotkeyRelay {
   std::shared_ptr<RelayState> state_;
   HANDLE thread_ = nullptr;
   int port_ = 0;
+  std::string auth_token_;
   std::wstring mapping_path_;
   bool helper_launched_ = false;
   bool helper_launch_attempted_ = false;

@@ -67,14 +67,16 @@ inline std::wstring RandomTokenHex() {
   return out;
 }
 
-// Receiver side: rotate + publish this process's token. Returns false when
-// the token could not be generated/persisted; callers must then refuse IPC
+// Receiver side: rotate + publish this process's token + PID. Returns false
+// when the token could not be generated/persisted; callers must then refuse IPC
 // (fail closed) rather than accept unauthenticated payloads.
 inline bool PublishToken(const wchar_t* name) {
   const std::wstring token = RandomTokenHex();
   if (!secguard::IsIpcTokenFormat(token)) return false;
   CreateDirectoryW(NativeDataDir().c_str(), nullptr);
-  if (!AtomicWriteUtf8File(TokenPath(name), NarrowUtf8(token),
+  const std::string content =
+      NarrowUtf8(token) + "\n" + std::to_string(GetCurrentProcessId()) + "\n";
+  if (!AtomicWriteUtf8File(TokenPath(name), content,
                            /*keep_bak=*/false, /*restrict_owner=*/true)) {
     return false;
   }
@@ -83,39 +85,211 @@ inline bool PublishToken(const wchar_t* name) {
   return true;
 }
 
-inline std::wstring ReadTokenFile(const wchar_t* name) {
+inline bool ReadTokenAndPid(const wchar_t* name, std::wstring* token_out,
+                            DWORD* pid_out) {
+  if (token_out) token_out->clear();
+  if (pid_out) *pid_out = 0;
+  {
+    std::lock_guard<std::mutex> lock(PublishedTokensMutex());
+    auto it = PublishedTokens().find(name);
+    if (it != PublishedTokens().end()) {
+      if (token_out) *token_out = it->second;
+      if (pid_out) *pid_out = GetCurrentProcessId();
+      return true;
+    }
+  }
   HANDLE h = CreateFileW(TokenPath(name).c_str(), GENERIC_READ,
                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                          nullptr);
-  if (h == INVALID_HANDLE_VALUE) return {};
-  char buf[128] = {};
+  if (h == INVALID_HANDLE_VALUE) return false;
+  char buf[160] = {};
   DWORD read = 0;
   const BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &read, nullptr);
   CloseHandle(h);
-  if (!ok) return {};
+  if (!ok || read == 0) return false;
   std::string text(buf, read);
-  while (!text.empty() &&
-         (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
-    text.pop_back();
+  SecureZeroMemory(buf, sizeof(buf));
+  std::string line1 = text;
+  std::string line2;
+  const size_t nl = text.find('\n');
+  if (nl != std::string::npos) {
+    line1 = text.substr(0, nl);
+    line2 = text.substr(nl + 1);
   }
-  std::wstring token = WidenUtf8(text);
-  return secguard::IsIpcTokenFormat(token) ? token : std::wstring();
+  auto trim_tail = [](std::string& s) {
+    while (!s.empty() &&
+           (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) {
+      s.pop_back();
+    }
+  };
+  trim_tail(line1);
+  trim_tail(line2);
+  std::wstring token = WidenUtf8(line1);
+  SecureZeroMemory(text.data(), text.size());
+  SecureZeroMemory(line1.data(), line1.size());
+  if (!secguard::IsIpcTokenFormat(token)) return false;
+  DWORD parsed_pid = 0;
+  if (!line2.empty()) {
+    bool all_digits = true;
+    unsigned long long val = 0;
+    for (char c : line2) {
+      if (c < '0' || c > '9') {
+        all_digits = false;
+        break;
+      }
+      val = val * 10 + static_cast<unsigned long long>(c - '0');
+      if (val > 0xFFFFFFFFULL) {
+        all_digits = false;
+        break;
+      }
+    }
+    if (all_digits && val > 0) parsed_pid = static_cast<DWORD>(val);
+  }
+  if (token_out) *token_out = std::move(token);
+  if (pid_out) *pid_out = parsed_pid;
+  return true;
+}
+
+inline std::wstring ReadTokenFile(const wchar_t* name) {
+  std::wstring token;
+  if (!ReadTokenAndPid(name, &token, nullptr)) return {};
+  return token;
+}
+
+// 校验 WM_COPYDATA 接收窗口归属：
+// 1. 若令牌文件绑定了接收端 PID，目标窗口 PID 必须严格一致；
+// 2. 若可打开目标进程（同/低完整性级别），进一步核对可执行文件名与预期一致，
+//    并拒绝低完整性沙箱进程抢注的伪造窗口；
+// 3. 若因 UIPI（目标为高完整性提权实例）返回 ERROR_ACCESS_DENIED，则依赖受
+//    当前用户 DACL 保护的令牌文件 PID 精确绑定放行，未绑定 PID 时拒绝发送。
+inline bool VerifyReceiverWindow(HWND hwnd, DWORD expected_pid,
+                                 const wchar_t* expected_exe_name) {
+  if (!hwnd || !IsWindow(hwnd)) return false;
+  DWORD win_pid = 0;
+  GetWindowThreadProcessId(hwnd, &win_pid);
+  if (win_pid == 0) return false;
+  if (expected_pid != 0 && win_pid != expected_pid) return false;
+
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, win_pid);
+  if (!proc) {
+    // 非提权进程无法打开高完整性目标进程（ERROR_ACCESS_DENIED）：仅当受 ACL
+    // 保护的令牌文件明确绑定了该 PID 时允许跨 UIPI 发送。
+    return GetLastError() == ERROR_ACCESS_DENIED && expected_pid != 0 &&
+           win_pid == expected_pid;
+  }
+  bool ok = true;
+  if (expected_exe_name && expected_exe_name[0] != L'\0') {
+    wchar_t img[MAX_PATH * 4] = {};
+    DWORD len = static_cast<DWORD>(MAX_PATH * 4);
+    if (!QueryFullProcessImageNameW(proc, 0, img, &len) || len == 0) {
+      ok = false;
+    } else {
+      const std::wstring full(img, len);
+      const size_t slash = full.find_last_of(L"\\/");
+      const std::wstring base =
+          slash == std::wstring::npos ? full : full.substr(slash + 1);
+      if (_wcsicmp(base.c_str(), expected_exe_name) != 0) {
+        ok = false;
+      }
+    }
+  }
+  if (ok) {
+    HANDLE tok = nullptr;
+    if (OpenProcessToken(proc, TOKEN_QUERY, &tok)) {
+      DWORD il_len = 0;
+      GetTokenInformation(tok, TokenIntegrityLevel, nullptr, 0, &il_len);
+      if (il_len > 0) {
+        std::vector<unsigned char> buf(il_len);
+        if (GetTokenInformation(tok, TokenIntegrityLevel, buf.data(), il_len,
+                                &il_len)) {
+          auto* tml = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buf.data());
+          const PUCHAR cnt = GetSidSubAuthorityCount(tml->Label.Sid);
+          if (cnt && *cnt > 0) {
+            const DWORD rid = *GetSidSubAuthority(tml->Label.Sid, *cnt - 1);
+            if (rid < SECURITY_MANDATORY_MEDIUM_RID) {
+              ok = false;  // 拒绝向低完整性/沙箱进程发送 IPC 令牌
+            }
+          }
+        }
+      }
+      CloseHandle(tok);
+    }
+  }
+  CloseHandle(proc);
+  return ok;
+}
+
+// 枚举顶层窗口查找经身份核验的真实接收窗，防止低完整性进程以更高 Z-Order
+// 抢注同名类/标题窗口截获 256 位 IPC 密钥。
+inline HWND FindVerifiedReceiverWindow(const wchar_t* cls, const wchar_t* title,
+                                       const wchar_t* channel,
+                                       const wchar_t* expected_exe_name,
+                                       std::wstring* token_out,
+                                       DWORD* pid_out = nullptr) {
+  std::wstring token;
+  DWORD expected_pid = 0;
+  if (!ReadTokenAndPid(channel, &token, &expected_pid)) {
+    return nullptr;
+  }
+  struct SearchCtx {
+    const wchar_t* cls;
+    const wchar_t* title;
+    DWORD expected_pid;
+    const wchar_t* expected_exe_name;
+    HWND found;
+  } ctx{cls, title, expected_pid, expected_exe_name, nullptr};
+
+  EnumWindows(
+      [](HWND h, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<SearchCtx*>(lp);
+        wchar_t cname[128] = {};
+        if (GetClassNameW(h, cname, 128) <= 0 ||
+            _wcsicmp(cname, c->cls) != 0) {
+          return TRUE;
+        }
+        wchar_t wtitle[128] = {};
+        GetWindowTextW(h, wtitle, 128);
+        if (wcscmp(wtitle, c->title) != 0) {
+          return TRUE;
+        }
+        if (VerifyReceiverWindow(h, c->expected_pid, c->expected_exe_name)) {
+          c->found = h;
+          return FALSE;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&ctx));
+
+  if (!ctx.found) {
+    if (!token.empty()) {
+      SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+    }
+    return nullptr;
+  }
+  if (pid_out) {
+    DWORD wp = 0;
+    GetWindowThreadProcessId(ctx.found, &wp);
+    *pid_out = wp;
+  }
+  if (token_out) {
+    *token_out = std::move(token);
+  } else if (!token.empty()) {
+    SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+  }
+  return ctx.found;
 }
 
 // Sender side: envelope `action` for the named receiver, or empty when no
 // token is available (receiver not running / not yet published).
 inline std::wstring Wrap(const wchar_t* name, const std::wstring& action) {
-  // A process forwarding to itself (DeskNote reopen helper) can use the
-  // token it published without touching disk.
-  {
-    std::lock_guard<std::mutex> lock(PublishedTokensMutex());
-    auto it = PublishedTokens().find(name);
-    if (it != PublishedTokens().end()) {
-      return secguard::WrapIpcPayload(it->second, action);
-    }
+  std::wstring token;
+  if (!ReadTokenAndPid(name, &token, nullptr)) return {};
+  std::wstring out = secguard::WrapIpcPayload(token, action);
+  if (!token.empty()) {
+    SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
   }
-  return secguard::WrapIpcPayload(ReadTokenFile(name), action);
+  return out;
 }
 
 // Receiver side: verify + strip the envelope. Only tokens this process

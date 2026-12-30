@@ -316,7 +316,9 @@ DWORD LandPortalSourcesOnDesktop(
       do_move = true;
     }
     std::wstring dest;
-    if (!MoveOrCopyFileIntoDir(owner, src, desk, do_move, &dest) ||
+    bool actually_moved = false;
+    if (!MoveOrCopyFileIntoDir(owner, src, desk, do_move, &dest,
+                               &actually_moved) ||
         dest.empty()) {
       continue;
     }
@@ -324,7 +326,7 @@ DWORD LandPortalSourcesOnDesktop(
     SuppressOrganizePath(dest);
     out->push_back(dest);
     ++ok;
-    if (do_move) {
+    if (actually_moved) {
       ++moved;
     }
   }
@@ -2858,6 +2860,7 @@ void App::ApplyHotkeyChord(const std::wstring& key_id,
   }
   if (!ParseHotkey(chord, &mods, &vk) || vk == 0) {
     ShowToast(Tr("toast_hotkey_invalid"));
+    PushHotkeyState();
     return;
   }
   target->modifiers = mods;
@@ -3935,6 +3938,7 @@ void App::TogglePeek() {
     }
     if (dock_visible_ && dock_.Hwnd() && dock_.HasItems()) {
       raise_peek(dock_.Hwnd());
+      dock_.RefreshLayer();
     }
   } else {
     // 退出 Peek 时强制剥离置顶态并重新落座桌面层，避免 apps_quiet 时卡死在应用之上。
@@ -5415,9 +5419,11 @@ DWORD App::OnDesktopDropPaths(const std::vector<std::wstring>& paths) {
     if (shift) {
       do_move = true;
     }
-    if (MoveOrCopyFileIntoDir(owner, src, desk, do_move, &dest)) {
+    bool actually_moved = false;
+    if (MoveOrCopyFileIntoDir(owner, src, desk, do_move, &dest,
+                              &actually_moved)) {
       ++ok;
-      if (do_move) {
+      if (actually_moved) {
         ++moved;
       }
       if (!dest.empty()) {
@@ -7399,14 +7405,15 @@ DWORD App::HandleIncomingPaths(FenceWindow* fence,
         should_move = true;
       }
     }
+    bool actually_moved = false;
     if (MoveOrCopyFileIntoDir(settings_.Hwnd(), src, dest_dir, should_move,
-                              &dest)) {
+                              &dest, &actually_moved)) {
       if (!dest.empty() && _wcsicmp(dest.c_str(), src.c_str()) != 0) {
         SuppressOrganizePath(src);
         SuppressOrganizePath(dest);
       }
       landed.push_back(dest.empty() ? src : dest);
-      if (should_move) {
+      if (actually_moved) {
         ++moved_ok;
         // CF_HDROP / Cut→Paste MOVE into Folder Portal: leave the virtual
         // fence (pin-drag OnPinDropped already did this; Explorer drop did not).
@@ -9968,12 +9975,17 @@ void App::OrganizeVirtual(bool quiet, bool reassign) {
   const bool honor_suppress = quiet && !reassign;
   workers_.emplace_back([job, rules, msg_hwnd, layouts, current_page, reassign,
                          honor_suppress]() {
+    // 后台线程调用 Shell API（SHGetFileInfoW / .lnk 解析）必须初始化 STA COM。
+    const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const auto items = ScanDesktopItems();
     job->n = OrganizeApplyDefaultPins(&job->pins, items, rules,
                                       "system_software", "system_docs",
                                       &layouts, current_page, reassign,
                                       honor_suppress, &job->neu) +
              job->hosted;
+    if (SUCCEEDED(com_hr)) {
+      CoUninitialize();
+    }
     if (!PostMessageW(msg_hwnd, kMsgOrganizeDone, 0,
                       reinterpret_cast<LPARAM>(job))) {
       delete job;

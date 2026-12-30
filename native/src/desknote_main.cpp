@@ -263,7 +263,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     elev_save_ok = cmd.elev_parse_ok &&
                    ConsumeElevatedPending(cmd.elev_save_target,
                                           cmd.elev_ticket);
-    if (!cmd.elev_save_target.empty()) {
+    if (cmd.elev_parse_ok && !cmd.elev_save_target.empty()) {
       WriteElevatedResult(cmd.elev_save_target, cmd.elev_ticket.request_id,
                           elev_save_ok);
     }

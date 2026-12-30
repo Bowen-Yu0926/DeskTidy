@@ -168,12 +168,15 @@ bool ParseOneEntry(const std::wstring& uri, const std::wstring& title,
   std::string s = WideToUtf8(secret);
   std::string clean;
   for (char c : s) {
-    if (c != ' ' && c != '=' && c != '\t') {
+    if (c != ' ' && c != '=' && c != '\t' && c != '\r' && c != '\n') {
       clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
     }
   }
   std::vector<BYTE> probe;
-  if (!totp::Base32Decode(clean, &probe)) {
+  const bool valid_b32 = totp::Base32Decode(clean, &probe);
+  if (!probe.empty()) SecureZeroMemory(probe.data(), probe.size());
+  if (!s.empty()) SecureZeroMemory(s.data(), s.size());
+  if (!valid_b32) {
     if (err) *err = L"密钥不是合法的 Base32（只能包含 A-Z 和 2-7）。";
     return false;
   }
@@ -506,12 +509,15 @@ bool TotpAddDialog::Commit() {
     std::string s = WideToUtf8(secret);
     std::string clean;
     for (char c : s) {
-      if (c != ' ' && c != '=' && c != '\t') {
+      if (c != ' ' && c != '=' && c != '\t' && c != '\r' && c != '\n') {
         clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
       }
     }
     std::vector<BYTE> probe;
-    if (!totp::Base32Decode(clean, &probe)) {
+    const bool valid_b32 = totp::Base32Decode(clean, &probe);
+    if (!probe.empty()) SecureZeroMemory(probe.data(), probe.size());
+    if (!s.empty()) SecureZeroMemory(s.data(), s.size());
+    if (!valid_b32) {
       MessageBoxW(hwnd_,
                   L"密钥不是合法的 Base32（只能包含 A-Z 和 2-7）。",
                   L"格式错误", MB_ICONWARNING | MB_OK);
@@ -922,11 +928,7 @@ bool TotpAddDialog::ShowAccountDialog(HWND owner, HINSTANCE instance,
 
       auto apply_api_base = [&]() -> bool {
         if (api_base.empty()) return true;
-        const bool ok_scheme =
-            api_base.rfind(L"https://", 0) == 0 ||
-            api_base.rfind(L"http://localhost", 0) == 0 ||
-            api_base.rfind(L"http://127.0.0.1", 0) == 0;
-        if (!ok_scheme) {
+        if (!VaultHttpIsValidApiBase(api_base)) {
           MistWebDialogPostJson(
               &dlg, std::wstring(L"{\"type\":\"error\",\"message\":\"") +
                         MistJsonEscape(Tr("login_err_api_base")) + L"\"}");

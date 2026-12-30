@@ -1,6 +1,7 @@
 #include "hotkey_relay.h"
 
 #include "desktop_shell.h"
+#include "ipc_guard.h"
 #include "lifecycle_guard.h"
 #include "log.h"
 #include "paths_util.h"
@@ -108,9 +109,9 @@ bool HotkeyRelay::Start(HWND notify_hwnd, UINT notify_msg,
   if (s == INVALID_SOCKET) {
     return false;
   }
-  BOOL reuse = TRUE;
-  setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse),
-             sizeof(reuse));
+  const int exclusive = 1;
+  setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+             reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -119,22 +120,25 @@ bool HotkeyRelay::Start(HWND notify_hwnd, UINT notify_msg,
     closesocket(s);
     return false;
   }
-  if (listen(s, 1) != 0) {
+  if (listen(s, 4) != 0) {
     closesocket(s);
     return false;
   }
   int len = sizeof(addr);
   getsockname(s, reinterpret_cast<sockaddr*>(&addr), &len);
   port_ = ntohs(addr.sin_port);
-  if (!WriteMapping(keys)) {
+  auth_token_ = NarrowUtf8(ipcguard::RandomTokenHex());
+  if (auth_token_.size() < 32 || !WriteMapping(keys)) {
     closesocket(s);
     port_ = 0;
+    auth_token_.clear();
     return false;
   }
   auto st = std::make_shared<RelayState>();
   st->sock = s;
   st->notify_hwnd = notify_hwnd;
   st->notify_msg = notify_msg;
+  st->token = auth_token_;
   state_ = st;
   auto* holder = new std::shared_ptr<RelayState>(st);
   thread_ = CreateThread(nullptr, 0, &HotkeyRelay::ThreadProc, holder, 0, nullptr);
@@ -216,6 +220,8 @@ void HotkeyRelay::Stop() {
     thread_ = nullptr;
   }
   if (!mapping_path_.empty()) {
+    // 删除映射文件同时作为优雅退出信号通知提权 hotkey_helper 立即自退
+    // （非提权主进程无法跨 UIPI TerminateProcess 高完整性子进程）。
     DeleteFileW(mapping_path_.c_str());
     mapping_path_.clear();
   }
@@ -223,6 +229,10 @@ void HotkeyRelay::Stop() {
     TerminateProcess(helper_process_, 0);
     CloseHandle(helper_process_);
     helper_process_ = nullptr;
+  }
+  if (!auth_token_.empty()) {
+    SecureZeroMemory(auth_token_.data(), auth_token_.size());
+    auth_token_.clear();
   }
   state_.reset();
   port_ = 0;
@@ -245,8 +255,15 @@ bool HotkeyRelay::WriteMapping(const std::vector<HotkeyDef>& keys) {
     DeleteFileW(file);
     target = std::wstring(file) + L".json";
   }
-  const std::string body = MappingJson(keys);
-  if (!AtomicWriteUtf8File(target, body, false)) {
+  std::string body = MappingJson(keys);
+  // 注入一次性随机认证令牌，并以当前用户独占 DACL 落盘，防本机低权进程伪造动作。
+  if (!auth_token_.empty() && !body.empty() && body.front() == '{') {
+    const bool has_entries = body.find('"') != std::string::npos;
+    body.insert(1, std::string("\"_token\":\"") + auth_token_ +
+                       (has_entries ? "\"," : "\""));
+  }
+  if (!AtomicWriteUtf8File(target, body, /*keep_bak=*/false,
+                           /*restrict_owner=*/true)) {
     return false;
   }
   mapping_path_ = std::move(target);
@@ -336,12 +353,29 @@ void HotkeyRelay::ServeLoop(const std::shared_ptr<RelayState>& state) {
       continue;
     }
     buf[n] = 0;
-    std::string action(buf);
-    while (!action.empty() &&
-           (action.back() == '\n' || action.back() == '\r' ||
-            action.back() == ' ')) {
-      action.pop_back();
+    std::string line(buf);
+    while (!line.empty() &&
+           (line.back() == '\n' || line.back() == '\r' ||
+            line.back() == ' ')) {
+      line.pop_back();
     }
+    if (line.empty()) {
+      continue;
+    }
+    // 严格校验一次性认证令牌（格式：<token> <action>），拒绝未鉴权回环连接。
+    const size_t sp = line.find(' ');
+    if (sp == std::string::npos || state->token.empty() ||
+        sp != state->token.size()) {
+      continue;
+    }
+    unsigned char diff = 0;
+    for (size_t i = 0; i < sp; ++i) {
+      diff |= static_cast<unsigned char>(line[i] ^ state->token[i]);
+    }
+    if (diff != 0) {
+      continue;
+    }
+    std::string action = line.substr(sp + 1);
     if (action.empty()) {
       continue;
     }

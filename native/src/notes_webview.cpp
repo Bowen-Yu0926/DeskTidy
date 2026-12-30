@@ -1,6 +1,7 @@
 #include "notes_webview.h"
 
 #include "i18n.h"
+#include "ipc_guard.h"
 #include "paths_util.h"
 #include "ui_theme.h"
 #include "webview_guard.h"
@@ -256,20 +257,27 @@ bool LoadImageBytesFromMessage(const std::wstring& data_url,
       }
       if (!rel.empty() && rel.find(L"..") == std::wstring::npos) {
         const std::wstring full = JoinPath(asset_base_dir, rel);
-        std::ifstream ifs(full, std::ios::binary | std::ios::ate);
-        if (ifs.is_open()) {
-          const std::streamoff sz = ifs.tellg();
-          if (sz > 0 && sz <= 24 * 1024 * 1024) {
-            out_bytes->resize(static_cast<size_t>(sz));
-            ifs.seekg(0, std::ios::beg);
-            ifs.read(reinterpret_cast<char*>(out_bytes->data()), sz);
-            if (static_cast<size_t>(ifs.gcount()) == out_bytes->size()) {
-              if (is_png) {
-                *is_png = (out_bytes->size() >= 8 && (*out_bytes)[0] == 0x89 &&
-                           (*out_bytes)[1] == 0x50 && (*out_bytes)[2] == 0x4E &&
-                           (*out_bytes)[3] == 0x47);
+        // 统一图片安全门禁：强制图片后缀、真实路径（解开符号链接/联接后）仍在
+        // 笔记目录内、且不超过 24MB，防任意文件读取或符号链接逃逸。
+        if (ipcguard::ExistingImageWithinDirs(full, {asset_base_dir})) {
+          std::ifstream ifs(LongPathForWin32(full),
+                            std::ios::binary | std::ios::ate);
+          if (ifs.is_open()) {
+            const std::streamoff sz = ifs.tellg();
+            if (sz > 0 && sz <= 24 * 1024 * 1024) {
+              out_bytes->resize(static_cast<size_t>(sz));
+              ifs.seekg(0, std::ios::beg);
+              ifs.read(reinterpret_cast<char*>(out_bytes->data()), sz);
+              if (static_cast<size_t>(ifs.gcount()) == out_bytes->size()) {
+                if (is_png) {
+                  *is_png = (out_bytes->size() >= 8 &&
+                             (*out_bytes)[0] == 0x89 &&
+                             (*out_bytes)[1] == 0x50 &&
+                             (*out_bytes)[2] == 0x4E &&
+                             (*out_bytes)[3] == 0x47);
+                }
+                return true;
               }
-              return true;
             }
           }
         }
@@ -1124,14 +1132,33 @@ bool NotesWebView::Create(HWND parent) {
                                   return S_OK;
                                 }
                                 const std::wstring full = JoinPath(asset_base_dir_, rel);
-                                std::ifstream in(full, std::ios::binary);
+                                // 强制图片后缀白名单、真实路径归属校验（防符号链接逃逸）
+                                // 与 24MB 大小上限（防恶意大图/非图 OOM）。
+                                if (!ipcguard::ExistingImageWithinDirs(
+                                        full, {asset_base_dir_})) {
+                                  make_404();
+                                  return S_OK;
+                                }
+                                std::ifstream in(LongPathForWin32(full),
+                                                 std::ios::binary | std::ios::ate);
                                 if (!in) {
                                   make_404();
                                   return S_OK;
                                 }
-                                std::string data((std::istreambuf_iterator<char>(in)),
-                                                 std::istreambuf_iterator<char>());
+                                const std::streamoff fsz = in.tellg();
+                                if (fsz <= 0 || fsz > 24 * 1024 * 1024) {
+                                  make_404();
+                                  return S_OK;
+                                }
+                                std::string data(static_cast<size_t>(fsz), '\0');
+                                in.seekg(0, std::ios::beg);
+                                in.read(data.data(), fsz);
+                                data.resize(static_cast<size_t>(in.gcount()));
                                 in.close();
+                                if (data.empty()) {
+                                  make_404();
+                                  return S_OK;
+                                }
                                 ComPtr<IStream> stream = StreamFromBytes(data);
                                 if (!stream) {
                                   make_404();
@@ -1141,7 +1168,7 @@ bool NotesWebView::Create(HWND parent) {
                                     std::wstring(L"Content-Type: ") +
                                     MimeForAssetPath(full) +
                                     L"\r\nCache-Control: no-store"
-                                    L"\r\nAccess-Control-Allow-Origin: *";
+                                    L"\r\nAccess-Control-Allow-Origin: https://app.desknote";
                                 ComPtr<ICoreWebView2WebResourceResponse> resp;
                                 if (SUCCEEDED(env_keep->CreateWebResourceResponse(
                                         stream.Get(), 200, L"OK", headers.c_str(),

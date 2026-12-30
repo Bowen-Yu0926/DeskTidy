@@ -639,10 +639,30 @@ bool UnprotectMasterKeyFromDisk(const std::string& raw, std::vector<BYTE>* out) 
 }
 
 bool IsAllowedApiUrl(const UrlParts& parts) {
+  if (parts.host.empty()) return false;
   if (parts.https) return true;
   // 仅允许本地环回调试使用明文 HTTP，远程地址一律强制 HTTPS。
   return _wcsicmp(parts.host.c_str(), L"localhost") == 0 ||
          parts.host == L"127.0.0.1" || parts.host == L"::1";
+}
+
+bool IsSafeHttpHeaderToken(const std::wstring& token) {
+  for (wchar_t c : token) {
+    if (c < 0x20 || c == 0x7F || c == L'\r' || c == L'\n') return false;
+  }
+  return true;
+}
+
+bool IsValidApiBaseUrl(const std::wstring& raw) {
+  if (raw.empty()) return false;
+  for (wchar_t c : raw) {
+    if (c <= 0x20 || c == 0x7F || c == L'@' || c == L'?' || c == L'#') {
+      return false;
+    }
+  }
+  const std::wstring norm = NormalizeBase(raw);
+  UrlParts parts;
+  return CrackUrl(norm, &parts) && IsAllowedApiUrl(parts);
 }
 
 Session ParseSessionFromFile(const std::wstring& path, bool* exists_out = nullptr) {
@@ -658,13 +678,21 @@ Session ParseSessionFromFile(const std::wstring& path, bool* exists_out = nullpt
   const std::string json = ss.str();
   std::string api, login, token, salt, check, algo;
   if (FindStringField(json, "api_base", &api) && !api.empty()) {
-    s.api_base = NormalizeBase(WidenUtf8(api));
+    const std::wstring wapi = WidenUtf8(api);
+    if (IsValidApiBaseUrl(wapi)) {
+      s.api_base = NormalizeBase(wapi);
+    }
   }
   if (FindStringField(json, "login", &login)) {
     s.login = WidenUtf8(login);
   }
   if (FindStringField(json, "token", &token)) {
-    s.token = UnprotectTokenFromDisk(token);
+    std::wstring tok = UnprotectTokenFromDisk(token);
+    if (IsSafeHttpHeaderToken(tok)) {
+      s.token = std::move(tok);
+    } else if (!tok.empty()) {
+      SecureZeroMemory(tok.data(), tok.size() * sizeof(wchar_t));
+    }
   }
   if (FindStringField(json, "kdf_salt", &salt)) {
     s.kdf_salt = WidenUtf8(salt);
@@ -750,8 +778,24 @@ Session LoadSessionLocked(bool* should_migrate, Session* migrated_out) {
   FILETIME mtime{};
   ULONGLONG size = 0;
   const bool exists = SessionStat(path, &mtime, &size);
-  if (g_session_cache.valid && g_session_cache.path == path &&
-      g_session_cache.exists == exists &&
+  // Windows 文件时间戳粒度约 15.6ms：若文件修改时间距当前不足 100ms，
+  // 跳过 stat 缓存直接重读，避免兄弟进程同 tick 轮换定长 token/换号时命中陈旧缓存。
+  bool within_tick_window = false;
+  if (exists) {
+    FILETIME now_ft{};
+    GetSystemTimeAsFileTime(&now_ft);
+    ULARGE_INTEGER now_u{}, m_u{};
+    now_u.LowPart = now_ft.dwLowDateTime;
+    now_u.HighPart = now_ft.dwHighDateTime;
+    m_u.LowPart = mtime.dwLowDateTime;
+    m_u.HighPart = mtime.dwHighDateTime;
+    if (now_u.QuadPart >= m_u.QuadPart &&
+        (now_u.QuadPart - m_u.QuadPart) < 1000000ULL) {  // 100ms in 100ns units
+      within_tick_window = true;
+    }
+  }
+  if (!within_tick_window && g_session_cache.valid &&
+      g_session_cache.path == path && g_session_cache.exists == exists &&
       (!exists ||
        (CompareFileTime(&g_session_cache.mtime, &mtime) == 0 &&
         g_session_cache.size == size))) {
@@ -1415,11 +1459,24 @@ class VaultClient {
  public:
   explicit VaultClient(const std::wstring& api_base)
       : base_(NormalizeBase(api_base)) {}
+  ~VaultClient() {
+    if (!token_.empty()) {
+      SecureZeroMemory(token_.data(), token_.size() * sizeof(wchar_t));
+    }
+  }
 
   // session 为进程级单例，析构不再关闭（进程退出时由系统回收）。
   bool EnsureSession() { return SharedWinHttpSession() != nullptr; }
 
-  void SetToken(const std::wstring& token) { token_ = token; }
+  void SetToken(const std::wstring& token) {
+    if (!token_.empty()) {
+      SecureZeroMemory(token_.data(), token_.size() * sizeof(wchar_t));
+      token_.clear();
+    }
+    if (IsSafeHttpHeaderToken(token)) {
+      token_ = token;
+    }
+  }
 
   bool EnsureByethost() {
     if (!CachedByethostCookie().empty()) {
@@ -1552,6 +1609,11 @@ class VaultClient {
       headers += L"Content-Type: application/json; charset=utf-8\r\n";
     }
     if (auth && !token_.empty()) {
+      if (!IsSafeHttpHeaderToken(token_)) {
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+        return false;
+      }
       headers += L"Authorization: Bearer ";
       headers += token_;
       headers += L"\r\nX-Vault-Token: ";
@@ -1568,6 +1630,10 @@ class VaultClient {
     }
     WinHttpAddRequestHeaders(req, headers.c_str(), static_cast<DWORD>(-1),
                              WINHTTP_ADDREQ_FLAG_ADD);
+    if (!headers.empty()) {
+      SecureZeroMemory(headers.data(), headers.size() * sizeof(wchar_t));
+      headers.clear();
+    }
 
     const void* body_ptr = body_utf8 ? body_utf8->data() : nullptr;
     const DWORD body_len =
@@ -1664,7 +1730,14 @@ uint64_t VaultHttpSessionFileFingerprint() {
   return hash == 0 ? 1 : hash;
 }
 
+bool VaultHttpIsValidApiBase(const std::wstring& api_base) {
+  return IsValidApiBaseUrl(api_base);
+}
+
 void VaultHttpSetApiBase(const std::wstring& api_base) {
+  if (!IsValidApiBaseUrl(api_base)) {
+    return;
+  }
   // 持锁内读-改-写（进程内+跨进程，AUDIT5 P1-1）：分开 Load/Save 时
   // 中间换号/登出会把旧账号会话写回文件。拿不到跨进程锁就放弃本次
   // 改写，绝不无锁把快照写回。
@@ -1752,10 +1825,12 @@ bool VaultHttpLoginEx(const std::wstring& login, const std::wstring& password,
   }
   Session s = LoadSession();
   VaultClient client(s.api_base);
-  std::ostringstream body;
-  body << "{\"login\":\"" << EscapeJson(NarrowUtf8(login)) << "\","
-       << "\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\"}";
-  std::string payload = body.str();
+  std::string pw_u8 = NarrowUtf8(password);
+  std::string pw_esc = EscapeJson(pw_u8);
+  std::string payload = "{\"login\":\"" + EscapeJson(NarrowUtf8(login)) +
+                        "\",\"password\":\"" + pw_esc + "\"}";
+  if (!pw_u8.empty()) SecureZeroMemory(pw_u8.data(), pw_u8.size());
+  if (!pw_esc.empty()) SecureZeroMemory(pw_esc.data(), pw_esc.size());
   HttpResponse resp;
   const bool req_ok = client.Request(L"POST", L"auth/login", &payload, false, &resp);
   if (!payload.empty()) SecureZeroMemory(payload.data(), payload.size());
@@ -1850,12 +1925,14 @@ bool VaultHttpRegister(const std::wstring& login, const std::wstring& password,
                        std::wstring* error_msg) {
   Session s = LoadSession();
   VaultClient client(s.api_base);
-  std::ostringstream body;
-  body << "{\"login\":\"" << EscapeJson(NarrowUtf8(login)) << "\","
-       << "\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\","
-       << "\"display_name\":\"" << EscapeJson(NarrowUtf8(display_name))
-       << "\"}";
-  std::string payload = body.str();
+  std::string pw_u8 = NarrowUtf8(password);
+  std::string pw_esc = EscapeJson(pw_u8);
+  std::string payload = "{\"login\":\"" + EscapeJson(NarrowUtf8(login)) +
+                        "\",\"password\":\"" + pw_esc +
+                        "\",\"display_name\":\"" +
+                        EscapeJson(NarrowUtf8(display_name)) + "\"}";
+  if (!pw_u8.empty()) SecureZeroMemory(pw_u8.data(), pw_u8.size());
+  if (!pw_esc.empty()) SecureZeroMemory(pw_esc.data(), pw_esc.size());
   HttpResponse resp;
   const bool req_ok =
       client.Request(L"POST", L"auth/register", &payload, false, &resp);
@@ -2173,6 +2250,13 @@ void VaultHttpSetMasterKey(const std::vector<BYTE>& key) {
   Session s = LoadSession();
   {
     std::lock_guard<std::mutex> lk(g_master_mutex);
+    if (!g_master_key.empty()) {
+      SecureZeroMemory(g_master_key.data(), g_master_key.size());
+    }
+    if (!g_master_key_token.empty()) {
+      SecureZeroMemory(g_master_key_token.data(),
+                       g_master_key_token.size() * sizeof(wchar_t));
+    }
     g_master_key = key;
     g_master_key_token = s.token;
   }
@@ -2469,6 +2553,13 @@ bool VaultHttpUnlock(const std::wstring& password) {
   }
   {
     std::lock_guard<std::mutex> lk(g_master_mutex);
+    if (!g_master_key.empty()) {
+      SecureZeroMemory(g_master_key.data(), g_master_key.size());
+    }
+    if (!g_master_key_token.empty()) {
+      SecureZeroMemory(g_master_key_token.data(),
+                       g_master_key_token.size() * sizeof(wchar_t));
+    }
     g_master_key = key;
     g_master_key_token = final_authed.token;
   }
@@ -3058,17 +3149,21 @@ bool VaultHttpAdminCreateUser(const std::wstring& login,
   VaultClient client(s.api_base);
   client.SetToken(s.token);
 
-  std::ostringstream body;
-  body << "{\"login\":\"" << EscapeJson(NarrowUtf8(login)) << "\","
-       << "\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\","
-       << "\"displayName\":\"" << EscapeJson(NarrowUtf8(display_name)) << "\","
-       << "\"is_admin\":" << (is_admin ? "true" : "false") << "}";
-  std::string payload = body.str();
+  std::string pw_u8 = NarrowUtf8(password);
+  std::string pw_esc = EscapeJson(pw_u8);
+  std::string payload = "{\"login\":\"" + EscapeJson(NarrowUtf8(login)) +
+                        "\",\"password\":\"" + pw_esc +
+                        "\",\"displayName\":\"" +
+                        EscapeJson(NarrowUtf8(display_name)) +
+                        "\",\"is_admin\":" + (is_admin ? "true" : "false") +
+                        "}";
+  if (!pw_u8.empty()) SecureZeroMemory(pw_u8.data(), pw_u8.size());
+  if (!pw_esc.empty()) SecureZeroMemory(pw_esc.data(), pw_esc.size());
 
   HttpResponse resp;
   const bool req_ok =
       RequestRetry(&client, L"POST", L"admin/users", &payload, true, &resp);
-  SecureZeroMemory(payload.data(), payload.size());
+  if (!payload.empty()) SecureZeroMemory(payload.data(), payload.size());
 
   if (!req_ok) {
     if (error) *error = L"无法连接服务器";
@@ -3099,14 +3194,16 @@ bool VaultHttpAdminResetPassword(int user_id, const std::wstring& password,
   VaultClient client(s.api_base);
   client.SetToken(s.token);
 
-  std::ostringstream body;
-  body << "{\"password\":\"" << EscapeJson(NarrowUtf8(password)) << "\"}";
-  std::string payload = body.str();
+  std::string pw_u8 = NarrowUtf8(password);
+  std::string pw_esc = EscapeJson(pw_u8);
+  std::string payload = "{\"password\":\"" + pw_esc + "\"}";
+  if (!pw_u8.empty()) SecureZeroMemory(pw_u8.data(), pw_u8.size());
+  if (!pw_esc.empty()) SecureZeroMemory(pw_esc.data(), pw_esc.size());
 
   const std::wstring path = L"admin/users/" + std::to_wstring(user_id);
   HttpResponse resp;
   const bool req_ok = RequestRetry(&client, L"PUT", path, &payload, true, &resp);
-  SecureZeroMemory(payload.data(), payload.size());
+  if (!payload.empty()) SecureZeroMemory(payload.data(), payload.size());
 
   if (!req_ok) {
     if (error) *error = L"无法连接服务器";
@@ -3274,7 +3371,10 @@ bool VaultHttpReopenBrowserHandoff() {
     std::lock_guard<std::mutex> lock(g_handoff_url_mutex);
     url = g_handoff_auth_url;
   }
-  if (url.empty()) return false;
+  UrlParts parts;
+  if (url.empty() || !CrackUrl(url, &parts) || !IsAllowedApiUrl(parts)) {
+    return false;
+  }
   HINSTANCE open_res =
       ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
   return reinterpret_cast<INT_PTR>(open_res) > 32;
@@ -3312,6 +3412,10 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
     }
   } listen_guard{listen_sock};
 
+  const int exclusive = 1;
+  setsockopt(listen_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+             reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -3334,17 +3438,24 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
   }
 
   Session s = LoadSession();
-  const std::wstring web_origin = WebOriginFromApiBase(s.api_base);
+  const std::wstring safe_base =
+      IsValidApiBaseUrl(s.api_base) ? s.api_base : std::wstring(kDefaultBase);
+  const std::wstring web_origin = WebOriginFromApiBase(safe_base);
   const std::wstring auth_url = web_origin + L"?desktop_auth_port=" +
                                 std::to_wstring(port) + L"&state=" +
                                 WidenUtf8(state);
-  {
-    std::lock_guard<std::mutex> lock(g_handoff_url_mutex);
-    g_handoff_auth_url = auth_url;
+  UrlParts auth_parts;
+  bool open_ok = false;
+  if (CrackUrl(auth_url, &auth_parts) && IsAllowedApiUrl(auth_parts)) {
+    {
+      std::lock_guard<std::mutex> lock(g_handoff_url_mutex);
+      g_handoff_auth_url = auth_url;
+    }
+    HINSTANCE open_res =
+        ShellExecuteW(nullptr, L"open", auth_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    open_ok = reinterpret_cast<INT_PTR>(open_res) > 32;
   }
-  HINSTANCE open_res =
-      ShellExecuteW(nullptr, L"open", auth_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-  if (reinterpret_cast<INT_PTR>(open_res) <= 32) {
+  if (!open_ok) {
     set_err(L"无法打开系统浏览器");
     return false;
   }
@@ -3374,19 +3485,48 @@ bool VaultHttpBrowserHandoffLogin(std::wstring* error_msg) {
     DWORD rcv_timeout = 3000;
     setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO,
                reinterpret_cast<const char*>(&rcv_timeout), sizeof(rcv_timeout));
-    char buf[4096]{};
-    int n = recv(cli, buf, sizeof(buf) - 1, 0);
-    if (n <= 0) continue;
+    std::string req;
+    req.reserve(2048);
+    char buf[2048]{};
+    while (req.size() < 8192 && req.find("\r\n\r\n") == std::string::npos) {
+      const int n = recv(cli, buf, sizeof(buf), 0);
+      if (n <= 0) break;
+      req.append(buf, static_cast<size_t>(n));
+    }
+    if (req.empty()) continue;
 
-    std::string req(buf, static_cast<size_t>(n));
     size_t sp1 = req.find(' ');
     size_t sp2 = (sp1 != std::string::npos) ? req.find(' ', sp1 + 1) : std::string::npos;
+    std::string method = (sp1 != std::string::npos) ? req.substr(0, sp1) : std::string();
     std::string target =
         (sp1 != std::string::npos && sp2 != std::string::npos)
             ? req.substr(sp1 + 1, sp2 - sp1 - 1)
             : std::string();
 
-    if (target.rfind("/callback?", 0) != 0) {
+    // 校验 HTTP 方法为 GET 且 Host 头严格指向当前回环监听端口。
+    bool host_ok = false;
+    const std::string expect_h1 = "127.0.0.1:" + std::to_string(port);
+    const std::string expect_h2 = "localhost:" + std::to_string(port);
+    size_t line_pos = req.find("\r\n");
+    while (line_pos != std::string::npos) {
+      line_pos += 2;
+      size_t line_end = req.find("\r\n", line_pos);
+      if (line_end == std::string::npos || line_end == line_pos) break;
+      std::string hdr = req.substr(line_pos, line_end - line_pos);
+      if (hdr.size() >= 5 && _strnicmp(hdr.c_str(), "Host:", 5) == 0) {
+        size_t vs = 5;
+        while (vs < hdr.size() && (hdr[vs] == ' ' || hdr[vs] == '\t')) ++vs;
+        size_t ve = hdr.size();
+        while (ve > vs && (hdr[ve - 1] == ' ' || hdr[ve - 1] == '\t')) --ve;
+        const std::string hv = hdr.substr(vs, ve - vs);
+        host_ok = (_stricmp(hv.c_str(), expect_h1.c_str()) == 0 ||
+                   _stricmp(hv.c_str(), expect_h2.c_str()) == 0);
+        break;
+      }
+      line_pos = line_end;
+    }
+
+    if (method != "GET" || !host_ok || target.rfind("/callback?", 0) != 0) {
       const char* not_found =
           "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
       send(cli, not_found, static_cast<int>(std::strlen(not_found)), 0);

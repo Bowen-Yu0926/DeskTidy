@@ -18,6 +18,7 @@
 // Session: %LocalAppData%\DeskTidy\account_vault_session.json (NativeDataDir).
 
 // Persist preferred API base into the session file (keeps token if any).
+bool VaultHttpIsValidApiBase(const std::wstring& api_base);
 void VaultHttpSetApiBase(const std::wstring& api_base);
 std::wstring VaultHttpGetApiBase();
 bool VaultHttpLoggedIn();

@@ -14,6 +14,8 @@
 
 #include <ShlObj.h>
 #include <Shellapi.h>
+#include <exdisp.h>
+#include <shlwapi.h>
 
 #include <objbase.h>
 #ifndef interface
@@ -761,11 +763,17 @@ bool SearchWindow::Create(HINSTANCE instance) {
   }
 
   const RECT work = PrimaryWorkArea();
+  const int dpi = (std::max)(96, DpiAtPoint({(work.left + work.right) / 2,
+                                             (work.top + work.bottom) / 2}));
+  const int max_w = (std::max)(320, static_cast<int>(work.right - work.left) - 48);
+  const int max_h = (std::max)(320, static_cast<int>(work.bottom - work.top) - 48);
+  const int scaled_w = (std::min)(max_w, MulDiv(kPanelW, dpi, 96));
+  const int scaled_h = (std::min)(max_h, MulDiv(kPanelH, dpi, 96));
   hwnd_ = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClass, Tr("search_title").c_str(),
       WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
-      work.left + ((work.right - work.left) - kPanelW) / 2,
-      work.top + ((work.bottom - work.top) - kPanelH) / 4, kPanelW, kPanelH,
+      work.left + ((work.right - work.left) - scaled_w) / 2,
+      work.top + ((work.bottom - work.top) - scaled_h) / 4, scaled_w, scaled_h,
       nullptr, nullptr, instance, this);
   if (!hwnd_) {
     return false;
@@ -1561,6 +1569,60 @@ std::vector<std::wstring> SearchWindow::BuildRoots() const {
   if (options_.downloads) {
     add_root(KnownFolder(FOLDERID_Downloads));
   }
+  if (options_.include_open_folders) {
+    // 通过 IShellWindows 枚举当前已打开的 Explorer 文件夹路径加入搜索根。
+    IShellWindows* psw = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
+                                   IID_PPV_ARGS(&psw))) &&
+        psw) {
+      long count = 0;
+      if (SUCCEEDED(psw->get_Count(&count))) {
+        for (long i = 0; i < count; ++i) {
+          VARIANT vi{};
+          vi.vt = VT_I4;
+          vi.lVal = i;
+          IDispatch* disp = nullptr;
+          if (FAILED(psw->Item(vi, &disp)) || !disp) continue;
+          IWebBrowserApp* wba = nullptr;
+          if (SUCCEEDED(disp->QueryInterface(IID_PPV_ARGS(&wba))) && wba) {
+            IServiceProvider* sp = nullptr;
+            if (SUCCEEDED(wba->QueryInterface(IID_PPV_ARGS(&sp))) && sp) {
+              IShellBrowser* sb = nullptr;
+              if (SUCCEEDED(sp->QueryService(SID_STopLevelBrowser,
+                                             IID_PPV_ARGS(&sb))) &&
+                  sb) {
+                IShellView* sv = nullptr;
+                if (SUCCEEDED(sb->QueryActiveShellView(&sv)) && sv) {
+                  IFolderView* fv = nullptr;
+                  if (SUCCEEDED(sv->QueryInterface(IID_PPV_ARGS(&fv))) && fv) {
+                    IPersistFolder2* pf = nullptr;
+                    if (SUCCEEDED(fv->GetFolder(IID_PPV_ARGS(&pf))) && pf) {
+                      PIDLIST_ABSOLUTE pidl = nullptr;
+                      if (SUCCEEDED(pf->GetCurFolder(&pidl)) && pidl) {
+                        wchar_t fpath[MAX_PATH * 4] = {};
+                        if (SHGetPathFromIDListW(pidl, fpath) && fpath[0]) {
+                          add_root(fpath);
+                        }
+                        CoTaskMemFree(pidl);
+                      }
+                      pf->Release();
+                    }
+                    fv->Release();
+                  }
+                  sv->Release();
+                }
+                sb->Release();
+              }
+              sp->Release();
+            }
+            wba->Release();
+          }
+          disp->Release();
+        }
+      }
+      psw->Release();
+    }
+  }
   return roots;
 }
 
@@ -1803,6 +1865,17 @@ LRESULT SearchWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam,
         return 0;
       }
       break;
+    case WM_DPICHANGED: {
+      const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
+      if (suggested) {
+        SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left,
+                     suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        ResizeWebView();
+      }
+      return 0;
+    }
     case WM_SIZE:
       ResizeWebView();
       if (wparam == SIZE_MINIMIZED) {

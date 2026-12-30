@@ -144,17 +144,12 @@ Gdiplus::Color AvatarColor(const std::wstring& name) {
 }
 
 std::wstring LocalDataPath() {
-  PWSTR path = nullptr;
-  std::wstring out;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &path))) {
-    out = path;
-    CoTaskMemFree(path);
-  }
-  if (out.empty()) return L"";
-  out += L"\\DeskTidyNative";
-  CreateDirectoryW(out.c_str(), nullptr);
-  out += L"\\totp_local.json";
-  return out;
+  // 统一遵守 NativeDataDir()：便携模式下落盘到 <ExeDir>\data，避免在宿主机
+  // %LOCALAPPDATA% 残留离线 TOTP 密钥文件。
+  const std::wstring dir = NativeDataDir();
+  if (dir.empty()) return L"";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return JoinPath(dir, L"totp_local.json");
 }
 
 bool ProtectLocalBytes(const std::string& plain, std::string* out_line) {
@@ -250,13 +245,23 @@ bool TotpWidget::Create(HINSTANCE instance) {
 }
 
 void TotpWidget::Destroy() {
+  auto wipe_totp_vec = [](std::vector<VaultHttpTotp>& vec) {
+    for (auto& item : vec) {
+      if (!item.secret.empty()) {
+        SecureZeroMemory(item.secret.data(), item.secret.size());
+      }
+    }
+    vec.clear();
+  };
   {
     std::lock_guard<std::mutex> lk(async_state_->mu);
     async_state_->alive = false;
+    wipe_totp_vec(async_state_->items);
   }
   {
     std::lock_guard<std::mutex> lk(add_state_->mu);
     add_state_->alive = false;
+    wipe_totp_vec(add_state_->fallback);
     if (!add_state_->key.empty()) {
       SecureZeroMemory(add_state_->key.data(), add_state_->key.size());
       add_state_->key.clear();
@@ -266,8 +271,14 @@ void TotpWidget::Destroy() {
     if (!job.key.empty()) {
       SecureZeroMemory(job.key.data(), job.key.size());
     }
+    for (auto& e : job.entries) {
+      if (!e.secret.empty()) {
+        SecureZeroMemory(e.secret.data(), e.secret.size());
+      }
+    }
   }
   pending_adds_.clear();
+  wipe_totp_vec(entries_);
   add_done_ = nullptr;
   importing_ = false;
   import_session_gen_ = 0;
@@ -275,12 +286,7 @@ void TotpWidget::Destroy() {
   {
     std::lock_guard<std::mutex> lk(export_state_->mu);
     export_state_->alive = false;
-    for (auto& item : export_state_->items) {
-      if (!item.secret.empty()) {
-        SecureZeroMemory(item.secret.data(), item.secret.size());
-      }
-    }
-    export_state_->items.clear();
+    wipe_totp_vec(export_state_->items);
   }
   export_done_ = nullptr;
   export_pending_ = false;
@@ -1029,70 +1035,104 @@ void TotpWidget::StartNextAdd() {
 
   auto state = add_state_;
   HWND target = hwnd_;
-  std::thread([state, target, gen, items = std::move(items),
-               key = std::move(job.key), session_gen = job.session_gen,
-               account = job.account]() mutable {
-    int saved = 0;
-    int degraded = 0;
-    std::vector<VaultHttpTotp> fallback;
-    for (auto& item : items) {
-      // 逐条校验会话代次/账号：导入中途登出/换号后，剩余条目只降级
-      // 落本地，不以新账号 token + 旧账号主密钥写入新账号。
-      if (!ImportSessionMatches(session_gen, account)) {
-        LogLine(L"%s", L"TOTP: 导入中途会话已变化，剩余条目降级存本地");
-        ++degraded;
-        ++saved;
-        fallback.push_back(item);
-        continue;
+  try {
+    std::thread([state, target, gen, items = std::move(items),
+                 key = std::move(job.key), session_gen = job.session_gen,
+                 account = job.account]() mutable {
+      auto wipe_all = [&]() {
+        if (!key.empty()) {
+          SecureZeroMemory(key.data(), key.size());
+          key.clear();
+        }
+        for (auto& it : items) {
+          if (!it.secret.empty()) {
+            SecureZeroMemory(it.secret.data(), it.secret.size());
+          }
+        }
+      };
+      int saved = 0;
+      int degraded = 0;
+      std::vector<VaultHttpTotp> fallback;
+      try {
+        for (auto& item : items) {
+          // 逐条校验会话代次/账号：导入中途登出/换号后，剩余条目只降级
+          // 落本地，不以新账号 token + 旧账号主密钥写入新账号。
+          if (!ImportSessionMatches(session_gen, account)) {
+            LogLine(L"%s", L"TOTP: 导入中途会话已变化，剩余条目降级存本地");
+            ++degraded;
+            ++saved;
+            fallback.push_back(item);
+            continue;
+          }
+          int new_id = 0;
+          // 预检（ImportSessionMatches）只是快速降级；请求内部在取 token
+          // 的同一快照上按入队时 gen/account 复核，预检与发请求之间换号
+          // 也中止不发，条目走下面的降级落本地（P1-2）。
+          VaultExpectedSession expected;
+          expected.generation = session_gen;
+          expected.account = account;
+          expected.enabled = true;
+          VaultRequestError req_err = VaultRequestError::None;
+          if (VaultHttpTotpCreate(item, key, &new_id, expected, &req_err)) {
+            ++saved;
+            continue;
+          }
+          if (req_err == VaultRequestError::SessionMismatch ||
+              req_err == VaultRequestError::NotLoggedIn) {
+            LogLine(L"%s", L"TOTP: 导入中途会话已变化，条目降级存本地");
+          } else {
+            LogLine(L"%s", L"TOTP: 云端保存失败，降级存本地");
+          }
+          ++degraded;
+          ++saved;
+          fallback.push_back(item);
+        }
+        // 降级条目在后台直接合并落盘：即使用户随即退出程序、UI 回调
+        // 不再执行，这些条目也已在磁盘上，不会丢。AppendLocal 持文件
+        // 锁与 UI 线程的 SaveLocal/LoadLocal 串行。
+        if (!fallback.empty()) {
+          AppendLocal(fallback);
+        }
+      } catch (...) {
+        LogLine(L"[totp] StartNextAdd worker exception");
       }
-      int new_id = 0;
-      // 预检（ImportSessionMatches）只是快速降级；请求内部在取 token
-      // 的同一快照上按入队时 gen/account 复核，预检与发请求之间换号
-      // 也中止不发，条目走下面的降级落本地（P1-2）。
-      VaultExpectedSession expected;
-      expected.generation = session_gen;
-      expected.account = account;
-      expected.enabled = true;
-      VaultRequestError req_err = VaultRequestError::None;
-      if (VaultHttpTotpCreate(item, key, &new_id, expected, &req_err)) {
-        ++saved;
-        continue;
+      bool should_post = false;
+      {
+        std::lock_guard<std::mutex> lk(state->mu);
+        if (state->alive && gen == state->latest_gen) {
+          state->completed_gen = gen;
+          state->saved = saved;
+          state->degraded = degraded;
+          state->fallback = std::move(fallback);
+          state->key = std::move(key);
+          should_post = true;
+        }
       }
-      if (req_err == VaultRequestError::SessionMismatch ||
-          req_err == VaultRequestError::NotLoggedIn) {
-        LogLine(L"%s", L"TOTP: 导入中途会话已变化，条目降级存本地");
-      } else {
-        LogLine(L"%s", L"TOTP: 云端保存失败，降级存本地");
+      wipe_all();
+      if (should_post &&
+          !PostMessageW(target, kMsgAddDone, static_cast<WPARAM>(gen), 0)) {
+        // 投递失败（窗口句柄失效/队列满）：立即擦除滞留的 key 与 fallback。
+        std::lock_guard<std::mutex> lk(state->mu);
+        if (!state->key.empty()) {
+          SecureZeroMemory(state->key.data(), state->key.size());
+          state->key.clear();
+        }
+        for (auto& f : state->fallback) {
+          if (!f.secret.empty()) {
+            SecureZeroMemory(f.secret.data(), f.secret.size());
+          }
+        }
+        state->fallback.clear();
       }
-      ++degraded;
-      ++saved;
-      fallback.push_back(item);
+    }).detach();
+  } catch (...) {
+    LogLine(L"[totp] StartNextAdd failed to spawn worker thread");
+    if (!job.key.empty()) {
+      SecureZeroMemory(job.key.data(), job.key.size());
     }
-    // 降级条目在后台直接合并落盘：即使用户随即退出程序、UI 回调
-    // 不再执行，这些条目也已在磁盘上，不会丢。AppendLocal 持文件
-    // 锁与 UI 线程的 SaveLocal/LoadLocal 串行。
-    if (!fallback.empty()) {
-      AppendLocal(fallback);
-    }
-    bool should_post = false;
-    {
-      std::lock_guard<std::mutex> lk(state->mu);
-      if (state->alive && gen == state->latest_gen) {
-        state->completed_gen = gen;
-        state->saved = saved;
-        state->degraded = degraded;
-        state->fallback = std::move(fallback);
-        state->key = std::move(key);
-        should_post = true;
-      }
-    }
-    if (!key.empty()) {
-      SecureZeroMemory(key.data(), key.size());
-    }
-    if (should_post) {
-      PostMessageW(target, kMsgAddDone, static_cast<WPARAM>(gen), 0);
-    }
-  }).detach();
+    importing_ = false;
+    Present();
+  }
 }
 
 void TotpWidget::OnAddDone(uint64_t gen) {

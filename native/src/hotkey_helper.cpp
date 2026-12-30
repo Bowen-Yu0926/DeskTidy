@@ -36,6 +36,7 @@ constexpr UINT kMsgRelayAction = WM_APP + 50;
 HHOOK g_hook = nullptr;
 DWORD g_main_tid = 0;
 int g_port = 0;
+std::string g_auth_token;
 struct Chord {
   UINT mods = 0;
   UINT vk = 0;
@@ -93,7 +94,11 @@ bool Relay(const std::string& action) {
     closesocket(s);
     return false;
   }
-  const std::string line = action + "\n";
+  if (g_auth_token.empty()) {
+    closesocket(s);
+    return false;
+  }
+  const std::string line = g_auth_token + " " + action + "\n";
   send(s, line.c_str(), static_cast<int>(line.size()), 0);
   closesocket(s);
   return true;
@@ -154,8 +159,12 @@ LRESULT CALLBACK HelperKbProc(int code, WPARAM wparam, LPARAM lparam) {
         for (size_t i = 0; i < g_chords.size(); ++i) {
           if (g_chords[i].vk == vk && g_chords[i].mods == mods) {
             if (ForegroundElevated() && g_main_tid != 0) {
-              PostThreadMessageW(g_main_tid, kMsgRelayAction, 2,
-                                 static_cast<LPARAM>(i));
+              // 投递动作名副本而非 g_chords 下标，防止映射重载时下标错位触发错误动作。
+              auto* heap_action = new std::string(g_chords[i].action);
+              if (!PostThreadMessageW(g_main_tid, kMsgRelayAction, 2,
+                                      reinterpret_cast<LPARAM>(heap_action))) {
+                delete heap_action;
+              }
             }
             break;
           }
@@ -229,6 +238,10 @@ void ApplyMapping(const std::unordered_map<std::string, std::string>& map) {
   g_chords.clear();
   g_fkeys.clear();
   for (const auto& kv : map) {
+    if (kv.first == "_token") {
+      g_auth_token = kv.second;
+      continue;
+    }
     UINT mods = 0, vk = 0;
     if (!ParseHotkey(WidenUtf8(kv.second), &mods, &vk) || vk == 0) {
       continue;
@@ -404,9 +417,12 @@ int RunHotkeyHelper(int port, const std::wstring& mapping_path) {
         if (msg.wParam == 1) {
           EnqueueRelay(kShowDesktop);
         } else if (msg.wParam == 2) {
-          const size_t idx = static_cast<size_t>(msg.lParam);
-          if (idx < g_chords.size()) {
-            EnqueueRelay(g_chords[idx].action);
+          auto* heap_action = reinterpret_cast<std::string*>(msg.lParam);
+          if (heap_action) {
+            if (!heap_action->empty()) {
+              EnqueueRelay(*heap_action);
+            }
+            delete heap_action;
           }
         }
         continue;
@@ -417,7 +433,13 @@ int RunHotkeyHelper(int port, const std::wstring& mapping_path) {
     if (main_gone.load()) break;
     PollFkeys();
     const ULONGLONG mt = MappingMtime(mapping_path);
-    if (mt != 0 && mt != last_mtime) {
+    if (mt == 0) {
+      // 主进程 HotkeyRelay::Stop() 删除了映射文件：优雅自退并卸载钩子。
+      LogLineA("[hotkey_helper] mapping removed — exit");
+      main_gone.store(true);
+      break;
+    }
+    if (mt != last_mtime) {
       last_mtime = mt;
       if (LoadMappingFile(mapping_path, &map)) {
         ApplyMapping(map);

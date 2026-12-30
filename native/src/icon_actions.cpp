@@ -5,6 +5,7 @@
 
 #include "i18n.h"
 #include "mist_msg.h"
+#include "paths_util.h"
 #include "prompt_text.h"
 #include "shell_clipboard.h"
 #include "toast.h"
@@ -284,7 +285,8 @@ bool CreateShortcutIntoDir(HWND owner, const std::wstring& src,
 
 bool MoveOrCopyFileIntoDir(HWND owner, const std::wstring& src,
                            const std::wstring& dest_dir, bool move,
-                           std::wstring* landed) {
+                           std::wstring* landed, bool* out_moved) {
+  if (out_moved) *out_moved = false;
   if (src.empty() || dest_dir.empty()) {
     return false;
   }
@@ -357,6 +359,9 @@ bool MoveOrCopyFileIntoDir(HWND owner, const std::wstring& src,
   }
   if (landed) {
     *landed = dest;
+  }
+  if (out_moved) {
+    *out_moved = move;
   }
   SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, dest_dir.c_str(), nullptr);
   return true;
@@ -488,11 +493,13 @@ IconFsResult RenameShellPath(HWND owner, const std::wstring& path,
     return IconFsResult::Failed;
   }
   if (_wcsicmp(path.c_str(), plan.dest.c_str()) != 0 &&
-      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      GetFileAttributesW(LongPathForWin32(plan.dest).c_str()) !=
+          INVALID_FILE_ATTRIBUTES) {
     ShowToast(L"该名称已存在");
     return IconFsResult::Failed;
   }
-  if (!MoveFileW(path.c_str(), plan.dest.c_str())) {
+  if (!MoveFileW(LongPathForWin32(path).c_str(),
+                 LongPathForWin32(plan.dest).c_str())) {
     const DWORD err = GetLastError();
     if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
       ShowToast(L"文件正在使用中，请先关闭占用程序后重试");

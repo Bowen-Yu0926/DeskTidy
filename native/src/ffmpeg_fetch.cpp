@@ -55,9 +55,12 @@ bool FileExistsW(const std::wstring& path) {
 }
 
 std::wstring FfmpegCacheDir() {
-  // P2-2: portable builds keep ffmpeg under NativeDataDir (not %USERPROFILE%).
-  if (IsPortableMode()) {
-    std::wstring dir = JoinPath(NativeDataDir(), L"ffmpeg");
+  // 统一落盘至 NativeDataDir()\ffmpeg（便携与非便携模式一致，与 FindAllFfmpegExes
+  // 高优目录对齐，避免下载后下次又命中旧残缺 ffmpeg 陷入重下死循环）。
+  const std::wstring data_dir = NativeDataDir();
+  if (!data_dir.empty()) {
+    CreateDirectoryW(data_dir.c_str(), nullptr);
+    std::wstring dir = JoinPath(data_dir, L"ffmpeg");
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
   }
@@ -930,18 +933,26 @@ bool EnsureFfmpegForRecording(HWND owner, std::wstring* out_exe) {
   s_in_progress = true;
   g_quit_requested.store(false, std::memory_order_release);
 
-  const std::wstring exe = FindFfmpegExe();
-  if (!exe.empty()) {
-    std::wstring err;
-    if (ValidateRecordingFfmpeg(exe, &err)) {
+  // 遍历全部候选 ffmpeg.exe，返回首个通过能力验证的可执行文件，
+  // 避免单个残缺高优路径导致已下载完整版本被忽略、陷入重复下载 80MB 死循环。
+  const std::vector<std::wstring> cands = FindAllFfmpegExes();
+  std::wstring last_err;
+  for (const auto& exe : cands) {
+    std::wstring probe_err;
+    if (ValidateRecordingFfmpeg(exe, &probe_err)) {
       if (out_exe) {
         *out_exe = exe;
       }
       return true;
     }
+    if (last_err.empty()) {
+      last_err = probe_err;
+    }
+  }
+  if (!cands.empty()) {
     if (!MistConfirm(
             owner, L"录屏",
-            (L"检测到 ffmpeg，但能力不满足录屏要求：\n" + err +
+            (L"检测到 ffmpeg，但能力不满足录屏要求：\n" + last_err +
              L"\n\n是否重新下载完整版本（约 80 MB）？")
                 .c_str(),
             MistMsgTone::Warn)) {
@@ -963,6 +974,9 @@ bool EnsureFfmpegForRecording(HWND owner, std::wstring* out_exe) {
   CloseProgress();
   if (!ok) {
     LogLine(L"[ffmpeg] fetch failed: %s", err.c_str());
+    if (g_quit_requested.load(std::memory_order_acquire)) {
+      return false;  // 程序正在退出：静默取消，不弹模态框卡住退出流程
+    }
     MistAlert(owner, L"录屏",
               (L"下载 FFmpeg 失败。\n" + (err.empty() ? L"未知错误" : err) +
                L"\n\n建议手动安装：winget install Gyan.FFmpeg")

@@ -503,33 +503,24 @@ int MigrateDocumentRulesLocked(RuleMap* rules) {
   return n;
 }
 
+bool ExtractObject(const std::string& json, const char* key, std::string* out);
+
 }  // namespace
 
 RuleMap LoadRules() {
-  auto parse_rules_json = [](const std::string& json, bool* out_ok) -> RuleMap {
+  auto parse_rules_json = [](const std::string& raw_json,
+                             bool* out_ok) -> RuleMap {
     if (out_ok) {
       *out_ok = false;
     }
     RuleMap rules;
-    bool complete = JsonTextLooksComplete(json);
-    size_t pos = json.find("\"rules\"");
-    if (pos == std::string::npos) {
+    bool complete = JsonTextLooksComplete(raw_json);
+    std::string json;
+    if (!ExtractObject(raw_json, "rules", &json) || json.size() < 2 ||
+        json.front() != '{') {
       return rules;
     }
-    pos = json.find(':', pos + 7);
-    if (pos == std::string::npos) {
-      return rules;
-    }
-    ++pos;
-    while (pos < json.size() &&
-           (json[pos] == ' ' || json[pos] == '\n' || json[pos] == '\r' ||
-            json[pos] == '\t')) {
-      ++pos;
-    }
-    if (pos >= json.size() || json[pos] != '{') {
-      return rules;
-    }
-    ++pos;
+    size_t pos = 1;
     bool closed = false;
     while (pos < json.size()) {
       while (pos < json.size() &&
@@ -1012,11 +1003,32 @@ CategoryFenceMap ParseStrStrObject(const std::string& obj,
       break;
     }
     if (obj[v] != '"') {
-      // 非字符串值读不出目标分区：跳过但标记不完整（保存不覆盖原文）。
-      // Skip non-string values (e.g. null / bool / number) without consuming
-      // the next key as this entry's value.
+      // 非字符串值读不出目标分区：跳过完整 JSON 值（追踪引号与嵌套深度），
+      // 避免被内层 '}' 或字符串内 ',' 提前截断，同时标记不完整。
       complete = false;
-      while (v < obj.size() && obj[v] != ',' && obj[v] != '}') {
+      int nest = 0;
+      bool in_s = false;
+      while (v < obj.size()) {
+        const char ch = obj[v];
+        if (in_s) {
+          if (ch == '\\' && v + 1 < obj.size()) {
+            v += 2;
+            continue;
+          }
+          if (ch == '"') in_s = false;
+          ++v;
+          continue;
+        }
+        if (ch == '"') {
+          in_s = true;
+        } else if (ch == '{' || ch == '[') {
+          ++nest;
+        } else if (ch == '}' || ch == ']') {
+          if (nest == 0) break;
+          --nest;
+        } else if (ch == ',' && nest == 0) {
+          break;
+        }
         ++v;
       }
       pos = (v < obj.size() && obj[v] == ',') ? (v + 1) : v;
@@ -1320,12 +1332,22 @@ bool CategoriesLoadedOk() { return g_categories_guard.loaded_ok(); }
 bool SaveCategoryFenceMap(const CategoryFenceMap& map, bool force) {
   CategoryFenceMap fence_map = map;
   FilenameRulesMap filename_rules = LoadFilenameRules();
+  // 单侧保存依赖磁盘读回另一半：若磁盘已降级（loaded_ok=false），即使 force=true
+  // 也不得盲写空另一半抹除用户规则。
+  if (force && !g_categories_guard.loaded_ok()) {
+    LogLine(L"[categories] refuse forced single-side SaveCategoryFenceMap on degraded disk");
+    return false;
+  }
   return SaveCategories(fence_map, filename_rules, force);
 }
 
 bool SaveFilenameRules(const FilenameRulesMap& map, bool force) {
   CategoryFenceMap fence_map = LoadCategoryFenceMap();
   FilenameRulesMap filename_rules = map;
+  if (force && !g_categories_guard.loaded_ok()) {
+    LogLine(L"[categories] refuse forced single-side SaveFilenameRules on degraded disk");
+    return false;
+  }
   return SaveCategories(fence_map, filename_rules, force);
 }
 

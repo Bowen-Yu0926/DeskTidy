@@ -524,6 +524,10 @@ std::wstring ElevatedResultPath() {
 
 bool WriteElevatedResult(const std::wstring& target, unsigned request_id,
                          bool ok) {
+  if (HasReparsePointInPathChain(ElevatedResultPath())) {
+    LogLine(L"[elevated] refuse write result under reparse path");
+    return false;
+  }
   const std::string target_u8 = NarrowUtf8(NormalizePath(target));
   std::string json = "{\n  \"target\": \"";
   json += EscapeJsonUtf8(target_u8);
@@ -880,32 +884,151 @@ bool ConsumeElevatedPending(const std::wstring& target,
     text = HostsTextForWrite(text);
   }
 
-  TextFileEncoding enc = TextFileEncoding::Utf8;
+  // 句柄闭环写入：一次打开目标句柄（FILE_FLAG_OPEN_REPARSE_POINT），
+  // 用 GetFileInformationByHandle + GetFinalPathNameByHandleW 验证非重解析点且
+  // 真实路径严格等于预期规范路径，再从同一句柄有上限读取编码与回写，
+  // 彻底封死父目录 Junction TOCTOU 窗口与大文件 OOM。
+  DWORD orig_attrs = GetFileAttributesW(dest.c_str());
+  bool was_readonly = false;
+  if (orig_attrs != INVALID_FILE_ATTRIBUTES &&
+      (orig_attrs & FILE_ATTRIBUTE_READONLY)) {
+    if (!HasReparsePointInPathChain(dest)) {
+      SetFileAttributesW(dest.c_str(), orig_attrs & ~FILE_ATTRIBUTE_READONLY);
+      was_readonly = true;
+    }
+  }
+  auto restore_readonly = [&]() {
+    if (was_readonly) {
+      SetFileAttributesW(dest.c_str(), orig_attrs);
+    }
+  };
+
+  bool created_new = false;
+  HANDLE h = CreateFileW(dest.c_str(), GENERIC_READ | GENERIC_WRITE,
+                         FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH |
+                             FILE_FLAG_OPEN_REPARSE_POINT,
+                         nullptr);
+  if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND) {
+    h = CreateFileW(dest.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+                    nullptr, CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH |
+                        FILE_FLAG_OPEN_REPARSE_POINT,
+                    nullptr);
+    created_new = (h != INVALID_HANDLE_VALUE);
+  }
+  if (h == INVALID_HANDLE_VALUE) {
+    g_last_write_err = GetLastError();
+    restore_readonly();
+    LogLine(L"[elevated] open target failed err=%lu", g_last_write_err);
+    return false;
+  }
+
+  auto abort_handle = [&]() {
+    CloseHandle(h);
+    if (created_new) {
+      DeleteFileW(dest.c_str());
+    }
+    restore_readonly();
+  };
+
+  BY_HANDLE_FILE_INFORMATION bhfi{};
+  if (!GetFileInformationByHandle(h, &bhfi) ||
+      (bhfi.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+    LogLine(L"[elevated] refuse handle dir/reparse target=%s", dest.c_str());
+    abort_handle();
+    return false;
+  }
+  wchar_t final_buf[MAX_PATH * 4] = {};
+  const DWORD final_n = GetFinalPathNameByHandleW(
+      h, final_buf, static_cast<DWORD>(MAX_PATH * 4), FILE_NAME_NORMALIZED);
+  if (final_n == 0 || final_n >= MAX_PATH * 4) {
+    LogLine(L"[elevated] final path query failed err=%lu", GetLastError());
+    abort_handle();
+    return false;
+  }
+  std::wstring final_path(final_buf, final_n);
+  if (final_path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+    final_path = L"\\\\" + final_path.substr(8);
+  } else if (final_path.rfind(L"\\\\?\\", 0) == 0) {
+    final_path = final_path.substr(4);
+  }
+  if (!PathsEqual(final_path, dest)) {
+    LogLine(L"[elevated] refuse junction/redirected handle final=%s expected=%s",
+            final_path.c_str(), dest.c_str());
+    abort_handle();
+    return false;
+  }
+
+  // 有上限读取原文件内容（既用于保留原编码，又用于写入失败时原地回滚）。
+  std::string raw;
   {
-    std::ifstream in(dest, std::ios::binary);
-    if (in) {
-      const std::string raw((std::istreambuf_iterator<char>(in)),
-                            std::istreambuf_iterator<char>());
-      std::wstring decoded;
-      if (!DecodeTextFileBytes(raw, &decoded, &enc)) {
-        LogLine(L"[elevated] refuse rewrite: unknown encoding");
+    LARGE_INTEGER zero{};
+    SetFilePointerEx(h, zero, nullptr, FILE_BEGIN);
+    char buf[65536];
+    DWORD got = 0;
+    for (;;) {
+      if (!ReadFile(h, buf, sizeof(buf), &got, nullptr)) {
+        g_last_write_err = GetLastError();
+        LogLine(L"[elevated] read target failed err=%lu", g_last_write_err);
+        abort_handle();
         return false;
       }
-      // hosts 固定用无 BOM UTF-8；既有 BOM 也要去掉。
-      if (hosts) {
-        enc = TextFileEncoding::Utf8;
+      if (got == 0) break;
+      raw.append(buf, got);
+      if (raw.size() > (64u * 1024u * 1024u)) {
+        g_last_write_err = ERROR_FILE_TOO_LARGE;
+        LogLine(L"[elevated] refuse oversized target (>64MB)");
+        abort_handle();
+        return false;
       }
+    }
+  }
+
+  TextFileEncoding enc = TextFileEncoding::Utf8;
+  if (!raw.empty()) {
+    std::wstring decoded;
+    if (!DecodeTextFileBytes(raw, &decoded, &enc)) {
+      LogLine(L"[elevated] refuse rewrite: unknown encoding");
+      abort_handle();
+      return false;
+    }
+    if (hosts) {
+      enc = TextFileEncoding::Utf8;
     }
   }
 
   std::string bytes;
   if (!EncodeTextFileBytes(text, enc, &bytes)) {
     LogLine(L"[elevated] encode failed for target encoding");
+    abort_handle();
     return false;
   }
-  if (!WriteFileBytes(dest, bytes.data(), bytes.size())) {
-    LogLine(L"[elevated] write failed err=%lu",
-            static_cast<unsigned long>(g_last_write_err));
+
+  LARGE_INTEGER zero_pos{};
+  SetFilePointerEx(h, zero_pos, nullptr, FILE_BEGIN);
+  DWORD write_err = 0;
+  const bool ok = WriteAllBytes(h, bytes.data(), bytes.size(), &write_err);
+  if (ok) {
+    SetEndOfFile(h);
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    restore_readonly();
+    g_last_write_err = 0;
+  } else {
+    SetFilePointerEx(h, zero_pos, nullptr, FILE_BEGIN);
+    if (WriteAllBytes(h, raw.data(), raw.size(), nullptr)) {
+      SetEndOfFile(h);
+      FlushFileBuffers(h);
+    }
+    CloseHandle(h);
+    if (created_new) {
+      DeleteFileW(dest.c_str());
+    }
+    restore_readonly();
+    g_last_write_err = write_err ? write_err : ERROR_WRITE_FAULT;
+    LogLine(L"[elevated] write failed err=%lu", g_last_write_err);
     return false;
   }
   // claimed 文件由 ClaimedPending 析构删除；pending 已被 rename 走，

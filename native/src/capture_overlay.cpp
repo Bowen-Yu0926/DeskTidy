@@ -867,9 +867,11 @@ HBITMAP CaptureOverlay::CropSelectionBitmap(const RECT& sel) const {
   int fw = static_cast<int>(std::lround((sel.right - sel.left) * sx));
   int fh = static_cast<int>(std::lround((sel.bottom - sel.top) * sy));
   if (fx < 0) {
+    fw += fx;
     fx = 0;
   }
   if (fy < 0) {
+    fh += fy;
     fy = 0;
   }
   if (fx + fw > bkg_w_) {
@@ -882,16 +884,21 @@ HBITMAP CaptureOverlay::CropSelectionBitmap(const RECT& sel) const {
     return nullptr;
   }
   HDC screen = GetDC(nullptr);
+  if (!screen) {
+    return nullptr;
+  }
   HDC src = CreateCompatibleDC(screen);
   HDC dst = CreateCompatibleDC(screen);
-  HBITMAP out = CreateCompatibleBitmap(screen, fw, fh);
-  HGDIOBJ os = SelectObject(src, bkg_bmp_);
-  HGDIOBJ od = SelectObject(dst, out);
-  BitBlt(dst, 0, 0, fw, fh, src, fx, fy, SRCCOPY);
-  SelectObject(src, os);
-  SelectObject(dst, od);
-  DeleteDC(src);
-  DeleteDC(dst);
+  HBITMAP out = (src && dst) ? CreateCompatibleBitmap(screen, fw, fh) : nullptr;
+  if (src && dst && out) {
+    HGDIOBJ os = SelectObject(src, bkg_bmp_);
+    HGDIOBJ od = SelectObject(dst, out);
+    BitBlt(dst, 0, 0, fw, fh, src, fx, fy, SRCCOPY);
+    SelectObject(src, os);
+    SelectObject(dst, od);
+  }
+  if (src) DeleteDC(src);
+  if (dst) DeleteDC(dst);
   ReleaseDC(nullptr, screen);
   return out;
 }
@@ -1960,7 +1967,21 @@ void CaptureOverlay::DrawAnnotations(HDC hdc) {
   }
 }
 
-HBITMAP CaptureOverlay::CompositeAnnotatedCrop(const RECT& sel) const {
+HBITMAP CaptureOverlay::CompositeAnnotatedCrop(const RECT& raw_sel) const {
+  // 将选区严格裁剪至遮罩客户区 [0, ov_w] x [0, ov_h]，确保当目标窗口伸出
+  // 虚拟屏左/上边界（left/top < 0）时，位图裁剪与标注/马赛克共享完全一致的原点。
+  RECT ov_rc{};
+  GetClientRect(hwnd_, &ov_rc);
+  const LONG ov_w = (ov_rc.right - ov_rc.left) > 0 ? (ov_rc.right - ov_rc.left) : bkg_w_;
+  const LONG ov_h = (ov_rc.bottom - ov_rc.top) > 0 ? (ov_rc.bottom - ov_rc.top) : bkg_h_;
+  RECT sel = raw_sel;
+  if (sel.left < 0) sel.left = 0;
+  if (sel.top < 0) sel.top = 0;
+  if (sel.right > ov_w) sel.right = ov_w;
+  if (sel.bottom > ov_h) sel.bottom = ov_h;
+  if (sel.right <= sel.left || sel.bottom <= sel.top) {
+    return nullptr;
+  }
   HBITMAP base = CropSelectionBitmap(sel);
   if (!base) {
     return nullptr;
@@ -2167,8 +2188,12 @@ bool CaptureOverlay::FinishSelection(FinishAction action) {
   }
   const bool copied = CopyBitmapToClipboardDib(bmp);
   DeleteObject(bmp);
-  if (on_done_) {
-    on_done_(path);
+  // 必须在弹出任何 Toast/MistAlert 或触发回调前先销毁全屏 TOPMOST 遮罩与全局
+  // Esc 钩子，防止剪贴板复制失败弹模态框时被置顶遮罩遮挡或 Esc 被钩子吞掉。
+  auto done_cb = on_done_;
+  Cancel();
+  if (done_cb) {
+    done_cb(path);
   }
   if (copied) {
     // Success feedback parity with recording (toast/dialog): the

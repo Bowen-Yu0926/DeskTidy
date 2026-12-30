@@ -10,6 +10,7 @@
 #include "namespace_icons.h"
 #include "ole_drag.h"
 #include "organize_suppress.h"
+#include "paths_util.h"
 #include "pin_store.h"
 #include "shell_clipboard.h"
 #include "shell_context_menu.h"
@@ -461,9 +462,11 @@ void PublicHost::EnsureDropTarget() {
             } else if (shift && !ctrl) {
               move = true;
             }
-            if (MoveOrCopyFileIntoDir(hwnd_, src, dest_dir, move, &dest)) {
+            bool actually_moved = false;
+            if (MoveOrCopyFileIntoDir(hwnd_, src, dest_dir, move, &dest,
+                                      &actually_moved)) {
               ++ok;
-              if (move) {
+              if (actually_moved) {
                 ++moved;
                 moved_paths.push_back(src);
               }
@@ -1188,10 +1191,24 @@ void PublicHost::Layout() {
     }
     if (next >= candidates.size()) {
       // Never alias the last candidate: it may already be claimed by a saved
-      // position, and reusing it makes two icons overlap. Extend the grid to
-      // the right of the last cell so every slot owns a distinct seat.
+      // position, and reusing it makes two icons overlap. Wrap inside the
+      // current monitor's work area instead of sliding indefinitely past right.
       RECT extra = candidates.back();
+      const RECT mw = WorkAreaAtPoint(
+          {(extra.left + extra.right) / 2, (extra.top + extra.bottom) / 2});
       OffsetRect(&extra, step_x, 0);
+      if (extra.right > mw.right) {
+        const LONG w_cell = extra.right - extra.left;
+        const LONG h_cell = extra.bottom - extra.top;
+        extra.left = mw.left + 12;
+        extra.right = extra.left + w_cell;
+        extra.top += step_y;
+        extra.bottom = extra.top + h_cell;
+        if (extra.bottom > mw.bottom) {
+          extra.top = (std::max)(mw.top, mw.bottom - h_cell);
+          extra.bottom = extra.top + h_cell;
+        }
+      }
       candidates.push_back(extra);
       used.push_back(0);
       used[next] = 1;
@@ -3291,7 +3308,8 @@ void PublicHost::FinishInlineRename(bool commit, bool focus_loss) {
   }
   // 允许在大小写不敏感文件系统上执行“仅修改大小写”重命名。
   if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
-      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      GetFileAttributesW(LongPathForWin32(plan.dest).c_str()) !=
+          INVALID_FILE_ATTRIBUTES) {
     ShowToast(L"该名称已存在");
     if (focus_loss) {
       close_edit();
@@ -3303,7 +3321,8 @@ void PublicHost::FinishInlineRename(bool commit, bool focus_loss) {
   }
   close_edit();
   rename_finishing_ = false;
-  if (!MoveFileW(old_path.c_str(), plan.dest.c_str())) {
+  if (!MoveFileW(LongPathForWin32(old_path).c_str(),
+                 LongPathForWin32(plan.dest).c_str())) {
     const DWORD err = GetLastError();
     if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
       ShowToast(L"文件正在使用中，请先关闭占用程序后重试");
@@ -3378,7 +3397,10 @@ void PublicHost::BeginOleDrag() {
   HWND under = WindowFromPoint(pt);
   LogLine(L"[public] BeginOleDrag FINISHED dropped=%d escaped=%d pt=(%d,%d) under=0x%p",
           dropped ? 1 : 0, drag_escaped ? 1 : 0, pt.x, pt.y, under);
-  for (HWND cur = under; cur; cur = GetParent(cur)) {
+  // 必须用 GetAncestor(cur, GA_PARENT) 沿真实父子链回溯，绝不能用 GetParent()：
+  // Win32 对顶层 WS_POPUP 窗口调用 GetParent() 会跳到 GW_OWNER（Progman/WorkerW），
+  // 从而把落到 Dock/桌宠/灵动岛/验证器等覆盖层上的松手误判为桌面空白区。
+  for (HWND cur = under; cur; cur = GetAncestor(cur, GA_PARENT)) {
     if (cur == marquee_hwnd_) {
       dropped = false;
       break;
@@ -3411,7 +3433,7 @@ void PublicHost::BeginOleDrag() {
   // Ctrl / Ctrl+Shift / Alt, Explorer would COPY or create .lnk — do that here.
   auto over_desktop_blank = [](POINT screen) {
     HWND hwnd = WindowFromPoint(screen);
-    for (HWND cur = hwnd; cur; cur = GetParent(cur)) {
+    for (HWND cur = hwnd; cur; cur = GetAncestor(cur, GA_PARENT)) {
       wchar_t cls[128] = {};
       GetClassNameW(cur, cls, 128);
       if (wcscmp(cls, L"DeskTidyNativePublic") == 0 ||
@@ -3422,7 +3444,7 @@ void PublicHost::BeginOleDrag() {
           wcscmp(cls, L"SHELLDLL_DefView") == 0) {
         return true;
       }
-      if (wcscmp(cls, L"DeskTidyNativeFence") == 0) {
+      if (wcsncmp(cls, L"DeskTidy", 8) == 0) {
         return false;
       }
     }
@@ -4136,7 +4158,7 @@ void PublicHost::Paint(HDC hdc, bool draw_selection, bool draw_rubber) {
 
 // AIGC START
 void PublicHost::PresentRubberFast() {
-  if (!hwnd_ || !rubber_) {
+  if (!hwnd_ || !rubber_ || !IsWindowVisible(hwnd_) || IsIconic(hwnd_)) {
     return;
   }
   // 统一 16ms (60fps) 节流：将 PresentMarqueeBand 纳入节流，

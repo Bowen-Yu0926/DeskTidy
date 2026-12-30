@@ -561,6 +561,14 @@ bool ParseHotkey(const std::wstring& text, UINT* modifiers, UINT* vk) {
     if (c >= L'a' && c <= L'z') {
       c = static_cast<wchar_t>(c - L'a' + L'A');
     }
+    // 严格白名单校验：仅允许 A-Z / 0-9（与 Win32 VK 码一一对应），
+    // 拒绝将标点 ASCII（如 '!'=0x21=VK_PRIOR、'%'=0x25=VK_LEFT、'.'=0x2E=VK_DELETE）
+    // 当作错误虚拟键码注册全局热键。
+    const bool is_alnum =
+        (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9');
+    if (!is_alnum) {
+      return false;
+    }
     // A bare printable key would be registered machine-wide with no modifiers,
     // which swallows that character in every application. Only function keys
     // may stand alone (F2 is the default screenshot hotkey).

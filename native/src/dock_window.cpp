@@ -4,6 +4,7 @@
 #include "display_geom.h"
 #include "i18n.h"
 #include "icon_actions.h"
+#include "paths_util.h"
 #include "shell_context_menu.h"
 #include "toast.h"
 #include "fence_style.h"
@@ -638,11 +639,13 @@ void DockWindow::FinishInlineRename(bool commit) {
     return;
   }
   if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
-      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      GetFileAttributesW(LongPathForWin32(plan.dest).c_str()) !=
+          INVALID_FILE_ATTRIBUTES) {
     ShowToast(Tr("rename_name_exists"));
     return;
   }
-  if (!MoveFileW(old_path.c_str(), plan.dest.c_str())) {
+  if (!MoveFileW(LongPathForWin32(old_path).c_str(),
+                 LongPathForWin32(plan.dest).c_str())) {
     ShowToast(Tr("rename_failed_in_use"));
     return;
   }

@@ -956,20 +956,12 @@ bool LoadSnapshot(const std::wstring& path, AppState* out,
   }
   const std::wstring layout = LayoutFilePath();
   const std::wstring tmp = AtomicTempPathFor(layout);
-  {
-    std::ofstream out_file(tmp, std::ios::binary | std::ios::trunc);
-    if (!out_file) {
-      return fail_with(L"无法写入临时文件，已取消恢复，当前布局未改动。");
-    }
-    out_file << snapshot_json;
-    out_file.flush();
-    if (!out_file) {
-      DeleteFileW(tmp.c_str());
-      return fail_with(L"无法写入临时文件，已取消恢复，当前布局未改动。");
-    }
+  if (!AtomicWriteUtf8File(tmp, snapshot_json, /*keep_bak=*/false)) {
+    return fail_with(L"无法写入临时文件，已取消恢复，当前布局未改动。");
   }
   AppState parsed =
       LoadAppStateFromPath(tmp, /*inject_defaults=*/false);
+  DeleteFileW(LongPathForWin32(tmp).c_str());
   // Faithful restore: do NOT inject defaults / HealFenceLayouts / migrate
   // kinds — that rewrote「其他」and resized fences away from the snapshot.
   // Profiles for the current display fingerprint still apply inside the load.
@@ -982,21 +974,19 @@ bool LoadSnapshot(const std::wstring& path, AppState* out,
   if (parsed.page_names.empty()) {
     LogLine(L"[snapshot] reject snapshot that parsed to an empty layout: %s",
             path.c_str());
-    DeleteFileW(tmp.c_str());
     return fail_with(L"该快照的布局文件已损坏（解析为空），已取消恢复，当前布局未改动。");
   }
   // 快照与 sidecar 已校验通过、尚未覆盖当前布局：先自动备份当前布局为
   // 「恢复前」快照，备份任一组件失败则中止恢复（不留无退路的覆盖）。
   std::wstring backup_path;
   if (!BackupCurrentLayoutBeforeRestore(&backup_path)) {
-    DeleteFileW(tmp.c_str());
     return fail_with(
         L"恢复前自动备份当前布局失败，已取消恢复，当前布局未改动。"
         L"请检查磁盘空间后重试。");
   }
-  if (!MoveFileExW(tmp.c_str(), layout.c_str(),
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    DeleteFileW(tmp.c_str());
+  if (!AtomicWriteUtf8File(layout, snapshot_json, /*keep_bak=*/true,
+                           /*restrict_owner=*/false,
+                           /*bak_requires_valid_json=*/true)) {
     return fail_with(L"写入布局文件失败，已取消恢复，当前布局未改动。");
   }
   // Restore pinned content distribution from the validated sidecar.

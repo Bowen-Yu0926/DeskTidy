@@ -62,7 +62,7 @@ bool HmacOnce(LPCWSTR alg_id, const std::vector<BYTE>& key,
 
 // ── URL 编解码（otpauth URI 用）───────────────────────────────────────────
 
-std::string UrlDecode(const std::string& s) {
+std::string UrlDecode(const std::string& s, bool plus_as_space) {
   std::string out;
   out.reserve(s.size());
   for (size_t i = 0; i < s.size(); ++i) {
@@ -81,7 +81,7 @@ std::string UrlDecode(const std::string& s) {
         continue;
       }
     }
-    out.push_back(s[i] == '+' ? ' ' : s[i]);
+    out.push_back((plus_as_space && s[i] == '+') ? ' ' : s[i]);
   }
   return out;
 }
@@ -149,7 +149,14 @@ bool Base32Decode(const std::string& in, std::vector<BYTE>* out) {
 
 std::string Generate(const std::string& base32_secret, const Params& p,
                      int64_t unix_seconds) {
+  struct VecWiper {
+    std::vector<BYTE>& v;
+    ~VecWiper() {
+      if (!v.empty()) SecureZeroMemory(v.data(), v.size());
+    }
+  };
   std::vector<BYTE> key;
+  VecWiper key_wiper{key};
   if (!Base32Decode(base32_secret, &key)) return "";
 
   const int period = p.period > 0 ? p.period : 30;
@@ -162,6 +169,7 @@ std::string Generate(const std::string& base32_secret, const Params& p,
   }
 
   std::vector<BYTE> mac;
+  VecWiper mac_wiper{mac};
   if (!HmacOnce(AlgId(p.algorithm), key, counter, sizeof(counter), &mac)) {
     return "";
   }
@@ -228,11 +236,12 @@ bool ParseOtpauthUri(const std::string& uri, OtpauthEntry* out) {
   // 裸 Base32 密钥
   if (uri.find("://") == std::string::npos) {
     std::vector<BYTE> tmp;
-    if (!Base32Decode(uri, &tmp)) return false;
-    out->secret = uri;
+    const bool valid = Base32Decode(uri, &tmp);
+    if (!tmp.empty()) SecureZeroMemory(tmp.data(), tmp.size());
+    if (!valid) return false;
     std::string clean;
     for (char c : uri) {
-      if (c != ' ' && c != '=') {
+      if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '=') {
         clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
       }
     }
@@ -252,7 +261,8 @@ bool ParseOtpauthUri(const std::string& uri, OtpauthEntry* out) {
   const std::string label_enc =
       q == std::string::npos ? uri.substr(type_end + 1)
                              : uri.substr(type_end + 1, q - type_end - 1);
-  const std::string label = UrlDecode(label_enc);
+  // 兼容 Google Authenticator / Python quote_plus 导出的 '+' 空格编码。
+  const std::string label = UrlDecode(label_enc, /*plus_as_space=*/true);
 
   // label 形如 "Issuer:account"
   std::string issuer_part;
@@ -284,8 +294,8 @@ bool ParseOtpauthUri(const std::string& uri, OtpauthEntry* out) {
                                                      : amp - pos);
       const size_t eq = pair.find('=');
       if (eq != std::string::npos) {
-        const std::string k = UrlDecode(pair.substr(0, eq));
-        const std::string v = UrlDecode(pair.substr(eq + 1));
+        const std::string k = UrlDecode(pair.substr(0, eq), true);
+        const std::string v = UrlDecode(pair.substr(eq + 1), true);
         if (k == "secret") {
           secret = v;
         } else if (k == "issuer") {
@@ -305,15 +315,17 @@ bool ParseOtpauthUri(const std::string& uri, OtpauthEntry* out) {
 
   if (secret.empty()) return false;
 
-  // 规范化密钥：大写、去掉空格与填充
+  // 规范化密钥：大写、去掉空白（含换行/制表）与填充
   std::string clean;
   for (char c : secret) {
-    if (c != ' ' && c != '=') {
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '=') {
       clean.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
     }
   }
   std::vector<BYTE> tmp;
-  if (!Base32Decode(clean, &tmp)) return false;
+  const bool valid = Base32Decode(clean, &tmp);
+  if (!tmp.empty()) SecureZeroMemory(tmp.data(), tmp.size());
+  if (!valid) return false;
 
   out->secret = clean;
   out->issuer = Utf8ToWide(!issuer_q.empty() ? issuer_q : issuer_part);

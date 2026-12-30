@@ -154,11 +154,18 @@ lifeguard::IpcOutcome ForwardToDeskNoteEx(const std::wstring& action) {
   if (!lifeguard::IpcActionFits(action.size())) {
     return IpcOutcome::Oversize;  // receiver cap; never silently dropped
   }
-  HWND hwnd = FindWindowW(kDeskNoteMsgClass, kDeskNoteMsgTitle);
+  std::wstring token;
+  HWND hwnd = ipcguard::FindVerifiedReceiverWindow(
+      kDeskNoteMsgClass, kDeskNoteMsgTitle, L"desknote", L"deskNote.exe",
+      &token);
   if (!hwnd) {
     return IpcOutcome::NoReceiver;
   }
-  const std::wstring wrapped = ipcguard::Wrap(L"desknote", action);
+  std::wstring wrapped = secguard::WrapIpcPayload(token, action);
+  if (!token.empty()) {
+    SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+    token.clear();
+  }
   if (wrapped.empty()) {
     return IpcOutcome::NoReceiver;  // token not published yet
   }
@@ -174,6 +181,7 @@ lifeguard::IpcOutcome ForwardToDeskNoteEx(const std::wstring& action) {
   const LRESULT sent = SendMessageTimeoutW(
       hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
       SMTO_ABORTIFHUNG, 2000, &res);
+  SecureZeroMemory(wrapped.data(), wrapped.size() * sizeof(wchar_t));
   const DWORD err = sent != 0 ? ERROR_SUCCESS : GetLastError();
   return lifeguard::ClassifyIpcSend(sent != 0, res, err);
 }

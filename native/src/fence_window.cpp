@@ -5766,10 +5766,12 @@ DWORD FenceWindow::ImportPathsIntoDirectory(
                (proposed & DROPEFFECT_MOVE) == 0) {
       move = false;
     }
-    if (MoveOrCopyFileIntoDir(hwnd_, src, dest_dir, move, &dest) &&
+    bool actually_moved = false;
+    if (MoveOrCopyFileIntoDir(hwnd_, src, dest_dir, move, &dest,
+                              &actually_moved) &&
         !dest.empty()) {
       ++ok;
-      if (move) {
+      if (actually_moved) {
         ++moved;
         moved_paths.push_back(src);
       }
@@ -7100,7 +7102,8 @@ void FenceWindow::FinishInlineRename(bool commit, bool focus_loss) {
   }
   // _wcsicmp exemption: a case-only rename's dest "exists" (it is itself).
   if (_wcsicmp(old_path.c_str(), plan.dest.c_str()) != 0 &&
-      GetFileAttributesW(plan.dest.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      GetFileAttributesW(LongPathForWin32(plan.dest).c_str()) !=
+          INVALID_FILE_ATTRIBUTES) {
     ShowToast(Tr("rename_name_exists"));
     if (focus_loss) {
       close_edit();
@@ -7112,7 +7115,8 @@ void FenceWindow::FinishInlineRename(bool commit, bool focus_loss) {
   }
   close_edit();
   rename_finishing_ = false;
-  if (!MoveFileW(old_path.c_str(), plan.dest.c_str())) {
+  if (!MoveFileW(LongPathForWin32(old_path).c_str(),
+                 LongPathForWin32(plan.dest).c_str())) {
     const DWORD err = GetLastError();
     if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
       ShowToast(Tr("rename_file_in_use"));

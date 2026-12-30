@@ -295,22 +295,26 @@ bool VaultHttpTotpList(std::vector<VaultHttpTotp>* out,
     if (t.params.digits != 8) t.params.digits = 6;
     if (t.params.period <= 0) t.params.period = 30;
 
-    // 解密密钥
+    // 解密密钥：零知识金库仅接受经 AES-256-GCM 认证的 "v1:" secret_enc，
+    // 拒绝服务端降级去掉前缀或返回明文 secret 字段。
     if (FindString(obj, "secret_enc", &secret_enc) && !secret_enc.empty()) {
       bool ok = false;
-      const std::wstring plain =
+      std::wstring plain =
           VaultDecryptField(Utf8ToWide(secret_enc), master_key, &ok);
       if (ok) {
         t.secret = WideToUtf8(plain);
         t.enc_ver = 1;
       } else {
-        // 解密失败（主密钥不匹配）——跳过该条，避免生成错误验证码
+        // 解密失败（主密钥不匹配或密文未认证）——跳过该条，避免生成错误/伪造验证码
         ++decrypt_failed;
+        if (!plain.empty()) {
+          SecureZeroMemory(plain.data(), plain.size() * sizeof(wchar_t));
+        }
         continue;
       }
-    } else if (FindString(obj, "secret", &secret_enc)) {
-      t.secret = secret_enc;  // 兼容明文存储
-      t.enc_ver = 0;
+      if (!plain.empty()) {
+        SecureZeroMemory(plain.data(), plain.size() * sizeof(wchar_t));
+      }
     } else {
       ++decrypt_failed;
       continue;

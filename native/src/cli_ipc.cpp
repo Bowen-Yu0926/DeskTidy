@@ -21,7 +21,11 @@ lifeguard::IpcOutcome ForwardCliToRunningInstanceEx(
   HDESK orig_desk = nullptr;
   HDESK input_desk = nullptr;
   bool switched = false;
-  HWND hwnd = FindWindowW(kNativeMsgWindowClass, L"DeskTidyNative");
+  std::wstring token;
+  DWORD win_pid = 0;
+  HWND hwnd = ipcguard::FindVerifiedReceiverWindow(
+      kNativeMsgWindowClass, L"DeskTidyNative", L"main",
+      L"desktidy_native.exe", &token, &win_pid);
   if (!hwnd) {
     // 仅申请最小桌面权限，并在转发完成后恢复原线程桌面
     input_desk = OpenInputDesktop(
@@ -30,17 +34,22 @@ lifeguard::IpcOutcome ForwardCliToRunningInstanceEx(
       orig_desk = GetThreadDesktop(GetCurrentThreadId());
       if (SetThreadDesktop(input_desk)) {
         switched = true;
-        hwnd = FindWindowW(kNativeMsgWindowClass, L"DeskTidyNative");
+        hwnd = ipcguard::FindVerifiedReceiverWindow(
+            kNativeMsgWindowClass, L"DeskTidyNative", L"main",
+            L"desktidy_native.exe", &token, &win_pid);
       }
     }
   }
   IpcOutcome outcome = IpcOutcome::NoReceiver;
-  const std::wstring wrapped = ipcguard::Wrap(L"main", action);
+  std::wstring wrapped =
+      hwnd ? secguard::WrapIpcPayload(token, action) : std::wstring();
+  if (!token.empty()) {
+    SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+    token.clear();
+  }
   if (hwnd && !wrapped.empty()) {
     if (out_pid) {
-      DWORD pid = 0;
-      GetWindowThreadProcessId(hwnd, &pid);
-      *out_pid = pid;
+      *out_pid = win_pid;
     }
     COPYDATASTRUCT cds{};
     cds.dwData = kCliActionMsg;
@@ -55,6 +64,9 @@ lifeguard::IpcOutcome ForwardCliToRunningInstanceEx(
         SMTO_ABORTIFHUNG, 3000, &res);
     const DWORD err = sent != 0 ? ERROR_SUCCESS : GetLastError();
     outcome = lifeguard::ClassifyIpcSend(sent != 0, res, err);
+  }
+  if (!wrapped.empty()) {
+    SecureZeroMemory(wrapped.data(), wrapped.size() * sizeof(wchar_t));
   }
   if (switched && orig_desk) {
     SetThreadDesktop(orig_desk);

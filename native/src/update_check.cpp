@@ -722,14 +722,18 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
     WinHttpCloseHandle(session);
     return false;
   }
-  std::ofstream out(tmp_path, std::ios::binary);
-  if (!out) {
+  HANDLE tmp_h = CreateFileW(
+      tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (tmp_h == INVALID_HANDLE_VALUE) {
     *err = Tr("update_err_write_installer");
     WinHttpCloseHandle(req);
     WinHttpCloseHandle(conn);
     WinHttpCloseHandle(session);
     return false;
   }
+  // 收紧下载临时包 DACL（仅当前用户可读可写），避免便携共享目录被本地其他用户篡改。
+  RestrictFileToCurrentUser(tmp_path);
   long long done = 0;
   int last_milestone = -1;
   bool ok = true;
@@ -752,7 +756,9 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
       ok = false;
       break;
     }
-    if (!out.write(chunk.data(), read)) {
+    DWORD written = 0;
+    if (!WriteFile(tmp_h, chunk.data(), read, &written, nullptr) ||
+        written != read) {
       ok = false;
       break;
     }
@@ -768,8 +774,11 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
       }
     }
   }
-  out.close();
-  if (!out.good() || done <= 0 || (content_len > 0 && done != content_len)) {
+  if (ok) {
+    FlushFileBuffers(tmp_h);
+  }
+  CloseHandle(tmp_h);
+  if (done <= 0 || (content_len > 0 && done != content_len)) {
     ok = false;
   }
   WinHttpCloseHandle(req);
@@ -798,9 +807,12 @@ bool DownloadAsset(const std::wstring& url, const std::wstring& dir,
   return true;
 }
 
-bool ComputeSha256Hex(const std::wstring& path, std::string* hex) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
+bool ComputeSha256HexFromHandle(HANDLE file_h, std::string* hex) {
+  if (file_h == INVALID_HANDLE_VALUE || !hex) {
+    return false;
+  }
+  LARGE_INTEGER zero{};
+  if (!SetFilePointerEx(file_h, zero, nullptr, FILE_BEGIN)) {
     return false;
   }
   BCRYPT_ALG_HANDLE alg = nullptr;
@@ -815,19 +827,19 @@ bool ComputeSha256Hex(const std::wstring& path, std::string* hex) {
   }
   char buf[65536];
   bool hash_ok = true;
-  while (in) {
-    in.read(buf, sizeof(buf));
-    const std::streamsize n = in.gcount();
-    if (n > 0) {
-      if (BCryptHashData(h, reinterpret_cast<PUCHAR>(buf),
-                         static_cast<ULONG>(n), 0) != 0) {
-        hash_ok = false;
-        break;
-      }
+  for (;;) {
+    DWORD got = 0;
+    if (!ReadFile(file_h, buf, sizeof(buf), &got, nullptr)) {
+      hash_ok = false;
+      break;
     }
-  }
-  if (in.bad()) {
-    hash_ok = false;
+    if (got == 0) {
+      break;
+    }
+    if (BCryptHashData(h, reinterpret_cast<PUCHAR>(buf), got, 0) != 0) {
+      hash_ok = false;
+      break;
+    }
   }
   BYTE digest[32] = {};
   if (hash_ok && BCryptFinishHash(h, digest, 32, 0) != 0) {
@@ -847,6 +859,22 @@ bool ComputeSha256Hex(const std::wstring& path, std::string* hex) {
   }
   *hex = out;
   return true;
+}
+
+bool ComputeSha256Hex(const std::wstring& path, std::string* hex) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  BY_HANDLE_FILE_INFORMATION bhfi{};
+  const bool valid =
+      GetFileInformationByHandle(h, &bhfi) &&
+      (bhfi.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+  const bool ok = valid && ComputeSha256HexFromHandle(h, hex);
+  CloseHandle(h);
+  return ok;
 }
 
 ULONGLONG NowFileTime() {
@@ -1371,11 +1399,36 @@ bool LaunchInstallerSilentCore(const std::wstring& path,
       return false;
     }
   }
-  // 二次 SHA256 校验放在全部交互确认之后、紧邻 ShellExecuteExW 之前，
-  // 彻底封死确认弹窗停留期间的 TOCTOU 替换窗口。
+  // 以禁止写入/删除共享模式（仅 FILE_SHARE_READ）+ FILE_FLAG_OPEN_REPARSE_POINT
+  // 打开安装包句柄，校验非重解析点且位于预期更新目录后直接对同一句柄做二次
+  // SHA256 校验，并在保持该句柄锁定期间调用 ShellExecuteExW，彻底封死验签与
+  // UAC 执行之间的 TOCTOU 替换窗口。
+  HANDLE locked_pkg =
+      CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (locked_pkg == INVALID_HANDLE_VALUE) {
+    if (err) {
+      *err = Tr("update_err_reverify_failed");
+    }
+    return false;
+  }
+  BY_HANDLE_FILE_INFORMATION bhfi{};
+  const bool handle_regular =
+      GetFileInformationByHandle(locked_pkg, &bhfi) &&
+      (bhfi.dwFileAttributes &
+       (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+  if (!handle_regular) {
+    CloseHandle(locked_pkg);
+    if (err) {
+      *err = Tr("update_err_reverify_failed");
+    }
+    return false;
+  }
   if (!expected_sha256.empty()) {
     std::string cur_hex;
-    if (!ComputeSha256Hex(path, &cur_hex) || cur_hex != expected_sha256) {
+    if (!ComputeSha256HexFromHandle(locked_pkg, &cur_hex) ||
+        cur_hex != expected_sha256) {
+      CloseHandle(locked_pkg);
       if (err) {
         *err = Tr("update_err_reverify_failed");
       }
@@ -1392,7 +1445,9 @@ bool LaunchInstallerSilentCore(const std::wstring& path,
   // Discord updater). /VERYSILENT would hide progress entirely.
   sei.lpParameters = L"/SILENT /NORESTART /CLOSEAPPLICATIONS";
   sei.nShow = SW_SHOWNORMAL;
-  if (!ShellExecuteExW(&sei)) {
+  const BOOL launched = ShellExecuteExW(&sei);
+  CloseHandle(locked_pkg);
+  if (!launched) {
     if (err) {
       *err = TrFmt("update_err_launch_failed_code",
                    std::to_wstring(GetLastError()));

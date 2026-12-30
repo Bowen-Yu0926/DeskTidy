@@ -770,7 +770,14 @@ HWND g_above_host = nullptr;
 ULONGLONG g_above_tick = 0;
 constexpr ULONGLONG kAboveCacheTtlMs = 80;
 
+struct MonitorCoverCacheEntry {
+  HMONITOR mon = nullptr;
+  HWND hwnd = nullptr;
+  ULONGLONG tick = 0;
+};
+std::vector<MonitorCoverCacheEntry> g_cover_mon_cache;
 HWND g_cover_cache = nullptr;
+HWND g_cover_fg_cache = nullptr;
 ULONGLONG g_cover_tick = 0;
 bool g_cover_valid = false;
 constexpr ULONGLONG kCoverCacheTtlMs = 1500;
@@ -918,45 +925,78 @@ BOOL CALLBACK EnumFullscreenCoverProc(HWND hwnd, LPARAM lp) {
 
 }  // namespace
 
-HWND FindFullscreenCoverWindow() {
-  const ULONGLONG now = GetTickCount64();
-  if (g_cover_valid && now - g_cover_tick < kCoverCacheTtlMs &&
-      (!g_cover_cache || (IsWindow(g_cover_cache) && IsWindowVisible(g_cover_cache) &&
-                          !IsIconic(g_cover_cache)))) {
-    return g_cover_cache;
-  }
-  HWND fg = GetForegroundWindow();
-  HMONITOR mon = MonitorFromWindow(fg ? fg : GetDesktopWindow(),
-                                   MONITOR_DEFAULTTONEAREST);
-  MONITORINFO mi{sizeof(mi)};
-  if (!GetMonitorInfoW(mon, &mi)) {
-    g_cover_cache = nullptr;
-    g_cover_valid = true;
-    g_cover_tick = now;
+namespace {
+
+HWND FindFullscreenCoverForMonitor(HMONITOR mon) {
+  if (!mon) {
     return nullptr;
   }
+  const ULONGLONG now = GetTickCount64();
+  const HWND fg = GetForegroundWindow();
+  // 前台窗口变化时失效旧缓存，避免双屏切换应用后 1.5s 内失明/误冻结。
+  if (fg != g_cover_fg_cache) {
+    g_cover_mon_cache.clear();
+    g_cover_valid = false;
+    g_cover_fg_cache = fg;
+  }
+  for (const auto& entry : g_cover_mon_cache) {
+    if (entry.mon == mon && now - entry.tick < kCoverCacheTtlMs &&
+        (!entry.hwnd ||
+         (IsWindow(entry.hwnd) && IsWindowVisible(entry.hwnd) &&
+          !IsIconic(entry.hwnd)))) {
+      return entry.hwnd;
+    }
+  }
+  MONITORINFO mi{sizeof(mi)};
+  if (!GetMonitorInfoW(mon, &mi)) {
+    return nullptr;
+  }
+  HWND found = nullptr;
   const DWORD own_pid = GetCurrentProcessId();
-  if (fg && IsWindowVisible(fg) && !IsIconic(fg)) {
+  if (fg && IsWindowVisible(fg) && !IsIconic(fg) &&
+      MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == mon) {
     DWORD fg_pid = 0;
     GetWindowThreadProcessId(fg, &fg_pid);
     const LONG_PTR fg_ex = GetWindowLongPtrW(fg, GWL_EXSTYLE);
     if (fg_pid != own_pid && (fg_ex & WS_EX_TOOLWINDOW) == 0 &&
         CoversMonitorRect(fg, mi.rcMonitor) && !IsShellFullscreenClass(fg) &&
         !IsWindowDwmCloaked(fg)) {
-      g_cover_cache = fg;
-      g_cover_valid = true;
-      g_cover_tick = now;
-      return fg;
+      found = fg;
     }
   }
-  CoverEnumCtx ctx;
-  ctx.mon = mi.rcMonitor;
-  ctx.own_pid = GetCurrentProcessId();
-  EnumWindows(EnumFullscreenCoverProc, reinterpret_cast<LPARAM>(&ctx));
-  g_cover_cache = ctx.found;
+  if (!found) {
+    CoverEnumCtx ctx;
+    ctx.mon = mi.rcMonitor;
+    ctx.own_pid = own_pid;
+    EnumWindows(EnumFullscreenCoverProc, reinterpret_cast<LPARAM>(&ctx));
+    found = ctx.found;
+  }
+  bool updated = false;
+  for (auto& entry : g_cover_mon_cache) {
+    if (entry.mon == mon) {
+      entry.hwnd = found;
+      entry.tick = now;
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    g_cover_mon_cache.push_back(MonitorCoverCacheEntry{mon, found, now});
+  }
+  return found;
+}
+
+}  // namespace
+
+HWND FindFullscreenCoverWindow() {
+  HWND fg = GetForegroundWindow();
+  HMONITOR mon = MonitorFromWindow(fg ? fg : GetDesktopWindow(),
+                                   MONITOR_DEFAULTTONEAREST);
+  HWND cover = FindFullscreenCoverForMonitor(mon);
+  g_cover_cache = cover;
   g_cover_valid = true;
-  g_cover_tick = now;
-  return ctx.found;
+  g_cover_tick = GetTickCount64();
+  return cover;
 }
 
 bool HasVisibleFullscreenCover() {
@@ -1002,6 +1042,7 @@ bool SystemReducedMotion() {
 void InvalidateFullscreenCoverCache() {
   InvalidateBandCache();
   const HWND prev = g_cover_cache;
+  g_cover_mon_cache.clear();
   g_cover_valid = false;
   g_cover_tick = 0;
   g_cover_cache = nullptr;
@@ -1097,10 +1138,10 @@ void RaiseOverlayInDesktopBandWith(HWND hwnd, const DesktopBandState& state,
   HWND insert_after = HWND_BOTTOM;
   HWND same_mon_cover = nullptr;
   if (state.fullscreen_cover) {
-    HWND cover = FindFullscreenCoverWindow();
-    if (cover && IsWindow(cover) &&
-        MonitorFromWindow(cover, MONITOR_DEFAULTTONEAREST) ==
-            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) {
+    // 按覆盖层自身所在显示器独立查询全屏覆盖窗，避免双屏点击副屏时主屏全屏检测失明。
+    HMONITOR self_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    HWND cover = FindFullscreenCoverForMonitor(self_mon);
+    if (cover && IsWindow(cover)) {
       same_mon_cover = cover;
     }
   }

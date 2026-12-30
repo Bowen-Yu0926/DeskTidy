@@ -1252,49 +1252,25 @@ bool SaveAppState(const AppState& state, bool force) {
   out << "\n  ]\n}\n";
   const std::string json = out.str();
 
-  // U2: atomic write — unique temp file, preserve a single .bak of the previous
-  // good file, then atomic replace (avoid double synchronous hardware flush on
-  // the UI thread during interactive drag/resize).
-  const std::wstring tmp = AtomicTempPathFor(path);
-  HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) {
-    LogLine(L"[layout] save failed: cannot create temp file %s", tmp.c_str());
-    return false;
-  }
-  DWORD written = 0;
-  const BOOL ok = WriteFile(h, json.data(), static_cast<DWORD>(json.size()),
-                            &written, nullptr);
-  CloseHandle(h);
-  if (!ok || written != json.size()) {
-    DeleteFileW(tmp.c_str());
-    LogLine(L"[layout] save failed: temp write short (%lu != %zu)", written,
-            json.size());
-    return false;
-  }
-  // Only promote a previous *good* layout to .bak — never a runaway 2GB
-  // file, and never a corrupt/truncated one (would pollute the last good
-  // .bak; 损坏主文件保留在原地直到被新文件替换，.bak 仍可恢复).
+  // 统一复用 AtomicWriteUtf8File（内建 LongPathForWin32、WRITE_THROUGH、
+  // FlushFileBuffers、原子 .bak 保护与 RecordWriteFailure 上报）；
+  // 先隔离异常超大文件以免污染备份。
   WIN32_FILE_ATTRIBUTE_DATA fad{};
-  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+  const std::wstring long_path = LongPathForWin32(path);
+  if (GetFileAttributesExW(long_path.c_str(), GetFileExInfoStandard, &fad) &&
       !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
     const ULARGE_INTEGER sz{fad.nFileSizeLow, fad.nFileSizeHigh};
-    if (sz.QuadPart > 0 && sz.QuadPart <= kMaxLayoutJsonBytes) {
-      if (previous_complete) {
-        CopyFileW(path.c_str(), (path + L".bak").c_str(), FALSE);
-      } else {
-        LogLine(L"[layout] skip .bak promotion, main file incomplete");
-      }
-    } else if (sz.QuadPart > kMaxLayoutJsonBytes) {
-      const std::wstring bad = path + L".corrupt";
+    if (sz.QuadPart > kMaxLayoutJsonBytes) {
+      const std::wstring bad = LongPathForWin32(path + L".corrupt");
       DeleteFileW(bad.c_str());
-      MoveFileExW(path.c_str(), bad.c_str(), MOVEFILE_REPLACE_EXISTING);
+      MoveFileExW(long_path.c_str(), bad.c_str(), MOVEFILE_REPLACE_EXISTING);
       LogLine(L"[layout] quarantined oversized before save → %s", bad.c_str());
     }
   }
-  if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-    DeleteFileW(tmp.c_str());
-    LogLine(L"[layout] save failed: MoveFileExW replace");
+  if (!AtomicWriteUtf8File(path, json, /*keep_bak=*/previous_complete,
+                           /*restrict_owner=*/false,
+                           /*bak_requires_valid_json=*/true)) {
+    LogLine(L"[layout] save failed: AtomicWriteUtf8File");
     return false;
   }
   g_layout_guard.MarkSaved();

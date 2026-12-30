@@ -46,13 +46,21 @@ std::string B64Encode(const BYTE* data, DWORD len) {
 }
 
 std::vector<BYTE> B64Decode(const std::string& s) {
+  if (s.empty()) return {};
   DWORD out_len = 0;
-  CryptStringToBinaryA(s.c_str(), static_cast<DWORD>(s.size()),
-                       CRYPT_STRING_BASE64, nullptr, &out_len, nullptr, nullptr);
+  if (!CryptStringToBinaryA(s.c_str(), static_cast<DWORD>(s.size()),
+                            CRYPT_STRING_BASE64, nullptr, &out_len, nullptr,
+                            nullptr) ||
+      out_len == 0) {
+    return {};
+  }
   std::vector<BYTE> out(out_len);
-  CryptStringToBinaryA(s.c_str(), static_cast<DWORD>(s.size()),
-                       CRYPT_STRING_BASE64, out.data(), &out_len, nullptr,
-                       nullptr);
+  if (!CryptStringToBinaryA(s.c_str(), static_cast<DWORD>(s.size()),
+                            CRYPT_STRING_BASE64, out.data(), &out_len, nullptr,
+                            nullptr)) {
+    SecureZeroMemory(out.data(), out.size());
+    return {};
+  }
   out.resize(out_len);
   return out;
 }
@@ -143,6 +151,9 @@ bool GcmCrypt(bool encrypt, const std::vector<BYTE>& key,
                        static_cast<ULONG>(out->size()), &out_len, 0);
   }
   if (st != 0) {
+    if (!out->empty()) {
+      SecureZeroMemory(out->data(), out->size());
+    }
     out->clear();
     return false;
   }
@@ -308,8 +319,8 @@ std::wstring VaultDecryptField(const std::wstring& token,
   }
   const std::string t = Narrow(token);
   if (t.rfind(kPrefix, 0) != 0) {
-    if (ok) *ok = true;
-    return token;  // plaintext / enc_ver 0
+    // 默认 fail-closed：无 "v1:" 前缀严禁静默当明文放行，防止服务端降级绕过 AES-GCM 认证。
+    return {};
   }
   const auto packed = B64Decode(t.substr(strlen(kPrefix)));
   if (packed.size() < kVaultNonceLen + kVaultTagLen) {
@@ -327,9 +338,10 @@ std::wstring VaultDecryptField(const std::wstring& token,
     return {};
   }
   if (ok) *ok = true;
-  std::wstring res =
-      Widen(std::string(reinterpret_cast<char*>(plain.data()), plain.size()));
+  std::string utf8(reinterpret_cast<char*>(plain.data()), plain.size());
   if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
+  std::wstring res = Widen(utf8);
+  if (!utf8.empty()) SecureZeroMemory(utf8.data(), utf8.size());
   return res;
 }
 

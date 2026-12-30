@@ -479,12 +479,33 @@ std::wstring SegmentPath(int index) {
   return JoinPath(g_cmd.out_dir, g_cmd.stem + n);
 }
 
+std::wstring QuoteWin32ArgW(const std::wstring& arg) {
+  std::wstring out = L"\"";
+  size_t bs = 0;
+  for (wchar_t c : arg) {
+    if (c == L'\\') {
+      ++bs;
+    } else if (c == L'"') {
+      out.append(bs * 2 + 1, L'\\');
+      out.push_back(L'"');
+      bs = 0;
+    } else {
+      out.append(bs, L'\\');
+      out.push_back(c);
+      bs = 0;
+    }
+  }
+  out.append(bs * 2, L'\\');
+  out.push_back(L'"');
+  return out;
+}
+
 std::wstring BuildCmd(const std::wstring& out_path, bool timed) {
   // -nostats -loglevel warning: stderr goes to a temp file whose tail
   // is logged at finalize (AUDIT7 F3) — progress stats would bloat it
   // by megabytes per hour and bury the actual error.
-  std::wstring cmd = L"\"" + g_cmd.ff +
-                     L"\" -y -nostats -loglevel warning -f gdigrab "
+  std::wstring cmd = QuoteWin32ArgW(g_cmd.ff) +
+                     L" -y -nostats -loglevel warning -f gdigrab "
                      L"-framerate " +
                      std::to_wstring(g_cmd.fps) + g_cmd.region + L" -i desktop" +
                      g_cmd.audio_in;
@@ -508,15 +529,36 @@ std::wstring BuildCmd(const std::wstring& out_path, bool timed) {
   // still carries a recoverable header (recoverable via `-c copy`). Without
   // this, a `taskkill /F` orphan leaves an unfinalized moov that -c copy cannot
   // read ("moov atom not found").
-  cmd += L" -movflags +frag_keyframe+empty_moov -flush_packets 1";
-  cmd += L" \"" + out_path + L"\"";
+  cmd += L" -movflags +frag_keyframe+empty_moov -flush_packets 1 ";
+  cmd += QuoteWin32ArgW(out_path);
   return cmd;
 }
 
 std::wstring ResolveOutDir(const AppPrefs& prefs) {
-  if (!prefs.record_output_dir.empty()) {
-    CreateDirectoryW(prefs.record_output_dir.c_str(), nullptr);
-    return prefs.record_output_dir;
+  std::wstring custom = prefs.record_output_dir;
+  while (!custom.empty() &&
+         (custom.front() == L' ' || custom.front() == L'\t' ||
+          custom.front() == L'\r' || custom.front() == L'\n')) {
+    custom.erase(custom.begin());
+  }
+  while (!custom.empty() &&
+         (custom.back() == L' ' || custom.back() == L'\t' ||
+          custom.back() == L'\r' || custom.back() == L'\n')) {
+    custom.pop_back();
+  }
+  if (custom.size() >= 2 && custom.front() == L'"' && custom.back() == L'"') {
+    custom = custom.substr(1, custom.size() - 2);
+  }
+  bool safe = !custom.empty();
+  for (wchar_t c : custom) {
+    if (c < 0x20 || c == L'"') {
+      safe = false;
+      break;
+    }
+  }
+  if (safe) {
+    CreateDirectoryW(custom.c_str(), nullptr);
+    return custom;
   }
   // Python default: <install_root>/录屏 beside the exe.
   const std::wstring dir = JoinPath(ExeDir(), L"录屏");
@@ -1321,15 +1363,15 @@ bool RunConcatForCmd(const RecCmd& cmd_cfg, const std::wstring& list_path,
   // -n, never -y: out_path is a freshly uniquified final name (see
   // UniqueFinalPath), so an existing file there means a race — fail and
   // keep the segments instead of overwriting someone else's recording.
-  std::wstring cmd = L"\"" + cmd_cfg.ff +
-                     L"\" -n -loglevel error -f concat -safe 0 -i \"" +
-                     list_path + L"\"";
+  std::wstring cmd = QuoteWin32ArgW(cmd_cfg.ff) +
+                     L" -n -loglevel error -f concat -safe 0 -i " +
+                     QuoteWin32ArgW(list_path);
   if (!cmd_cfg.with_audio) {
     cmd += L" -c copy";
   } else {
     cmd += L" -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -c:a aac";
   }
-  cmd += L" \"" + out_path + L"\"";
+  cmd += L" " + QuoteWin32ArgW(out_path);
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESHOWWINDOW;
@@ -1340,7 +1382,7 @@ bool RunConcatForCmd(const RecCmd& cmd_cfg, const std::wstring& list_path,
   PROCESS_INFORMATION pi{};
   std::vector<wchar_t> buf(cmd.begin(), cmd.end());
   buf.push_back(L'\0');
-  if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE,
+  if (!CreateProcessW(cmd_cfg.ff.c_str(), buf.data(), nullptr, nullptr, FALSE,
                       CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr,
                       &si, &pi)) {
     LogLineA("[record] concat: CreateProcess failed err=%lu",
@@ -1419,6 +1461,12 @@ std::wstring MergeSegmentsForCmd(const RecCmd& cmd_cfg,
     }
   }
   if (segments.empty()) {
+    // 清理 0 字节无效分段，防止录屏目录永久残留 .part001.mp4。
+    for (const auto& s : raw_segments) {
+      if (!s.empty()) {
+        DeleteFileW(s.c_str());
+      }
+    }
     return {};
   }
   const std::wstring final_path =
@@ -1661,15 +1709,15 @@ bool RemuxSegment(const std::wstring& ff, const std::wstring& in_path,
   if (!no_overwrite) {
     DeleteFileW(out_path.c_str());
   }
-  std::wstring cmd =
-      L"\"" + ff + (no_overwrite ? L"\" -n -i \"" : L"\" -y -i \"") +
-      in_path + L"\"";
+  std::wstring cmd = QuoteWin32ArgW(ff) +
+                     (no_overwrite ? L" -n -i " : L" -y -i ") +
+                     QuoteWin32ArgW(in_path);
   if (cut_seconds > 0) {
     wchar_t buf[64];
     swprintf_s(buf, L" -t %.3f", cut_seconds);
     cmd += buf;
   }
-  cmd += L" -c copy \"" + out_path + L"\"";
+  cmd += L" -c copy " + QuoteWin32ArgW(out_path);
   int code = -1;
   std::string stderr_text;
   if (!RunFfmpegCaptureStderr(cmd, 120000, &code, &stderr_text)) {
@@ -1825,8 +1873,10 @@ std::wstring MergeInterruptedRecording(const std::wstring& exe,
 
   // -n against the uniquified final: never delete/overwrite an existing
   // recording to make room for the recovered one.
-  const std::wstring cmd = L"\"" + exe + L"\" -n -f concat -safe 0 -i \"" +
-                           list_path + L"\" -c copy \"" + final_path + L"\"";
+  const std::wstring cmd = QuoteWin32ArgW(exe) +
+                           L" -n -f concat -safe 0 -i " +
+                           QuoteWin32ArgW(list_path) + L" -c copy " +
+                           QuoteWin32ArgW(final_path);
   int code = -1;
   std::string stderr_text;
   if (!RunFfmpegCaptureStderr(cmd, 120000, &code, &stderr_text) || code != 0 ||
@@ -2240,11 +2290,16 @@ void FinalizeAndMergeAsync() {
       LogLine(L"[record] merge saved %s", saved.c_str());
     }
     ClearRecordState();
-    if (!saved.empty() && g_done_hwnd) {
-      auto* heap_saved = new std::wstring(saved);
-      if (!PostMessageW(g_done_hwnd, kMsgRecDonePrompt, 0,
-                        reinterpret_cast<LPARAM>(heap_saved))) {
-        delete heap_saved;
+    if (g_done_hwnd) {
+      if (!saved.empty()) {
+        auto* heap_saved = new std::wstring(saved);
+        if (!PostMessageW(g_done_hwnd, kMsgRecDonePrompt, 0,
+                          reinterpret_cast<LPARAM>(heap_saved))) {
+          delete heap_saved;
+        }
+      } else {
+        // 0 字节分段（ffmpeg 启动即败）：不能静默消失，弹失败提示告知用户。
+        ShowToast(Tr("record_title") + L": ffmpeg");
       }
     }
     g_merging.store(false);
@@ -2252,14 +2307,14 @@ void FinalizeAndMergeAsync() {
 }
 
 bool StartRecording(HWND owner) {
-  if (g_recovering.load()) {
-    // Recovery owns screen_record_state.json + the leftover segments; a new
+  if (g_recovering.load() || g_merging.load()) {
+    // Recovery / merge owns screen_record_state.json + the leftover segments; a new
     // recording would overwrite the state file and the worker's
     // ClearRecordState would then delete the new session's crash record.
     ShowToast(L"正在恢复上次录制，恢复完成后再开始录屏");
     return false;
   }
-  if (g_proc || g_paused || g_merging.load()) {
+  if (g_proc || g_paused) {
     return false;
   }
   std::wstring ff;
@@ -2371,32 +2426,20 @@ bool StartRecording(HWND owner) {
     }
   }
   if (!mic.empty()) {
-    auto esc_win_quoted = [](const std::wstring& s) {
-      std::wstring out;
-      out.reserve(s.size() + 8);
-      size_t bs = 0;
-      for (wchar_t c : s) {
-        if (c == L'\\') {
-          ++bs;
-        } else if (c == L'"') {
-          out.append(bs * 2 + 1, L'\\');
-          out.push_back(L'"');
-          bs = 0;
-        } else {
-          if (bs) {
-            out.append(bs, L'\\');
-            bs = 0;
-          }
-          out.push_back(c);
-        }
+    // FFmpeg dshow demuxer 将 ':' 视为流分隔符，设备 FriendlyName 含 ':' 时
+    // 需转义为 "\:"，随后整段参数经 QuoteWin32ArgW 按 Win32 规则转义。
+    std::wstring dshow_mic;
+    dshow_mic.reserve(mic.size() + 8);
+    for (wchar_t c : mic) {
+      if (c == L':') {
+        dshow_mic += L"\\:";
+      } else {
+        dshow_mic.push_back(c);
       }
-      if (bs) {
-        out.append(bs * 2, L'\\');
-      }
-      return out;
-    };
+    }
     g_cmd.with_audio = true;
-    g_cmd.audio_in = L" -f dshow -i audio=\"" + esc_win_quoted(mic) + L"\"";
+    g_cmd.audio_in =
+        L" -f dshow -i " + QuoteWin32ArgW(L"audio=" + dshow_mic);
   }
 
   g_segments.clear();

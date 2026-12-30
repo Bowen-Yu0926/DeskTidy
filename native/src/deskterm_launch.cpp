@@ -28,11 +28,18 @@ lifeguard::IpcOutcome SendToDeskTerm(UINT dw_data,
   if (!lifeguard::IpcActionFits(payload.size())) {
     return IpcOutcome::Oversize;
   }
-  HWND hwnd = FindWindowW(kDeskTermMsgClass, kDeskTermMsgTitle);
+  std::wstring token;
+  HWND hwnd = ipcguard::FindVerifiedReceiverWindow(
+      kDeskTermMsgClass, kDeskTermMsgTitle, L"deskterm", L"deskTerm.exe",
+      &token);
   if (!hwnd) {
     return IpcOutcome::NoReceiver;
   }
-  const std::wstring wrapped = ipcguard::Wrap(L"deskterm", payload);
+  std::wstring wrapped = secguard::WrapIpcPayload(token, payload);
+  if (!token.empty()) {
+    SecureZeroMemory(token.data(), token.size() * sizeof(wchar_t));
+    token.clear();
+  }
   if (wrapped.empty()) {
     return IpcOutcome::NoReceiver;
   }
@@ -47,6 +54,7 @@ lifeguard::IpcOutcome SendToDeskTerm(UINT dw_data,
   const LRESULT sent = SendMessageTimeoutW(
       hwnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
       SMTO_ABORTIFHUNG, 2000, &res);
+  SecureZeroMemory(wrapped.data(), wrapped.size() * sizeof(wchar_t));
   if (result) *result = res;
   if (!expect_bool && sent != 0) {
     return IpcOutcome::Accepted;  // a count reply (may be -1 = rejected)

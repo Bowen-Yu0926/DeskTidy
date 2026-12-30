@@ -107,16 +107,17 @@ std::wstring SearchCandidates(const std::wstring* cands, size_t n) {
 
 }  // namespace
 
-std::wstring FindFfmpegExe() {
+std::vector<std::wstring> FindAllFfmpegExes() {
   const std::wstring dir = ExeDir();
   // Walk up a few levels for repo layout: native\build\Release -> repo\assets
   std::wstring up = dir;
-  std::wstring candidates_storage[24];
-  size_t n = 0;
+  std::vector<std::wstring> out;
   auto add = [&](std::wstring p) {
-    if (n < 24) {
-      candidates_storage[n++] = std::move(p);
+    if (p.empty() || !FileExists(p)) return;
+    for (const auto& existing : out) {
+      if (_wcsicmp(existing.c_str(), p.c_str()) == 0) return;
     }
+    out.push_back(std::move(p));
   };
   add(dir + L"\\ffmpeg.exe");
   add(dir + L"\\assets\\ffmpeg\\ffmpeg.exe");
@@ -164,7 +165,12 @@ std::wstring FindFfmpegExe() {
   if (!found.empty()) {
     add(found);
   }
-  return SearchCandidates(candidates_storage, n);
+  return out;
+}
+
+std::wstring FindFfmpegExe() {
+  const auto all = FindAllFfmpegExes();
+  return all.empty() ? std::wstring() : all.front();
 }
 
 std::wstring FindFdExe() {

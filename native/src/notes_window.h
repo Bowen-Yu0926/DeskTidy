@@ -123,6 +123,9 @@ class NotesWindow {
   // Tab switches pass false so switching never blocks on the network.
   void Save(bool authoritative_pull = false, bool push_cloud = true,
             bool silent = false);
+  // 离开当前文档前的统一保存守卫：尝试权威保存，失败时弹窗挽留，
+  // 仅用户显式确认丢弃时返回 true 并清 dirty_，否则返回 false 中止离开。
+  bool FlushDirtyBeforeLeave();
   // Non-blocking Save for interactive Ctrl+S / menu Save: when the WYSIWYG
   // editor must be queried first, the write happens asynchronously when
   // Toast answers (no Sleep-poll wait on the UI thread). Falls back to the
